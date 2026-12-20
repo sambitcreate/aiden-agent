@@ -1376,12 +1376,18 @@ impl GenerationService {
         }
     }
 
-    /// Marks every live foreground run as interrupted for a graceful app quit (`abortForShutdown`).
+    /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`).
+    /// Shuts down owed turns before aborting live harnesses so no queued/owed turn starts during
+    /// teardown, stops idle cache warmers, and closes pending approval waits.
     pub fn abort_all_for_shutdown(&self) {
+        self.shut_down_owed_turns();
         let harnesses: Vec<_> = lock(&self.0.live).values().map(|entry| entry.harness.clone()).collect();
         for harness in harnesses {
             harness.abort_for_shutdown();
         }
+        aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
+        let pending: Vec<_> = lock(&self.0.approvals).drain().collect();
+        drop(pending);
     }
 
     /// `shutdown()`: stop every live run, then wait up to `grace` for them to settle. Returns

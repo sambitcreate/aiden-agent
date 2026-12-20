@@ -35,3 +35,10 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+# Opt-in perf budget suite (`cargo xtask test --profile manual -p aiden-create-images`):
+# enforces TS's 1 s run-ledger budgets serially outside `cargo test` and CI.
+[[test]]
+name = "manual"
+path = "tests/manual/main.rs"
+test = false

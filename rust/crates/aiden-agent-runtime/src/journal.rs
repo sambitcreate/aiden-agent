@@ -209,13 +209,16 @@ fn entry_to_value(seq: f64, entry: &SessionEntry) -> Result<Value, SessionError>
             }
             object.insert("fromHook", Value::Bool(false));
         }
-        EntryKind::BranchSummary { summary, from_id } => {
+        EntryKind::BranchSummary { summary, from_id, details, from_hook } => {
             object.insert("type", Value::from("branch_summary"));
             object.insert("id", Value::from(entry.id.as_str()));
             object.insert("parentId", parent);
-            object.insert("fromId", Value::from(from_id.as_str()));
+            object.insert("fromId", if from_id.is_empty() { Value::Null } else { Value::from(from_id.as_str()) });
             object.insert("summary", Value::from(summary.as_str()));
-            object.insert("fromHook", Value::Bool(false));
+            if let Some(details) = details {
+                object.insert("details", details.clone());
+            }
+            object.insert("fromHook", Value::Bool(*from_hook));
         }
     }
     object.insert("seq", Value::Number(seq));
@@ -652,7 +655,29 @@ impl SessionPort for JournalSession {
         )
     }
     async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError> {
-        self.append(EntryKind::BranchSummary { summary: summary.to_owned(), from_id: from_id.to_owned() }, None)
+        self.append(
+            EntryKind::BranchSummary {
+                summary: summary.to_owned(),
+                from_id: from_id.to_owned(),
+                details: None,
+                from_hook: false,
+            },
+            None,
+        )
+    }
+    async fn append_branch_summary_with(
+        &self,
+        append: crate::session::BranchSummaryAppend,
+    ) -> Result<String, SessionError> {
+        self.append(
+            EntryKind::BranchSummary {
+                summary: append.summary,
+                from_id: append.from_id.unwrap_or_default(),
+                details: append.details,
+                from_hook: append.from_hook,
+            },
+            append.id,
+        )
     }
     async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
         self.append(EntryKind::Custom { custom_type: custom_type.to_owned(), data }, None)
@@ -1218,5 +1243,74 @@ mod tests {
             JournalSession::open(&path, Arc::new(FakeClock::new(10)), Arc::new(SequentialIds::new(1, 0))).unwrap();
         assert_eq!(reopened.branch().await.unwrap().len(), 1);
         assert!(fs::read_to_string(&path).unwrap().ends_with('\n'));
+    }
+
+    #[tokio::test]
+    async fn append_branch_summary_with_persists_explicit_id_null_from_id_and_details_and_import_preserves_them() {
+        let (_dir, session) = journal();
+        let first = session.append_message(&aiden_agent_core::AgentMessage::user_text("hi", 1.0)).await.unwrap();
+        let details = aiden_json::json!({ "readFiles": ["a.rs"], "modifiedFiles": ["b.rs"] });
+        let written_id = session
+            .append_branch_summary_with(crate::session::BranchSummaryAppend {
+                id: Some("aiden-fork-summary-a1".to_owned()),
+                from_id: None,
+                summary: "fork text".to_owned(),
+                details: Some(details.clone()),
+                from_hook: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(written_id, "aiden-fork-summary-a1");
+        let hook_id = session
+            .append_branch_summary_with(crate::session::BranchSummaryAppend {
+                id: Some("hook-branch-1".to_owned()),
+                from_id: Some(first.clone()),
+                summary: "hook text".to_owned(),
+                details: Some(aiden_json::json!({ "readFiles": ["hook.rs"], "modifiedFiles": [] })),
+                from_hook: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(hook_id, "hook-branch-1");
+
+        let raw = fs::read_to_string(session.path()).unwrap();
+        let expected_entry = format!(
+            r#"{{"kind":"entry","type":"branch_summary","id":"aiden-fork-summary-a1","parentId":"{first}","fromId":null,"summary":"fork text","details":{{"readFiles":["a.rs"],"modifiedFiles":["b.rs"]}},"fromHook":false,"seq":5,"timestamp":10}}"#
+        );
+        assert!(raw.contains(&expected_entry), "serialized JSONL must match TS field order:\n{raw}");
+        assert!(raw.contains(r#""id":"hook-branch-1""#) && raw.contains(r#""fromHook":true"#));
+
+        let reopened =
+            JournalSession::open(session.path(), Arc::new(FakeClock::new(10)), Arc::new(SequentialIds::new(1, 0)))
+                .unwrap();
+        let branch = reopened.branch().await.unwrap();
+        assert_eq!(branch.len(), 3);
+        assert_eq!(branch[1].id, "aiden-fork-summary-a1");
+        assert_eq!(
+            branch[1].kind,
+            EntryKind::BranchSummary {
+                summary: "fork text".to_owned(),
+                from_id: String::new(),
+                details: Some(details.clone()),
+                from_hook: false,
+            }
+        );
+        assert_eq!(
+            branch[2].kind,
+            EntryKind::BranchSummary {
+                summary: "hook text".to_owned(),
+                from_id: first.clone(),
+                details: Some(aiden_json::json!({ "readFiles": ["hook.rs"], "modifiedFiles": [] })),
+                from_hook: true,
+            }
+        );
+
+        let (_dir2, target) = journal();
+        target.import_branch(&branch).unwrap();
+        let imported = target.branch().await.unwrap();
+        assert_eq!(imported[1].id, "aiden-fork-summary-a1");
+        assert_eq!(imported[1].kind, branch[1].kind);
+        assert_eq!(imported[2].id, "hook-branch-1");
+        assert_eq!(imported[2].kind, branch[2].kind);
     }
 }

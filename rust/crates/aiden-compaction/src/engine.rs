@@ -427,7 +427,7 @@ pub struct Preparation {
 pub(crate) fn compaction_message(entry: &SessionEntry) -> Option<AgentMessage> {
     match &entry.kind {
         EntryKind::Message { message } => Some(message.clone()),
-        EntryKind::BranchSummary { summary, from_id } => Some(AgentMessage::BranchSummary(BranchSummaryMessage {
+        EntryKind::BranchSummary { summary, from_id, .. } => Some(AgentMessage::BranchSummary(BranchSummaryMessage {
             summary: summary.clone(),
             from_id: from_id.clone(),
             timestamp: entry.timestamp,

@@ -1309,10 +1309,91 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = s.now();
     let last = std::mem::replace(&mut s.bots_ui.heads_ticked_at, now);
     if draws_heads(s) {
-        let dt = (now - last).clamp(0, 1_000) as f64 / 1_000.0;
+        let dt_ms = (now - last).clamp(0, 1_000) as u64;
+        let dt = dt_ms as f64 / 1_000.0;
         changed |= drive_heads(&mut s.bots_ui.bubble_heads, dt, tx).0;
+        if s.services.bots.bubbles.active_transition().is_some() {
+            s.services.bots.bubbles.tick_transition(dt_ms.max(1));
+            if s.services.bots.bubbles.active_transition().is_some() {
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+            changed = true;
+        }
     }
     changed
+}
+
+/// Validates a layout rect for a bubble shrink transition: finite coordinates and positive size.
+fn valid_shrink_rect(rect: [f32; 4]) -> Option<SharedRect> {
+    let [x, y, width, height] = rect;
+    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some(SharedRect { x: f64::from(x), y: f64::from(y), width: f64::from(width), height: f64::from(height) })
+}
+
+/// Bubbles a Bot and starts the shrink transition from its chat pane into the Bot's head.
+///
+/// When `explicit_rect` is `Some([0, 0, 0, 0])` (the sidebar's sentinel that this Bot's chat is
+/// currently open) or when bubbling from the open chat header, the last laid-out chat pane rect is
+/// used, falling back to the window bounds. Rune has no offscreen window-region capture API, so the
+/// sheet animates as a themed surface card (`image: None`) rather than a pixel capture.
+pub(crate) fn bubble_bot_with_shrink(app: &mut App, bot_id: &str, explicit_rect: Option<[f32; 4]>) {
+    let opened =
+        app.services.bots.bubbles.service.bubble(bot_id, aiden_feature_bot_bubbles::core::BubbleOptions::default());
+    let state = match opened {
+        Ok(state) => state,
+        Err(error) => {
+            app.toast_error_now(&error.to_string(), None);
+            app.bots_ui.sync_bubbles(&app.services.bots.bubbles.current_state());
+            return;
+        }
+    };
+    app.bots_ui.sync_bubbles(&state);
+    // Only animate shrink when the main window draws the heads (`!drawn_over_apps()`): Rune does
+    // not expose the main window's screen origin relative to an overlay display's work-area, so
+    // overlay-hosted bubbles open directly rather than animating from/to mismatched coordinates.
+    if state.host == BotBubbleHost::Off || app.services.bots.bubbles.drawn_over_apps() {
+        return;
+    }
+    let chat_open = app.bots_ui.active_bot_id.as_deref() == Some(bot_id)
+        && matches!(
+            super::ui::parse_bots_route(&app.route().path()),
+            Some(super::ui::DesktopBotsRoute::Bot { bot_id: ref open_id }) if open_id == bot_id
+        );
+    let source = explicit_rect.and_then(valid_shrink_rect).or_else(|| {
+        if chat_open || explicit_rect.is_some() {
+            app.bots_ui.last_chat_rect.get().and_then(valid_shrink_rect).or_else(|| {
+                let (w, h) = app.viewport();
+                valid_shrink_rect([0.0, 0.0, w, h])
+            })
+        } else {
+            None
+        }
+    });
+    if let Some(rect) = source {
+        let (vw, vh) = app.viewport();
+        let area = BubbleArea { width: f64::from(vw.max(1.0)), height: f64::from(vh.max(1.0)) };
+        let inputs: Vec<aiden_feature_bot_bubbles::head_layout::StackInput> = state
+            .bubbles
+            .iter()
+            .map(|item| aiden_feature_bot_bubbles::head_layout::StackInput {
+                id: item.bot_id.clone(),
+                side: item.placement.side,
+                y: aiden_feature_bot_bubbles::head_layout::share_to_y(item.placement.y, area),
+            })
+            .collect();
+        let head = aiden_feature_bot_bubbles::head_layout::stack_heads(&inputs, area).remove(bot_id);
+        let _ = app.services.bots.bubbles.start_transition(
+            bot_id,
+            BotBubbleTransitionKind::Shrink,
+            rect,
+            None,
+            None,
+            head,
+            app.applied.reduce_motion,
+        );
+    }
 }
 
 /// Whether the Aiden window draws the heads itself.

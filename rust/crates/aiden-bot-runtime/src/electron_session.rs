@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
+use crate::bot_execution::{BOT_EXECUTION_DOC_KIND, BotExecutionDoc};
 use crate::bot_resume_operations::{BOT_COST_RECEIPT_SCOPE_DOC_KIND, BOT_RESUME_OPERATIONS_DOC_KIND};
 use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, DurableError, SqliteDurableStorage, TOOL_STARTED_MEMO, lock, map_sqlite_err, now_ms,
@@ -184,18 +185,8 @@ fn apply_changes(root: &mut Value, batch: &Value, names: &mut HashMap<u64, Vec<V
     Some(())
 }
 
-/// The current value of a conversation's `kind` document.
-fn conversation_doc(conn: &Connection, conversation: i64, kind: &str) -> Result<Option<Value>, DurableError> {
-    let document: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM documents WHERE kind = ?1 AND scope_kind = 'conversation' AND owner_id = ?2
-             AND family = 0 AND retired_at IS NULL ORDER BY created_at DESC LIMIT 1",
-            params![Value::from(kind).to_string(), conversation],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(map_sqlite_err)?;
-    let Some(document) = document else { return Ok(None) };
+/// Reconstruct one document's current JSON value from its latest `base` revision plus any `delta`s.
+fn document_value(conn: &Connection, document: i64, kind: &str) -> Result<Value, DurableError> {
     let revisions = rows(
         conn,
         &format!(
@@ -216,7 +207,61 @@ fn conversation_doc(conn: &Connection, conversation: i64, kind: &str) -> Result<
             applied.ok_or_else(|| unreadable(kind))?;
         }
     }
-    value.map(Some).ok_or_else(|| unreadable(kind))
+    value.ok_or_else(|| unreadable(kind))
+}
+
+/// The current value of a conversation's `kind` document.
+fn conversation_doc(conn: &Connection, conversation: i64, kind: &str) -> Result<Option<Value>, DurableError> {
+    let document: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM documents WHERE kind = ?1 AND scope_kind = 'conversation' AND owner_id = ?2
+             AND family = 0 AND retired_at IS NULL ORDER BY created_at DESC LIMIT 1",
+            params![Value::from(kind).to_string(), conversation],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+    let Some(document) = document else { return Ok(None) };
+    document_value(conn, document, kind).map(Some)
+}
+
+/// All live task-scoped `aiden.execution-binding` documents, keyed by `(conversation_id, task_id)`.
+fn task_execution_bindings(conn: &Connection) -> Result<Vec<(i64, i64, Value)>, DurableError> {
+    let task_conversations: HashMap<i64, i64> =
+        rows(conn, "SELECT id, conversation_id FROM tasks", |row| Ok((row.get(0)?, row.get(1)?)))?
+            .into_iter()
+            .collect();
+    let mut statement = conn
+        .prepare(
+            "SELECT id, owner_id FROM documents
+             WHERE kind = ?1 AND scope_kind = 'task' AND family = 0 AND retired_at IS NULL
+             ORDER BY owner_id ASC, created_at DESC, id DESC",
+        )
+        .map_err(map_sqlite_err)?;
+    let docs = statement
+        .query_map(params![Value::from(BOT_EXECUTION_DOC_KIND).to_string()], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(map_sqlite_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sqlite_err)?;
+    let mut seen_tasks = HashSet::new();
+    let mut out = Vec::new();
+    for (document_id, task_id) in docs {
+        if !seen_tasks.insert(task_id) {
+            continue;
+        }
+        let Some(&conversation_id) = task_conversations.get(&task_id) else {
+            return Err(unreadable(BOT_EXECUTION_DOC_KIND));
+        };
+        let value = document_value(conn, document_id, BOT_EXECUTION_DOC_KIND)?;
+        if !value.is_object() {
+            return Err(unreadable(BOT_EXECUTION_DOC_KIND));
+        }
+        serde_json::from_value::<BotExecutionDoc>(value.clone()).map_err(|_| unreadable(BOT_EXECUTION_DOC_KIND))?;
+        out.push((conversation_id, task_id, value));
+    }
+    Ok(out)
 }
 
 #[derive(Default)]
@@ -267,6 +312,16 @@ fn copy_records(source: &Connection, target: &Connection) -> Result<Moved, Durab
         let waiting = items.into_iter().flatten().filter_map(|item| Some((item.get("id")?.as_i64()?, item.clone())));
         inboxes.insert(id, waiting.collect());
         moved.conversations += 1;
+    }
+
+    for (conversation_id, task_id, binding) in task_execution_bindings(source)? {
+        let name = conversation_name(conversation_id);
+        target
+            .execute(
+                "INSERT INTO docs (conversation_id, key, value_json) VALUES (?1, ?2, ?3)",
+                params![name, format!("{BOT_EXECUTION_DOC_KIND}:{task_id}"), binding.to_string()],
+            )
+            .map_err(map_sqlite_err)?;
     }
 
     let mut facts: HashMap<i64, EntryFacts> = HashMap::new();

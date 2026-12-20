@@ -657,6 +657,8 @@ pub enum BotNavigation {
     Advanced(String),
     /// `/settings?section=providers`.
     Providers,
+    /// Open the connection setup dialog for `plugin_id` (`bots:connections:setup`).
+    ConnectionSetup { plugin_id: String },
 }
 
 /// Places asked for from a notification's own thread, until the window's next poll.
@@ -3072,6 +3074,11 @@ impl DesktopBotServices {
     /// Show a Bot's chat in the Aiden window.
     pub fn ask_for_chat(&self, bot_id: &str) {
         self.navigation.ask(BotNavigation::Chat(bot_id.to_owned()));
+    }
+
+    /// Open a Bot connection's preset setup dialog (`bots:connections:setup`).
+    pub fn ask_for_connection_setup(&self, plugin_id: &str) {
+        self.navigation.ask(BotNavigation::ConnectionSetup { plugin_id: plugin_id.to_owned() });
     }
 
     /// Show the window's next frame, after another device changed something it lists.

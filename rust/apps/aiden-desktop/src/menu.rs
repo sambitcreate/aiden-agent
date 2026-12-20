@@ -296,8 +296,9 @@ fn close_window(s: &mut App, tx: &mut Tx) {
 }
 
 /// Opens the app menu at `point` (window points), as the window-controls `popupMenu` handler
-/// pops `Menu.getApplicationMenu()`. macOS and Windows show it natively; elsewhere Rune hands it
-/// to the app's `App::on_popup_menu` hook, or answers `None` when the app has none.
+/// pops `Menu.getApplicationMenu()`. macOS shows it natively; on Linux Rune hands it to the app's
+/// `App::on_popup_menu` hook, or answers `None` when the app has none (Windows is unsupported for
+/// v1.0).
 pub fn open_popup(s: &mut App, point: (f32, f32), tx: &mut Tx) {
     let menu = popup_menu(s);
     tx.popup_menu(menu, PopupAnchor::Point(point.0, point.1), |s: &mut App, picked, tx| {

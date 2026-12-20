@@ -49,6 +49,15 @@ pub fn selection(profile: &str, package: &Package) -> Vec<Vec<String>> {
     runs
 }
 
+/// Extra libtest arguments for a profile in the `cargo test` fallback.
+///
+/// Mirrors `.config/nextest.toml` `test-group = "serial"` overrides: both `golden` and `manual`
+/// (opt-in timing/perf suites) run single-threaded so parallel tests do not skew timings or shared
+/// snapshots.
+pub fn libtest_args(profile: &str) -> Vec<&'static str> {
+    if matches!(profile, "golden" | "manual") { vec!["--test-threads=1"] } else { Vec::new() }
+}
+
 /// The suite name nextest gives a binary: `<crate>` for the lib, `<crate>::<test>` otherwise.
 pub fn suite_name(package: &str, args: &[String]) -> String {
     match args {
@@ -145,9 +154,7 @@ pub fn run(repo: &Repo, profile: &str, crates: &[String], force_fallback: bool) 
         for args in selection(profile, package) {
             let mut cmd = Command::new("cargo");
             cmd.current_dir(repo.rust()).args(["test", "--locked", "-p", &package.name]).args(&args).arg("--");
-            if profile == "golden" {
-                cmd.arg("--test-threads=1");
-            }
+            cmd.args(libtest_args(profile));
             let output = cmd.stderr(Stdio::inherit()).output().map_err(|e| format!("cargo test: {e}"))?;
             let stdout = String::from_utf8_lossy(&output.stdout);
             print!("{stdout}");

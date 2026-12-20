@@ -7,9 +7,9 @@
 //! completions `id` that arrives on a later chunk). The stream is a channel fed by a worker
 //! thread; [`AbortHandle`] is pi's `AbortSignal`.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aiden_json::{Object, Value};
@@ -167,6 +167,37 @@ impl AbortHandle {
     /// `signal.aborted`.
     pub fn is_aborted(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// A non-owning handle that can abort this stream without keeping it alive in a registry.
+    pub fn downgrade(&self) -> WeakAbortHandle {
+        WeakAbortHandle(Arc::downgrade(&self.0))
+    }
+}
+
+/// Non-owning counterpart to [`AbortHandle`] for app-level shutdown registries.
+#[derive(Debug, Clone, Default)]
+pub struct WeakAbortHandle(Weak<AtomicBool>);
+
+impl WeakAbortHandle {
+    /// Upgrades to a strong [`AbortHandle`] if the stream's flag is still alive.
+    pub fn upgrade(&self) -> Option<AbortHandle> {
+        self.0.upgrade().map(AbortHandle)
+    }
+
+    /// Aborts the stream if its handle is still alive; returns whether it was still live.
+    pub fn abort(&self) -> bool {
+        if let Some(flag) = self.0.upgrade() {
+            flag.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether the underlying [`AbortHandle`] still has at least one live owner.
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
     }
 }
 

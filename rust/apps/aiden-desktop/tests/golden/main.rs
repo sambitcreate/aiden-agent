@@ -2,14 +2,13 @@
 //!
 //! Every `--scene` renders full screen (1280x800) in light and dark on the real app, hosted by
 //! `aiden-e2e` over a seeded LM Studio profile with the fake provider and a fixed clock.
-//! - The accessibility tree is checked against the Rust-owned `rune-tree.json` under
-//!   `rust/parity/reference/desktop/<scene>/<variant>/`. `AIDEN_BLESS_GOLDENS=1` writes a missing one.
-//! - The tree goldens are Rust-blessed regression goldens, not a UX parity signal: parity comes
-//!   from `reference.png` captured from the React app. No scene has one yet (the full-window
-//!   React stories and `reference-shots` story capture are owed), so every scene is listed in
-//!   [`PIXEL_REFERENCE_PENDING`]. A listed scene must still lack its reference (capturing one
-//!   fails here until the scene is unlisted, which turns its pixel comparison on); an unlisted
-//!   scene without a reference fails instead of passing silently.
+//! - The accessibility tree is checked against the React `tree.json` under
+//!   `rust/parity/reference/desktop/<scene>/<variant>/` when present, falling back to the
+//!   Rust-owned `rune-tree.json` (`AIDEN_BLESS_GOLDENS=1` writes a missing fallback).
+//! - Pixel parity comes from `reference.png` captured from the React app. All 7 scenes below have
+//!   React references (`PIXEL_REFERENCE_PENDING` is empty); `inline-visuals` in `src/scenes.rs`
+//!   has no React reference story yet and is not listed here. An unlisted scene without a reference
+//!   fails instead of passing silently.
 //! - `AIDEN_SNAP_DIR` also writes each render there as `w3-desktop-<scene>-<light|dark>.png`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing goldens")]
@@ -92,6 +91,11 @@ fn render(scene: &str) {
         // The React stories run with the stub's `platform: "darwin"` on every capture host, so the
         // app renders the macOS window chrome on Linux too (no Aiden-drawn Linux controls).
         let mut opts = Options { dark, ..Options::default() }.golden().with_platform(aiden_core::Platform::MacOs);
+        if matches!(scene, "first-launch" | "onboarding") {
+            // The React fixtures (`first-launch.json`, `onboarding.json`) have `"providers:list": []`
+            // so the Connect AI step shows no seeded LM Studio row.
+            opts = opts.empty();
+        }
         if matches!(scene, "chat-history" | "streaming" | "approval-pending" | "workspace-picker") {
             opts = opts.with_workspace("Aiden E2E workspace").with_workspace_permission("ask");
         }

@@ -365,6 +365,10 @@ pub struct DesktopDesignCanvasIpc {
     runtime_rx: mpsc::Receiver<DesignRuntimeNotification>,
     /// Bridge commands waiting for the page host (`contentWindow.postMessage`).
     frame_posts: Vec<FramePost>,
+    /// FIFO queue serializing `report_view` (`View` and `Unmounted`) so an in-flight async
+    /// `views.report(...).await` can never complete after a later `views.unmount(...)` and
+    /// re-arm presence (mirroring `core_channels.rs`'s `view_queues`).
+    view_report_tx: tokio::sync::mpsc::UnboundedSender<(String, String, DesignViewReportPayload)>,
 }
 
 fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -383,6 +387,22 @@ impl DesktopDesignCanvasIpc {
         let runtime_rx = runtime.subscribe();
         let owner = runtime.create_window_owner(sender_id_str.clone(), wake.clone());
         runtime.set_primary_owner(Arc::clone(&owner));
+        let (view_report_tx, mut view_report_rx) =
+            tokio::sync::mpsc::unbounded_channel::<(String, String, DesignViewReportPayload)>();
+        let views_worker = runtime.views.clone();
+        runtime.spawn(async move {
+            while let Some((chat_id, ws_fallback, payload)) = view_report_rx.recv().await {
+                match payload {
+                    DesignViewReportPayload::View { workspace_id, view, focus_id, visible } => {
+                        let ws = if workspace_id.is_empty() { ws_fallback } else { workspace_id };
+                        drop(views_worker.report(&chat_id, &ws, view, focus_id, visible, None).await);
+                    }
+                    DesignViewReportPayload::Unmounted { .. } => {
+                        views_worker.unmount(&chat_id);
+                    }
+                }
+            }
+        });
         let ipc = Self {
             runtime,
             sender_id: sender_id_str,
@@ -397,6 +417,7 @@ impl DesktopDesignCanvasIpc {
             wake,
             runtime_rx,
             frame_posts: Vec::new(),
+            view_report_tx,
         };
         (ipc, event_rx)
     }
@@ -1773,21 +1794,8 @@ impl DesignCanvasIpc for DesktopDesignCanvasIpc {
     }
 
     fn report_view(&mut self, report: &DesignViewReport) {
-        let views = self.runtime.views.clone();
-        let chat_id = report.chat_id.clone();
-        let payload = report.payload.clone();
         let ws_fallback = self.workspace_for_chat(&report.chat_id);
-        self.runtime.spawn(async move {
-            match payload {
-                DesignViewReportPayload::View { workspace_id, view, focus_id, visible } => {
-                    let ws = if workspace_id.is_empty() { ws_fallback } else { workspace_id };
-                    drop(views.report(&chat_id, &ws, view, focus_id, visible, None).await);
-                }
-                DesignViewReportPayload::Unmounted { .. } => {
-                    views.unmount(&chat_id);
-                }
-            }
-        });
+        drop(self.view_report_tx.send((report.chat_id.clone(), ws_fallback, report.payload.clone())));
     }
 
     fn request_grant(&mut self, generation: u64, chat_id: &str) -> IpcDispatch<GrantReply> {
@@ -2797,5 +2805,65 @@ mod tests {
         assert_eq!(failed, AppPageTrashReply::RestoreFailed("io".to_owned()));
         let plain = parse_app_page_trash_reply(&json!({ "error": "io" }));
         assert_eq!(plain, AppPageTrashReply::Error("io".to_owned()));
+    }
+
+    #[test]
+    fn report_view_sequences_flushed_view_before_unmount_so_presence_drops_to_zero() {
+        use aiden_design_core::view::{DESIGN_FRESH_VIEWPORT, DesignChatView};
+        use aiden_feature_design_mode::canvas_shell::ipc::DesignCanvasIpc as _;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("rt");
+        let design = DesktopDesignRuntime::new(dir.path(), rt.handle().clone());
+        let (mut ipc, _rx) = DesktopDesignCanvasIpc::new(Arc::clone(&design), "win-seq", None);
+
+        // Mirror `DesignViewController::unmount()` flushing a visible `View` immediately before
+        // `Unmounted` across 40 cold workspaces (each `views.report` must await workspace load).
+        for i in 0..40 {
+            let chat_id = format!("chat-{i}");
+            let ws_id = format!("ws-{i}");
+            ipc.report_view(&DesignViewReport {
+                chat_id: chat_id.clone(),
+                payload: DesignViewReportPayload::View {
+                    workspace_id: ws_id.clone(),
+                    view: DesignChatView { page_id: "page-1".to_owned(), viewport: DESIGN_FRESH_VIEWPORT, size: None },
+                    focus_id: 1,
+                    visible: true,
+                },
+            });
+            ipc.report_view(&DesignViewReport {
+                chat_id,
+                payload: DesignViewReportPayload::Unmounted { mounted: false },
+            });
+        }
+        // Dropping `ipc` closes the channel; the FIFO worker drains all 80 reports in exact order.
+        drop(ipc);
+
+        rt.block_on(async {
+            for i in 0..40 {
+                let chat_id = format!("chat-{i}");
+                let ws_id = format!("ws-{i}");
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    let stored = design.views.get(&chat_id, &ws_id).await.expect("read view");
+                    if stored.is_some() && design.views.visible(&ws_id) == 0 {
+                        break;
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "ws-{i} stayed visible={} (stored={}) after flushed View + Unmounted",
+                        design.views.visible(&ws_id),
+                        stored.is_some()
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+            // Give any stray racing task a chance to land and re-arm presence — none may exist.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            for i in 0..40 {
+                let ws_id = format!("ws-{i}");
+                assert_eq!(design.views.visible(&ws_id), 0, "{ws_id} presence re-armed after unmount");
+            }
+        });
     }
 }

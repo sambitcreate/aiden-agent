@@ -32,12 +32,18 @@ CARGO_TARGET_DIR=target/warm cargo build --workspace --all-targets --locked
 
 ## Run
 
-The desktop app and the server both work on an existing Aiden profile. A debug build resolves
-the `Aiden Agent Dev` profile and a release build resolves `Aiden Agent`, as Electron does.
-`AIDEN_PORTABLE` and `AIDEN_E2E_USER_DATA` are honoured. `--profile-dir <dir>` puts the whole
-profile under `<dir>`; use it to try the app without touching a real profile. Only one writer
-may hold a profile: quit Aiden Agent first. Both binaries refuse to start while Electron's
-`SingletonLock` or `aiden-rust.lock` names a live process.
+The desktop app and the server both work on an existing Aiden profile on **macOS and Linux**
+(Windows is unsupported and out of scope for v1.0; see
+[docs/electron-cutover.md](../docs/electron-cutover.md)). A debug build resolves the `Aiden Agent
+Dev` (`~/.aiden-dev`) profile and a release build resolves `Aiden Agent` (`~/.aiden`), as Electron
+does. `AIDEN_RUNTIME_PROFILE`, `AIDEN_CONFIG_DIR`, and `AIDEN_DEV_GLOBAL_SHORTCUTS` are honoured
+(`rust/crates/aiden-profile/src/runtime.rs`). `--profile-dir <dir>` puts the whole profile under
+`<dir>`; use it to try the app without touching a real profile. Only one writer may hold a profile:
+quit Aiden Agent first. Both binaries take `<userData>/aiden-rust.lock`, and `aiden-server` also
+probes and watches Electron's `SingletonLock` (refusing to start or draining if Electron opens the
+profile); wiring Chromium `ProcessSingleton` probe/claim into `aiden-desktop` is a pre-cutover gate
+in [docs/electron-cutover.md](../docs/electron-cutover.md), so never run Electron and
+`aiden-desktop` on the same profile simultaneously.
 
 ### Desktop
 
@@ -57,7 +63,8 @@ apps/aiden-desktop/scripts/smoke.sh   # builds, then renders every scene in ligh
 ```
 
 The scenes are `first-launch`, `chat-history`, `streaming`, `approval-pending`,
-`workspace-picker`, `settings-appearance` and `onboarding` (`apps/aiden-desktop/src/scenes.rs`).
+`workspace-picker`, `settings-appearance`, `onboarding` and `inline-visuals`
+(`apps/aiden-desktop/src/scenes.rs`).
 A scene sets in-memory UI state over the profile (a fixture chat and an in-memory LM Studio
 model) and writes nothing to it; no provider is called. What the app hides
 or lacks is listed in [apps/aiden-desktop/README.md](apps/aiden-desktop/README.md).
@@ -108,6 +115,11 @@ cargo xtask aiden-rules [--staged]  # AGENTS.md/DESIGN.md source rules (port of 
 cargo xtask catalog [check|update]  # validate resources/model-capabilities.json offline; `update` is manual only
 cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the configured milestone gate (GATE_MILESTONE) last (no bypass)
 ```
+
+Packaging, signing, notarization, native helper bundling and update-feed procedures live in
+[PACKAGING.md](PACKAGING.md) (`cargo xtask package macos|linux|audit`, offline-verified; real
+signing/Linux package-tool runs remain release/CI steps). Performance budgets and the opt-in
+manual profile live in [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Tests
 

@@ -139,7 +139,29 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
         .min_h(0.0)
         .child(chat_top_bar(h, inset, &look))
         .child(page.grow(1.0).min_h(0.0));
-    shell_root(h, cx, &look, main)
+    shell_root_with_sidebar(h, cx, &look, sidebar(h, cx, &look), main)
+}
+
+/// [`chat_shell`] with a custom sidebar replacing the workspace sidebar in the split view's
+/// sidebar slot (used on Bots routes where Electron mounts `BotSidebar` in place of the workspace
+/// outline).
+pub fn chat_shell_with_sidebar<H: ShellHost>(h: &H, cx: &Cx<H>, custom_sidebar: El, page: El) -> El {
+    let ui = h.ui();
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let state = ui.split.state();
+    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let main = col()
+        .key("chat-page")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(chat_top_bar(h, inset, &look))
+        .child(page.grow(1.0).min_h(0.0));
+    let wrapped_sidebar =
+        crate::look::sidebar_surface(col().key(SIDEBAR_KEY).w_full().h_full().min_h(0.0).clip_rounded(0.0), &look)
+            .child(rune::el().key("sidebar-band").w_full().h(HEADER_BAND).window_drag())
+            .child(col().grow(1.0).min_h(0.0).w_full().child(custom_sidebar));
+    shell_root_with_sidebar(h, cx, &look, wrapped_sidebar, main)
 }
 
 /// The command bridge, then F6 area navigation.
@@ -166,9 +188,13 @@ pub const SHELL_ROOT_KEY: &str = "chat-shell";
 /// The shell root around the split view: command bridge, F6 areas, the leading cluster, the open
 /// menus and the dialog.
 fn shell_root<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, main: El) -> El {
+    shell_root_with_sidebar(h, cx, look, sidebar(h, cx, look), main)
+}
+
+fn shell_root_with_sidebar<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, sidebar_el: El, main: El) -> El {
     let ui = h.ui();
     let on_event: SplitHandler<H> = std::rc::Rc::new(|s: &mut H, e: SplitEvent, tx: &mut Tx| split_event(s, e, tx));
-    let split = ui.split.view(SHELL_KEY, sidebar(h, cx, look), main, on_event, &look.m, &look.p);
+    let split = ui.split.view(SHELL_KEY, sidebar_el, main, on_event, &look.m, &look.p);
     let mut root = col()
         .key(SHELL_ROOT_KEY)
         .w_full()

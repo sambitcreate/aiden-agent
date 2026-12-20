@@ -509,3 +509,104 @@ fn an_image_that_fails_to_decode_while_the_bar_is_open_is_counted_by_its_file_ca
     assert_eq!(status_text(&h), "1 of 1", "the failed image's file card name is counted");
     assert_eq!(h.state().ui.find.scan_count, scans + 1);
 }
+
+#[test]
+fn find_fingerprint_avoids_full_rehash_and_slot_builds_when_revision_or_summary_fp_is_supplied() {
+    // 1. Blank query never walks messages to compute a full fingerprint.
+    let mut host = conversation_host();
+    host.fork_summary = Some(("m1".to_owned(), std::rc::Rc::new(|| text("Fork summary text"))));
+    let mut h = mount(host);
+    assert_eq!(h.state().ui.find.full_fingerprint_count, 0, "blank query skips full content hashing");
+    for _ in 0..5 {
+        h.update(|s, _| {
+            s.now += 200.0;
+            sync(s);
+        });
+    }
+    assert_eq!(h.state().ui.find.full_fingerprint_count, 0, "idle blank bar stays O(1)");
+
+    // 2. A host providing `transcript_find_revision` skips full message hashing and
+    //    `fork_summary_slot` construction during sync ticks, while still rescanning on revision
+    //    bumps or query changes.
+    let mut rev_host = conversation_host();
+    rev_host.find_revision = Some(1);
+    rev_host.fork_summary = Some(("m1".to_owned(), std::rc::Rc::new(|| text("Friday fork summary"))));
+    let mut h = mount(rev_host);
+    set_query(&mut h, "friday");
+    assert_eq!(status_text(&h), "1 of 3", "initial scan includes the fork summary card");
+    assert_eq!(h.state().ui.find.full_fingerprint_count, 0, "revision host never runs full message hash");
+    let scans_before = h.state().ui.find.scan_count;
+    h.state().fork_summary_calls.set(0);
+
+    for _ in 0..10 {
+        h.update(|s, _| {
+            s.now += 200.0;
+            let before = s.fork_summary_calls.get();
+            sync(s);
+            assert_eq!(
+                s.fork_summary_calls.get(),
+                before,
+                "steady-state sync with revision never builds fork_summary_slot elements"
+            );
+        });
+    }
+    assert_eq!(h.state().ui.find.scan_count, scans_before, "unchanged revision triggers zero rescans");
+    assert_eq!(h.state().ui.find.full_fingerprint_count, 0, "unchanged revision runs zero full hashes");
+
+    // Bumping the revision rescans once and sees the newly appended match.
+    h.update(|s, _| {
+        s.snapshot.messages.push(
+            serde_json::from_value(json!({
+                "id": "m3",
+                "role": "assistant",
+                "content": "Friday follow-up.",
+                "createdAt": 3
+            }))
+            .unwrap(),
+        );
+        s.find_revision = Some(2);
+        s.now += 200.0;
+        sync(s);
+    });
+    h.settle();
+    assert_eq!(status_text(&h), "1 of 4");
+    assert_eq!(h.state().ui.find.scan_count, scans_before + 1);
+    assert_eq!(h.state().ui.find.full_fingerprint_count, 0);
+
+    // 3. Even without `transcript_find_revision`, providing `fork_summary_fingerprint` avoids
+    //    building `fork_summary_slot` on every message during sync fingerprinting, and a refresh
+    //    computes the fingerprint once (not twice).
+    let mut fp_host = conversation_host();
+    fp_host.fork_summary = Some(("m1".to_owned(), std::rc::Rc::new(|| text("Friday summary"))));
+    fp_host.fork_summary_fp = Some(100);
+    let mut h = mount(fp_host);
+    set_query(&mut h, "friday");
+    assert_eq!(status_text(&h), "1 of 3");
+    h.state().fork_summary_calls.set(0);
+    let full_before = h.state().ui.find.full_fingerprint_count;
+
+    h.update(|s, _| {
+        s.now += 200.0;
+        let before = s.fork_summary_calls.get();
+        sync(s);
+        assert_eq!(
+            s.fork_summary_calls.get(),
+            before,
+            "fork_summary_fingerprint skips per-message fork_summary_slot builds on sync"
+        );
+    });
+    assert_eq!(h.state().ui.find.full_fingerprint_count, full_before + 1);
+
+    // When content changes and sync refreshes, find_fingerprint runs once for that tick (not twice).
+    let full_before_refresh = h.state().ui.find.full_fingerprint_count;
+    h.update(|s, _| {
+        s.fork_summary_fp = Some(101);
+        s.now += 200.0;
+        sync(s);
+    });
+    assert_eq!(
+        h.state().ui.find.full_fingerprint_count,
+        full_before_refresh + 1,
+        "sync_with_tx passes precomputed fingerprint into refresh_find_matches instead of hashing twice"
+    );
+}

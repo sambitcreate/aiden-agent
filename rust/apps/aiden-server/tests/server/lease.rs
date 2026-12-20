@@ -60,7 +60,6 @@ async fn a_profile_another_process_holds_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn electron_opening_a_served_profile_drains_the_server() {
     let mut served = Served::start().await;
-    let addr = served.running.as_ref().unwrap().local_addr;
     let health = served.client.send("GET", &format!("{API}/health"), &[], None).await;
     assert_eq!(health.status, 200);
 
@@ -76,6 +75,9 @@ async fn electron_opening_a_served_profile_drains_the_server() {
     stop.cancel();
 
     served.stop().await;
-    let refused = tokio::net::TcpStream::connect(addr).await;
+    // Check via the server's unique private-CA TLS client rather than bare TCP connect:
+    // after `stop()` drops the listener, another parallel test in this binary can legitimately
+    // bind the freed ephemeral port, whereas only THIS server holds its private CA leaf.
+    let refused = served.client.try_connect(Duration::from_secs(2)).await;
     assert!(refused.is_err(), "the listener is closed after the drain");
 }

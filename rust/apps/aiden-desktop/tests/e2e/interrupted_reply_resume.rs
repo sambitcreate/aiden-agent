@@ -98,3 +98,141 @@ fn an_approval_waiting_at_a_crash_is_named_on_the_resume_card() {
     assert!(app.button("Allow once").is_none(), "the approval is never replayed");
     assert!(!app.workspace_dir().join("plan.txt").exists(), "the write never ran");
 }
+
+/// Spawns a raw loopback OpenAI-compatible server that either stalls before response headers
+/// (`send_sse_chunk == None`) or sends HTTP 200 SSE + one text chunk and then holds the socket
+/// open indefinitely until `release_tx` drops.
+fn spawn_stalled_openai_server(
+    send_sse_chunk: Option<&'static str>,
+) -> (String, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    let handle = std::thread::spawn(move || {
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        let mut held = Vec::new();
+        let mut notified = false;
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    drop(stream.set_nonblocking(false));
+                    drop(stream.set_read_timeout(Some(std::time::Duration::from_millis(500))));
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        req.extend_from_slice(&buf[..n]);
+                        if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&req);
+                    if head.starts_with("GET ") && head.contains("/models") {
+                        let body = r#"{"data":[{"id":"stalled-model"}]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        drop(stream.write_all(resp.as_bytes()));
+                        drop(stream.flush());
+                        continue;
+                    }
+                    if let Some(chunk) = send_sse_chunk {
+                        let payload = format!(
+                            "data: {{\"id\":\"stall-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":{:?}}},\"finish_reason\":null}}]}}\n\n",
+                            chunk
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+                            payload.len(),
+                            payload
+                        );
+                        drop(stream.write_all(resp.as_bytes()));
+                        drop(stream.flush());
+                    }
+                    if !notified {
+                        accepted_tx.send(()).ok();
+                        notified = true;
+                    }
+                    held.push(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if release_rx.recv_timeout(std::time::Duration::from_millis(20)).is_ok() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        drop(held);
+    });
+
+    (format!("http://{addr}/v1"), accepted_rx, release_tx, handle)
+}
+
+#[test]
+fn app_quit_aborts_stalled_provider_headers_and_sse_streams_without_blocking() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for (label, chunk) in [("stalled-headers", None), ("stalled-mid-sse", Some("First stalled chunk"))] {
+        let (base_url, accepted_rx, release_tx, server_thread) = spawn_stalled_openai_server(chunk);
+        let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+        app.finish_lm_studio_onboarding();
+        let target_url = base_url.clone();
+        app.h.update(|s, _| {
+            let mut providers = s.services.providers.all();
+            for p in &mut providers {
+                p.base_url.clone_from(&target_url);
+            }
+            s.services.providers.set(providers);
+        });
+
+        let prompt = format!("Quit promptly during {label}");
+        app.send(&prompt);
+        accepted_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("{label}: provider request should reach loopback server"));
+        if let Some(expected_chunk) = chunk {
+            app.wait_until("first stalled SSE chunk visible", |a| a.has_text_containing(expected_chunk));
+        } else {
+            app.wait_until("generation active while headers stall", |a| a.button("Stop generating").is_some());
+        }
+
+        // Watchdog guarantees that if quit hangs, we release the socket after 4s and fail loudly.
+        let (quit_done_tx, quit_done_rx) = std::sync::mpsc::channel::<()>();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let timed_out_bg = Arc::clone(&timed_out);
+        let watchdog = std::thread::spawn(move || {
+            if quit_done_rx.recv_timeout(std::time::Duration::from_secs(4)).is_err() {
+                timed_out_bg.store(true, Ordering::SeqCst);
+            }
+            release_tx.send(()).ok();
+        });
+
+        // Quit and relaunch while the provider socket is STILL open and silent.
+        let mut relaunched = app.relaunch();
+        quit_done_tx.send(()).ok();
+        drop(watchdog.join());
+        drop(server_thread.join());
+
+        assert!(
+            !timed_out.load(Ordering::SeqCst),
+            "{label}: app quit must abort the stalled provider HTTP/SSE stream before the server closes the socket"
+        );
+        relaunched.wait_until("persisted prompt survives stalled quit", |a| a.has_text_containing(&prompt));
+        if chunk.is_some() {
+            relaunched.wait_until("interrupted card offered after mid-SSE quit", |a| {
+                a.has_text("This reply was interrupted")
+            });
+        }
+    }
+}

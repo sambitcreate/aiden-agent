@@ -852,6 +852,7 @@ pub fn install_bot_extension_with_handle(registry: &DurableRegistry, config: Bot
             if extension.config.disclose_browser_tools && !entries_disclosed_browser(&entries) {
                 request.tool_names.retain(|name| !is_browser_tool_name(name));
             }
+            request.messages = crate::durable_harness::trim_request_screenshot_messages(request.messages);
             request.messages = without_removed_memory(request.messages);
             if let Some(prompt_tail) = &extension.config.prompt_tail {
                 let latest_key = request.messages.iter().rev().find_map(prompt_tail_key);
@@ -1636,6 +1637,8 @@ pub struct BotExtensionRuntimeConfig {
     pub prompt_tail: Option<ExtensionPromptTailFn>,
     /// Offered tools for this refresh; absent keeps registry tools external (legacy path).
     pub current_tools: Option<BotRuntimeCurrentToolsFn>,
+    /// Optional notes emitted by `load_tools` the first time a named on-demand tool is loaded.
+    pub on_demand_load_notes: HashMap<String, Vec<aiden_chat_orchestration::prompt::OnDemandLoadNote>>,
     /// Whether a plan can cover a call, so every check carries the run's host input identities
     /// (`planAdmissionAvailable`).
     pub plan_coverage: bool,
@@ -1816,6 +1819,8 @@ struct Runtime {
     nested: Mutex<HashMap<String, NestedContext>>,
     current_candidates: Mutex<Vec<BotToolCandidate>>,
     scriptable: Mutex<Vec<String>>,
+    on_demand_names: Mutex<HashSet<String>>,
+    on_demand_tools: Mutex<Option<aiden_chat_orchestration::prompt::OnDemandTools>>,
     withheld_tools: Mutex<HashSet<String>>,
     identity_lock: Mutex<()>,
     publication_probes: Mutex<HashMap<String, (Arc<Mutex<Option<PublicationProbe>>>, Arc<AtomicBool>)>>,
@@ -2292,6 +2297,76 @@ fn without_tools_by(messages: Vec<Value>, withheld: impl Fn(&str) -> bool) -> Ve
         .collect()
 }
 
+/// For a request over wire `messages`: on-demand tool names that are still held back
+/// (neither loaded via `load_tools` nor called directly in the transcript) (`withheldUntilLoaded`).
+fn withheld_on_demand_in_values(messages: &[Value], on_demand: &HashSet<String>) -> HashSet<String> {
+    let mut used = HashSet::new();
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(parts) = message.get("content").and_then(Value::as_array) else { continue };
+        for part in parts {
+            if part.get("type").and_then(Value::as_str) != Some("toolCall") {
+                continue;
+            }
+            let Some(name) = part.get("name").and_then(Value::as_str) else { continue };
+            if name == aiden_chat_orchestration::prompt::LOAD_TOOLS_TOOL_NAME {
+                let Some(names) = part.get("arguments").and_then(|a| a.get("names")).and_then(Value::as_array) else {
+                    continue;
+                };
+                for entry in names {
+                    if let Some(target) = entry.as_str()
+                        && on_demand.contains(target)
+                    {
+                        used.insert(target.to_owned());
+                    }
+                }
+            } else if on_demand.contains(name) {
+                used.insert(name.to_owned());
+            }
+        }
+    }
+    on_demand.iter().filter(|name| !used.contains(*name)).cloned().collect()
+}
+
+fn tool_result_messages_from_values(messages: &[Value]) -> Vec<aiden_agent_core::AgentMessage> {
+    let mut out = Vec::new();
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) != Some("toolResult") {
+            continue;
+        }
+        let tool_call_id = message.get("toolCallId").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let tool_name = message.get("toolName").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let is_error = message.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        let timestamp = message.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
+        let content: Vec<aiden_pi_ai::Content> = message
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|part| {
+                if part.get("type").and_then(Value::as_str) == Some("text") {
+                    part.get("text").and_then(Value::as_str).map(aiden_pi_ai::Content::text)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        out.push(aiden_agent_core::AgentMessage::ToolResult(aiden_agent_core::AgentToolResultMessage {
+            tool_call_id,
+            tool_name,
+            content,
+            details: None,
+            usage: None,
+            is_error,
+            duration_ms: None,
+            timestamp,
+        }));
+    }
+    out
+}
+
 impl Runtime {
     fn rnow_uuid() -> String {
         crate::error::random_uuid()
@@ -2740,6 +2815,12 @@ impl Runtime {
             return Err(refusal);
         }
         if call.tool_name == crate::bot_extension::BOT_CODEMODE_TOOL_NAME && !lock(&self.scriptable).is_empty() {
+            return Ok(());
+        }
+        // Loading only declares installed tools; each loaded tool is checked when called.
+        if call.tool_name == aiden_chat_orchestration::prompt::LOAD_TOOLS_TOOL_NAME
+            && !lock(&self.on_demand_names).is_empty()
+        {
             return Ok(());
         }
         let mut call = call;
@@ -3544,6 +3625,7 @@ impl BotExtensionRuntimeConfig {
             memory_section: None,
             prompt_tail: None,
             current_tools: None,
+            on_demand_load_notes: HashMap::new(),
             plan_coverage: false,
             check_policy,
             turn_allows: None,
@@ -3675,12 +3757,43 @@ fn tool_result_to_agent_result(result: ToolExecutionResult) -> AgentToolResult {
 impl Runtime {
     async fn refresh(self: &Arc<Self>) -> Result<(), String> {
         if let Some(load) = self.config.current_tools.clone() {
-            let candidates = load().await?;
-            let scriptable: Vec<String> = candidates
+            let mut candidates = load().await?;
+            // Rarely used tools are installed but declared only once loaded (`createOnDemandTools`).
+            let admitted: Vec<aiden_chat_orchestration::prompt::AdmittedTool> = candidates
                 .iter()
-                .filter(|candidate| candidate_script_callable(candidate))
-                .map(|candidate| candidate.tool.name().to_owned())
+                .map(|candidate| {
+                    let tool = aiden_chat_orchestration::prompt::AdmittedTool::new(Arc::clone(&candidate.tool));
+                    match self.config.on_demand_load_notes.get(candidate.tool.name()) {
+                        Some(notes) if !notes.is_empty() => {
+                            aiden_chat_orchestration::prompt::declare_on_demand_load_notes(tool, notes.clone())
+                        }
+                        _ => tool,
+                    }
+                })
                 .collect();
+            let loading = aiden_chat_orchestration::prompt::create_on_demand_tools(
+                &admitted,
+                &aiden_chat_orchestration::prompt::default_on_demand_tool_names(),
+            );
+            let on_demand: HashSet<String> = loading
+                .as_ref()
+                .map(|loaded| loaded.on_demand.iter().map(|tool| tool.name().to_owned()).collect())
+                .unwrap_or_default();
+            *lock(&self.on_demand_names) = on_demand;
+            *lock(&self.on_demand_tools) = loading.clone();
+            if let Some(loaded) = loading {
+                candidates.push(BotToolCandidate::new(loaded.loader.tool, Some(crate::tools::BotToolReplay::Safe)));
+            }
+            let scriptable: Vec<String> =
+                if candidates.iter().any(|candidate| candidate.tool.name() == BOT_CODEMODE_TOOL_NAME) {
+                    Vec::new()
+                } else {
+                    candidates
+                        .iter()
+                        .filter(|candidate| candidate_script_callable(candidate))
+                        .map(|candidate| candidate.tool.name().to_owned())
+                        .collect()
+                };
             *lock(&self.current_candidates) = candidates.clone();
             *lock(&self.scriptable) = scriptable.clone();
             let mut tools: Vec<DurableTool> =
@@ -4146,9 +4259,24 @@ impl Runtime {
             request.tool_names.retain(|name| !is_browser_tool_name(name));
             messages = without_tools_by(messages, is_browser_tool_name);
         }
+        let on_demand = lock(&self.on_demand_names).clone();
+        if !on_demand.is_empty() {
+            if let Some(controller) = lock(&self.on_demand_tools).clone() {
+                let agent_messages = tool_result_messages_from_values(&messages);
+                let _ = controller.prepare(&agent_messages, &[]);
+            }
+            let withheld = withheld_on_demand_in_values(&messages, &on_demand);
+            if !withheld.is_empty() {
+                request.tool_names.retain(|name| !withheld.contains(name));
+                messages = without_tools_by(messages, |name| withheld.contains(name));
+            }
+        }
         if message_expired || no_owner {
             request.tool_names.clear();
         }
+        // Screenshots are cut in batches, shared with workspace chats, so earlier messages stay
+        // byte-identical between cuts (`trimScreenshots` in `bot-extension.ts`).
+        messages = crate::durable_harness::trim_request_screenshot_messages(messages);
         if let Some(image_input) = &self.config.image_input
             && !image_input(&self.config.bot_id).await?
         {
@@ -4546,6 +4674,8 @@ pub async fn install_bot_extension_runtime(
         nested: Mutex::new(HashMap::new()),
         current_candidates: Mutex::new(Vec::new()),
         scriptable: Mutex::new(Vec::new()),
+        on_demand_names: Mutex::new(HashSet::new()),
+        on_demand_tools: Mutex::new(None),
         withheld_tools: Mutex::new(HashSet::new()),
         identity_lock: Mutex::new(()),
         publication_probes: Mutex::new(HashMap::new()),

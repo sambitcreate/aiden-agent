@@ -623,12 +623,22 @@ impl App {
         self.shell_cores.pending_traversals.clear();
     }
 
-    /// Pushes a route onto both `self.history` and `GuardedHistory`.
+    /// Pushes a route onto both `self.history` and `GuardedHistory`, carrying any active
+    /// `aidenBotList` request across Bots routes (`carryBotListRequest` in `bot-routes.ts`).
     pub(crate) fn push_route_to_history(&mut self, route: Route) {
+        let carry = self.bot_list_requested() && crate::bots::ui::parse_bots_route(&route.path()).is_some();
+        self.push_route_to_history_with_bot_list(route, carry);
+    }
+
+    /// Pushes a route onto both `self.history` and `GuardedHistory` with an explicit `aidenBotList`
+    /// flag for the new history entry.
+    pub(crate) fn push_route_to_history_with_bot_list(&mut self, route: Route, bot_list: bool) {
         self.sync_guarded_history_to_vec();
         self.shell_cores.guarded_history.push(&route.path());
         self.history.truncate(self.history_index + 1);
+        self.bot_list_history.resize(self.history.len(), false);
         self.history.push(route);
+        self.bot_list_history.push(bot_list);
         self.history_index = self.history.len() - 1;
     }
 
@@ -644,10 +654,14 @@ impl App {
         }
     }
 
-    /// Replaces the current route in both `self.history` and `GuardedHistory`.
+    /// Replaces the current route in both `self.history` and `GuardedHistory`, carrying any
+    /// `aidenBotList` flag while staying on a Bots route.
     pub(crate) fn replace_route_in_history(&mut self, route: Route) {
+        let carry = self.bot_list_requested() && crate::bots::ui::parse_bots_route(&route.path()).is_some();
         self.shell_cores.guarded_history.replace(&route.path());
         self.history[self.history_index] = route;
+        self.bot_list_history.resize(self.history.len(), false);
+        self.bot_list_history[self.history_index] = carry;
     }
 
     /// Traverses back/forward through `GuardedHistory`.

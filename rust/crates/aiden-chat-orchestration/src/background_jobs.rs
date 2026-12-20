@@ -735,13 +735,23 @@ impl BackgroundJobs {
         }
         // Looked at and let go in one step: a job that ends in between is either in this answer or
         // announced, never neither.
-        let mut state = self.inner.lock();
-        if let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == job_id && job.view.chat_id == chat_id) {
-            job.watched = false;
-            job.unreported = false;
-            return Ok(job.view.clone());
+        let result = {
+            let mut state = self.inner.lock();
+            if let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == job_id && job.view.chat_id == chat_id) {
+                job.watched = false;
+                job.unreported = false;
+                Ok(job.view.clone())
+            } else {
+                view
+            }
+        };
+        if result.as_ref().is_ok_and(|job| job.state != JobState::Running) {
+            // A watcher updates in-memory state before `after_end()` saves `running.json`: flush
+            // here (after dropping `state`, preserving `LEDGER -> state` lock order) so callers
+            // that settled a finished job always observe it removed from the crash-recovery ledger.
+            self.inner.write_record().ok();
         }
-        view
+        result
     }
 
     /// Whether someone waits on this job and reports its end themselves. A caller that starts a
@@ -1797,6 +1807,23 @@ mod live_job_tests {
         let (_, output, _) = jobs.read("chat-1", &job.id, 4_000).unwrap();
         assert_eq!(output, "");
         assert!(crate::follow_through::load_running_jobs(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn repeated_fast_self_exiting_jobs_leave_the_ledger_empty_before_settle_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = registry(dir.path());
+        for i in 0..10 {
+            let code = if i % 2 == 0 { 0 } else { 3 };
+            let job = start(&jobs, dir.path(), &format!("exit {code}"));
+            let settled = jobs.settle("chat-1", &job.id, Duration::from_secs(5)).unwrap();
+            assert_eq!(settled.state, if code == 0 { JobState::Exited } else { JobState::Failed });
+            assert!(
+                crate::follow_through::load_running_jobs(dir.path()).is_empty(),
+                "ledger still held {} after settle returned on iteration {i}",
+                job.id
+            );
+        }
     }
 
     #[test]

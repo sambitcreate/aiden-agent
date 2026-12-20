@@ -152,6 +152,11 @@ impl BotLiveFeed {
         Self { projection, mail: Arc::default(), task: Mutex::new(None), ui }
     }
 
+    #[cfg(test)]
+    pub(super) fn take_outcomes(&self) -> Vec<BotUiOutcome> {
+        std::mem::take(&mut locked(&self.mail).outcomes)
+    }
+
     /// Follow `bot_id`, dropping the feed of whichever Bot was open before.
     pub fn watch(&self, handle: &tokio::runtime::Handle, bot_id: &str) {
         let mut task = locked(&self.task);
@@ -295,6 +300,9 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
                 super::ui::open_bot_settings_panel(app);
             }
             BotNavigation::Providers => app.navigate(Route::parse("/settings?section=providers")),
+            BotNavigation::ConnectionSetup { plugin_id } => {
+                super::ui::open_connection_setup(app, &plugin_id);
+            }
         }
     }
     super::ui::refresh_started_chats(app);

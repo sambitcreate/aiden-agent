@@ -2368,7 +2368,8 @@ fn local_row<S: 'static>(
         .data(marker)
         .role("button")
         .label(label)
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .min_h(if pinned { 54.0 } else { 36.0 })
         .items_center()
         .gap(8.0)
@@ -2497,9 +2498,25 @@ fn local_row<S: 'static>(
     more = more.tab_index(if tab_stop { 0 } else { -1 });
 
     if pinned {
-        el().key(PINNED_KEY).role("region").label("Pinned Bot").w_full().mb(8.0).child(button).child(more)
+        rune::row()
+            .key(PINNED_KEY)
+            .role("region")
+            .label("Pinned Bot")
+            .w_full()
+            .items_center()
+            .gap(2.0)
+            .mb(8.0)
+            .child(button)
+            .child(more)
     } else {
-        el().key(format!("row-item-{bot_id}")).role("listitem").w_full().child(button).child(more)
+        rune::row()
+            .key(format!("row-item-{bot_id}"))
+            .role("listitem")
+            .w_full()
+            .items_center()
+            .gap(2.0)
+            .child(button)
+            .child(more)
     }
 }
 
@@ -3088,7 +3105,7 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
 /// The Bots sidebar's Rune view. Mount it over a [`BotSidebarState`] with
 /// `bot_sidebar_view(&state, &Look::fallback(false))`.
 pub fn bot_sidebar_view(s: &BotSidebarState, look: &Look) -> El {
-    bot_sidebar_view_in(BotSidebarMount::own(), s, look)
+    el().w(340.0).child(bot_sidebar_view_in(BotSidebarMount::own(), s, look))
 }
 
 /// The same view inside a host app whose state holds the [`BotSidebarState`]: every handler
@@ -3112,7 +3129,8 @@ pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarStat
             search_open: s.search_open,
             query: s.query().to_owned(),
         })
-        .w(340.0)
+        .w_full()
+        .min_w(0.0)
         .gap(6.0)
         .padding(8.0)
         .fill(p.sidebar)

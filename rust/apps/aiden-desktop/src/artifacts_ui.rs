@@ -479,7 +479,11 @@ pub fn sync_artifacts(app: &mut App) {
     app.artifacts_tab.set_active_chat(active_chat.clone(), active_ws.clone());
     // Sync keep_visual_chat_id on transcript snapshot for settled local workspace chats.
     let can_keep = active_chat.as_deref().filter(|id| !id.is_empty()).is_some() && active_ws.is_some();
-    app.transcript.keep_visual_chat_id = if can_keep { active_chat } else { None };
+    let next_keep = if can_keep { active_chat } else { None };
+    if app.transcript.keep_visual_chat_id != next_keep {
+        app.transcript.keep_visual_chat_id = next_keep;
+        app.bump_transcript_find_rev();
+    }
 
     if let Some(ws_id) = active_ws.as_deref()
         && app.artifacts_tab.artifacts.workspace_id.as_deref() != Some(ws_id)

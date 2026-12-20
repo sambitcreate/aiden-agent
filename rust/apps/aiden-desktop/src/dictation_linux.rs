@@ -128,12 +128,19 @@ pub fn clipboard_commands(
 /// `createLinuxPaster`'s live deps.
 pub struct LiveLinuxPasteDeps {
     clock: Arc<dyn Clock>,
+    env_override: Option<BTreeMap<String, String>>,
 }
 
 impl LiveLinuxPasteDeps {
     #[must_use]
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self { clock }
+        Self { clock, env_override: None }
+    }
+
+    /// Creates live deps with an injected environment snapshot (for deterministic tests on any OS).
+    #[must_use]
+    pub fn with_env(clock: Arc<dyn Clock>, env: BTreeMap<String, String>) -> Self {
+        Self { clock, env_override: Some(env) }
     }
 
     fn which(&self, name: &str) -> Option<String> {
@@ -163,6 +170,9 @@ fn is_executable_file(path: &str) -> bool {
 impl LinuxPasteDeps for LiveLinuxPasteDeps {
     #[allow(clippy::disallowed_methods, reason = "process.env: the keystroke tools need the session's environment")]
     fn env(&self) -> BTreeMap<String, String> {
+        if let Some(env) = &self.env_override {
+            return env.clone();
+        }
         std::env::vars().collect()
     }
 
@@ -227,9 +237,7 @@ impl LinuxPasteDeps for LiveLinuxPasteDeps {
     fn uid(&self) -> u32 {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt;
-            // `process.getuid()`: a process owns its own `/proc/self`.
-            std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
+            rustix::process::getuid().as_raw()
         }
         #[cfg(not(unix))]
         {
@@ -249,7 +257,13 @@ pub struct SharedLinuxPaster(Arc<Mutex<LinuxPaster<LiveLinuxPasteDeps>>>);
 impl SharedLinuxPaster {
     #[must_use]
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self(Arc::new(Mutex::new(LinuxPaster::new(LiveLinuxPasteDeps::new(clock)))))
+        Self::with_deps(LiveLinuxPasteDeps::new(clock))
+    }
+
+    /// Creates a shared paster backed by explicit [`LiveLinuxPasteDeps`].
+    #[must_use]
+    pub fn with_deps(deps: LiveLinuxPasteDeps) -> Self {
+        Self(Arc::new(Mutex::new(LinuxPaster::new(deps))))
     }
 
     /// `linuxPaster().status()`: probe the Linux session and available keystroke tools.
@@ -277,6 +291,10 @@ impl SharedLinuxPaster {
 
 /// How long a closed helper gets to end its desktop session before it is killed.
 const PORTAL_STOP_GRACE: Duration = Duration::from_secs(1);
+/// TS `BIND_TIMEOUT_MS` (`linux-dictation-portal.ts`): 120 s for the user to approve the portal dialog.
+pub const PORTAL_BIND_TIMEOUT_MS: u64 = 120_000;
+/// TS `MAX_LINE_BUFFER_BYTES` (`linux-dictation-portal.ts:74`): bounded stdout chunk/line cap.
+pub const MAX_PORTAL_LINE_BYTES: usize = 4_096;
 
 /// The helper launch TS uses (`spawn(helper, ["bind"], { env: linuxDesktopBusEnvironment() })`):
 /// the explicit `bind` verb, and only the local desktop bus out of `environment`.
@@ -343,6 +361,7 @@ pub struct LinuxPortalHost {
     portal: Arc<Mutex<aiden_voice::portal::LinuxDictationPortal<SystemPortalChild>>>,
     helper_path: Option<std::path::PathBuf>,
     desktop_entry_available: bool,
+    linux_enabled: bool,
 }
 
 impl LinuxPortalHost {
@@ -357,7 +376,29 @@ impl LinuxPortalHost {
             portal: Arc::new(Mutex::new(aiden_voice::portal::LinuxDictationPortal::new())),
             helper_path,
             desktop_entry_available,
+            linux_enabled: cfg!(target_os = "linux"),
         }
+    }
+
+    /// Create a portal supervisor with explicit Linux/desktop-entry overrides (for host tests).
+    #[must_use]
+    pub fn with_platform_override(
+        linux_enabled: bool,
+        desktop_entry_available: bool,
+        helper_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            portal: Arc::new(Mutex::new(aiden_voice::portal::LinuxDictationPortal::new())),
+            helper_path,
+            desktop_entry_available,
+            linux_enabled,
+        }
+    }
+
+    /// Whether enabling hold-to-talk requires an asynchronous portal bind on this host.
+    #[must_use]
+    pub fn needs_bind(&self) -> bool {
+        self.linux_enabled && !self.active()
     }
 
     /// Whether desktop metadata for the GlobalShortcuts portal is discoverable on this host.
@@ -382,14 +423,9 @@ impl LinuxPortalHost {
         self.portal.lock().unwrap_or_else(PoisonError::into_inner).close();
     }
 
-    /// Start binding the portal helper on Linux.
-    ///
-    /// # Errors
-    /// Returns an error if the helper cannot be spawned or the portal does not bind.
-    #[allow(clippy::disallowed_methods, reason = "process.env: the helper needs the session's desktop bus address")]
-    pub fn bind_sync(&self) -> Result<(), String> {
-        if !cfg!(target_os = "linux") {
-            return Ok(());
+    fn validate_bind_prereqs(&self) -> Result<Option<std::path::PathBuf>, String> {
+        if !self.linux_enabled {
+            return Ok(None);
         }
         if !self.desktop_entry_available {
             return Err("Install the Aiden Agent desktop entry to use Linux hold-to-talk shortcuts.".into());
@@ -397,11 +433,87 @@ impl LinuxPortalHost {
         let Some(helper) = &self.helper_path else {
             return Err("Linux GlobalShortcuts portal helper is unavailable.".into());
         };
-        self.bind_helper(helper, &std::env::vars().collect())
+        Ok(Some(helper.clone()))
     }
 
-    /// Start `helper` and wait for its first answer.
+    /// Start binding the portal helper synchronously (prefer [`Self::start_bind_async`] on the UI
+    /// thread so the window never blocks on portal approval).
+    ///
+    /// # Errors
+    /// Returns an error if the helper cannot be spawned or the portal does not bind.
+    #[allow(clippy::disallowed_methods, reason = "process.env: the helper needs the session's desktop bus address")]
+    pub fn bind_sync(&self) -> Result<(), String> {
+        let Some(helper) = self.validate_bind_prereqs()? else {
+            return Ok(());
+        };
+        self.bind_helper_with_timeout(&helper, &std::env::vars().collect(), PORTAL_BIND_TIMEOUT_MS)
+    }
+
+    /// Starts binding the portal helper off the calling thread and delivers the result to `on_done`.
+    /// Uses TS's 120 s user-approval timeout ([`PORTAL_BIND_TIMEOUT_MS`]).
+    #[allow(clippy::disallowed_methods, reason = "process.env: the helper needs the session's desktop bus address")]
+    pub fn start_bind_async(self: &Arc<Self>, on_done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        let environment: BTreeMap<String, String> = std::env::vars().collect();
+        self.start_bind_async_with(environment, PORTAL_BIND_TIMEOUT_MS, on_done);
+    }
+
+    /// [`Self::start_bind_async`] with explicit environment and timeout (for deterministic tests).
+    pub fn start_bind_async_with(
+        self: &Arc<Self>,
+        environment: BTreeMap<String, String>,
+        timeout_ms: u64,
+        on_done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        self.start_bind_async_with_spawner(environment, timeout_ms, on_done, |task| {
+            std::thread::Builder::new().name("aiden-portal-bind".to_owned()).spawn(task).map(|_| ())
+        });
+    }
+
+    /// Testable core of [`Self::start_bind_async_with`]: if spawning the background bind thread
+    /// fails, `on_done` is invoked synchronously with `Err(...)` so callers never leak pending
+    /// bind counts or keep polling forever.
+    pub(crate) fn start_bind_async_with_spawner(
+        self: &Arc<Self>,
+        environment: BTreeMap<String, String>,
+        timeout_ms: u64,
+        on_done: impl FnOnce(Result<(), String>) + Send + 'static,
+        spawner: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) {
+        type BindDoneCallback = Box<dyn FnOnce(Result<(), String>) + Send>;
+        let host = Arc::clone(self);
+        let on_done: Arc<Mutex<Option<BindDoneCallback>>> = Arc::new(Mutex::new(Some(Box::new(on_done))));
+        let cb = Arc::clone(&on_done);
+        let spawn_result = spawner(Box::new(move || {
+            let result = match host.validate_bind_prereqs() {
+                Ok(Some(helper)) => host.bind_helper_with_timeout(&helper, &environment, timeout_ms),
+                Ok(None) => Ok(()),
+                Err(err) => Err(err),
+            };
+            if let Some(done) = cb.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                done(result);
+            }
+        }));
+        if let Err(err) = spawn_result
+            && let Some(done) = on_done.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            done(Err(format!("Could not start Linux portal bind thread: {err}")));
+        }
+    }
+
+    /// Start `helper` and wait for its first answer (default 5 s cap for legacy direct callers).
+    #[cfg_attr(not(test), allow(dead_code))]
     fn bind_helper(&self, helper: &std::path::Path, environment: &BTreeMap<String, String>) -> Result<(), String> {
+        self.bind_helper_with_timeout(helper, environment, 5_000)
+    }
+
+    /// Start `helper` and wait up to `timeout_ms` for its first answer, cancelling immediately if
+    /// [`Self::close`] or a newer bind supersedes `generation`.
+    fn bind_helper_with_timeout(
+        &self,
+        helper: &std::path::Path,
+        environment: &BTreeMap<String, String>,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
         let mut child = portal_helper_command(helper, environment)
             .spawn()
             .map_err(|e| format!("Could not start Linux portal helper: {e}"))?;
@@ -410,31 +522,68 @@ impl LinuxPortalHost {
             let mut portal = self.portal.lock().unwrap_or_else(PoisonError::into_inner);
             portal.begin_bind(|| Ok(SystemPortalChild { child: Some(child) }))
         };
-        if let Some(stdout) = stdout {
+        if let Some(mut stdout) = stdout {
             let portal = Arc::clone(&self.portal);
             std::thread::spawn(move || {
-                use std::io::BufRead;
-                let mut reader = std::io::BufReader::new(stdout);
-                let mut line = String::new();
-                while let Ok(n) = reader.read_line(&mut line) {
-                    if n == 0 {
-                        break;
+                // Bounded chunk reads prevent a misbehaving helper without newlines from OOMing
+                // the desktop process; `feed_stdout` enforces TS's 4096-byte fail-closed line cap.
+                let mut buf = [0u8; MAX_PORTAL_LINE_BYTES];
+                let mut carry: Vec<u8> = Vec::new();
+                loop {
+                    match stdout.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            carry.extend_from_slice(&buf[..n]);
+                            let valid_up_to = match std::str::from_utf8(&carry) {
+                                Ok(_) => carry.len(),
+                                Err(err) if err.error_len().is_none() => err.valid_up_to(),
+                                Err(_) => {
+                                    // Invalid UTF-8: feed lossy and clear so feed_stdout fails closed.
+                                    let lossy = String::from_utf8_lossy(&carry).into_owned();
+                                    carry.clear();
+                                    let mut guard = portal.lock().unwrap_or_else(PoisonError::into_inner);
+                                    guard.feed_stdout(generation, &lossy);
+                                    if guard.generation() != generation {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                            };
+                            if valid_up_to > 0 {
+                                let chunk = String::from_utf8_lossy(&carry[..valid_up_to]).into_owned();
+                                carry.drain(..valid_up_to);
+                                let mut guard = portal.lock().unwrap_or_else(PoisonError::into_inner);
+                                guard.feed_stdout(generation, &chunk);
+                                if guard.generation() != generation {
+                                    return;
+                                }
+                            } else if carry.len() > MAX_PORTAL_LINE_BYTES {
+                                let mut guard = portal.lock().unwrap_or_else(PoisonError::into_inner);
+                                guard.on_exit(generation);
+                                return;
+                            }
+                        }
+                        Err(_) => break,
                     }
-                    portal.lock().unwrap_or_else(PoisonError::into_inner).feed_stdout(generation, &line);
-                    line.clear();
                 }
                 portal.lock().unwrap_or_else(PoisonError::into_inner).on_exit(generation);
             });
         }
         let (_keep, tick) = channel::<()>();
-        for _ in 0..100 {
-            let outcome = self.portal.lock().unwrap_or_else(PoisonError::into_inner).bind_outcome().clone();
-            match outcome {
-                aiden_voice::portal::BindOutcome::Bound { .. } => return Ok(()),
-                aiden_voice::portal::BindOutcome::Failed(err) => return Err(err),
-                aiden_voice::portal::BindOutcome::Pending => {
+        let poll_ms: u64 = 50;
+        let steps = timeout_ms.div_ceil(poll_ms).max(1);
+        for _ in 0..steps {
+            let (outcome, gen_mismatch) = {
+                let guard = self.portal.lock().unwrap_or_else(PoisonError::into_inner);
+                (guard.bind_outcome().clone(), guard.generation() != generation)
+            };
+            match (outcome, gen_mismatch) {
+                (aiden_voice::portal::BindOutcome::Failed(err), _) => return Err(err),
+                (aiden_voice::portal::BindOutcome::Bound { .. }, false) => return Ok(()),
+                (_, true) => return Err("Desktop shortcut session closed.".into()),
+                (aiden_voice::portal::BindOutcome::Pending, false) => {
                     // Nothing is ever sent: the timeout is the 50 ms poll interval.
-                    tick.recv_timeout(Duration::from_millis(50)).ok();
+                    tick.recv_timeout(Duration::from_millis(poll_ms)).ok();
                 }
             }
         }
@@ -649,5 +798,104 @@ mod tests {
         let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a live pid");
         host.close();
         wait_until("the forced stop", || rustix::process::test_kill_process(pid).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_portal_stdout_line_fails_closed_without_unbounded_buffering() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Emit >4096 bytes with no newline and keep the pipe open: must fail closed promptly.
+        let flood = portal_helper(dir.path(), "head -c 8192 /dev/zero | tr '\\0' 'x'\nwhile :; do sleep 0.05; done");
+        let host = LinuxPortalHost::with_platform_override(true, true, Some(flood));
+        let err = host.bind_helper_with_timeout(host.helper_path.as_deref().expect("helper"), &BTreeMap::new(), 2_000);
+        assert_eq!(err, Err("Invalid desktop shortcut response.".into()));
+        assert!(!host.active());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_bind_async_runs_off_calling_thread_and_cancels_promptly_on_close() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Helper waits for a file before answering `bound`, proving caller returns immediately.
+        let slow = portal_helper(
+            dir.path(),
+            "while [ ! -e go ]; do sleep 0.02; done\necho '{\"type\":\"bound\",\"triggerDescription\":\"Super+D\"}'\nread -r _",
+        );
+        let host = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(slow)));
+        let (done_tx, done_rx) = channel();
+        host.start_bind_async_with(BTreeMap::new(), 5_000, move |res| {
+            done_tx.send(res).ok();
+        });
+        // While `go` does not exist, caller returned immediately and bind is still pending.
+        assert!(done_rx.try_recv().is_err());
+        assert!(!host.active());
+        std::fs::write(dir.path().join("go"), "").expect("unblock helper");
+        let outcome = done_rx.recv_timeout(Duration::from_secs(2)).expect("async bind completes");
+        assert_eq!(outcome, Ok(()));
+        assert!(host.active());
+        host.close();
+        assert!(!host.active());
+
+        // Closing while a second bind is pending cancels it immediately (well under timeout).
+        let stalled = portal_helper(dir.path(), "while :; do sleep 0.05; done");
+        let host2 = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(stalled)));
+        let (done2_tx, done2_rx) = channel();
+        host2.start_bind_async_with(BTreeMap::new(), 60_000, move |res| {
+            done2_tx.send(res).ok();
+        });
+        // Give the background thread a moment to enter begin_bind, then close.
+        let (_k, tick) = channel::<()>();
+        tick.recv_timeout(Duration::from_millis(80)).ok();
+        host2.close();
+        let cancelled = done2_rx.recv_timeout(Duration::from_secs(2)).expect("close cancels pending bind promptly");
+        assert!(cancelled.is_err());
+        assert!(!host2.active());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_linux_paste_deps_runs_injected_wayland_tools_without_shell() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin dir");
+        let log = dir.path().join("typed.txt");
+        let wtype = bin.join("wtype");
+        std::fs::write(&wtype, format!("#!/bin/sh\ncat > '{}'\n", log.display())).expect("write wtype");
+        std::fs::set_permissions(&wtype, std::fs::Permissions::from_mode(0o755)).expect("chmod wtype");
+
+        let env = BTreeMap::from([
+            ("PATH".to_owned(), bin.display().to_string()),
+            ("XDG_SESSION_TYPE".to_owned(), "wayland".to_owned()),
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+            ("XDG_CURRENT_DESKTOP".to_owned(), "sway".to_owned()),
+        ]);
+        let clock: Arc<dyn Clock> = Arc::new(aiden_core::FakeClock::new(10_000));
+        let paster = SharedLinuxPaster::with_deps(LiveLinuxPasteDeps::with_env(clock, env));
+        let status = paster.status();
+        assert_eq!(status.tool, Some(aiden_voice::paste_linux::LinuxPasteTool::Wtype));
+        let delivery = paster.deliver("hello $(uname)", DictationLinuxPasteMethod::Type);
+        assert_eq!(delivery.outcome, aiden_voice::paste::PasteOutcome::Pasted);
+        assert_eq!(std::fs::read_to_string(&log).expect("typed output"), "hello $(uname)");
+    }
+
+    #[test]
+    fn start_bind_async_handles_thread_spawn_failure_without_leaking_pending_state() {
+        let host = Arc::new(LinuxPortalHost::with_platform_override(true, true, None));
+        let (done_tx, done_rx) = channel();
+        host.start_bind_async_with_spawner(
+            BTreeMap::new(),
+            5_000,
+            move |res| {
+                done_tx.send(res).ok();
+            },
+            |_| Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "EAGAIN")),
+        );
+        let outcome = done_rx.try_recv().expect("spawn failure must invoke on_done synchronously");
+        assert!(
+            outcome.as_ref().is_err_and(|e| e.contains("Could not start Linux portal bind thread")),
+            "unexpected outcome: {outcome:?}"
+        );
+        assert!(!host.active());
     }
 }

@@ -956,6 +956,7 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
                 value.get("unavailableReason").and_then(Value::as_str).map(str::to_owned);
             app.bots_ui.connector_watches.templates = read_list(value.get("templates"))?;
             app.bots_ui.connector_watches.watches = read_list(value.get("watches"))?;
+            app.bots_ui.connector_watches.now_ms = Some(app.now());
             app.bots_ui.connector_watches.error = None;
             let saving = app.bots_ui.saving.is_some();
             let watches = &mut app.bots_ui.connector_watches;
@@ -1079,6 +1080,13 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
                 .and_then(Value::as_array)
                 .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
                 .unwrap_or_default();
+            app.bots_ui.connector_watches.preview_meta = value.get("result").and_then(Value::as_str).map(|result| {
+                aiden_feature_bots_pages::connector_watches::BotConnectorWatchPreviewMeta {
+                    item_count: value.get("itemCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    change_count: value.get("changeCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    result: result.to_owned(),
+                }
+            });
             app.bots_ui.connector_watches.error = None;
         }
         BotPanelPart::EventRoutineLink => {

@@ -397,3 +397,24 @@ fn the_trigger_announces_its_dialog_popup() {
     let open = open_at(Some(slider()), ("acme", "mid-model", None));
     assert!(crate::a11y_node(&open, aiden_feature_models::popover::POPOVER_KEY).is_some());
 }
+
+#[test]
+fn outside_wheel_and_escape_dismiss_the_popover_and_return_focus_to_the_trigger() {
+    let mut h = open_at(Some(slider()), ("acme", "mid-model", None));
+    assert!(h.state().ui.popover.open);
+    // Non-momentum wheel outside the popover dismisses it like a transient popover.
+    h.rt.pointer_move(10.0, 10.0);
+    h.rt.wheel(10.0, 10.0, -40.0);
+    h.settle();
+    assert!(!h.state().ui.popover.open, "outside wheel dismisses the popover");
+    assert_eq!(focused_path(&h), element_path(&h, TRIGGER_KEY), "dismissal returns focus to the trigger");
+
+    // Reopening and pressing Escape closes the popover and returns focus to the trigger.
+    h.click(TRIGGER_KEY);
+    h.settle();
+    assert!(h.state().ui.popover.open);
+    h.press("Escape");
+    h.settle();
+    assert!(!h.state().ui.popover.open, "Escape dismisses the popover");
+    assert_eq!(focused_path(&h), element_path(&h, TRIGGER_KEY), "Escape returns focus to the trigger");
+}

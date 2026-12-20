@@ -2,7 +2,6 @@
 //! thread and streams the parsed events through an [`EventStream`]. A second thread reads the
 //! body so an abort answers within one poll interval even while a read blocks.
 
-use std::io::Read as _;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::Duration;
@@ -23,6 +22,11 @@ use crate::types::{
 
 const POLL: Duration = Duration::from_millis(25);
 const READ_CHUNK: usize = 16 * 1024;
+/// Upper bound for an error response body read while polling for abort.
+const MAX_ERROR_BODY_BYTES: usize = 256 * 1024;
+/// TCP/TLS connect timeout so dead sockets cannot park a detached `send_abortable` worker
+/// forever, without constraining slow reasoning-model response-header latencies.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Callback invoked with each HTTP response's status code and lowercased headers.
 pub type ResponseObserver = dyn Fn(u16, Vec<(String, String)>) + Send + Sync;
@@ -181,7 +185,11 @@ pub fn stream_simple(
 }
 
 fn send(request: &HttpRequest) -> Result<ureq::http::Response<ureq::Body>, RequestFailure> {
-    let agent: ureq::Agent = aiden_net_trust::agent_config_for(&request.url).http_status_as_error(false).build().into();
+    let agent: ureq::Agent = aiden_net_trust::agent_config_for(&request.url)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .into();
     let mut builder = agent.post(&request.url);
     for (name, value) in &request.headers {
         builder = builder.header(name.as_str(), value.as_str());
@@ -219,6 +227,70 @@ pub fn run(
     run_observed(request, parser, abort, None, sink);
 }
 
+/// Sends `request` on a detached worker thread and waits for response headers while polling
+/// `abort` every [`POLL`], so stalling before HTTP headers cancels promptly instead of hanging.
+///
+/// Note on pinned `ureq 3.5.2`: `ureq` exposes no per-request socket cancellation handle, so
+/// interactive mid-session pre-header Stop returns within [`POLL`] while the detached OS thread
+/// unwinds when TCP connect times out ([`CONNECT_TIMEOUT`]) or the server answers/closes. On app
+/// quit the OS reclaims the detached thread and socket cleanly without blocking shutdown.
+fn send_abortable(
+    request: &HttpRequest,
+    abort: &AbortHandle,
+) -> Result<Option<ureq::http::Response<ureq::Body>>, RequestFailure> {
+    if abort.is_aborted() {
+        return Ok(None);
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    let owned = request.clone();
+    std::thread::spawn(move || {
+        // The caller may have aborted and dropped `rx` while the socket waited for headers.
+        tx.send(send(&owned)).ok();
+    });
+    loop {
+        if abort.is_aborted() {
+            return Ok(None);
+        }
+        match rx.recv_timeout(POLL) {
+            Ok(Ok(response)) => return Ok(Some(response)),
+            Ok(Err(failure)) => return Err(failure),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(RequestFailure::Connection("HTTP request worker exited unexpectedly".to_owned()));
+            }
+        }
+    }
+}
+
+/// Reads a non-2xx error body on a detached worker thread while polling `abort` every [`POLL`].
+/// Returns `None` if `abort` fired before the body finished.
+fn read_error_body_abortable(body: ureq::Body, abort: &AbortHandle) -> Option<String> {
+    let (chunk_sender, chunk_receiver) = mpsc::sync_channel(16);
+    spawn_reader(body.into_reader(), chunk_sender);
+    let mut bytes = Vec::new();
+    loop {
+        if abort.is_aborted() {
+            return None;
+        }
+        match chunk_receiver.recv_timeout(POLL) {
+            Ok(Ok(chunk)) => {
+                let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(bytes.len());
+                if remaining > 0 {
+                    bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                }
+                if bytes.len() >= MAX_ERROR_BODY_BYTES {
+                    break;
+                }
+            }
+            // An unreadable error body reports as what was read so far (empty on immediate error),
+            // matching the SDKs' `(no body)` behavior.
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn run_observed(
     request: &HttpRequest,
     parser: &mut dyn ProtocolStream,
@@ -230,8 +302,12 @@ fn run_observed(
         sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
         return;
     }
-    let response = match send(request) {
-        Ok(response) => response,
+    let response = match send_abortable(request, abort) {
+        Ok(Some(response)) => response,
+        Ok(None) => {
+            sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
+            return;
+        }
         Err(failure) => {
             sink(api::run_failure(parser, &failure, abort.is_aborted()));
             return;
@@ -249,11 +325,12 @@ fn run_observed(
             .collect();
         observer(status, headers);
     }
-    let mut body = response.into_body();
+    let body = response.into_body();
     if !(200..300).contains(&status) {
-        let mut text = String::new();
-        // An unreadable error body reports as empty, like the SDKs' `(no body)`.
-        body.as_reader().read_to_string(&mut text).ok();
+        let Some(text) = read_error_body_abortable(body, abort) else {
+            sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
+            return;
+        };
         sink(api::run_failure(parser, &RequestFailure::Http { status, body: text }, abort.is_aborted()));
         return;
     }
@@ -274,4 +351,204 @@ fn run_observed(
     });
     let check = || abort.is_aborted();
     api::drive_body(parser, chunks, &check, sink);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    use aiden_core::FakeClock;
+
+    use super::*;
+    use crate::types::{Message, MessageContent, StopReason, UserMessage};
+
+    fn test_model(base_url: String) -> Model {
+        Model {
+            id: "test-model".to_owned(),
+            name: "Test".to_owned(),
+            api: API_OPENAI_COMPLETIONS.to_owned(),
+            provider: "lmstudio".to_owned(),
+            base_url,
+            reasoning: false,
+            input: vec!["text".to_owned()],
+            cost: Default::default(),
+            context_window: 8_192.0,
+            max_tokens: 1_024.0,
+            headers: None,
+            compat: None,
+            ..Model::default()
+        }
+    }
+
+    fn test_context() -> Context {
+        Context {
+            system_prompt: None,
+            messages: vec![Message::User(UserMessage {
+                content: MessageContent::Text("hello".to_owned()),
+                timestamp: 1.0,
+            })],
+            tools: None,
+        }
+    }
+
+    /// Reads until the HTTP request headers arrive so the server is confirmed to have accepted the
+    /// request before the test triggers `abort.abort()`.
+    fn accept_and_drain_request_headers(listener: &TcpListener) -> std::net::TcpStream {
+        let (mut sock, _) = listener.accept().expect("accept client");
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = sock.read(&mut chunk).expect("read request");
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        sock
+    }
+
+    #[test]
+    fn abort_unblocks_request_stalled_before_response_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let _sock = accept_and_drain_request_headers(&listener);
+            accepted_tx.send(()).ok();
+            // Keep the TCP socket open without writing any HTTP response headers.
+            release_rx.recv_timeout(Duration::from_secs(5)).ok();
+        });
+
+        let client = Client::new(Arc::new(FakeClock::new(1_000)));
+        let abort = AbortHandle::new();
+        let mut stream = stream_simple(
+            &client,
+            &test_model(format!("http://{addr}/v1")),
+            &test_context(),
+            &SimpleStreamOptions { api_key: Some("test-key".to_owned()), ..SimpleStreamOptions::default() },
+            abort.clone(),
+        )
+        .expect("stream starts");
+
+        accepted_rx.recv_timeout(Duration::from_secs(2)).expect("server received request");
+        abort.abort();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(done_tx.send(stream.next_event_timeout(Duration::from_secs(2))));
+        });
+        let event = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("aborted header wait must finish promptly without closing socket")
+            .expect("no recv timeout")
+            .expect("terminal error event");
+        match event {
+            AssistantMessageEvent::Error { reason, .. } => assert_eq!(reason, StopReason::Aborted),
+            other => panic!("expected Aborted error event, got {other:?}"),
+        }
+
+        release_tx.send(()).ok();
+        drop(server.join());
+    }
+
+    #[test]
+    fn abort_unblocks_stalled_error_response_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let (headers_sent_tx, headers_sent_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut sock = accept_and_drain_request_headers(&listener);
+            sock.write_all(
+                b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npartial",
+            )
+            .expect("write partial error");
+            sock.flush().ok();
+            headers_sent_tx.send(()).ok();
+            release_rx.recv_timeout(Duration::from_secs(5)).ok();
+        });
+
+        let client = Client::new(Arc::new(FakeClock::new(1_000)));
+        let abort = AbortHandle::new();
+        let stream = stream_simple(
+            &client,
+            &test_model(format!("http://{addr}/v1")),
+            &test_context(),
+            &SimpleStreamOptions { api_key: Some("test-key".to_owned()), ..SimpleStreamOptions::default() },
+            abort.clone(),
+        )
+        .expect("stream starts");
+
+        headers_sent_rx.recv_timeout(Duration::from_secs(2)).expect("server sent 500 headers");
+        abort.abort();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(done_tx.send(stream.result()));
+        });
+        let msg = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("aborted error body wait must finish promptly without closing socket")
+            .expect("terminal message");
+        assert_eq!(msg.stop_reason, StopReason::Aborted);
+
+        release_tx.send(()).ok();
+        drop(server.join());
+    }
+
+    #[test]
+    fn abort_unblocks_stalled_sse_body_after_first_chunk() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut sock = accept_and_drain_request_headers(&listener);
+            let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n";
+            let frame = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{sse}\r\n",
+                sse.len()
+            );
+            sock.write_all(frame.as_bytes()).expect("write sse chunk");
+            sock.flush().ok();
+            // Keep SSE stream open without sending another chunk or [DONE].
+            release_rx.recv_timeout(Duration::from_secs(5)).ok();
+        });
+
+        let client = Client::new(Arc::new(FakeClock::new(1_000)));
+        let abort = AbortHandle::new();
+        let mut stream = stream_simple(
+            &client,
+            &test_model(format!("http://{addr}/v1")),
+            &test_context(),
+            &SimpleStreamOptions { api_key: Some("test-key".to_owned()), ..SimpleStreamOptions::default() },
+            abort.clone(),
+        )
+        .expect("stream starts");
+
+        // Wait until the first delta arrives so we know the reader is stalled mid-SSE.
+        let mut saw_delta = false;
+        while let Ok(Some(ev)) = stream.next_event_timeout(Duration::from_secs(2)) {
+            if matches!(ev, AssistantMessageEvent::TextDelta { ref delta, .. } if delta == "hi") {
+                saw_delta = true;
+                break;
+            }
+        }
+        assert!(saw_delta, "must observe first SSE delta before stalling");
+        abort.abort();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(done_tx.send(stream.result()));
+        });
+        let msg = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("aborted SSE body must finish promptly without closing socket")
+            .expect("terminal message");
+        assert_eq!(msg.stop_reason, StopReason::Aborted);
+
+        release_tx.send(()).ok();
+        drop(server.join());
+    }
 }

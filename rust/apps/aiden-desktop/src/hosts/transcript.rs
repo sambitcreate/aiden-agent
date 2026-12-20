@@ -21,6 +21,10 @@ impl TranscriptSource for App {
     fn live_timeline(&self) -> Option<&aiden_protocol::GenerationTimeline> {
         TranscriptSource::transcript(self).timeline.as_ref()
     }
+
+    fn transcript_find_revision(&self) -> Option<u64> {
+        Some(self.transcript_find_rev)
+    }
 }
 
 impl TranscriptActions for App {
@@ -39,10 +43,12 @@ impl TranscriptActions for App {
             TranscriptEffect::ResumeInterrupted { .. } => {
                 if let Some(interrupted) = self.transcript.interrupted.as_mut() {
                     interrupted.busy = true;
+                    self.bump_transcript_find_rev();
                 }
                 if let Err(err) = self.send_message(crate::turns::interrupted::RESUME_TURN) {
                     if let Some(interrupted) = self.transcript.interrupted.as_mut() {
                         interrupted.busy = false;
+                        self.bump_transcript_find_rev();
                     }
                     self.toast_error_now(&err, None);
                 }
@@ -154,10 +160,12 @@ impl TranscriptActions for App {
                 let Some(follow_up) = action.follow_up() else { return };
                 if let Some(actions) = self.transcript.failure_actions.as_mut() {
                     actions.busy = true;
+                    self.bump_transcript_find_rev();
                 }
                 if let Err(error) = self.send_message(follow_up) {
                     if let Some(actions) = self.transcript.failure_actions.as_mut() {
                         actions.busy = false;
+                        self.bump_transcript_find_rev();
                     }
                     self.toast_error_now(&error, None);
                 }
@@ -166,10 +174,12 @@ impl TranscriptActions for App {
                 let chat_id = self.composer_chat_id();
                 if let Some(actions) = self.transcript.failure_actions.as_mut() {
                     actions.busy = true;
+                    self.bump_transcript_find_rev();
                 }
                 if let Err(error) = self.compact_chat(&chat_id, None) {
                     if let Some(actions) = self.transcript.failure_actions.as_mut() {
                         actions.busy = false;
+                        self.bump_transcript_find_rev();
                     }
                     self.toast_error_now(&error, None);
                 }
@@ -512,11 +522,23 @@ impl TranscriptHost for App {
         }
         crate::chat_copy_export::fork_summary_slot(self, after_message_id)
     }
+    fn fork_summary_fingerprint(&self) -> Option<u64> {
+        Some(
+            crate::remote_chat::fork_summary_fingerprint(self)
+                .unwrap_or_else(|| crate::chat_copy_export::fork_summary_fingerprint(self)),
+        )
+    }
     fn empty_state_slot(&self) -> Option<El> {
         if let Some(slot) = crate::remote_chat::empty_state(self) {
             return slot;
         }
         crate::view::chat_empty_state(self)
+    }
+    fn empty_state_fingerprint(&self) -> Option<u64> {
+        Some(
+            crate::remote_chat::empty_state_fingerprint(self)
+                .unwrap_or_else(|| crate::view::chat_empty_state_fingerprint(self)),
+        )
     }
     fn svg_drawer(&self) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
         let cache = std::sync::Arc::clone(&self.shell_cores.image_cache);
@@ -968,5 +990,114 @@ mod tests {
         app.sync();
         assert!(app.composer_snap.context.is_none());
         assert!(!app.composer_snap.show_context_meter);
+    }
+
+    #[test]
+    fn desktop_app_find_in_chat_uses_o1_revision_fast_path_and_rescans_on_transcript_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        let chat = app.services.chats.create(NewChat::default()).expect("create chat");
+        let chat_id = chat.get("id").and_then(Value::as_str).expect("chat id").to_owned();
+        app.services
+            .chats
+            .append_message(
+                &chat_id,
+                &json!({ "role": "user", "content": "Find needle one here." }),
+                aiden_chats::AppendMeta::default(),
+            )
+            .expect("append user");
+        app.services
+            .chats
+            .append_message(
+                &chat_id,
+                &json!({ "role": "assistant", "content": "Another needle two reply." }),
+                aiden_chats::AppendMeta::default(),
+            )
+            .expect("append assistant");
+        app.navigate(Route::Chat { chat_id: chat_id.clone() });
+        app.sync();
+        assert_eq!(app.transcript.messages.len(), 2);
+
+        let mut tx = rune::Tx::default();
+        // Settle `TranscriptUi::open_chat` on the opened chat before opening Find (opening a new
+        // chat intentionally closes any previous Find bar).
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+
+        app.transcript_ui.find.open = true;
+        app.transcript_ui.find.query.text = "needle".to_owned();
+
+        // 1) Initial sync scans once using the O(1) revision path (0 full-transcript hashes).
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        assert_eq!(app.transcript_ui.find.full_fingerprint_count, 0, "production App must use O(1) revision path");
+        assert_eq!(app.transcript_ui.find.scan_count, 1);
+        assert_eq!(app.transcript_ui.find.total, 2);
+
+        // 2) Repeated steady-state ticks (including idle `app.sync()`) must not bump rev or rescan.
+        let steady_rev = app.transcript_find_rev;
+        for _ in 0..5 {
+            app.sync();
+            aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        }
+        assert_eq!(app.transcript_find_rev, steady_rev, "idle sync ticks must not bump transcript_find_rev");
+        assert_eq!(app.transcript_ui.find.full_fingerprint_count, 0);
+        assert_eq!(app.transcript_ui.find.scan_count, 1, "unchanged ticks must not rescan");
+
+        // 3) Live streaming delta bumps rev and triggers exactly one rescan (still 0 full hashes).
+        app.transcript_ui.find.last_refresh_ms = None;
+        app.turns.live.insert(
+            chat_id.clone(),
+            crate::turns::LiveTurn {
+                chat_id: chat_id.clone(),
+                text: "Streaming needle three.\n\n".to_owned(),
+                received: true,
+                ..crate::turns::LiveTurn::default()
+            },
+        );
+        app.sync();
+        assert_ne!(app.transcript_find_rev, steady_rev, "streaming delta must bump transcript_find_rev");
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        assert_eq!(app.transcript_ui.find.full_fingerprint_count, 0);
+        assert_eq!(app.transcript_ui.find.scan_count, 2);
+        assert!(app.transcript_ui.find.total >= 3);
+
+        // 4) Persisted message append + reload bumps rev and rescans once.
+        app.transcript_ui.find.last_refresh_ms = None;
+        app.turns.live.remove(&chat_id);
+        app.services
+            .chats
+            .append_message(
+                &chat_id,
+                &json!({ "role": "user", "content": "Saved needle four." }),
+                aiden_chats::AppendMeta::default(),
+            )
+            .expect("append third");
+        app.reload_transcript();
+        app.sync();
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        assert_eq!(app.transcript_ui.find.full_fingerprint_count, 0);
+        assert_eq!(app.transcript_ui.find.scan_count, 3);
+        assert_eq!(app.transcript_ui.find.total, 3);
+
+        // 5) Empty chat uses `empty_state_fingerprint` without falling back to full hashes.
+        app.navigate(Route::Home);
+        app.sync();
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        app.transcript_ui.find.open = true;
+        app.transcript_ui.find.last_refresh_ms = None;
+        app.transcript_ui.find.query.text = "couldn’t be loaded".to_owned();
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        assert_eq!(app.transcript_ui.find.full_fingerprint_count, 0);
+        assert_eq!(app.transcript_ui.find.total, 0);
+        let empty_scans = app.transcript_ui.find.scan_count;
+        app.sync();
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        assert_eq!(app.transcript_ui.find.scan_count, empty_scans, "steady empty chat must not rescan");
+        app.transcript_ui.find.last_refresh_ms = None;
+        app.chat_load_failed = true;
+        app.sync();
+        aiden_feature_transcript::list::sync_with_tx(&mut app, Some(&mut tx));
+        assert_eq!(app.transcript_ui.find.full_fingerprint_count, 0);
+        assert_eq!(app.transcript_ui.find.scan_count, empty_scans + 1);
+        assert!(app.transcript_ui.find.total > 0, "load error text must be searchable");
     }
 }

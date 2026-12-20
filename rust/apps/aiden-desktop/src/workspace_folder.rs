@@ -228,8 +228,8 @@ pub fn shared_git_service(s: &App) -> Arc<GitService> {
 pub fn git_service_from_env(launch: &crate::app::LaunchEnv) -> GitService {
     let platform = match launch.platform {
         aiden_core::Platform::MacOs => ExecPlatform::Darwin,
-        aiden_core::Platform::Linux => ExecPlatform::Linux,
-        aiden_core::Platform::Other => ExecPlatform::Windows,
+        // `ExecPlatform::Linux` covers Linux and other POSIX hosts; Windows is unsupported for v1.0.
+        aiden_core::Platform::Linux | aiden_core::Platform::Other => ExecPlatform::Linux,
     };
     let env = aiden_core::EnvSnapshot::from_pairs(launch.child_env.iter().cloned());
     let clock = Arc::clone(&launch.clock);

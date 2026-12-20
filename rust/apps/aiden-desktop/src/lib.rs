@@ -129,6 +129,7 @@ pub mod worktree_delete;
 pub mod write_guard;
 
 pub use app::{App, AppPaths, LaunchEnv, UiEvent, poll};
+pub use hosts::settings::desktop_updater::PostExitUpdateSlot;
 
 use aiden_shell_core::window_state::{DEFAULT_MAIN_WINDOW_SIZE, MIN_MAIN_WINDOW_SIZE, MainWindowState};
 
@@ -166,11 +167,14 @@ pub fn on_modifiers(s: &mut App, mods: rune::Mods, tx: &mut rune::Tx) {
     }
 }
 
-/// `AppSpec::on_focus`: cancel any pending or visible shortcut hints on blur.
+/// `AppSpec::on_focus`: cancel any pending or visible shortcut hints on blur, and wake
+/// supervised paired computers when the window regains focus (e.g. after screen unlock).
 pub fn on_focus(s: &mut App, focused: bool, _tx: &mut rune::Tx) {
     if !focused {
         aiden_shell::sidebar::cancel_shortcut_reveal(s);
         s.devices.cancel_3d_input();
+    } else {
+        crate::online_signal::apply_peer_wake(s);
     }
 }
 
@@ -267,7 +271,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .on_close_request(|s, tx| s.handle_close_request(tx))
         // The Dock's Quit, logout and shutdown ask what the menu's Quit asks (`before-quit`).
         .on_quit_request(|s, tx| {
-            if create_images::may_close(s, create_images::CloseRequest::Quit, tx) {
+            if s.update_quit_requested || create_images::may_close(s, create_images::CloseRequest::Quit, tx) {
                 rune::QuitResponse::Quit
             } else {
                 rune::QuitResponse::Defer

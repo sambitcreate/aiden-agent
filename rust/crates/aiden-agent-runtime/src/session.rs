@@ -55,6 +55,12 @@ pub enum EntryKind {
         /// The entry the branch left from (Pi journals may record `null`: read as empty).
         #[serde(rename = "fromId", default, deserialize_with = "null_as_empty")]
         from_id: String,
+        /// Optional branch summary details (e.g. `{ readFiles, modifiedFiles }`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<Value>,
+        /// Whether this branch summary was created by an extension hook (`fromHook`).
+        #[serde(rename = "fromHook", default)]
+        from_hook: bool,
     },
     /// `custom`: host state, never model context.
     Custom {
@@ -101,6 +107,21 @@ pub struct CompactionAppend {
     pub details: Option<Value>,
     /// Usage.
     pub usage: Option<Usage>,
+}
+
+/// `appendBranchSummary` full input (`{ id?, fromId, summary, details?, fromHook? }`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BranchSummaryAppend {
+    /// Explicit entry id (e.g. `aiden-fork-summary-<afterMessageId>`); generated when `None`.
+    pub id: Option<String>,
+    /// The entry the branch left from (`None` serializes as JSON `null`).
+    pub from_id: Option<String>,
+    /// Summary text.
+    pub summary: String,
+    /// Optional structured details (e.g. `{ readFiles, modifiedFiles }`).
+    pub details: Option<Value>,
+    /// Whether an extension hook produced this branch summary (`fromHook`).
+    pub from_hook: bool,
 }
 
 /// `buildContext()`.
@@ -177,7 +198,7 @@ impl ProjectedSession {
         for (idx, entry) in entries.iter().enumerate() {
             match &entry.kind {
                 EntryKind::Message { message } => messages.push(message.clone()),
-                EntryKind::BranchSummary { summary, from_id } if !summary.is_empty() => {
+                EntryKind::BranchSummary { summary, from_id, .. } if !summary.is_empty() => {
                     messages.push(AgentMessage::BranchSummary(BranchSummaryMessage {
                         summary: summary.clone(),
                         from_id: from_id.clone(),
@@ -228,6 +249,9 @@ impl SessionPort for ProjectedSession {
     async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError> {
         self.inner.append_branch_summary(from_id, summary).await
     }
+    async fn append_branch_summary_with(&self, append: BranchSummaryAppend) -> Result<String, SessionError> {
+        self.inner.append_branch_summary_with(append).await
+    }
     async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
         self.inner.append_custom_entry(custom_type, data).await
     }
@@ -262,6 +286,11 @@ pub trait SessionPort: Send + Sync {
     async fn append_compaction(&self, compaction: CompactionAppend) -> Result<String, SessionError>;
     /// `appendBranchSummary`.
     async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError>;
+    /// `appendBranchSummary({ id?, fromId, summary, details? })`: additive TS-faithful overload
+    /// preserving explicit entry ids and details. Defaults to [`Self::append_branch_summary`].
+    async fn append_branch_summary_with(&self, append: BranchSummaryAppend) -> Result<String, SessionError> {
+        self.append_branch_summary(append.from_id.as_deref().unwrap_or(""), &append.summary).await
+    }
     /// `appendCustomEntry`.
     async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError>;
     /// `buildContext`.
@@ -313,7 +342,7 @@ pub fn build_context_entries(branch: &[SessionEntry]) -> Vec<AgentMessage> {
     for entry in entries {
         match &entry.kind {
             EntryKind::Message { message } => messages.push(message.clone()),
-            EntryKind::BranchSummary { summary, from_id } if !summary.is_empty() => {
+            EntryKind::BranchSummary { summary, from_id, .. } if !summary.is_empty() => {
                 messages.push(AgentMessage::BranchSummary(BranchSummaryMessage {
                     summary: summary.clone(),
                     from_id: from_id.clone(),
@@ -454,7 +483,26 @@ impl SessionPort for MemorySession {
         )
     }
     async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError> {
-        self.append(EntryKind::BranchSummary { summary: summary.to_owned(), from_id: from_id.to_owned() }, None)
+        self.append(
+            EntryKind::BranchSummary {
+                summary: summary.to_owned(),
+                from_id: from_id.to_owned(),
+                details: None,
+                from_hook: false,
+            },
+            None,
+        )
+    }
+    async fn append_branch_summary_with(&self, append: BranchSummaryAppend) -> Result<String, SessionError> {
+        self.append(
+            EntryKind::BranchSummary {
+                summary: append.summary,
+                from_id: append.from_id.unwrap_or_default(),
+                details: append.details,
+                from_hook: append.from_hook,
+            },
+            append.id,
+        )
     }
     async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
         self.append(EntryKind::Custom { custom_type: custom_type.to_owned(), data }, None)

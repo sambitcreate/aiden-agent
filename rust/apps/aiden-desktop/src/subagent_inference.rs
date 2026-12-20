@@ -159,7 +159,16 @@ fn pi_provider(
         tokio::task::spawn_blocking(move || {
             let mut stream = stream;
             let mut partial = skeleton;
-            while let Some(event) = stream.next_event() {
+            let poll = std::time::Duration::from_millis(25);
+            loop {
+                if cancel.is_cancelled() {
+                    abort.abort();
+                }
+                let event = match stream.next_event_timeout(poll) {
+                    Ok(Some(event)) => event,
+                    Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                };
                 if cancel.is_cancelled() {
                     abort.abort();
                 }

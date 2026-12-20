@@ -60,6 +60,12 @@ pub struct FakeHost {
     pub chat_max_width_override: Option<Option<f32>>,
     /// Optional fork summary card `(after_message_id, builder)`.
     pub fork_summary: Option<(String, Rc<dyn Fn() -> rune::El>)>,
+    /// Optional monotonic Find-in-chat revision (`TranscriptSource::transcript_find_revision`).
+    pub find_revision: Option<u64>,
+    /// Optional cheap fork-summary fingerprint (`TranscriptHost::fork_summary_fingerprint`).
+    pub fork_summary_fp: Option<u64>,
+    /// Number of times `fork_summary_slot` was invoked (observability for tests).
+    pub fork_summary_calls: std::cell::Cell<usize>,
     /// Optional body replacement covering the transcript and footer.
     pub body_replacement: Option<Rc<dyn Fn() -> rune::El>>,
     /// Optional empty-chat view (`EmptyState`) shown inside the scrollport when empty.
@@ -153,6 +159,9 @@ impl TranscriptSource for FakeHost {
     }
     fn live_timeline(&self) -> Option<&GenerationTimeline> {
         self.live_timeline.as_ref().or(self.snapshot.timeline.as_ref())
+    }
+    fn transcript_find_revision(&self) -> Option<u64> {
+        self.find_revision
     }
 }
 
@@ -338,7 +347,11 @@ impl TranscriptHost for FakeHost {
         Some(self.math.clone())
     }
     fn fork_summary_slot(&self, after_message_id: &str) -> Option<rune::El> {
+        self.fork_summary_calls.set(self.fork_summary_calls.get().saturating_add(1));
         self.fork_summary.as_ref().filter(|(id, _)| id == after_message_id).map(|(_, f)| f())
+    }
+    fn fork_summary_fingerprint(&self) -> Option<u64> {
+        self.fork_summary_fp
     }
     fn body_replacement_slot(&self) -> Option<rune::El> {
         self.body_replacement.as_ref().map(|f| f())
@@ -365,6 +378,9 @@ macro_rules! delegate_transcript_host {
             }
             fn live_timeline(&self) -> Option<&aiden_protocol::GenerationTimeline> {
                 $crate::host::TranscriptSource::live_timeline(&self.$field)
+            }
+            fn transcript_find_revision(&self) -> Option<u64> {
+                $crate::host::TranscriptSource::transcript_find_revision(&self.$field)
             }
         }
         impl $crate::host::TranscriptActions for $ty {
@@ -434,6 +450,12 @@ macro_rules! delegate_transcript_host {
             }
             fn chat_max_width(&self) -> Option<f32> {
                 $crate::host::TranscriptHost::chat_max_width(&self.$field)
+            }
+            fn fork_summary_fingerprint(&self) -> Option<u64> {
+                $crate::host::TranscriptHost::fork_summary_fingerprint(&self.$field)
+            }
+            fn empty_state_fingerprint(&self) -> Option<u64> {
+                $crate::host::TranscriptHost::empty_state_fingerprint(&self.$field)
             }
         }
     };

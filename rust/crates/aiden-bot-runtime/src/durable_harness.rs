@@ -636,7 +636,7 @@ impl DurableRegistry {
 /// Project request messages through Bot screenshot trimming (`trimRequestScreenshots`).
 /// Stored transcript entries stay intact; only the model request sees skipped older screenshots
 /// replaced by their tool note once more than eight are carried or their bytes exceed the cap.
-fn trim_request_screenshot_messages(mut messages: Vec<Value>) -> Vec<Value> {
+pub(crate) fn trim_request_screenshot_messages(mut messages: Vec<Value>) -> Vec<Value> {
     use aiden_chat_orchestration::generation::{
         OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, SCREENSHOT_TRIM_LIMITS, screenshots_left_out,
     };

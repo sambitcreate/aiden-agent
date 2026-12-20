@@ -186,6 +186,7 @@ fn popover_frame<H: ModelsHost + 'static>(
         .fill(rune::Color::TRANSPARENT.alpha(0.001))
         .anchored(anchor.to_owned(), Side::Top, Align::End, 8.0)
         .modal_tx(true, move |s: &mut H, tx| dismiss(s, tx))
+        .modal_wheel_outside(true)
         .child(surface);
     for s in Pal::shadows(p.elevation.popover) {
         content = content.box_shadow(s);
@@ -308,7 +309,7 @@ fn set_popover_open_with<H: ModelsHost>(s: &mut H, open: bool, keyboard: bool, t
         tx.focus(if s.agent_slider().is_some() { THUMB_KEY } else { OTHER_MODELS_KEY }, keyboard);
     } else {
         ui.list.preview = None;
-        tx.focus(TRIGGER_KEY, false);
+        tx.focus(TRIGGER_KEY, tx.focus_visible());
     }
 }
 
@@ -732,7 +733,7 @@ pub fn set_picker_open<H: BotModelHost>(s: &mut H, open: bool, tx: &mut Tx) {
         }
     } else {
         ui.list.preview = None;
-        tx.focus(PICKER_TRIGGER_KEY, false);
+        tx.focus(PICKER_TRIGGER_KEY, tx.focus_visible());
     }
 }
 

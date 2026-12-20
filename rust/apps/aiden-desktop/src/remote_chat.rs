@@ -388,6 +388,7 @@ pub fn refresh(app: &mut App) {
         retain_latest_work_details: previous.retain_latest_work_details,
         ..TranscriptSnapshot::default()
     };
+    app.bump_transcript_find_rev();
     let retry_refusal = control.unresolved.as_ref().and_then(|u| {
         ctrl.refusal(match u.kind {
             ChatIntentKind::SubmitInput => HostChatCapability::Steer,
@@ -1023,6 +1024,39 @@ pub fn fork_summary_slot(app: &App, after_message_id: &str) -> Option<Option<El>
     )))
 }
 
+/// Cheap fingerprint of a remote fork's summary card without building a Rune `El`. `None` on a local chat.
+pub fn fork_summary_fingerprint(app: &App) -> Option<u64> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    if !active(app) {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    app.peers.remote_ui.fork_summary_busy.hash(&mut h);
+    if let Some((host_id, chat_id, ..)) = open_binding(app) {
+        let row = feed_row(app, &host_id, &chat_id);
+        let lineage = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
+        if let Some(summary) =
+            lineage.as_ref().and_then(|l| l.get("summary")).and_then(crate::chat_copy_export::summary_from_json)
+        {
+            1u8.hash(&mut h);
+            summary.after_message_id.hash(&mut h);
+            std::mem::discriminant(&summary.state).hash(&mut h);
+            summary.instructions.hash(&mut h);
+            summary.text.hash(&mut h);
+            summary.error.hash(&mut h);
+            if let Some(files) = &summary.files {
+                files.read.hash(&mut h);
+                files.modified.hash(&mut h);
+            }
+        } else {
+            0u8.hash(&mut h);
+        }
+    }
+    Some(h.finish())
+}
+
 /// `runForkSummaryAction` on a remote fork: Cancel, Retry and Continue without summary go to the
 /// host; the answer replaces the lineage only while its feed row has not moved.
 fn run_fork_summary_action(
@@ -1068,6 +1102,36 @@ fn run_fork_summary_action(
     }
     app.peers.remote_ui.fork_summary_busy = false;
     refresh(app);
+}
+
+/// Cheap O(1) fingerprint of [`empty_state`] without constructing a Rune `El`. `None` on a local chat.
+pub fn empty_state_fingerprint(app: &App) -> Option<u64> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    if !active(app) {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    let Some(pane) = app.peers.remote_ui.pane.as_ref() else {
+        1u8.hash(&mut h);
+        return Some(h.finish());
+    };
+    let snap = &app.peers.remote_ui.transcript;
+    let has_live = snap.streaming_text.as_deref().is_some_and(|s| !s.is_empty())
+        || snap.streaming_reasoning.is_some()
+        || snap.timeline.is_some();
+    if pane.loading_initial && !has_live {
+        1u8.hash(&mut h);
+    } else if pane.transcript.revision.is_none() && pane.error.is_some() && !has_live && snap.messages.is_empty() {
+        2u8.hash(&mut h);
+        pane.error.hash(&mut h);
+    } else if snap.messages.is_empty() && !has_live && snap.agent_activity.is_none() {
+        3u8.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    Some(h.finish())
 }
 
 /// The scrollport's empty / loading / load-failure states (`RemoteChatPane`). `None` on a local chat.

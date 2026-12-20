@@ -6,7 +6,7 @@ use aiden_feature_providers::providers_overlays;
 use aiden_icons::lucide;
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::{CommandSurface, shortcut_sheet};
-use aiden_shell::split::{chat_shell, chat_shell_with_top_bar};
+use aiden_shell::split::{chat_shell, chat_shell_with_sidebar, chat_shell_with_top_bar};
 use aiden_shell::top_bar_presence::CHOOSE_EDITOR_KEY;
 use aiden_shell_core::route::Route;
 use aiden_ui::components::button::{Button, Size};
@@ -334,6 +334,33 @@ fn conversation_region() -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+}
+
+/// Cheap O(1) fingerprint of [`chat_empty_state`] without constructing a Rune `El`.
+pub(crate) fn chat_empty_state_fingerprint(s: &App) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    if s.chat_load_failed {
+        1u8.hash(&mut h);
+        return h.finish();
+    }
+    if !chat_is_empty(s) {
+        0u8.hash(&mut h);
+        return h.finish();
+    }
+    2u8.hash(&mut h);
+    let ready = provider_ready(s);
+    ready.hash(&mut h);
+    crate::worktree_send::empty_state_fingerprint(s).hash(&mut h);
+    let snap = aiden_feature_composer::ComposerHost::snapshot(s);
+    snap.active_workspace_id.hash(&mut h);
+    snap.workspaces.len().hash(&mut h);
+    if let Some(ws) = snap.active_workspace_id.as_deref().and_then(|id| snap.workspaces.iter().find(|w| w.id == id)) {
+        ws.name.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// The empty chat's `EmptyState`, or the load error, that `chat-pane.tsx` renders inside the
@@ -1139,9 +1166,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 col().child(crate::peers::route_view(s, cx, pathname).grow(1.0).min_h(0.0))
             })
         }
-        // NOTE H2H-desktop-bots-mount: `/bots`, `/bots/new`, and `/bots/<botId>` inside the chat shell.
+        // NOTE H2H-desktop-bots-mount: `/bots`, `/bots/new`, `/bots/<botId>`, and paired Bot chats.
+        // Electron replaces the workspace sidebar with `BotSidebar` whenever `sidebarShowsBotList`
+        // holds (`renderer/components/chat-sidebar.tsx`, `renderer/lib/bot-routes.ts`).
         Route::NotFound { pathname } if crate::bots::ui::parse_bots_route(pathname).is_some() => {
-            chat_shell(s, cx, crate::bots::ui::route_view(s, cx, pathname))
+            let content = crate::bots::ui::route_view(s, cx, pathname);
+            if crate::bots::sidebar::shows_bot_sidebar(s, pathname) {
+                chat_shell_with_sidebar(s, cx, crate::bots::sidebar::sidebar_view(s, cx), content)
+            } else {
+                chat_shell(s, cx, content)
+            }
         }
         Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, .. } if s.create_images_enabled() => {
             chat_shell(s, cx, aiden_feature_images::views::view(s))

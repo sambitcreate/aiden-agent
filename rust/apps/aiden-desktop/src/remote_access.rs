@@ -206,6 +206,9 @@ pub struct DesktopRemoteHost {
     read_aloud: Arc<Mutex<Option<Arc<aiden_tts::remote_tts::AidenRemoteTtsService>>>>,
     /// NOTE H2H-desktop-bots-mount: Remote Access Bot routes (`RouterExtensions.bots.*`).
     bots: Arc<Mutex<Option<aiden_remote_server::bots::RemoteBotsExtensions>>>,
+    /// Shared one-use Remote attachment store used across workspace chats and Bot sessions so
+    /// capacity caps and device revocation apply uniformly.
+    attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
 }
 
 /// NOTE R-sched-B: what the MCP server needs from the Remote runtime (`createRuntime`'s `state`,
@@ -226,6 +229,13 @@ impl DesktopRemoteHost {
     /// Creates the host handle without touching disk or binding any port.
     pub fn new(config: DesktopRemoteConfig) -> Self {
         let pairing_settings = Arc::new(PairingRequestSettingsStore::new(&config.user_data));
+        let att_clock = Arc::clone(&config.clock);
+        let attachments = Arc::new(aiden_remote_host::attachments::AttachmentStore::new(
+            aiden_remote_host::attachments::AttachmentStoreOptions {
+                now: Some(Arc::new(move || att_clock.now_ms())),
+                ..aiden_remote_host::attachments::AttachmentStoreOptions::default()
+            },
+        ));
         Self {
             config,
             inner: Mutex::new(None),
@@ -241,7 +251,14 @@ impl DesktopRemoteHost {
             speech: Mutex::new(None),
             read_aloud: Arc::default(),
             bots: Arc::default(),
+            attachments,
         }
+    }
+
+    /// Returns the shared Remote attachment store so Bot sessions and workspace chats share
+    /// capacity limits and device revocation cleanup.
+    pub fn attachment_store(&self) -> Arc<aiden_remote_host::attachments::AttachmentStore> {
+        Arc::clone(&self.attachments)
     }
 
     /// NOTE Fix-H1-live: supplies the settings/credential readers and launch environment the
@@ -457,7 +474,7 @@ impl DesktopRemoteHost {
 
     /// Answers a paired phone's pending approval from the desktop window through
     /// `StreamService::respond_approval_from_host` (enforcing TS's chat-id match, expiry check,
-    /// and scope narrowing).
+    /// and scope narrowing), falling back to `decideOwedTurnApproval`.
     pub fn respond_approval_from_host(
         &self,
         chat_id: &str,
@@ -467,6 +484,30 @@ impl DesktopRemoteHost {
     ) -> bool {
         let runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
         runtime.is_some_and(|runtime| runtime.respond_approval_from_host(chat_id, approval_id, decision, scope))
+    }
+
+    /// `remote:getPendingApproval(chatId)`: live phone stream approval first, then owed-turn card.
+    pub fn pending_approval_for_chat(&self, chat_id: &str) -> Option<aiden_remote_host::streams::PendingApproval> {
+        let runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        runtime.and_then(|runtime| runtime.pending_approval_for_chat(chat_id))
+    }
+
+    /// `remote:getPendingQuestion(chatId)`: live phone stream question first, then owed-turn card.
+    pub fn pending_question_for_chat(&self, chat_id: &str) -> Option<aiden_remote_host::streams::PendingQuestion> {
+        let runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        runtime.and_then(|runtime| runtime.pending_question_for_chat(chat_id))
+    }
+
+    /// `remote:respondQuestionFromHost(chatId, promptId, response)`: live phone stream first,
+    /// falling back to `answerOwedTurnQuestion`.
+    pub fn respond_question_from_host(&self, chat_id: &str, prompt_id: &str, response: &aiden_json::Value) -> bool {
+        let runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        runtime.is_some_and(|runtime| runtime.respond_question_from_host(chat_id, prompt_id, response))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runtime_for_test(&self) -> Option<Arc<crate::remote_api::DesktopRemoteRuntime>> {
+        self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Starts the Remote Access service ONLY when `<userData>/aiden-remote-v1.json` already
@@ -891,6 +932,7 @@ impl DesktopRemoteHost {
         let revoke_registry = Arc::clone(&registry);
         let revoke_api = Arc::clone(&self.runtime_cell);
         let (revoke_read_aloud, revoke_live_voice) = (Arc::clone(&self.read_aloud), Arc::clone(&self.live_voice));
+        let revoke_attachments = Arc::clone(&self.attachments);
         service.with_pairing_requests(aiden_remote_server::access::PairingRequestSettingsPort {
             load: Arc::new(move || {
                 let store = Arc::clone(&settings_store);
@@ -904,13 +946,16 @@ impl DesktopRemoteHost {
                 let registry = Arc::clone(&revoke_registry);
                 let api = revoke_api.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let (read_aloud, live_voice) = (Arc::clone(&revoke_read_aloud), Arc::clone(&revoke_live_voice));
+                let attachments = Arc::clone(&revoke_attachments);
                 Box::pin(async move {
                     end_device_media(&read_aloud, &live_voice, &device_id);
+                    attachments.revoke_device(&device_id);
                     let revoked = match api {
                         Some(api) => api.revoke_device(&registry, &device_id).await,
                         None => registry.revoke_device(&device_id).await.map_err(|error| error.to_string()),
                     };
                     end_device_media(&read_aloud, &live_voice, &device_id);
+                    attachments.revoke_device(&device_id);
                     revoked
                 })
             }),

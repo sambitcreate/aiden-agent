@@ -824,6 +824,7 @@ pub enum BotVoiceInputState {
 pub struct BotChatPaneEdits {
     pub composer: TextEdit,
     pub question_custom: TextEdit,
+    pub find_query: TextEdit,
 }
 
 /// Text a pane field now holds.
@@ -831,6 +832,7 @@ pub struct BotChatPaneEdits {
 pub enum BotPaneText {
     Composer(String),
     QuestionCustom(String),
+    FindQuery(String),
 }
 
 /// A card or receipt in the chat that one press answers.

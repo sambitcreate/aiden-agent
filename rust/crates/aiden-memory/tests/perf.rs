@@ -1,8 +1,11 @@
 //! port-of: main/services/memory-store.perf.test.ts
 //!
-//! Timing budgets for incremental metadata diffing and indexed source-chat deletion. The TS file
-//! is deliberately outside `npm test`; the parity gate runs it here because the assertions carry
-//! the same ex-sync budgets and the measurement subtracts the machine's raw WAL sync cost.
+//! Timing budgets for incremental metadata diffing and indexed source-chat deletion. This file
+//! remains in the CI-selected target so `cargo xtask parity verify` (which reads `ci` and `e2e`
+//! JUnit reports) verifies both `/// ts:` parity cases; its assertions carry the same ex-sync
+//! budgets because the measurement subtracts the machine's raw WAL sync cost. For isolated serial
+//! opt-in measurement outside CI (with warm-up and printed telemetry), run
+//! `cargo xtask test --profile manual -p aiden-memory` (`tests/manual/main.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "perf fixtures fail loudly")]
 

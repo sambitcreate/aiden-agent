@@ -11,7 +11,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 14] = [
+pub const ENV_NAMES: [&str; 16] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -28,6 +28,9 @@ pub const ENV_NAMES: [&str; 14] = [
     "__CF_USER_TEXT_ENCODING",
     // Pi's loopback callback bind host for ChatGPT / Codex OAuth.
     "PI_OAUTH_CALLBACK_HOST",
+    // Linux AppImage runtime mount/path facts (`app-updater-linux.ts`).
+    "APPIMAGE",
+    "APPDIR",
 ];
 
 /// The desktop's own arguments (Rune's tooling flags are parsed by Rune).

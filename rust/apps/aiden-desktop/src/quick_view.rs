@@ -359,8 +359,8 @@ fn has_context_pressure(s: &App) -> bool {
 fn git_service_for(s: &App) -> GitService {
     let platform = match s.env.platform {
         Platform::MacOs => ExecPlatform::Darwin,
-        Platform::Linux => ExecPlatform::Linux,
-        Platform::Other => ExecPlatform::Windows,
+        // `ExecPlatform::Linux` covers Linux and other POSIX hosts; Windows is unsupported for v1.0.
+        Platform::Linux | Platform::Other => ExecPlatform::Linux,
     };
     let env = aiden_core::EnvSnapshot::from_pairs(s.env.child_env.iter().cloned());
     let clock = Arc::clone(&s.env.clock);

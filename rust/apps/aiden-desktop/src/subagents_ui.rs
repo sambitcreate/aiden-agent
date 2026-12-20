@@ -1698,12 +1698,19 @@ async fn run_one_child(
         let cancel_bg = Arc::clone(&cancel);
         let abort_bg = abort.clone();
         let reader_handle = tokio::task::spawn_blocking(move || {
-            while let Some(ev) = stream.next_event() {
+            let poll = std::time::Duration::from_millis(25);
+            loop {
                 if cancel_bg.load(Ordering::SeqCst) {
                     abort_bg.abort();
                     break;
                 }
+                let ev = match stream.next_event_timeout(poll) {
+                    Ok(Some(ev)) => ev,
+                    Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                };
                 if ev_tx.send(ev).is_err() {
+                    abort_bg.abort();
                     break;
                 }
             }
@@ -2583,20 +2590,29 @@ impl App {
 
     /// Syncs `TranscriptSnapshot` subagent fields from `self.subagents_ui`.
     pub fn sync_subagents_transcript_snapshot(&mut self) {
-        self.transcript.subagents_enabled = self.subagents_enabled();
-        let Some(chat_id) = self.open_chat_id().map(str::to_owned) else {
-            self.transcript.live_subagents.clear();
-            self.transcript.background_subagents.clear();
-            return;
-        };
-        let live_gen = self.turns.live.get(&chat_id).and_then(|l| l.stream_id.clone());
-        let all_live = self.subagents_ui.live_for_chat(&chat_id);
-        self.transcript.live_subagents = if let Some(ref gen_id) = live_gen {
-            all_live.iter().filter(|s| snapshot_fields(s).generation_id == gen_id).cloned().collect()
+        let enabled = self.subagents_enabled();
+        let (next_live, next_bg) = if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
+            let live_gen = self.turns.live.get(&chat_id).and_then(|l| l.stream_id.clone());
+            let all_live = self.subagents_ui.live_for_chat(&chat_id);
+            let live = if let Some(ref gen_id) = live_gen {
+                all_live.iter().filter(|s| snapshot_fields(s).generation_id == gen_id).cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let bg = self.subagents_ui.background_for_chat(&chat_id);
+            (live, bg)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        self.transcript.background_subagents = self.subagents_ui.background_for_chat(&chat_id);
+        if self.transcript.subagents_enabled != enabled
+            || self.transcript.live_subagents != next_live
+            || self.transcript.background_subagents != next_bg
+        {
+            self.transcript.subagents_enabled = enabled;
+            self.transcript.live_subagents = next_live;
+            self.transcript.background_subagents = next_bg;
+            self.bump_transcript_find_rev();
+        }
     }
 
     /// Returns deduplicated `SubagentRunView`s for the currently open chat.

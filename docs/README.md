@@ -63,6 +63,7 @@
 - [Security policy](../SECURITY.md)
 - [Continuous integration](ci.md)
 - [Releases and automatic updates](releasing.md)
+- [Electron-to-Rust cutover plan (v1.0)](electron-cutover.md)
 - [Release notes](release-notes/README.md)
 - [Design guide](design-guide.md)
 - [README hero image](readme-hero.md)

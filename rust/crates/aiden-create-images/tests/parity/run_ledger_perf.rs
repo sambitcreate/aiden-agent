@@ -1,8 +1,10 @@
 //! port-of: main/services/create-images/run-ledger.perf.test.ts
 //!
-//! The TS budget is one second in a run of its own. This file runs beside the others in an
-//! unoptimized build, so its budget is wide: it catches work that grows with the run's size, not
-//! small slowdowns.
+//! The TS budget is one second in a run of its own. This file stays in `parity` so
+//! `cargo xtask parity verify` (which reads `ci` and `e2e` JUnit reports) verifies both `/// ts:`
+//! cases in concurrent unoptimized CI with a wide 10 s scaling guard; the isolated opt-in suite
+//! enforcing TS's exact 1 s budgets lives in `tests/manual/main.rs`
+//! (`cargo xtask test --profile manual -p aiden-create-images`).
 
 use std::sync::Arc;
 use std::time::Duration;

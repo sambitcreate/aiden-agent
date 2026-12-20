@@ -221,14 +221,130 @@ impl SettingsHost for App {
     fn update_capabilities(&self) -> UpdateCapabilities {
         self.services.updater.capabilities()
     }
-    /// `app-updater.ts` `checkNow(true)`: a source build answers `unavailable` and shows the
-    /// "Updates unavailable in this build" copy; it never reaches a feed.
+    /// `app-updater.ts` `checkNow(true)`: a source build answers `unavailable` (surfacing the
+    /// `"Updates unavailable in this build"` notice) and never reaches a feed; an eligible
+    /// packaged build runs through [`aiden_updater::AppUpdateService`] without blocking the UI.
     fn check_for_updates(&mut self) -> Result<AppUpdateCheckOutcome, String> {
-        let (outcome, _effects) = self.services.updater.check_now(true);
-        Ok(outcome)
+        if !self.services.updater.capabilities().app_updates {
+            let (outcome, effects) = self.services.updater.check_now(true);
+            for effect in effects {
+                let aiden_updater::UpdaterEffect::ShowUnavailable(notice) = effect;
+                self.toast_now(crate::app::ToastKind::Info, notice.title, Some(notice.message));
+            }
+            return Ok(outcome);
+        }
+        let Some(pending) = self.services.updater.check_now_async(true) else {
+            return Ok(AppUpdateCheckOutcome::Unavailable);
+        };
+        let ui = self.services.ui.clone();
+        let spawned = std::thread::Builder::new().name("aiden-desktop-update-menu".to_owned()).spawn(move || {
+            let result = pending.wait();
+            ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterCheckFinished {
+                manual: true,
+                outcome: result.outcome,
+            }));
+        });
+        if spawned.is_err() {
+            return Err("Aiden could not start an update check.".to_owned());
+        }
+        Ok(AppUpdateCheckOutcome::UpToDate)
+    }
+    /// Non-blocking renderer update check for Settings → About and the sidebar banner retry:
+    /// unpackaged builds settle synchronously as `Unavailable` with zero threads/network;
+    /// eligible packaged builds call `check_now_async(false)` (matching TS `appUpdatesApi.check()`
+    /// -> `checkNow(false)`, so renderer owns its single toast without duplicate main dialogs)
+    /// and settle via [`crate::app::AppEvent::UpdaterCheckFinished`].
+    fn start_update_check(&mut self) -> Option<Result<AppUpdateCheckOutcome, String>> {
+        if !self.services.updater.capabilities().app_updates {
+            let (outcome, _effects) = self.services.updater.check_now(false);
+            return Some(Ok(outcome));
+        }
+        let Some(pending) = self.services.updater.check_now_async(false) else {
+            return Some(Ok(AppUpdateCheckOutcome::Unavailable));
+        };
+        let ui = self.services.ui.clone();
+        let spawned = std::thread::Builder::new().name("aiden-desktop-update-wait".to_owned()).spawn(move || {
+            let result = pending.wait();
+            ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterCheckFinished {
+                manual: false,
+                outcome: result.outcome,
+            }));
+        });
+        if spawned.is_err() {
+            return Some(Err("Aiden could not start an update check.".to_owned()));
+        }
+        None
     }
     fn restart_to_update(&mut self) -> Result<aiden_updater::AppUpdateRestartResult, String> {
+        if self.environment_ui.git_busy {
+            return Ok(aiden_updater::AppUpdateRestartResult::Refused(aiden_updater::AppUpdateRestartRefusal::Busy));
+        }
+        if !self.services.updater.capabilities().app_updates {
+            return Ok(aiden_updater::AppUpdateRestartResult::Refused(
+                aiden_updater::AppUpdateRestartRefusal::Unavailable,
+            ));
+        }
+        if !self.services.updater.can_install_downloaded_update() {
+            return Ok(aiden_updater::AppUpdateRestartResult::Refused(
+                aiden_updater::AppUpdateRestartRefusal::NotReady,
+            ));
+        }
         Ok(self.services.updater.restart_to_update())
+    }
+    /// Non-blocking protected restart handoff:
+    /// - Rejects `Busy` / `Unavailable` / `NotReady` immediately.
+    /// - On macOS / Linux AppImage: arms [`desktop_updater::PostExitUpdateSlot`] so the swap and
+    ///   relaunch happen ONLY after protected shutdown completes and `main.rs` drops `ProfileLease`,
+    ///   then triggers `AppEvent::UpdaterQuitForUpdate` so the current instance exits first.
+    /// - On Linux DEB/RPM: runs `pkexec` + `Helpers/aiden-package-install` off the UI thread with
+    ///   `relaunch = false`; on cancel/failure keeps the old app running; on success arms
+    ///   post-exit relaunch and requests protected quit.
+    fn start_restart_to_update(&mut self) -> Option<Result<aiden_updater::AppUpdateRestartResult, String>> {
+        if self.environment_ui.git_busy {
+            return Some(Ok(aiden_updater::AppUpdateRestartResult::Refused(
+                aiden_updater::AppUpdateRestartRefusal::Busy,
+            )));
+        }
+        if !self.services.updater.capabilities().app_updates {
+            return Some(Ok(aiden_updater::AppUpdateRestartResult::Refused(
+                aiden_updater::AppUpdateRestartRefusal::Unavailable,
+            )));
+        }
+        if !self.services.updater.can_install_downloaded_update() {
+            return Some(Ok(aiden_updater::AppUpdateRestartResult::Refused(
+                aiden_updater::AppUpdateRestartRefusal::NotReady,
+            )));
+        }
+        let Some(service) = self.services.updater.app_service().cloned() else {
+            return Some(self.restart_to_update());
+        };
+        if self.services.updater.is_linux_package_install() {
+            let ui = self.services.ui.clone();
+            let post_exit = self.post_exit_update.clone();
+            let exe = std::env::current_exe().unwrap_or_default();
+            let spawned = std::thread::Builder::new().name("aiden-desktop-pkg-install".to_owned()).spawn(move || {
+                let result = service.install_update_with_relaunch(false);
+                if result == aiden_updater::AppUpdateRestartResult::Accepted {
+                    post_exit.arm_relaunch_executable(exe);
+                    ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterRestartFinished {
+                        result: Ok(result),
+                    }));
+                    ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterQuitForUpdate));
+                } else {
+                    ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterRestartFinished {
+                        result: Ok(result),
+                    }));
+                }
+            });
+            if spawned.is_err() {
+                return Some(Err("Aiden could not start the package installer.".to_owned()));
+            }
+            return None;
+        }
+        self.post_exit_update.arm_install_and_relaunch(service);
+        self.update_quit_requested = true;
+        self.services.ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterQuitForUpdate));
+        Some(Ok(aiden_updater::AppUpdateRestartResult::Accepted))
     }
     fn open_external(&mut self, url: &str) -> Result<(), String> {
         crate::links::open_external(self, url)
@@ -2238,6 +2354,419 @@ pub(crate) mod subagent_settings {
     }
 }
 
+/// Desktop updater transport, post-exit handoff slot, and runtime wiring (`aiden-updater` + `UreqFetch`).
+pub mod desktop_updater {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch, UreqFetch};
+    use aiden_updater::{
+        AppUpdateService, AppUpdateServiceDeps, CancellationToken, DesktopRuntimeProbe, ReleaseUpdaterBackend,
+        ReleaseUpdaterBackendOptions, TransportDownloadOptions, UpdateTransport, UpdateTransportError, UpdaterBackend,
+        UpdaterService, detect_desktop_environment, register_feed_proxy_port, should_enable_app_updates,
+    };
+    use url::Url;
+
+    use crate::app::{AppEvent, AppPaths, LaunchEnv, UiEvent, UiSender};
+
+    const MAX_REDIRECTS: usize = 10;
+    const DOWNLOAD_CHUNK_BYTES: u64 = 512 * 1024;
+    const MAX_PER_CHUNK_TIMEOUT_MS: u64 = 15_000;
+    const MAX_SINGLE_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
+
+    /// Action executed in `main.rs` ONLY AFTER `rune_app(...).run()` completes protected shutdown
+    /// and `ProfileLease` (`<userData>/aiden-rust.lock`) has been released.
+    enum PostExitUpdateAction {
+        InstallAndRelaunch(AppUpdateService),
+        InstallOnly(AppUpdateService),
+        RelaunchExecutable(PathBuf),
+        Custom(Box<dyn FnOnce() + Send>),
+    }
+
+    /// Shared slot bridging [`crate::app::App`] and `main.rs` so update installation and relaunch
+    /// never race against the live process's `ProfileLease`.
+    #[derive(Clone, Default)]
+    pub struct PostExitUpdateSlot {
+        inner: Arc<Mutex<Option<PostExitUpdateAction>>>,
+    }
+
+    impl PostExitUpdateSlot {
+        /// Empty slot.
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Whether a post-exit install/relaunch action is already armed.
+        pub fn is_armed(&self) -> bool {
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        }
+
+        /// Arm macOS/AppImage install + relaunch after lease release ("Update and restart").
+        pub fn arm_install_and_relaunch(&self, service: AppUpdateService) {
+            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(PostExitUpdateAction::InstallAndRelaunch(service));
+        }
+
+        /// Arm quiet macOS/AppImage install without relaunch after lease release (ordinary quit).
+        pub fn arm_install_only(&self, service: AppUpdateService) {
+            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(PostExitUpdateAction::InstallOnly(service));
+        }
+
+        /// Arm relaunch of an already-upgraded executable (Linux DEB/RPM after `pkexec` succeeded).
+        pub fn arm_relaunch_executable(&self, executable: PathBuf) {
+            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(PostExitUpdateAction::RelaunchExecutable(executable));
+        }
+
+        /// Arm a custom post-exit callback (used by tests verifying lease-release ordering).
+        pub fn arm_custom(&self, action: Box<dyn FnOnce() + Send>) {
+            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(PostExitUpdateAction::Custom(action));
+        }
+
+        /// Execute the armed post-exit action once `ProfileLease` has been dropped.
+        pub fn run_after_lease_release(&self) -> bool {
+            let action = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match action {
+                Some(PostExitUpdateAction::InstallAndRelaunch(service)) => {
+                    let _ = service.install_update_with_relaunch(true);
+                    true
+                }
+                Some(PostExitUpdateAction::InstallOnly(service)) => {
+                    let _ = service.install_downloaded_update_without_relaunch();
+                    true
+                }
+                Some(PostExitUpdateAction::RelaunchExecutable(executable)) => {
+                    if !executable.as_os_str().is_empty() {
+                        drop(std::process::Command::new(executable).spawn());
+                    }
+                    true
+                }
+                Some(PostExitUpdateAction::Custom(action)) => {
+                    action();
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    /// Production HTTPS update transport backed by `UreqFetch` (`aiden-net-trust` ring TLS +
+    /// OS/WebPKI roots, no proxy leaks) with manual redirect validation, prompt `CancellationToken`
+    /// wakeup for in-flight requests, bounded CDN re-resolution, and chunked `Range` streaming.
+    pub(crate) struct DesktopUpdateTransport {
+        allow_loopback: bool,
+    }
+
+    impl DesktopUpdateTransport {
+        pub(crate) fn new(allow_loopback: bool) -> Self {
+            Self { allow_loopback }
+        }
+
+        fn validate_url(&self, raw: &str) -> Result<Url, UpdateTransportError> {
+            let parsed = Url::parse(raw).map_err(|_| UpdateTransportError::redacted("invalid update URL"))?;
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err(UpdateTransportError::redacted("update URL must not contain credentials"));
+            }
+            match parsed.scheme() {
+                "https" => Ok(parsed),
+                "http" if self.allow_loopback && is_loopback_host(parsed.host_str()) => Ok(parsed),
+                _ => Err(UpdateTransportError::redacted("update URL must use https")),
+            }
+        }
+
+        fn fetch_cancellable(
+            req: FetchRequest,
+            cancel: Option<&CancellationToken>,
+        ) -> Result<FetchResponse, UpdateTransportError> {
+            let Some(token) = cancel else {
+                return UreqFetch.fetch(&req).map_err(map_fetch_error);
+            };
+            if token.is_cancelled() {
+                return Err(UpdateTransportError::Cancelled);
+            }
+            let (tx, rx) = mpsc::channel::<Result<FetchResponse, UpdateTransportError>>();
+            let tx_cancel = tx.clone();
+            token.on_cancel(move || {
+                let _sent = tx_cancel.send(Err(UpdateTransportError::Cancelled));
+            });
+            let spawned = std::thread::Builder::new().name("aiden-update-http".to_owned()).spawn(move || {
+                let res = UreqFetch.fetch(&req).map_err(map_fetch_error);
+                let _sent = tx.send(res);
+            });
+            if spawned.is_err() {
+                return Err(UpdateTransportError::redacted("could not spawn HTTP worker"));
+            }
+            match rx.recv() {
+                Ok(res) => res,
+                Err(_) => Err(UpdateTransportError::Cancelled),
+            }
+        }
+
+        fn fetch_following_redirects(
+            &self,
+            url: &str,
+            extra_headers: &[(String, String)],
+            timeout_ms: u64,
+            max_bytes: usize,
+            cancel: Option<&CancellationToken>,
+        ) -> Result<(Url, FetchResponse), UpdateTransportError> {
+            let mut current = self.validate_url(url)?;
+            for _ in 0..=MAX_REDIRECTS {
+                if cancel.is_some_and(CancellationToken::is_cancelled) {
+                    return Err(UpdateTransportError::Cancelled);
+                }
+                let mut headers = Vec::with_capacity(extra_headers.len() + 1);
+                headers.push(("User-Agent".to_owned(), "AidenAgentUpdater/1.0".to_owned()));
+                headers.extend(extra_headers.iter().cloned());
+                let req = FetchRequest::get(current.as_str(), headers, timeout_ms, max_bytes);
+                let resp = Self::fetch_cancellable(req, cancel)?;
+                if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+                    let Some(loc) = resp.header("location") else {
+                        return Err(UpdateTransportError::HttpStatus(resp.status));
+                    };
+                    let joined =
+                        current.join(loc).map_err(|_| UpdateTransportError::redacted("invalid redirect location"))?;
+                    current = self.validate_url(joined.as_str())?;
+                    continue;
+                }
+                return Ok((current, resp));
+            }
+            Err(UpdateTransportError::redacted("too many redirects while fetching update"))
+        }
+    }
+
+    fn is_loopback_host(host: Option<&str>) -> bool {
+        matches!(host, Some("127.0.0.1" | "::1" | "[::1]" | "localhost"))
+    }
+
+    fn map_fetch_error(err: FetchError) -> UpdateTransportError {
+        match err {
+            FetchError::TooLarge => UpdateTransportError::TooLarge,
+            FetchError::Timeout => UpdateTransportError::Timeout,
+            FetchError::Cancelled => UpdateTransportError::Cancelled,
+            FetchError::Transport(detail) => UpdateTransportError::redacted(detail),
+        }
+    }
+
+    fn parse_content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
+        let rest = header.trim().strip_prefix("bytes ")?;
+        let (range_part, total_part) = rest.split_once('/')?;
+        let (start_s, end_s) = range_part.trim().split_once('-')?;
+        let start = start_s.trim().parse::<u64>().ok()?;
+        let end = end_s.trim().parse::<u64>().ok()?;
+        if end < start {
+            return None;
+        }
+        let total = if total_part.trim() == "*" { None } else { Some(total_part.trim().parse::<u64>().ok()?) };
+        Some((start, end, total))
+    }
+
+    impl UpdateTransport for DesktopUpdateTransport {
+        fn fetch_text(&self, url: &str, timeout_ms: u64, max_bytes: usize) -> Result<String, UpdateTransportError> {
+            let (_final_url, resp) = self.fetch_following_redirects(url, &[], timeout_ms, max_bytes, None)?;
+            if resp.status != 200 {
+                return Err(UpdateTransportError::HttpStatus(resp.status));
+            }
+            String::from_utf8(resp.body).map_err(|_| UpdateTransportError::redacted("update feed is not valid UTF-8"))
+        }
+
+        fn download_to_file(&self, options: TransportDownloadOptions<'_>) -> Result<u64, UpdateTransportError> {
+            if options.cancel.is_cancelled() {
+                return Err(UpdateTransportError::Cancelled);
+            }
+            let max_total = options
+                .expected_size
+                .unwrap_or(aiden_updater::feed::MAX_UPDATE_ASSET_BYTES)
+                .min(aiden_updater::feed::MAX_UPDATE_ASSET_BYTES);
+            let mut dest = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(options.destination)
+                .map_err(|e| UpdateTransportError::redacted(format!("open update temp file failed: {e}")))?;
+
+            let mut offset: u64 = 0;
+            let mut resolved_url = options.url.to_owned();
+            let mut total_bytes = options.expected_size;
+            let mut re_resolved_for_chunk = false;
+            let per_chunk_timeout = options.stall_timeout_ms.clamp(1, MAX_PER_CHUNK_TIMEOUT_MS);
+
+            loop {
+                if options.cancel.is_cancelled() {
+                    return Err(UpdateTransportError::Cancelled);
+                }
+                let chunk_end = offset
+                    .saturating_add(DOWNLOAD_CHUNK_BYTES.saturating_sub(1))
+                    .min(total_bytes.map_or(u64::MAX, |t| t.saturating_sub(1)));
+                let range_header = vec![("Range".to_owned(), format!("bytes={offset}-{chunk_end}"))];
+                let limit =
+                    usize::try_from(max_total).unwrap_or(MAX_SINGLE_RESPONSE_BYTES).min(MAX_SINGLE_RESPONSE_BYTES);
+                let (next_url, resp) = self.fetch_following_redirects(
+                    &resolved_url,
+                    &range_header,
+                    per_chunk_timeout,
+                    limit,
+                    Some(options.cancel),
+                )?;
+                if options.cancel.is_cancelled() {
+                    return Err(UpdateTransportError::Cancelled);
+                }
+
+                // A pre-signed GitHub CDN redirect URL may expire mid-download: re-resolve AT MOST
+                // ONCE per chunk from the origin URL (reset after any successful 206 chunk).
+                if matches!(resp.status, 401 | 403 | 410) && next_url.as_str() != options.url && !re_resolved_for_chunk
+                {
+                    re_resolved_for_chunk = true;
+                    resolved_url = options.url.to_owned();
+                    continue;
+                }
+
+                match resp.status {
+                    200 => {
+                        if offset > 0 {
+                            return Err(UpdateTransportError::HttpStatus(200));
+                        }
+                        let len = resp.body.len() as u64;
+                        if len > max_total {
+                            return Err(UpdateTransportError::TooLarge);
+                        }
+                        dest.write_all(&resp.body)
+                            .map_err(|e| UpdateTransportError::redacted(format!("write update failed: {e}")))?;
+                        offset = len;
+                        (options.on_progress)(offset, total_bytes.or(Some(len)));
+                        break;
+                    }
+                    206 => {
+                        re_resolved_for_chunk = false;
+                        resolved_url = next_url.to_string();
+                        if let Some(cr) = resp.header("content-range") {
+                            let Some((start, _end, parsed_total)) = parse_content_range(cr) else {
+                                return Err(UpdateTransportError::redacted("malformed Content-Range header"));
+                            };
+                            if start != offset {
+                                return Err(UpdateTransportError::redacted("unexpected Content-Range start offset"));
+                            }
+                            if let Some(t) = parsed_total {
+                                total_bytes = Some(t);
+                            }
+                        }
+                        if resp.body.is_empty() {
+                            break;
+                        }
+                        let next_offset = offset.saturating_add(resp.body.len() as u64);
+                        if next_offset > max_total {
+                            return Err(UpdateTransportError::TooLarge);
+                        }
+                        dest.write_all(&resp.body)
+                            .map_err(|e| UpdateTransportError::redacted(format!("write update failed: {e}")))?;
+                        offset = next_offset;
+                        (options.on_progress)(offset, total_bytes);
+                        if total_bytes.is_some_and(|t| offset >= t) {
+                            break;
+                        }
+                    }
+                    416 if offset > 0 && total_bytes.is_some_and(|t| offset >= t) => break,
+                    status => return Err(UpdateTransportError::HttpStatus(status)),
+                }
+            }
+
+            dest.sync_all()
+                .map_err(|e| UpdateTransportError::redacted(format!("sync update temp file failed: {e}")))?;
+            Ok(offset)
+        }
+    }
+
+    fn current_uid() -> Option<u32> {
+        #[cfg(unix)]
+        {
+            Some(rustix::process::geteuid().as_raw())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// Detect packaged runtime facts and construct the desktop's [`UpdaterService`].
+    /// Source/dev builds return an idle, zero-network service with no backend or timers.
+    pub(crate) fn build_desktop_updater(paths: &AppPaths, env: &LaunchEnv, ui: UiSender) -> UpdaterService {
+        let probe = DesktopRuntimeProbe {
+            platform: env.platform,
+            arch: DesktopRuntimeProbe::host_arch(),
+            executable_path: std::env::current_exe().unwrap_or_default(),
+            debug_assertions: cfg!(debug_assertions),
+            runtime_profile_env: env.env_snapshot.get("AIDEN_RUNTIME_PROFILE").map(str::to_owned),
+            app_image: env.env_snapshot.get("APPIMAGE").map(PathBuf::from),
+            app_dir: env.env_snapshot.get("APPDIR").map(PathBuf::from),
+            mount_info: None,
+            uid: current_uid(),
+            #[cfg(unix)]
+            linux_tools: None,
+            #[cfg(unix)]
+            dpkg_info_dir: None,
+            #[cfg(unix)]
+            system_uid: None,
+        };
+        build_desktop_updater_from_probe(paths, env, ui, &probe, false)
+    }
+
+    /// Testable entry point driving [`detect_desktop_environment`] with an injected probe.
+    pub(crate) fn build_desktop_updater_from_probe(
+        paths: &AppPaths,
+        env: &LaunchEnv,
+        ui: UiSender,
+        probe: &DesktopRuntimeProbe,
+        allow_loopback_feed: bool,
+    ) -> UpdaterService {
+        let detected = detect_desktop_environment(probe);
+        if !should_enable_app_updates(&detected.environment) {
+            #[cfg(unix)]
+            {
+                return UpdaterService::for_desktop(detected.environment, detected.linux_package);
+            }
+            #[cfg(not(unix))]
+            {
+                return UpdaterService::new(detected.environment.platform);
+            }
+        }
+
+        let staging_dir = paths.user_data.join("updates");
+        let version = env.version.clone();
+        let is_root = detected.is_root();
+        let environment = detected.environment.clone();
+        let runtime_for_backend = detected;
+        let ui_for_dialog = ui.clone();
+
+        let service = AppUpdateService::new(AppUpdateServiceDeps {
+            environment: environment.clone(),
+            load_backend: Arc::new(move || {
+                let transport = Arc::new(DesktopUpdateTransport::new(allow_loopback_feed));
+                let mut opts = ReleaseUpdaterBackendOptions::production(
+                    version.clone(),
+                    runtime_for_backend.clone(),
+                    staging_dir.clone(),
+                    transport,
+                );
+                opts.allow_loopback_feed = allow_loopback_feed;
+                Arc::new(ReleaseUpdaterBackend::new(opts)) as Arc<dyn UpdaterBackend>
+            }),
+            show_dialog: Arc::new(move |dialog| {
+                ui_for_dialog.send(UiEvent::App(AppEvent::UpdaterDialog(dialog)));
+            }),
+            register_loopback_port: Arc::new(register_feed_proxy_port),
+        })
+        .with_running_as_root(is_root)
+        .with_app_version(env.version.clone());
+
+        let ui_for_snap = ui;
+        let _sub = service.subscribe(Arc::new(move |_snapshot| {
+            ui_for_snap.send(UiEvent::App(AppEvent::UpdaterChanged));
+        }));
+
+        UpdaterService::with_app_service(environment, service, is_root)
+    }
+}
+
 #[cfg(test)]
 mod custom_agent_tests {
     //! port-of: main/services/subagents/subagent-custom-agents.test.ts
@@ -2349,5 +2878,353 @@ mod custom_agent_tests {
         )
         .expect("revoke");
         assert_eq!(custom(&app).status, AgentApprovalStatus::WaitingForApproval);
+    }
+}
+
+#[cfg(test)]
+mod desktop_updater_tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use aiden_core::{EnvSnapshot, Platform};
+    use aiden_feature_settings::SettingsHost;
+    use aiden_shell::host::SidebarHost;
+    use aiden_updater::{
+        AppUpdateCheckOutcome, AppUpdateRestartRefusal, AppUpdateRestartResult, AppUpdateSnapshot, DesktopRuntimeProbe,
+    };
+
+    use super::desktop_updater::build_desktop_updater_from_probe;
+    use crate::app::{App, UiSender, WakeSlot};
+    use crate::launch::{bootstrap, launch_env, test_profile};
+
+    #[test]
+    fn source_build_desktop_keeps_zero_update_traffic_and_unavailable_contract() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = test_profile(dir.path());
+        bootstrap(&paths).expect("bootstrap");
+        let mut app = App::new(paths, launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0)));
+
+        assert!(!app.update_capabilities().app_updates);
+        assert_eq!(app.update_snapshot(), aiden_updater::IDLE_APP_UPDATE_SNAPSHOT);
+        assert_eq!(app.start_update_check(), Some(Ok(AppUpdateCheckOutcome::Unavailable)));
+        assert_eq!(app.restart_to_update(), Ok(AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Unavailable)));
+        assert!(app.update_banner().is_none(), "source build never shows the sidebar update banner");
+    }
+
+    #[test]
+    fn packaged_desktop_updater_fetches_via_ureq_transport_streams_range_and_guards_git_busy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = test_profile(dir.path());
+        bootstrap(&paths).expect("bootstrap");
+
+        let zip_bytes = b"PK\x05\x06desktop-range-payload-bytes-for-sha512-verification".to_vec();
+        let feed_dir = dir.path().join("feed-assets");
+        std::fs::create_dir_all(&feed_dir).expect("mkdir feed");
+        std::fs::write(feed_dir.join("Aiden-Agent-9.9.9-arm64-mac.zip"), &zip_bytes).expect("write zip");
+        let feed_path = aiden_updater::feed::prepare_mac_update_feed(&feed_dir, "arm64", "9.9.9", false)
+            .expect("prepare latest-mac.yml");
+        let feed_yaml = std::fs::read_to_string(&feed_path).expect("read latest-mac.yml");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let base = format!("http://127.0.0.1:{port}");
+        let body_for_server = zip_bytes.clone();
+        let server = std::thread::spawn(move || {
+            // Serve 3 requests: latest-mac.yml (200), asset redirect (302), redirected asset with 206 Partial Content.
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut req_line = String::new();
+                let _read = reader.read_line(&mut req_line);
+                loop {
+                    let mut hdr = String::new();
+                    if reader.read_line(&mut hdr).unwrap_or(0) == 0 || hdr == "\r\n" || hdr == "\n" {
+                        break;
+                    }
+                }
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                if path == "/latest-mac.yml" {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        feed_yaml.len(),
+                        feed_yaml
+                    );
+                    let _w = stream.write_all(resp.as_bytes());
+                } else if path == "/Aiden-Agent-9.9.9-arm64-mac.zip" {
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: /cdn/asset.zip?token=hidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _w = stream.write_all(resp.as_bytes());
+                } else if path == "/cdn/asset.zip?token=hidden" {
+                    let total = body_for_server.len();
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{total}\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n",
+                        total - 1
+                    );
+                    let _w1 = stream.write_all(resp.as_bytes());
+                    let _w2 = stream.write_all(&body_for_server);
+                }
+            }
+        });
+
+        let app_dir = dir.path().join("Aiden Agent.app");
+        let exe = app_dir.join("Contents/MacOS/aiden-desktop");
+        let resources = app_dir.join("Contents/Resources");
+        std::fs::create_dir_all(exe.parent().expect("parent")).expect("mkdir macos");
+        std::fs::create_dir_all(&resources).expect("mkdir resources");
+        std::fs::write(&exe, b"bin").expect("write exe");
+        std::fs::write(resources.join("app-update.yml"), format!("provider: generic\nurl: {base}\n"))
+            .expect("write app-update.yml");
+
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let (ui, _rx) = UiSender::channel(WakeSlot::default());
+        let probe = DesktopRuntimeProbe {
+            platform: Platform::MacOs,
+            arch: "arm64".into(),
+            executable_path: exe,
+            debug_assertions: false,
+            runtime_profile_env: None,
+            app_image: None,
+            app_dir: None,
+            mount_info: None,
+            uid: Some(501),
+            #[cfg(unix)]
+            linux_tools: None,
+            #[cfg(unix)]
+            dpkg_info_dir: None,
+            #[cfg(unix)]
+            system_uid: None,
+        };
+        let updater = build_desktop_updater_from_probe(&paths, &env, ui, &probe, true);
+        let mut app = App::new(paths, env);
+        app.services.updater = updater;
+
+        assert!(app.update_capabilities().app_updates);
+        let outcome = app.services.updater.check_now_async(false).expect("async").wait().outcome;
+        assert_eq!(outcome, AppUpdateCheckOutcome::Ready);
+        assert_eq!(app.update_snapshot(), AppUpdateSnapshot::Ready { version: "9.9.9".into() });
+        assert!(app.update_banner().is_some(), "ready snapshot mounts the sidebar update banner");
+
+        // Busy Git operation blocks restart cleanly with Busy refusal.
+        app.environment_ui.git_busy = true;
+        assert_eq!(
+            app.start_restart_to_update(),
+            Some(Ok(AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Busy)))
+        );
+
+        // Protected "Update and restart" arms post-exit handoff and requests quit WITHOUT
+        // running the installer while the current process still holds ProfileLease!
+        app.environment_ui.git_busy = false;
+        let lease = crate::launch::take_lease(&app.paths).expect("acquire profile lease");
+        let slot = super::desktop_updater::PostExitUpdateSlot::new();
+        app.attach_post_exit_update(slot.clone());
+        assert_eq!(app.start_restart_to_update(), Some(Ok(AppUpdateRestartResult::Accepted)));
+        assert!(app.update_quit_requested, "restart must request current app to quit first");
+        assert!(slot.is_armed(), "install + relaunch must be deferred to post-exit slot");
+        // Verify ProfileLease is still held until drop(lease), then post-exit relaunch acquires it!
+        assert!(crate::launch::take_lease(&app.paths).is_err(), "old process still holds ProfileLease before quit");
+        let relaunch_acquired_lease = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&relaunch_acquired_lease);
+        let paths_for_relaunch = app.paths.clone();
+        slot.arm_custom(Box::new(move || {
+            let new_lease = crate::launch::take_lease(&paths_for_relaunch);
+            flag.store(new_lease.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        }));
+        drop(app);
+        drop(lease);
+        assert!(slot.run_after_lease_release());
+        assert!(
+            relaunch_acquired_lease.load(std::sync::atomic::Ordering::SeqCst),
+            "post-exit relaunch must acquire ProfileLease cleanly after old instance drops it"
+        );
+        server.join().expect("server join");
+    }
+
+    #[test]
+    fn desktop_transport_bounds_cdn_403_reresolution_and_cancels_inflight_promptly() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use aiden_updater::{CancellationToken, TransportDownloadOptions, UpdateTransport, UpdateTransportError};
+
+        // 1. Persistent CDN 403 must re-resolve AT MOST ONCE per chunk (no tight loop!).
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_count_srv = Arc::clone(&req_count);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let base = format!("http://127.0.0.1:{port}");
+        let srv = std::thread::spawn(move || {
+            // Serve up to 6 requests so any unbounded loop would exceed 4.
+            for _ in 0..6 {
+                let _nb = listener.set_nonblocking(false);
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let _rt = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut req_line = String::new();
+                let _read = reader.read_line(&mut req_line);
+                loop {
+                    let mut hdr = String::new();
+                    if reader.read_line(&mut hdr).unwrap_or(0) == 0 || hdr == "\r\n" || hdr == "\n" {
+                        break;
+                    }
+                }
+                req_count_srv.fetch_add(1, Ordering::SeqCst);
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                if path == "/asset.zip" {
+                    let _w = stream.write_all(
+                        b"HTTP/1.1 302 Found\r\nLocation: /cdn/expired.zip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _w =
+                        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let part = tmp.path().join("asset.part");
+        std::fs::write(&part, b"").expect("create part");
+        let transport = super::desktop_updater::DesktopUpdateTransport::new(true);
+        let cancel = CancellationToken::new();
+        let err = transport
+            .download_to_file(TransportDownloadOptions {
+                url: &format!("{base}/asset.zip"),
+                destination: &part,
+                expected_size: Some(1024),
+                stall_timeout_ms: 5_000,
+                cancel: &cancel,
+                on_progress: &|_, _| {},
+            })
+            .unwrap_err();
+        assert_eq!(err, UpdateTransportError::HttpStatus(403));
+        assert_eq!(
+            req_count.load(Ordering::SeqCst),
+            4,
+            "must execute initial origin->CDN 403 plus at most one re-resolve origin->CDN 403"
+        );
+        // Unblock remaining accept iterations cleanly.
+        for _ in 0..2 {
+            let _conn = std::net::TcpStream::connect(("127.0.0.1", port));
+        }
+        let _joined = srv.join();
+
+        // 2. In-flight stalled HTTP request must cancel promptly when CancellationToken fires.
+        let stall_listener = TcpListener::bind("127.0.0.1:0").expect("bind stall");
+        let stall_port = stall_listener.local_addr().expect("addr").port();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let stall_srv = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = stall_listener.accept() {
+                let _done = done_rx.recv_timeout(Duration::from_secs(5));
+            }
+        });
+        let cancel_stall = CancellationToken::new();
+        let cancel_trigger = cancel_stall.clone();
+        let (res_tx, res_rx) = std::sync::mpsc::channel();
+        let part_stall = tmp.path().join("stall.part");
+        std::fs::write(&part_stall, b"").expect("create stall part");
+        let url_stall = format!("http://127.0.0.1:{stall_port}/stalled.zip");
+        std::thread::spawn(move || {
+            let t = super::desktop_updater::DesktopUpdateTransport::new(true);
+            let res = t.download_to_file(TransportDownloadOptions {
+                url: &url_stall,
+                destination: &part_stall,
+                expected_size: Some(1024),
+                stall_timeout_ms: 120_000,
+                cancel: &cancel_stall,
+                on_progress: &|_, _| {},
+            });
+            let _sent = res_tx.send(res);
+        });
+        let (_wait_tx, wait_rx) = std::sync::mpsc::channel::<()>();
+        let _timeout = wait_rx.recv_timeout(Duration::from_millis(50));
+        cancel_trigger.cancel();
+        let outcome = res_rx.recv_timeout(Duration::from_secs(1)).expect("in-flight HTTP must cancel promptly");
+        assert_eq!(outcome, Err(UpdateTransportError::Cancelled));
+        let _sent = done_tx.send(());
+        let _joined = stall_srv.join();
+    }
+
+    #[test]
+    fn packaged_renderer_check_produces_single_feedback_without_duplicate_main_dialog() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = test_profile(dir.path());
+        bootstrap(&paths).expect("bootstrap");
+
+        // Feed announcing an older/equal version -> UpToDate.
+        let feed_dir = dir.path().join("feed-uptodate");
+        std::fs::create_dir_all(&feed_dir).expect("mkdir feed");
+        std::fs::write(feed_dir.join("Aiden-Agent-0.1.0-arm64-mac.zip"), b"zip").expect("write zip");
+        let feed_path = aiden_updater::feed::prepare_mac_update_feed(&feed_dir, "arm64", "0.1.0", false)
+            .expect("prepare latest-mac.yml");
+        let feed_yaml = std::fs::read_to_string(&feed_path).expect("read latest-mac.yml");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let base = format!("http://127.0.0.1:{port}");
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                let _r = reader.read_line(&mut line);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    feed_yaml.len(),
+                    feed_yaml
+                );
+                let _w = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let app_dir = dir.path().join("Aiden Agent.app");
+        let exe = app_dir.join("Contents/MacOS/aiden-desktop");
+        let resources = app_dir.join("Contents/Resources");
+        std::fs::create_dir_all(exe.parent().expect("parent")).expect("mkdir");
+        std::fs::create_dir_all(&resources).expect("mkdir");
+        std::fs::write(&exe, b"bin").expect("write");
+        std::fs::write(resources.join("app-update.yml"), format!("provider: generic\nurl: {base}\n")).expect("write");
+
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let (ui, rx) = UiSender::channel(WakeSlot::default());
+        let probe = DesktopRuntimeProbe {
+            platform: Platform::MacOs,
+            arch: "arm64".into(),
+            executable_path: exe,
+            debug_assertions: false,
+            runtime_profile_env: None,
+            app_image: None,
+            app_dir: None,
+            mount_info: None,
+            uid: Some(501),
+            #[cfg(unix)]
+            linux_tools: None,
+            #[cfg(unix)]
+            dpkg_info_dir: None,
+            #[cfg(unix)]
+            system_uid: None,
+        };
+        let updater = build_desktop_updater_from_probe(&paths, &env, ui.clone(), &probe, true);
+        let mut app = App::new(paths, env);
+        app.services.updater = updater;
+        app.services.ui = ui;
+
+        // Renderer Settings -> About check calls start_update_check() -> check_now_async(false).
+        assert!(app.start_update_check().is_none());
+        let mut dialog_events = 0usize;
+        let mut finished_events = 0usize;
+        let deadline = std::time::Duration::from_secs(3);
+        while let Ok(ev) = rx.recv_timeout(deadline) {
+            match ev {
+                crate::app::UiEvent::App(crate::app::AppEvent::UpdaterDialog(_)) => dialog_events += 1,
+                crate::app::UiEvent::App(crate::app::AppEvent::UpdaterCheckFinished { manual, outcome }) => {
+                    assert!(!manual);
+                    assert_eq!(outcome, AppUpdateCheckOutcome::UpToDate);
+                    finished_events += 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(finished_events, 1, "renderer check must settle once via UpdaterCheckFinished");
+        assert_eq!(dialog_events, 0, "renderer check must NOT emit a duplicate main UpdaterDialog");
+        app.services.updater.dispose();
+        let _joined = srv.join();
     }
 }

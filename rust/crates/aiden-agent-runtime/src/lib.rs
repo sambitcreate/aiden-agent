@@ -91,8 +91,8 @@ pub use ports::{
     ProviderResponseSnapshot, RuntimeExtension,
 };
 pub use session::{
-    CompactionAppend, ContextEntryProjector, ContextEntryProjectors, EFFECT_RECOVERY_MARKER, EffectRecoveryDescriber,
-    EntryKind, MemorySession, ProjectedSession, SessionContext, SessionEntry, SessionError, SessionPort,
-    record_effect_recovery_boundary,
+    BranchSummaryAppend, CompactionAppend, ContextEntryProjector, ContextEntryProjectors, EFFECT_RECOVERY_MARKER,
+    EffectRecoveryDescriber, EntryKind, MemorySession, ProjectedSession, SessionContext, SessionEntry, SessionError,
+    SessionPort, record_effect_recovery_boundary,
 };
 pub use session::{PI_TRANSACTION_MARKER, append_transaction, recover_uncommitted_transaction};

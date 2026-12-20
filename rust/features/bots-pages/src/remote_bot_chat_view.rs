@@ -5,14 +5,17 @@
 //! question), routine and memory cards, shared image reads, queued withdrawal, seen tracking and
 //! Load older pagination.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aiden_core::{IdSource, RandomIds};
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, edit_access, el, row, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, TextHighlight, Tx, col, edit_access, el, row, text_input};
 use serde_json::Value;
 
 use crate::approvals::BotApprovalPrompt;
@@ -37,6 +40,95 @@ use crate::turns::{BotNoticeKind, BotPeerDirection, BotPeerMessageKind, BotTrans
 
 /// Maximum inline image bytes (`MAX_INLINE_IMAGE_BYTES`).
 pub const MAX_INLINE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum inline bytes for a composer attachment (`MAX_ATTACHMENT_INLINE_BYTES`: 16 MiB).
+pub const MAX_ATTACHMENT_INLINE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum total composer attachments per message (`MAX_ATTACHMENTS_PER_MESSAGE`).
+pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 20;
+/// Maximum photos accepted by the paired Bot message protocol (`AIDEN_REMOTE_BOT_MESSAGE_MAX_ATTACHMENTS`).
+pub const MAX_REMOTE_BOT_PHOTOS: usize = 10;
+/// Maximum highlighted Find-in-chat matches (`CHAT_FIND_MATCH_LIMIT`).
+pub const REMOTE_FIND_MATCH_LIMIT: usize = 1_000;
+
+/// One transcript row's slice of the flat Find-in-chat match list `[start, start + count)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteFindRowMatches {
+    pub row_key: String,
+    pub start: usize,
+    pub count: usize,
+}
+
+/// Unicode case-folded non-overlapping byte-range matches of `query` in `haystack`
+/// (mirrors `aiden_transcript_core::chat_find::find_text_matches`).
+pub fn find_remote_text_matches(haystack: &str, query: &str, limit: usize) -> Vec<std::ops::Range<usize>> {
+    if limit == 0 || query.trim().is_empty() || haystack.is_empty() {
+        return Vec::new();
+    }
+    let needle: String = query.chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut folded = String::with_capacity(haystack.len());
+    let mut map: Vec<(usize, usize)> = Vec::with_capacity(haystack.len());
+    for (orig_start, ch) in haystack.char_indices() {
+        let orig_end = orig_start + ch.len_utf8();
+        for lower in ch.to_lowercase() {
+            let len = lower.len_utf8();
+            folded.push(lower);
+            for _ in 0..len {
+                map.push((orig_start, orig_end));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    while out.len() < limit && from < folded.len() {
+        let Some(rel) = folded[from..].find(&needle) else { break };
+        let f_start = from + rel;
+        let f_end = f_start + needle.len();
+        let orig_start = map[f_start].0;
+        let orig_end = map[f_end - 1].1;
+        out.push(orig_start..orig_end);
+        from = f_end;
+    }
+    out
+}
+
+/// Formats Find-in-chat match status (`"No matches"`, `"1 of 3"`, `"1 of 1,000+"`).
+pub fn format_remote_find_status(total: usize, current: usize) -> String {
+    if total == 0 {
+        return "No matches".to_owned();
+    }
+    let capped = total >= REMOTE_FIND_MATCH_LIMIT;
+    let shown_index = current.min(total - 1) + 1;
+    let total_str = if capped { "1,000+".to_owned() } else { total.to_string() };
+    format!("{shown_index} of {total_str}")
+}
+
+fn is_rb_find_bar_key(focused: &str) -> bool {
+    let leaf = focused.rsplit('/').next().unwrap_or(focused);
+    matches!(leaf, "rb-find-bar" | "rb-find-input" | "rb-find-prev" | "rb-find-next" | "rb-find-close")
+}
+
+fn rb_match_highlight_key(index: usize) -> String {
+    format!("rb-find-m-{index}")
+}
+
+fn estimate_attachment_bytes(att: &RemoteBotAttachment) -> usize {
+    if att.is_image() {
+        let raw = att.data.split_once(',').map_or(att.data.as_str(), |(_, b64)| b64).trim();
+        let padding = raw.bytes().rev().take_while(|&b| b == b'=').count();
+        (raw.len() / 4).saturating_mul(3).saturating_sub(padding)
+    } else {
+        att.data.len()
+    }
+}
+
+/// Remaining cumulative inline-byte budget across all staged attachments
+/// (`attachmentInlineBytesRemaining`: shared 16 MiB cap).
+fn attachment_inline_bytes_remaining(attachments: &[RemoteBotAttachment]) -> usize {
+    let used = attachments.iter().fold(0usize, |acc, att| acc.saturating_add(estimate_attachment_bytes(att)));
+    MAX_ATTACHMENT_INLINE_BYTES.saturating_sub(used)
+}
 
 /// The seen-reply record for paired hosts (`remote-bot-seen.ts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -335,6 +427,15 @@ pub enum RemoteBotChatAction {
     ToggleMoreMenu,
     ApprovalShortcutAllow,
     ApprovalShortcutDeny,
+    OpenFind,
+    RememberFindFocus(Option<String>),
+    CloseFind,
+    FindNext,
+    FindPrevious,
+    PickAttachments,
+    RemoveAttachment {
+        index: usize,
+    },
 }
 
 /// A call the host must make on the remote view's behalf. Every `resource_id` is the Bot's, but for
@@ -477,6 +578,10 @@ pub enum RemoteBotChatEffect {
         reply_at: i64,
     },
     OpenBotList,
+    PickAttachments {
+        host_id: String,
+        bot_id: String,
+    },
 }
 
 /// The state backing `RemoteBotChatView`.
@@ -535,6 +640,17 @@ pub struct RemoteBotChatViewState {
     pub approval_status: Option<(String, i64)>,
     pub now_ms: i64,
     pub more_menu_open: bool,
+    pub find_open: bool,
+    pub find_query: String,
+    pub find_match_index: usize,
+    pub find_return_focus: Option<String>,
+    /// Device-local `showToolActivity` preference (`None` falls back to `local_bots_show_tool_activity`).
+    pub show_tool_activity_setting: Option<bool>,
+    /// Fallback derived from local Bots when `show_tool_activity_setting` is unset (`showsBotToolActivity`).
+    pub local_bots_show_tool_activity: bool,
+    /// Status-line wording (`resolveBotChatActivity(stored).wording`, defaults to `Follows`,
+    /// independent of `show_tool_activity_setting`).
+    pub activity_wording_setting: BotActivityWording,
     outbox: Vec<RemoteBotChatEffect>,
 }
 
@@ -588,6 +704,13 @@ impl Default for RemoteBotChatViewState {
             approval_status: None,
             now_ms: 0,
             more_menu_open: false,
+            find_open: false,
+            find_query: String::new(),
+            find_match_index: 0,
+            find_return_focus: None,
+            show_tool_activity_setting: None,
+            local_bots_show_tool_activity: false,
+            activity_wording_setting: BotActivityWording::Follows,
             outbox: Vec::new(),
         }
     }
@@ -607,6 +730,153 @@ impl RemoteBotChatViewState {
             bot_id: bot_id.to_owned(),
             bot_name: bot_name.to_owned(),
             ..Self::default()
+        }
+    }
+
+    /// Whether this device shows Bot tool activity in this chat (`showsBotToolActivity`).
+    pub fn shows_tool_activity(&self) -> bool {
+        self.show_tool_activity_setting.unwrap_or(self.local_bots_show_tool_activity)
+    }
+
+    /// Effective transcript activity level (`botChatActivityOnDevice`).
+    pub fn activity_level(&self) -> BotChatActivityLevel {
+        if self.shows_tool_activity() { BotChatActivityLevel::Detailed } else { BotChatActivityLevel::Quiet }
+    }
+
+    /// Effective live status line wording (`botChatActivityOnDevice`: kept independent of the
+    /// `showToolActivity` toggle, defaulting to `Follows`).
+    pub fn activity_wording(&self) -> BotActivityWording {
+        self.activity_wording_setting
+    }
+
+    /// Whether the paired host supports `bot-attachments-v1` photo uploads.
+    pub fn accepts_photos(&self) -> bool {
+        self.has_feature("bot-attachments-v1")
+    }
+
+    /// Notice shown when a paired host predates `bot-attachments-v1`.
+    pub fn update_for_photos_notice(&self) -> String {
+        format!("Update Aiden on {} to send photos to {}.", self.host_name, self.bot_name)
+    }
+
+    /// Adds picked attachments to the composer, enforcing shared composer caps (20 total, 16 MiB
+    /// inline bytes), paired-host photo support (`bot-attachments-v1`), and the paired Bot protocol
+    /// limit of 10 photos per message at staging time.
+    pub fn add_attachments(&mut self, incoming: Vec<RemoteBotAttachment>) {
+        let mut unsupported_kind = false;
+        let mut unsupported_photo = false;
+        let mut too_large = false;
+        let mut too_many_photos = false;
+        let mut too_many_total = false;
+        for att in incoming {
+            if att.kind != "image" && att.kind != "text" {
+                unsupported_kind = true;
+                continue;
+            }
+            if att.is_image() && !self.accepts_photos() {
+                unsupported_photo = true;
+                continue;
+            }
+            if estimate_attachment_bytes(&att) > attachment_inline_bytes_remaining(&self.attachments) {
+                too_large = true;
+                continue;
+            }
+            if self.attachments.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
+                too_many_total = true;
+                continue;
+            }
+            let current_photos = self.attachments.iter().filter(|a| a.is_image()).count();
+            if att.is_image() && current_photos >= MAX_REMOTE_BOT_PHOTOS {
+                too_many_photos = true;
+                continue;
+            }
+            self.attachments.push(att);
+        }
+        if unsupported_kind {
+            self.toast("error", "Bots take photos and text files for now.");
+        }
+        if unsupported_photo {
+            let notice = self.update_for_photos_notice();
+            self.toast("error", &notice);
+        }
+        if too_large {
+            self.toast("error", "Attachments must total 16 MB or smaller.");
+        }
+        if too_many_photos {
+            self.toast("error", &format!("You can send up to {MAX_REMOTE_BOT_PHOTOS} photos at a time."));
+        }
+        if too_many_total {
+            self.toast("error", &format!("You can attach up to {MAX_ATTACHMENTS_PER_MESSAGE} files per message."));
+        }
+    }
+
+    /// Per-row occurrence slices for `find_query` across the current transcript, capped at
+    /// [`REMOTE_FIND_MATCH_LIMIT`] (1,000), plus the total match count.
+    pub fn find_row_matches(&self) -> (Vec<RemoteFindRowMatches>, usize) {
+        if self.find_query.trim().is_empty() {
+            return (Vec::new(), 0);
+        }
+        let mut rows = Vec::new();
+        let mut total = 0usize;
+        for row in self.transcript_rows() {
+            if total >= REMOTE_FIND_MATCH_LIMIT {
+                break;
+            }
+            let remaining = REMOTE_FIND_MATCH_LIMIT - total;
+            let (row_key, count) = match row {
+                BotTranscriptRow::User { id, text } => {
+                    (format!("u-{id}"), find_remote_text_matches(&text, &self.find_query, remaining).len())
+                }
+                BotTranscriptRow::Assistant { id, text, .. } => {
+                    (format!("a-{id}"), find_remote_text_matches(&text, &self.find_query, remaining).len())
+                }
+                BotTranscriptRow::Routine { id, label, text } => {
+                    let c1 = find_remote_text_matches(&label, &self.find_query, remaining).len();
+                    let c2 = find_remote_text_matches(&text, &self.find_query, remaining.saturating_sub(c1)).len();
+                    (format!("routine-{id}"), c1 + c2)
+                }
+                _ => continue,
+            };
+            if count > 0 {
+                rows.push(RemoteFindRowMatches { row_key, start: total, count });
+                total += count;
+            }
+        }
+        (rows, total)
+    }
+
+    /// Row keys in the current transcript containing at least one match (convenience accessor).
+    pub fn find_matches(&self) -> Vec<String> {
+        self.find_row_matches().0.into_iter().map(|r| r.row_key).collect()
+    }
+
+    /// Total match count across all rows (capped at [`REMOTE_FIND_MATCH_LIMIT`]).
+    pub fn find_match_total(&self) -> usize {
+        self.find_row_matches().1
+    }
+
+    fn clamp_find_index(&mut self) {
+        if !self.find_open {
+            return;
+        }
+        let total = self.find_match_total();
+        if total == 0 {
+            self.find_match_index = 0;
+        } else if self.find_match_index >= total {
+            self.find_match_index = total - 1;
+        }
+    }
+
+    fn step_find(&mut self, forward: bool) {
+        let count = self.find_match_total();
+        if count == 0 {
+            self.find_match_index = 0;
+            return;
+        }
+        if forward {
+            self.find_match_index = (self.find_match_index + 1) % count;
+        } else {
+            self.find_match_index = if self.find_match_index == 0 { count - 1 } else { self.find_match_index - 1 };
         }
     }
 
@@ -941,6 +1211,7 @@ impl RemoteBotChatViewState {
         self.sync_question();
         self.mark_shown_reply();
         self.read_images();
+        self.clamp_find_index();
         std::mem::take(&mut self.outbox)
     }
 
@@ -1080,7 +1351,7 @@ impl RemoteBotChatViewState {
             snapshot.partial.as_deref(),
             &BotTranscriptRowOptions {
                 running: snapshot.state.is_running(),
-                level: BotChatActivityLevel::Detailed,
+                level: self.activity_level(),
                 queued: snapshot.queued.clone(),
             },
         )
@@ -1103,8 +1374,20 @@ impl RemoteBotChatViewState {
         if self.attachments.iter().any(|file| file.kind != "image" && file.kind != "text") {
             return Err("Bots take photos and text files for now.".to_owned());
         }
-        if self.attachments.iter().any(RemoteBotAttachment::is_image) && !self.has_feature("bot-attachments-v1") {
+        if self.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(format!("You can attach up to {MAX_ATTACHMENTS_PER_MESSAGE} files per message."));
+        }
+        let total_bytes =
+            self.attachments.iter().fold(0usize, |acc, file| acc.saturating_add(estimate_attachment_bytes(file)));
+        if total_bytes > MAX_ATTACHMENT_INLINE_BYTES {
+            return Err("Attachments must total 16 MB or smaller.".to_owned());
+        }
+        let photo_count = self.attachments.iter().filter(|file| file.is_image()).count();
+        if photo_count > 0 && !self.has_feature("bot-attachments-v1") {
             return Err(format!("Update Aiden on {} to send photos to {}.", self.host_name, self.bot_name));
+        }
+        if photo_count > MAX_REMOTE_BOT_PHOTOS {
+            return Err(format!("You can send up to {MAX_REMOTE_BOT_PHOTOS} photos at a time."));
         }
         let draft = std::mem::take(&mut self.draft);
         let attachments = std::mem::take(&mut self.attachments);
@@ -1771,6 +2054,29 @@ impl RemoteBotChatViewState {
             RemoteBotChatAction::ToggleMoreMenu => self.more_menu_open = !self.more_menu_open,
             RemoteBotChatAction::NeedsYouNext => self.step_slot(true),
             RemoteBotChatAction::NeedsYouPrevious => self.step_slot(false),
+            RemoteBotChatAction::OpenFind => {
+                self.find_open = true;
+                self.find_match_index = 0;
+            }
+            RemoteBotChatAction::RememberFindFocus(target) => {
+                self.find_return_focus = target;
+            }
+            RemoteBotChatAction::CloseFind => {
+                self.find_open = false;
+                self.find_query.clear();
+                self.find_match_index = 0;
+                self.find_return_focus = None;
+            }
+            RemoteBotChatAction::FindNext => self.step_find(true),
+            RemoteBotChatAction::FindPrevious => self.step_find(false),
+            RemoteBotChatAction::PickAttachments => {
+                self.outbox.push(RemoteBotChatEffect::PickAttachments { host_id, bot_id: resource_id });
+            }
+            RemoteBotChatAction::RemoveAttachment { index } => {
+                if index < self.attachments.len() {
+                    self.attachments.remove(index);
+                }
+            }
         }
     }
 
@@ -1796,6 +2102,9 @@ impl RemoteBotChatViewState {
         if edits.question_custom.text != self.question.custom {
             edits.question_custom = TextEdit::new(self.question.custom.clone());
         }
+        if edits.find_query.text != self.find_query {
+            edits.find_query = TextEdit::new(self.find_query.clone());
+        }
     }
 
     /// Words typed in one of the chat's fields.
@@ -1803,6 +2112,10 @@ impl RemoteBotChatViewState {
         match text {
             BotPaneText::Composer(text) => self.draft = text,
             BotPaneText::QuestionCustom(text) => self.question.custom = text,
+            BotPaneText::FindQuery(text) => {
+                self.find_query = text;
+                self.find_match_index = 0;
+            }
         }
     }
 }
@@ -1920,11 +2233,56 @@ fn empty_state<S: 'static>(
     body
 }
 
+/// Host callback that renders the Bot's header avatar (with photo if present) given `working: bool`.
+pub type RemoteBotAvatarRenderer = Rc<dyn Fn(bool) -> El>;
+
+/// Host callback that renders a message body as Markdown given `(row_key, markdown_source, pal, typo)`.
+pub type RemoteBotMarkdownRenderer = Rc<dyn Fn(&str, &str, &Pal, &Type) -> El>;
+
+/// Host-supplied rendering hooks for [`remote_bot_chat_view_with_hooks`] (avatar/photo and Markdown).
+#[derive(Default)]
+pub struct RemoteBotChatViewHooks {
+    /// Renders the Bot's header avatar (with photo if present) given `working: bool`.
+    pub render_avatar: Option<RemoteBotAvatarRenderer>,
+    /// Renders a message body as Markdown given `(row_key, markdown_source, pal, typo)`.
+    pub render_markdown: Option<RemoteBotMarkdownRenderer>,
+}
+
+impl Clone for RemoteBotChatViewHooks {
+    fn clone(&self) -> Self {
+        Self { render_avatar: self.render_avatar.clone(), render_markdown: self.render_markdown.clone() }
+    }
+}
+
 /// Renders `RemoteBotChatView` (`remote-bot-chat-view.tsx`).
 pub fn remote_bot_chat_view<S: 'static>(
     state: &RemoteBotChatViewState,
     edits: &BotChatPaneEdits,
     edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
+    on_action: Cb<S>,
+    on_text: crate::ActionCallback<S, BotPaneText>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    remote_bot_chat_view_with_hooks(
+        state,
+        edits,
+        edits_access,
+        &RemoteBotChatViewHooks::default(),
+        on_action,
+        on_text,
+        p,
+        t,
+    )
+}
+
+/// Renders `RemoteBotChatView` with host-supplied avatar/photo and Markdown hooks.
+#[allow(clippy::too_many_arguments, reason = "view function mirrors component props plus hooks")]
+pub fn remote_bot_chat_view_with_hooks<S: 'static>(
+    state: &RemoteBotChatViewState,
+    edits: &BotChatPaneEdits,
+    edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
+    hooks: &RemoteBotChatViewHooks,
     on_action: Cb<S>,
     on_text: crate::ActionCallback<S, BotPaneText>,
     p: &Pal,
@@ -1979,15 +2337,171 @@ pub fn remote_bot_chat_view<S: 'static>(
     let running = snapshot.state.is_running();
     let paused = state.paused();
 
-    // Header title ("Planner on Studio") and actions (More menu for hand-off hosts).
+    // Header title (avatar/photo + "Planner on Studio") and Find / More actions.
+    let avatar_el = match &hooks.render_avatar {
+        Some(render) => el().key("rb-header-avatar").a11y_hidden().child(render(running)),
+        None => el()
+            .key("rb-header-avatar")
+            .a11y_hidden()
+            .size(22.0, 22.0)
+            .circle()
+            .fill(p.control)
+            .items_center()
+            .justify_center()
+            .child(rune::icon(&aiden_icons::lucide::BOT, 12.0).color(p.text2)),
+    };
+    let cb_find = on_action.clone();
+    let find_btn = Button::<S>::new("rb-find-open", "Find")
+        .aria_label("Find in chat")
+        .icon(&aiden_icons::lucide::SEARCH)
+        .icon_only()
+        .size(Size::Small)
+        .variant(Variant::Bar)
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            let return_focus = tx.focused().filter(|k| !is_rb_find_bar_key(k)).map(str::to_owned);
+            cb_find(s, RemoteBotChatAction::RememberFindFocus(return_focus));
+            cb_find(s, RemoteBotChatAction::OpenFind);
+            tx.focus_when_shown("rb-find-input", false);
+            tx.select_all_text("rb-find-input");
+        })
+        .build(p, t);
     root = root.child(
         row()
             .key("rb-header")
             .gap(8.0)
             .items_center()
+            .child(avatar_el)
             .child(styled(state.bot_name.clone(), t.strong, p.text))
-            .child(styled(format!("on {}", state.host_name), t.small, p.text3)),
+            .child(styled(format!("on {}", state.host_name), t.small, p.text3))
+            .child(find_btn),
     );
+    let (find_rows, find_total) = if state.find_open { state.find_row_matches() } else { (Vec::new(), 0) };
+    let active_match_index = if find_total == 0 { 0 } else { state.find_match_index.min(find_total - 1) };
+    let active_match_key = find_rows
+        .iter()
+        .find(|r| active_match_index >= r.start && active_match_index < r.start + r.count)
+        .map(|r| r.row_key.clone());
+    let scroll_for_index = |rows: &[RemoteFindRowMatches], idx: usize, tx: &mut Tx| {
+        if let Some(row_match) = rows.iter().find(|r| idx >= r.start && idx < r.start + r.count) {
+            tx.scroll_center_in_instant("remote-bot-transcript", format!("rb-{}", row_match.row_key));
+            tx.scroll_center_in_instant("remote-bot-transcript", rb_match_highlight_key(idx));
+        }
+    };
+    if state.find_open {
+        let cb_find_text = on_text.clone();
+        let cb_prev = on_action.clone();
+        let cb_next = on_action.clone();
+        let cb_close = on_action.clone();
+        let cb_input_keys = on_action.clone();
+        let return_focus_for_close = state.find_return_focus.clone();
+        let return_focus_for_input = state.find_return_focus.clone();
+        let rows_for_prev = find_rows.clone();
+        let rows_for_next = find_rows.clone();
+        let rows_for_input = find_rows.clone();
+        let count_text = if state.find_query.trim().is_empty() {
+            String::new()
+        } else {
+            format_remote_find_status(find_total, active_match_index)
+        };
+        let find_input = text_input(&edits.find_query, t.small)
+            .key("rb-find-input")
+            .role("searchbox")
+            .label("Find in chat")
+            .single_line()
+            .placeholder("Find in chat".to_owned(), p.text2)
+            .color(p.text)
+            .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).find_query))
+            .on_input_change(move |s: &mut S, _tx| {
+                let value = edits_access(s).find_query.text.clone();
+                cb_find_text(s, BotPaneText::FindQuery(value));
+            })
+            .on_input_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+                if ev.key == Key::Escape {
+                    cb_input_keys(s, RemoteBotChatAction::CloseFind);
+                    if let Some(target) = &return_focus_for_input {
+                        tx.return_focus(target.clone(), tx.focus_visible());
+                    }
+                    return true;
+                }
+                let is_step_g = (matches!(ev.key, Key::Command('g' | 'G'))
+                    || matches!(&ev.key, Key::Text(c) if c.eq_ignore_ascii_case("g")))
+                    && (ev.mods.cmd || ev.mods.ctrl)
+                    && !ev.mods.alt;
+                if ev.key == Key::Enter || is_step_g {
+                    let forward = !ev.mods.shift;
+                    cb_input_keys(
+                        s,
+                        if forward { RemoteBotChatAction::FindNext } else { RemoteBotChatAction::FindPrevious },
+                    );
+                    if find_total > 0 {
+                        let next_idx = if forward {
+                            (active_match_index + 1) % find_total
+                        } else if active_match_index == 0 {
+                            find_total - 1
+                        } else {
+                            active_match_index - 1
+                        };
+                        scroll_for_index(&rows_for_input, next_idx, tx);
+                    }
+                    return true;
+                }
+                false
+            });
+        let prev_btn = Button::<S>::new("rb-find-prev", "Previous")
+            .aria_label("Previous match")
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .disabled(find_total == 0)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                cb_prev(s, RemoteBotChatAction::FindPrevious);
+                if find_total > 0 {
+                    let next_idx = if active_match_index == 0 { find_total - 1 } else { active_match_index - 1 };
+                    scroll_for_index(&rows_for_prev, next_idx, tx);
+                }
+            })
+            .build(p, t);
+        let next_btn = Button::<S>::new("rb-find-next", "Next")
+            .aria_label("Next match")
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .disabled(find_total == 0)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                cb_next(s, RemoteBotChatAction::FindNext);
+                if find_total > 0 {
+                    let next_idx = (active_match_index + 1) % find_total;
+                    scroll_for_index(&rows_for_next, next_idx, tx);
+                }
+            })
+            .build(p, t);
+        let close_btn = Button::<S>::new("rb-find-close", "Close")
+            .aria_label("Close find")
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                cb_close(s, RemoteBotChatAction::CloseFind);
+                if let Some(target) = &return_focus_for_close {
+                    tx.return_focus(target.clone(), tx.focus_visible());
+                }
+            })
+            .build(p, t);
+        root = root.child(
+            row()
+                .key("rb-find-bar")
+                .role("search")
+                .label("Find in chat")
+                .items_center()
+                .gap(6.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .fill(p.control)
+                .child(find_input)
+                .child(el().key("rb-find-count").role("status").child(styled(count_text, t.small, p.text2)))
+                .child(prev_btn)
+                .child(next_btn)
+                .child(close_btn),
+        );
+    }
     if state.serves_handoffs() {
         let cb_open = on_action.clone();
         let label = format!("More for {}", state.bot_name);
@@ -2053,19 +2567,41 @@ pub fn remote_bot_chat_view<S: 'static>(
 
     // ---- Transcript -----------------------------------------------------------------------
     let rows = state.transcript_rows();
+    let find_query_active =
+        (state.find_open && !state.find_query.trim().is_empty()).then_some(state.find_query.as_str());
+    let row_match_start =
+        |key: &str| -> Option<usize> { find_rows.iter().find(|r| r.row_key == key && r.count > 0).map(|r| r.start) };
     let mut transcript = col().key("remote-bot-transcript").role("region").label("Chat").gap(6.0);
     for row_item in &rows {
         match row_item {
             BotTranscriptRow::User { id, text: body } => {
-                transcript = transcript.child(message_row(state, &format!("u-{id}"), body, "You", &on_action, p, t));
+                let row_key = format!("u-{id}");
+                let matched = active_match_key.as_deref() == Some(row_key.as_str());
+                let find_ctx =
+                    find_query_active.zip(row_match_start(&row_key)).map(|(q, start)| (q, start, active_match_index));
+                transcript = transcript
+                    .child(message_row(state, &row_key, body, "You", true, matched, find_ctx, hooks, &on_action, p, t));
             }
             BotTranscriptRow::Assistant { id, text: body, streaming } => {
                 let key = format!("a-{id}");
+                let matched = active_match_key.as_deref() == Some(key.as_str());
+                let find_ctx =
+                    find_query_active.zip(row_match_start(&key)).map(|(q, start)| (q, start, active_match_index));
                 transcript = transcript.child(if *streaming {
-                    styled(body.clone(), t.regular, p.text).key(format!("rb-{key}"))
+                    render_message_body(&format!("rb-{key}"), body, false, matched, find_ctx, hooks, p, t)
                 } else {
-                    message_row(state, &key, body, &state.bot_name, &on_action, p, t)
+                    message_row(state, &key, body, &state.bot_name, false, matched, find_ctx, hooks, &on_action, p, t)
                 });
+            }
+            BotTranscriptRow::Recap { id, steps, .. } => {
+                let summary = if steps.len() == 1 {
+                    steps[0].label.clone()
+                } else {
+                    let labels: Vec<&str> = steps.iter().map(|s| s.label.as_str()).collect();
+                    format!("{} steps · {}", steps.len(), labels.join(", "))
+                };
+                transcript = transcript
+                    .child(el().key(format!("rb-recap-{id}")).role("note").child(styled(summary, t.small, p.text3)));
             }
             BotTranscriptRow::Peer { id, direction, peer_name, message_kind, .. } => {
                 let kind = match message_kind {
@@ -2080,13 +2616,15 @@ pub fn remote_bot_chat_view<S: 'static>(
                 transcript = transcript.child(el().key(format!("rb-peer-{id}")).role("note").child(line));
             }
             BotTranscriptRow::Routine { id, label, text: body } => {
-                transcript = transcript.child(
-                    col().key(format!("rb-routine-{id}")).child(styled(label.clone(), t.small, p.text2)).child(styled(
-                        body.clone(),
-                        t.regular,
-                        p.text,
-                    )),
-                );
+                let key = format!("routine-{id}");
+                let find_ctx =
+                    find_query_active.zip(row_match_start(&key)).map(|(q, start)| (q, start, active_match_index));
+                let node = col().key(format!("rb-{key}")).child(styled(label.clone(), t.small, p.text2)).child(styled(
+                    body.clone(),
+                    t.regular,
+                    p.text,
+                ));
+                transcript = transcript.child(apply_remote_find_highlights(node, find_ctx, p));
             }
             BotTranscriptRow::Queued { id, submission_id, text: body } => {
                 let mut r = row()
@@ -2275,7 +2813,7 @@ pub fn remote_bot_chat_view<S: 'static>(
     root = root.child(transcript);
 
     if let Some(activity) = state.status_activity() {
-        let word = activity_word(&activity.phase, activity.app.as_deref(), BotActivityWording::Follows);
+        let word = activity_word(&activity.phase, activity.app.as_deref(), state.activity_wording());
         let mut line = word.clone();
         if let Some(elapsed) = elapsed_label(activity.started_at, state.now_ms) {
             line.push_str(&format!(" · {elapsed}"));
@@ -2522,8 +3060,47 @@ pub fn remote_bot_chat_view<S: 'static>(
             1 => root = root.child(styled("1 attachment is ready.".to_owned(), t.small, p.text2)),
             count => root = root.child(styled(format!("{count} attachments are ready."), t.small, p.text2)),
         }
+        if !state.attachments.is_empty() {
+            let mut chips = row().key("rb-attachments").gap(6.0).items_center();
+            for (index, att) in state.attachments.iter().enumerate() {
+                let cb_rm = on_action.clone();
+                chips = chips.child(
+                    row()
+                        .key(format!("rb-attachment-{index}"))
+                        .items_center()
+                        .gap(4.0)
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(aiden_theme::generated::RADII.pill)
+                        .fill(p.control)
+                        .child(styled(att.name.clone(), t.small, p.text))
+                        .child(
+                            Button::<S>::new(format!("rb-attachment-remove-{index}"), "Remove")
+                                .aria_label(format!("Remove {}", att.name))
+                                .size(Size::Small)
+                                .variant(Variant::Transparent)
+                                .on_press(move |s: &mut S, _tx: &mut Tx| {
+                                    cb_rm(s, RemoteBotChatAction::RemoveAttachment { index });
+                                })
+                                .build(p, t),
+                        ),
+                );
+            }
+            root = root.child(chips);
+        }
         let nothing_to_send = state.draft.trim().is_empty() && state.attachments.is_empty();
         let mut actions = row().key("rb-composer-actions").gap(6.0).items_center();
+        let cb_attach = on_action.clone();
+        actions = actions.child(
+            Button::<S>::new("rb-attach", "Attach")
+                .aria_label("Attach files")
+                .icon(&aiden_icons::lucide::PLUS)
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .disabled(blocked)
+                .on_press(move |s: &mut S, _tx: &mut Tx| cb_attach(s, RemoteBotChatAction::PickAttachments))
+                .build(p, t),
+        );
         if running && !has_handoff {
             if offers_queue {
                 let cb_q = on_action.clone();
@@ -2592,10 +3169,55 @@ pub fn remote_bot_chat_view<S: 'static>(
         root = root.child(stack);
     }
 
-    // Keyboard approval shortcuts on the root (⌘⌫ denies; ⌘↩ allows only when canAllow).
+    // Keyboard shortcuts on the root: ⌘F / Ctrl+F opens Find, ⌘G / ⇧⌘G steps Find, Escape closes
+    // Find (returning focus without scrolling), and ⌘⌫ denies / ⌘↩ allows an approval when offered.
     let cb_keys = on_action.clone();
     let (allow_offered, deny_offered) = (state.approval_shortcut_offered(true), state.approval_shortcut_offered(false));
-    root = root.on_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
+    let find_open = state.find_open;
+    let return_focus_for_esc = state.find_return_focus.clone();
+    let rows_for_root_g = find_rows;
+    root = root.on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+        if ev.key == Key::Escape && find_open {
+            cb_keys(s, RemoteBotChatAction::CloseFind);
+            if let Some(target) = &return_focus_for_esc {
+                tx.return_focus(target.clone(), tx.focus_visible());
+            }
+            return true;
+        }
+        let is_find =
+            matches!(ev.key, Key::Command('f' | 'F')) || matches!(&ev.key, Key::Text(c) if c.eq_ignore_ascii_case("f"));
+        if is_find && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift {
+            let return_focus = tx.focused().filter(|k| !is_rb_find_bar_key(k)).map(str::to_owned);
+            cb_keys(s, RemoteBotChatAction::RememberFindFocus(return_focus));
+            cb_keys(s, RemoteBotChatAction::OpenFind);
+            tx.focus_when_shown("rb-find-input", false);
+            tx.select_all_text("rb-find-input");
+            return true;
+        }
+        let is_step_g = (matches!(ev.key, Key::Command('g' | 'G'))
+            || matches!(&ev.key, Key::Text(c) if c.eq_ignore_ascii_case("g")))
+            && (ev.mods.cmd || ev.mods.ctrl)
+            && !ev.mods.alt;
+        if find_open && is_step_g {
+            let forward = !ev.mods.shift;
+            cb_keys(s, if forward { RemoteBotChatAction::FindNext } else { RemoteBotChatAction::FindPrevious });
+            if find_total > 0 {
+                let next_idx = if forward {
+                    (active_match_index + 1) % find_total
+                } else if active_match_index == 0 {
+                    find_total - 1
+                } else {
+                    active_match_index - 1
+                };
+                if let Some(row_match) =
+                    rows_for_root_g.iter().find(|r| next_idx >= r.start && next_idx < r.start + r.count)
+                {
+                    tx.scroll_center_in_instant("remote-bot-transcript", format!("rb-{}", row_match.row_key));
+                    tx.scroll_center_in_instant("remote-bot-transcript", rb_match_highlight_key(next_idx));
+                }
+            }
+            return true;
+        }
         if ev.key != Key::Enter && ev.key != Key::Backspace {
             return false;
         }
@@ -2618,12 +3240,75 @@ pub fn remote_bot_chat_view<S: 'static>(
     root
 }
 
+fn apply_remote_find_highlights(el: El, find_ctx: Option<(&str, usize, usize)>, p: &Pal) -> El {
+    let Some((query, start, active)) = find_ctx else { return el };
+    let query = query.to_owned();
+    let warning = p.support[2];
+    let match_bg = warning.fill.alpha(warning.fill.a * 0.28);
+    let cursor = Cell::new(start);
+    el.highlight_texts(move |s| {
+        let remaining = REMOTE_FIND_MATCH_LIMIT.saturating_sub(cursor.get());
+        if remaining == 0 {
+            return Vec::new();
+        }
+        let ranges = find_remote_text_matches(s, &query, remaining);
+        let mut out = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let idx = cursor.get();
+            cursor.set(idx + 1);
+            let mut hl = if idx == active {
+                TextHighlight::new(range, warning.fill).color(warning.foreground)
+            } else {
+                TextHighlight::new(range, match_bg)
+            };
+            hl = hl.radius(0.0).pad(0.0).vpad(0.0).key(rb_match_highlight_key(idx));
+            out.push(hl);
+        }
+        out
+    })
+}
+
+#[allow(clippy::too_many_arguments, reason = "message body carries bubble role, find highlight context, and hooks")]
+fn render_message_body(
+    key: &str,
+    body: &str,
+    is_user: bool,
+    matched: bool,
+    find_ctx: Option<(&str, usize, usize)>,
+    hooks: &RemoteBotChatViewHooks,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let content = if !is_user && let Some(render_md) = &hooks.render_markdown {
+        render_md(key, body, p, t)
+    } else {
+        styled(body.to_owned(), t.regular, p.text)
+    };
+    let content = apply_remote_find_highlights(content, find_ctx, p);
+    let mut node = el().key(key.to_owned()).child(content);
+    if is_user {
+        node = node.px(12.0).py(8.0).squircle(aiden_theme::generated::RADII.card).fill(if matched {
+            p.list_selection
+        } else {
+            p.control
+        });
+    } else if matched {
+        node = node.px(6.0).py(4.0).radius(aiden_theme::generated::RADII.xs).fill(p.list_selection);
+    }
+    node
+}
+
 /// One message, with its Copy and Reply.
+#[allow(clippy::too_many_arguments, reason = "message row carries bubble role, match highlight and hooks")]
 fn message_row<S: 'static>(
     state: &RemoteBotChatViewState,
     id: &str,
     body: &str,
     from: &str,
+    is_user: bool,
+    matched: bool,
+    find_ctx: Option<(&str, usize, usize)>,
+    hooks: &RemoteBotChatViewHooks,
     cb: &Cb<S>,
     p: &Pal,
     t: &Type,
@@ -2643,7 +3328,7 @@ fn message_row<S: 'static>(
         .key(format!("rb-message-{id}"))
         .gap(6.0)
         .items_start()
-        .child(styled(body.to_owned(), t.regular, p.text).key(format!("rb-{id}")))
+        .child(render_message_body(&format!("rb-{id}"), body, is_user, matched, find_ctx, hooks, p, t))
         .child(trigger);
     if open {
         let item = |label: &'static str, action: RemoteBotChatAction| {

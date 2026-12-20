@@ -82,6 +82,27 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_millis(aiden_voice::cleanup::DI
 /// How long a cleanup request that was ended for its timeout may take to report its usage.
 const CLEANUP_ABORT_GRACE: Duration = Duration::from_millis(200);
 
+/// An active History recording playback child paired with its private temporary WAV file.
+/// Dropping the handle stops the child (if still running) and deletes the temporary WAV file so
+/// raw dictation audio is never left persisted on disk after playback ends, stops, or quits.
+pub struct HistoryPlayback {
+    /// History entry id being played.
+    pub id: String,
+    /// Running system audio player process.
+    pub child: std::process::Child,
+    /// Temporary private (`0600`) WAV file staged for the player.
+    pub path: PathBuf,
+}
+
+impl Drop for HistoryPlayback {
+    fn drop(&mut self) {
+        // A recording that already finished has nothing to stop; clean up the staging WAV either way.
+        self.child.kill().ok();
+        self.child.wait().ok();
+        std::fs::remove_file(&self.path).ok();
+    }
+}
+
 /// What a finished capture is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CaptureTarget {
@@ -1886,8 +1907,8 @@ pub struct DictationRuntime {
     pub pill: Arc<PillBridge>,
     /// A Google key setup the Voice page asked for (`StartGoogleApiKeySetup`).
     pub gemini_key_setup: Option<GeminiKeySetup>,
-    /// The History recording playing now (`afplay`), with its entry id.
-    pub playback: Option<(String, std::process::Child)>,
+    /// The History recording playing now (with its entry id and private staging WAV).
+    pub playback: Option<HistoryPlayback>,
     /// The on-device engines.
     pub local: LocalVoice,
     /// Linux XDG GlobalShortcuts portal supervisor (`LinuxDictationPortal`).
@@ -1895,6 +1916,14 @@ pub struct DictationRuntime {
     /// Hold-to-talk settings transaction (`DictationHoldSettingsTransaction`).
     pub hold_settings_tx:
         aiden_voice::hold_settings::DictationHoldSettingsTransaction<crate::dictation_linux::DesktopHoldPortal>,
+    /// Monotonic revision fencing asynchronous Linux portal binds against newer Settings edits.
+    pub(crate) hold_bind_rev: u64,
+    /// Latest requested hold-to-talk preference (`true` = Hold or Hybrid, `false` = Toggle).
+    pub(crate) hold_bind_latest_hold: bool,
+    /// Number of in-flight background portal binds awaiting settlement on the UI thread.
+    pub(crate) hold_bind_pending: usize,
+    pub(crate) hold_bind_tx: Sender<(u64, aiden_voice::preferences::DictationActivationMode, Result<(), String>)>,
+    pub(crate) hold_bind_rx: Receiver<(u64, aiden_voice::preferences::DictationActivationMode, Result<(), String>)>,
     /// History Retries running on background threads (`dictation:historyRetry`): entry id and
     /// the delivered text or the error message.
     history_retry_tx: Sender<(String, Result<String, String>)>,
@@ -1936,6 +1965,7 @@ impl DictationRuntime {
         let (jobs_tx, jobs_rx) = channel();
         let (hold_tx, hold_rx) = channel();
         let (history_retry_tx, history_retry_rx) = channel();
+        let (hold_bind_tx, hold_bind_rx) = channel();
         let mut coordinator = DictationCoordinator::new(DesktopDictationDeps {
             clock,
             outbox: Vec::new(),
@@ -1992,6 +2022,11 @@ impl DictationRuntime {
             local: LocalVoice::for_app(user_data),
             linux_portal,
             hold_settings_tx,
+            hold_bind_rev: 0,
+            hold_bind_latest_hold: false,
+            hold_bind_pending: 0,
+            hold_bind_tx,
+            hold_bind_rx,
             history_retry_tx,
             history_retry_rx,
             pending_history_retries: 0,
@@ -2047,13 +2082,9 @@ impl DictationRuntime {
         self.coordinator.deps_mut().clipboard.push(text);
     }
 
-    /// `stopPlayback`.
+    /// `stopPlayback`: stops the player and deletes its temporary WAV via [`HistoryPlayback::drop`].
     pub fn stop_playback(&mut self) {
-        if let Some((_, mut child)) = self.playback.take() {
-            // A recording that already finished has nothing to stop.
-            child.kill().ok();
-            child.wait().ok();
-        }
+        drop(self.playback.take());
     }
 
     /// Whether the composer mic is recording.
@@ -3224,6 +3255,13 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             HoldEvent::Failed => s.dictation.coordinator.on_hold_watch_failed(),
         }
     }
+    while let Ok((rev, mode, outcome)) = s.dictation.hold_bind_rx.try_recv() {
+        s.dictation.hold_bind_pending = s.dictation.hold_bind_pending.saturating_sub(1);
+        changed |= crate::hosts::voice::finish_hold_portal_bind(s, rev, mode, outcome);
+    }
+    if s.dictation.hold_bind_pending > 0 {
+        tx.wake_after(ACTIVE_POLL);
+    }
     for portal_event in s.dictation.linux_portal.drain_events() {
         changed = true;
         match portal_event {
@@ -3357,10 +3395,11 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     for text in std::mem::take(&mut s.dictation.coordinator.deps_mut().clipboard) {
         tx.copy(text);
     }
-    // `element.onended`: a finished History recording stops showing Stop playback.
-    if let Some((id, child)) = s.dictation.playback.as_mut() {
-        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
-            if s.voice_ui.history.playing_id.as_deref() == Some(id.as_str()) {
+    // `element.onended`: a finished History recording stops showing Stop playback and deletes its
+    // temporary staging WAV when `HistoryPlayback` drops.
+    if let Some(playback) = s.dictation.playback.as_mut() {
+        if matches!(playback.child.try_wait(), Ok(Some(_)) | Err(_)) {
+            if s.voice_ui.history.playing_id.as_deref() == Some(playback.id.as_str()) {
                 s.voice_ui.history.playing_id = None;
             }
             s.dictation.playback = None;

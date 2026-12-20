@@ -1,12 +1,12 @@
 # aiden-desktop
 
-The Aiden desktop app on Rune (v0.5 Bots and media: plan section 10). The library holds the app; `src/main.rs` is a thin binary.
+The Aiden desktop app on Rune (v0.1–v0.7 ledger parity, v0.8 gap closure, and the v1.0 implementation wave landed; rollout/cutover pending: plan section 10, [docs/electron-cutover.md](../../docs/electron-cutover.md)). Supported hosts: macOS and Linux only (Windows is unsupported for v1.0). The library holds the app; `src/main.rs` is a thin binary.
 
 - `App::new(paths, env)` and `view::view` build the app. `aiden-e2e`'s `AppHarness` hosts them in-process on a plain Rune runtime, and the binary opens the window.
 - The window opens at the size saved in `main-window-state.json` (else 1280x800, with a minimum of 390x456) and restores maximized. On macOS it uses an inset, title-less bar with the traffic lights at (14, 20). On macOS the app keeps running when its last window closes, and reopening it shows the window again.
 - `--version` prints the crate version. `--profile-dir <dir>` puts userData, the portable root and home under `<dir>`, which tests and offscreen renders use.
 - Rune's headless flags render without a window, for example `--scene <name> --snap <png> --tree <json> --theme light|dark --settle --frames N`.
-  - The scenes are in `src/scenes.rs`: first-launch, chat-history, streaming, approval-pending, workspace-picker, settings-appearance and onboarding.
+  - The 8 scenes are in `src/scenes.rs`: `first-launch`, `chat-history`, `streaming`, `approval-pending`, `workspace-picker`, `settings-appearance`, `onboarding`, and `inline-visuals` (the first 7 have React golden tests in `tests/golden/main.rs`).
 - In debug builds, `src/write_guard.rs` asserts that every profile path the app writes is one `WriteAllowlist::desktop()` grants.
 
 ## Module layout
@@ -128,15 +128,11 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
 
 ## Known gaps
 
-The master plan's Status and sections 8.3–8.7 list the deviations; desktop-specific notes:
+The master plan's Status and sections 8.3–8.9 list the deviations, and [docs/electron-cutover.md](../../docs/electron-cutover.md) tracks the v1.0 cutover gates; desktop-specific notes:
 
-- **Goldens.** Every scene has a React reference (`PIXEL_REFERENCE_PENDING` is empty). Trees pass
-  for 5 of 7 scenes (`streaming` and `approval-pending`: the React story shows a detached run,
-  the scene a live turn); pixels fail on transcript layout, the settings (0/8) and onboarding (0/5)
-  baselines, and the residual classes in plan 8.3. Both golden CI jobs stay report-only.
-- **Hidden on purpose, never stubbed (plan 8.2 / v0.6+):** Design mode / Studios surfaces remain
-  hidden until v0.6; v0.3–v0.5 surfaces (Scheduled, Browser, Voice/Mic, Read Aloud, Live, Devices,
-  Bots, Bot computers) are now mounted subject to `hostPlatformCapabilities`.
+- **Goldens.** All 7 tested scenes have React references (`PIXEL_REFERENCE_PENDING` is empty; `inline-visuals` has no React story yet). Both `rust-macos` and `rust-goldens-linux` stay report-only pending the orchestrator's v1.0 React reference refresh (updating `rust/tools/reference-shots/lib/v01-hidden.mjs` past `v0.4` and `rust/tools/linux/run.sh` past `v0.3`) and residual pixel/tree reconciliation (`docs/plans/rust-rune-port-plan.md` §8.3, §8.9).
+- **Platform & capability gating (plan §8.2, `host-platform-capabilities.ts`).** v0.3–v0.7 surfaces (Scheduled, Browser, Voice/Mic, Read Aloud, Live, Devices, Bots, Bot computers, Design mode / Studios, Images Studio behind `AIDEN_EXPERIMENTAL_CREATE_IMAGES`) are mounted subject to `hostPlatformCapabilities` (macOS and Linux only; Windows is unsupported for v1.0). `SettingsSection::ImageGeneration` is implemented in `aiden-feature-settings`, but `settings_capabilities_for` (`src/hosts/settings.rs`) currently omits it from `ported`, so the Settings page stays hidden regardless of `AIDEN_EXPERIMENTAL_CREATE_IMAGES`.
+- **Profile singleton lock.** `aiden-desktop` currently enforces `aiden-rust.lock` (`ProfileLease`) only; wiring `aiden_profile::singleton` Chromium `ProcessSingleton` probe/claim is a Phase 0 pre-cutover gate in [docs/electron-cutover.md](../../docs/electron-cutover.md).
 - **Provider failures.** The runtime attaches `providerFailure` to the terminal outcome and the
   saved reply keeps it, so a failed turn reloads as the TS failure card with the fixed TS copy.
 - **Portable root README.** On first run, `aiden-config` writes the portable root's `README.md`
@@ -147,10 +143,12 @@ The master plan's Status and sections 8.3–8.7 list the deviations; desktop-spe
   pinned revision).
 - **Approvals.** A legacy `{permission: 'full'}` workspace uses `legacyAccessOf 'full'`; other
   workspaces with no explicit approval mode keep the legacy Ask card (stricter than TS). Auto mode
-  runs the classifier judge and the rules page applies before it. `approval-rules.json` is not yet
-  in `WriteAllowlist::desktop()` (plan Status, "Resume here"). Narrowing a Full workspace to Ask does not cancel its
-  in-flight turns.
-- **Analytics.** Consent only, Noop transport (PostHog is v0.3), so approval-card events are not
-  sent.
+  runs the classifier judge and the rules page applies before it (`approval-rules.json` and
+  `tool-approval-rules.json` are both in `WriteAllowlist::desktop()`). Narrowing a Full workspace to
+  Ask does not cancel its in-flight turns.
+- **Analytics & crash capture.** Non-distribution builds use `NoopTransport` and embed no PostHog
+  key; the `PostHogTransport` in `aiden-analytics` activates only with the `distribution` feature
+  against the fixed US host and event registry. Local crash capture records Rust panics only as
+  `0600` local JSON `.dmp` files under `userData/Crashpad` (plan §8.9).
 - **Quick Chat** opens on the primary display (the pinned Rune has no pointer-position API).
-- **Shortcuts.** Recording a new shortcut does not pause global shortcuts (dev gate only in v0.2).
+- **Shortcuts.** Recording a new shortcut does not pause global shortcuts.

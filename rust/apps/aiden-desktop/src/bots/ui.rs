@@ -84,7 +84,8 @@ use aiden_feature_bots_pages::peers::{
     bot_peer_exchange_dialog, bot_peer_manager_dialog_with_edits,
 };
 use aiden_feature_bots_pages::remote_bot_chat_view::{
-    RemoteBotChatAction, RemoteBotChatEffect, RemoteBotChatViewState, RemoteBotSeen, remote_bot_chat_view,
+    RemoteBotAttachment, RemoteBotChatAction, RemoteBotChatEffect, RemoteBotChatViewHooks, RemoteBotChatViewState,
+    RemoteBotSeen, remote_bot_chat_view_with_hooks,
 };
 use aiden_feature_bots_pages::remote_bot_session::{
     RemoteBotSessionEntriesPage, RemoteBotSessionEvent, RemoteBotSessionWire, parse_created_at,
@@ -324,27 +325,113 @@ pub struct ActiveRemoteBot {
 
 /// Background peer responses and stream frames queued for the open remote Bot chat.
 pub(super) enum RemoteBotIncoming {
-    Subscribed { generation: u64, result: Result<(String, RemoteBotStream), String> },
-    StreamState { host_id: String, bot_id: String, stream: RemoteBotStream },
-    StreamEvent { host_id: String, bot_id: String, event: RemoteBotSessionEvent },
-    StreamResync { host_id: String, bot_id: String },
-    Read { generation: u64, request: u64, result: Result<Box<RemoteBotSessionWire>, RemoteCallError> },
-    Older { generation: u64, request: u64, result: Result<RemoteBotSessionEntriesPage, RemoteCallError> },
-    PhotoUploaded { generation: u64, send_key: String, result: Result<Option<String>, RemoteCallError> },
-    SendResult { generation: u64, key: String, result: Result<(), RemoteCallError> },
-    ApprovalAnswer { generation: u64, wait_id: String, result: Result<(), RemoteCallError> },
-    QuestionAnswer { generation: u64, wait_id: String, result: Result<(), RemoteCallError> },
-    HandoffAnswer { generation: u64, wait_id: String, result: Result<(), RemoteCallError> },
-    HandoffOpen { generation: u64, wait_id: String, result: Result<bool, RemoteCallError> },
-    AccessAnswer { generation: u64, wait_id: String, result: Result<(), RemoteCallError> },
-    PlanAnswer { generation: u64, plan_id: String, decision: String, result: Result<(), RemoteCallError> },
-    WithdrawResult { generation: u64, submission_id: String, result: Result<String, RemoteCallError> },
-    ProposalAnswer { generation: u64, proposal_id: String, result: Result<(String, Option<String>), RemoteCallError> },
-    ConnectionRequest { generation: u64, result: Result<Option<String>, RemoteCallError> },
-    PauseResult { generation: u64, pause: bool, result: Result<(), RemoteCallError> },
-    StopResult { generation: u64, result: Result<(), RemoteCallError> },
-    TurnResult { generation: u64, result: Result<(), RemoteCallError> },
-    ImageResult { generation: u64, item_id: String, result: Result<(String, Vec<u8>), RemoteCallError> },
+    Subscribed {
+        generation: u64,
+        result: Result<(String, RemoteBotStream), String>,
+    },
+    StreamState {
+        host_id: String,
+        bot_id: String,
+        stream: RemoteBotStream,
+    },
+    StreamEvent {
+        host_id: String,
+        bot_id: String,
+        event: RemoteBotSessionEvent,
+    },
+    StreamResync {
+        host_id: String,
+        bot_id: String,
+    },
+    Read {
+        generation: u64,
+        request: u64,
+        result: Result<Box<RemoteBotSessionWire>, RemoteCallError>,
+    },
+    Older {
+        generation: u64,
+        request: u64,
+        result: Result<RemoteBotSessionEntriesPage, RemoteCallError>,
+    },
+    PhotoUploaded {
+        generation: u64,
+        send_key: String,
+        result: Result<Option<String>, RemoteCallError>,
+    },
+    SendResult {
+        generation: u64,
+        key: String,
+        result: Result<(), RemoteCallError>,
+    },
+    ApprovalAnswer {
+        generation: u64,
+        wait_id: String,
+        result: Result<(), RemoteCallError>,
+    },
+    QuestionAnswer {
+        generation: u64,
+        wait_id: String,
+        result: Result<(), RemoteCallError>,
+    },
+    HandoffAnswer {
+        generation: u64,
+        wait_id: String,
+        result: Result<(), RemoteCallError>,
+    },
+    HandoffOpen {
+        generation: u64,
+        wait_id: String,
+        result: Result<bool, RemoteCallError>,
+    },
+    AccessAnswer {
+        generation: u64,
+        wait_id: String,
+        result: Result<(), RemoteCallError>,
+    },
+    PlanAnswer {
+        generation: u64,
+        plan_id: String,
+        decision: String,
+        result: Result<(), RemoteCallError>,
+    },
+    WithdrawResult {
+        generation: u64,
+        submission_id: String,
+        result: Result<String, RemoteCallError>,
+    },
+    ProposalAnswer {
+        generation: u64,
+        proposal_id: String,
+        result: Result<(String, Option<String>), RemoteCallError>,
+    },
+    ConnectionRequest {
+        generation: u64,
+        result: Result<Option<String>, RemoteCallError>,
+    },
+    PauseResult {
+        generation: u64,
+        pause: bool,
+        result: Result<(), RemoteCallError>,
+    },
+    StopResult {
+        generation: u64,
+        result: Result<(), RemoteCallError>,
+    },
+    TurnResult {
+        generation: u64,
+        result: Result<(), RemoteCallError>,
+    },
+    ImageResult {
+        generation: u64,
+        item_id: String,
+        result: Result<(String, Vec<u8>), RemoteCallError>,
+    },
+    AvatarPhoto {
+        host_id: String,
+        bot_id: String,
+        revision: String,
+        result: Result<(String, Vec<u8>), RemoteCallError>,
+    },
 }
 
 /// Transport state bridging [`RemoteBotChatViewState`] effects to [`crate::peers::DesktopPeersHost`].
@@ -372,11 +459,56 @@ impl Default for RemoteBotTransport {
     }
 }
 
+/// Storage key for the Bot side panel's preferred width (`BOT_PANEL_WIDTH_KEY` in `bot-panel-context.tsx`).
+pub const BOT_PANEL_WIDTH_KEY: &str = "aiden-agent.bot-panel.width";
+/// Element key of the Bot side panel's resize handle.
+pub const BOT_PANEL_RESIZE_KEY: &str = "bot-panel-resize";
+
+/// Persistent [`aiden_composer_core::draft_store::DraftStorage`] backed by `<userData>/rust-ui-state.json`.
+#[derive(Debug, Clone)]
+pub struct UiStateDraftStorage {
+    user_data: PathBuf,
+}
+
+impl UiStateDraftStorage {
+    pub fn new(user_data: PathBuf) -> Self {
+        Self { user_data }
+    }
+}
+
+impl aiden_composer_core::draft_store::DraftStorage for UiStateDraftStorage {
+    fn get(&self, key: &str) -> Option<String> {
+        crate::ui_state::load_from(&self.user_data).get(key).and_then(aiden_json::Value::as_str).map(str::to_owned)
+    }
+
+    fn set(&mut self, key: &str, value: &str) -> Result<(), aiden_composer_core::draft_store::DraftStorageFull> {
+        crate::ui_state::persist_to(&self.user_data, key, value);
+        Ok(())
+    }
+
+    fn remove(&mut self, key: &str) {
+        crate::ui_state::remove_from(&self.user_data, key);
+    }
+}
+
 /// All desktop-side Bots UI state kept on [`App`].
 pub struct BotsUiState {
     pub sidebar: BotSidebarState,
     /// What the list was last told, and what it asked for.
     pub(super) sidebar_link: super::sidebar::SidebarLink,
+    /// Mirrors `location.state.aidenBotList`: true once the person asked for the Bot list and
+    /// carried across Bots routes until leaving Bots.
+    pub sidebar_bot_list_requested: bool,
+    /// Timestamp when `/bots` was entered, for the 800 ms `SUMMARIES_GRACE_MS` fallback before
+    /// auto-opening the leading Bot.
+    pub bots_home_entered_at_ms: Option<i64>,
+    /// Last laid-out bounding box (`[x, y, w, h]`) of the open Bot chat pane, used as the
+    /// shrink animation's source rect when bubbling a Bot.
+    pub last_chat_rect: std::cell::Cell<Option<[f32; 4]>>,
+    /// Preferred and resizing state of the Bot side panel, persisted under [`BOT_PANEL_WIDTH_KEY`].
+    pub panel_width: aiden_shell::workbench::WorkbenchWidth,
+    /// Active drag on the Bot side panel's resize handle.
+    pub panel_resize_drag: Option<aiden_shell::resize::ResizeDrag>,
     pub create: BotCreateUi,
     pub photo_ui: BotPhotoUi,
     pub create_menu_open: bool,
@@ -494,6 +626,18 @@ pub struct BotsUiState {
     pub saving: Option<&'static str>,
     /// The paired computer's Bot chat currently open on `/host/<hostId>/bots/<botId>/chat`.
     pub remote_bot: Option<ActiveRemoteBot>,
+    /// Pending file picker target `(host_id, bot_id)` for a paired computer's Bot chat.
+    pub pick_remote_files_for: Option<(String, String)>,
+    /// Persistent composer draft store keyed by `"remote-bot:{host_id}:{bot_id}"` so drafts
+    /// survive navigation, remounts, and app restarts (`composer-draft-store`).
+    pub remote_drafts: aiden_composer_core::draft_store::DraftStore<UiStateDraftStorage>,
+    /// Staged attachments per `"remote-bot:{host_id}:{bot_id}"` key, kept in session memory
+    /// alongside persistent text drafts (matching `composer-draft-store.ts`).
+    pub remote_staged_attachments: HashMap<String, Vec<RemoteBotAttachment>>,
+    /// Decoded pixel surfaces for fetched paired Bot photos keyed by `"{host_id}/{bot_id}"`.
+    pub remote_photo_pixels: HashMap<String, (String, rune::Pixels)>,
+    /// In-flight `botAvatar` peer fetch keys `(host_id, bot_id, revision)` to avoid duplicate reads.
+    pub remote_photo_inflight: HashSet<(String, String, String)>,
     pub(super) remote_bot_fallback_edits: BotChatPaneEdits,
     pub(super) remote_bot_transport: RemoteBotTransport,
 }
@@ -582,9 +726,11 @@ fn default_connector_watches() -> BotConnectorWatchesState {
         discovered: Vec::new(),
         draft: None,
         preview: Vec::new(),
+        preview_meta: None,
         confirm_remove_id: None,
         error: None,
         notice: None,
+        now_ms: None,
     }
 }
 
@@ -636,9 +782,20 @@ impl BotsUiState {
             Rc::new(move || clock.now_ms()),
         );
         sidebar.prefs_snapshot = sidebar.prefs.snapshot();
+        let saved_ui = crate::ui_state::load_from(&profile_dir);
+        let saved_panel_width = saved_ui.get(BOT_PANEL_WIDTH_KEY).and_then(aiden_json::Value::as_str);
+        let panel_width = aiden_shell::workbench::WorkbenchWidth::restore(
+            saved_panel_width,
+            aiden_shell_core::environment_layout::BOT_PANEL_WIDTH_BOUNDS,
+        );
         Self {
             sidebar,
             sidebar_link,
+            sidebar_bot_list_requested: false,
+            bots_home_entered_at_ms: None,
+            last_chat_rect: std::cell::Cell::new(None),
+            panel_width,
+            panel_resize_drag: None,
             create: BotCreateUi::default(),
             photo_ui: BotPhotoUi::default(),
             create_menu_open: false,
@@ -752,6 +909,11 @@ impl BotsUiState {
             started_chats_read_at: 0,
             saving: None,
             remote_bot: None,
+            pick_remote_files_for: None,
+            remote_drafts: aiden_composer_core::draft_store::DraftStore::new(UiStateDraftStorage::new(profile_dir)),
+            remote_staged_attachments: HashMap::new(),
+            remote_photo_pixels: HashMap::new(),
+            remote_photo_inflight: HashSet::new(),
             remote_bot_fallback_edits: BotChatPaneEdits::default(),
             remote_bot_transport: RemoteBotTransport::default(),
         }
@@ -855,6 +1017,8 @@ impl BotsUiState {
         self.open_work_page.snapshot.bot_id = bot_id.to_owned();
         self.peers_manager.bot_id = bot_id.to_owned();
         self.chat_header.pinned = self.sidebar.is_pinned(bot_id);
+        let seen_at = self.seen_up_to(bot_id);
+        self.mark_bot_viewed(bot_id, seen_at);
         self.computer_tab_grants_seen = self.computer_tab.viewer_grants_requested.len();
         if let Some(bot) = bot {
             self.chat_pane.bot_found = true;
@@ -914,11 +1078,117 @@ pub fn route_view(s: &App, cx: &Cx<App>, pathname: &str) -> El {
     let dark = cx.system_dark();
     let look = host_look(s, dark);
     match route {
-        DesktopBotsRoute::Home => super::sidebar::view(s, &look),
+        DesktopBotsRoute::Home => bots_home_index_view(s, &look),
         DesktopBotsRoute::Create => bots_create_page(s, &look, s.viewport()),
-        DesktopBotsRoute::Bot { .. } => bot_chat_pane_route_view(s),
+        DesktopBotsRoute::Bot { .. } => {
+            if let Some(rect) = cx.layout("bot-chat-pane").or_else(|| cx.layout("bot-chat-split")) {
+                s.bots_ui.last_chat_rect.set(Some(rect));
+            }
+            bot_chat_pane_route_view(s)
+        }
         DesktopBotsRoute::RemoteBot { host_id, bot_id } => remote_bot_chat_route_view(s, &host_id, &bot_id),
     }
+}
+
+/// `/bots` index content (`BotsIndex` in `renderer/main/bots-view.tsx`): while Bots exist it
+/// shows a brief opening skeleton until `maybe_auto_open_latest_bot` replaces the route with the
+/// last-viewed or newest-active Bot; with no Bots it offers New bot and Templates.
+fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
+    let p = &look.p;
+    let t = &look.t;
+    let creating = s.bots_ui.create_dialog_open || s.bots_ui.create.create_open || s.bots_ui.create.templates_open;
+    let has_bots = s.bots_ui.sidebar.bots_data.as_ref().is_some_and(|bots| !bots.is_empty());
+    let mut body = col()
+        .key("bots-index-page")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .padding(24.0)
+        .items_center()
+        .justify_center()
+        .gap(12.0);
+    if has_bots && !creating {
+        return body.child(
+            el().key("bots-opening-skeleton")
+                .role("status")
+                .label("Opening your Bot")
+                .child(text("Opening your Bot…").font(t.small).color(p.text2)),
+        );
+    }
+    if s.bots_ui.sidebar.list_error.is_some() {
+        return body.child(
+            row()
+                .key("bots-load-error")
+                .role("alert")
+                .items_center()
+                .gap(12.0)
+                .padding(12.0)
+                .radius(aiden_theme::generated::RADII.card)
+                .fill(p.status(aiden_ui::pal::Tone::Red).surface)
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text("Your Bots couldn’t be loaded")
+                                .font(t.small_strong)
+                                .color(p.status(aiden_ui::pal::Tone::Red).ink),
+                        )
+                        .child(
+                            text("Check that Aiden finished starting, then try again.").font(t.small).color(p.text2),
+                        ),
+                )
+                .child(
+                    Button::new("bots-retry-load", "Try again")
+                        .size(Size::Small)
+                        .variant(Variant::Filled)
+                        .on_press(|app: &mut App, _| {
+                            app.bots_ui.sidebar.load_bots();
+                            app.sync();
+                        })
+                        .build(p, t),
+                ),
+        );
+    }
+    if s.bots_ui.sidebar.bots_data.is_none() {
+        return body.child(
+            el().key("bots-loading-skeleton")
+                .role("status")
+                .label("Loading Bots")
+                .child(text("Loading Bots…").font(t.small).color(p.text2)),
+        );
+    }
+    body = body
+        .child(text("No Bots yet").font(t.strong).color(p.text))
+        .child(
+            text("A Bot is a helper with its own chat, memory and routines. Name one and tell it what you need, or start from a template.")
+                .font(t.small)
+                .color(p.text2)
+                .wrap(),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("bots-empty-new", "New bot")
+                        .variant(Variant::Accent)
+                        .on_press(|app: &mut App, tx: &mut Tx| {
+                            aiden_feature_bots::bot_create_flow::open_create_dialog(app, tx);
+                            app.bots_ui.create_dialog_open = true;
+                            app.sync();
+                        })
+                        .build(p, t),
+                )
+                .child(
+                    Button::new("bots-empty-templates", "Templates")
+                        .variant(Variant::Filled)
+                        .on_press(|app: &mut App, _| {
+                            aiden_feature_bots::bot_create_flow::open_templates_dialog(app);
+                            app.sync();
+                        })
+                        .build(p, t),
+                ),
+        );
+    body
 }
 
 fn bot_chat_pane_route_view(s: &App) -> El {
@@ -1101,11 +1371,27 @@ fn bot_panel_layout(s: &App) -> crate::environment_ui::PanelLayout {
     let container = if s.shell.split.state().compact() { s.viewport().0 } else { s.environment_container_width() };
     let bounds = aiden_shell_core::environment_layout::BOT_PANEL_WIDTH_BOUNDS;
     crate::environment_ui::resolve_panel_layout_within(
-        bounds.default as f32,
+        s.bots_ui.panel_width.preferred as f32,
         container,
         bounds.min as f32,
         bounds.max as f32,
     )
+}
+
+/// Applies a resize event from the Bot panel's divider and persists committed widths under
+/// [`BOT_PANEL_WIDTH_KEY`] (separate from the workspace Environment panel).
+pub(crate) fn apply_bot_panel_resize(app: &mut App, event: aiden_shell::resize::ResizeEvent) {
+    let bounds = aiden_shell_core::environment_layout::BOT_PANEL_WIDTH_BOUNDS;
+    let clamp = |w: f32| f64::from(w).clamp(bounds.min, bounds.max);
+    let change = match event {
+        aiden_shell::resize::ResizeEvent::Resizing(on) => aiden_shell::workbench::WorkbenchResize::Resizing(on),
+        aiden_shell::resize::ResizeEvent::Resize(w) => aiden_shell::workbench::WorkbenchResize::Live(clamp(w)),
+        aiden_shell::resize::ResizeEvent::Commit(w) => aiden_shell::workbench::WorkbenchResize::Commit(clamp(w)),
+        aiden_shell::resize::ResizeEvent::ToggleCollapse => return,
+    };
+    if let Some(saved) = app.bots_ui.panel_width.apply(change) {
+        crate::ui_state::persist(app, BOT_PANEL_WIDTH_KEY, &saved);
+    }
 }
 
 fn handle_bot_header_action(app: &mut App, action: BotHeaderAction) {
@@ -1123,13 +1409,14 @@ fn handle_bot_header_action(app: &mut App, action: BotHeaderAction) {
                 app.services.bots.unpause_bot_async(&bot_id);
             }
         }
-        BotHeaderAction::Bubble | BotHeaderAction::OpenBubble | BotHeaderAction::BubbleButtonClick => {
+        BotHeaderAction::Bubble | BotHeaderAction::BubbleButtonClick => {
             if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
-                let service = &app.services.bots.bubbles.service;
-                let opened = service.bubble(&bot_id, aiden_feature_bot_bubbles::core::BubbleOptions::default());
-                if let Err(error) = opened {
-                    app.toast_error_now(&error.0, None);
-                }
+                super::bubbles::bubble_bot_with_shrink(app, &bot_id, None);
+            }
+        }
+        BotHeaderAction::OpenBubble => {
+            if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
+                app.services.bots.bubbles.service.open(Some(&bot_id), None);
                 app.bots_ui.sync_bubbles(&app.services.bots.bubbles.current_state());
             }
         }
@@ -1547,17 +1834,6 @@ fn bot_side_panel_view(
                     p,
                     t,
                 ));
-            if let Some(dialog) = &s.bots_ui.routine_model_dialog {
-                body = body.child(bot_routine_model_dialog_with_picker::<App>(
-                    dialog,
-                    &s.bots_ui.routine_model_pending,
-                    Rc::new(|app: &mut App, action: BotRoutineModelUiAction| {
-                        handle_bot_routine_model_ui_action(app, action);
-                    }),
-                    p,
-                    t,
-                ));
-            }
         }
         "watches" => {
             body = body.child(bot_connector_watches_view_with_edits::<App>(
@@ -1656,19 +1932,45 @@ fn bot_side_panel_view(
             ));
         }
     }
+    if let Some(dialog) = &s.bots_ui.routine_model_dialog {
+        body = body.child(bot_routine_model_dialog_with_picker::<App>(
+            dialog,
+            &s.bots_ui.routine_model_pending,
+            Rc::new(|app: &mut App, action: BotRoutineModelUiAction| {
+                handle_bot_routine_model_ui_action(app, action);
+            }),
+            p,
+            t,
+        ));
+    }
 
-    let mut panel = col().key("bot-side-panel").w(layout.width).h_full().min_h(0.0).fill(p.sidebar).child(tablist);
+    let mut panel_body = col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(tablist);
     // Floating, the panel covers the hand-off card above the composer; it carries the card's
     // buttons instead (`BotPanelHandoff`).
     if !layout.inline && s.bots_ui.chat_pane.handoff().is_some() {
-        panel = panel.child(col().px(12.0).py(8.0).child(bot_panel_handoff::<App>(
+        panel_body = panel_body.child(col().px(12.0).py(8.0).child(bot_panel_handoff::<App>(
             &s.bots_ui.chat_pane,
             Rc::new(|app: &mut App, action: BotChatPaneAction| handle_bot_pane_action(app, action)),
             p,
             t,
         )));
     }
-    panel.child(body)
+    panel_body = panel_body.child(body);
+    let mut resize_opts = aiden_shell::resize::ResizeOptions::new(layout.width, layout.min, layout.max);
+    resize_opts.panel = aiden_shell::resize::PanelSide::End;
+    resize_opts.disabled = layout.max <= layout.min;
+    let divider_line = el().w(4.0).h_full().fill(p.separator);
+    let divider = aiden_shell::resize::resize_divider::<App>(
+        BOT_PANEL_RESIZE_KEY,
+        "Resize Bot panel",
+        resize_opts,
+        |app: &mut App| &mut app.bots_ui.panel_resize_drag,
+        Rc::new(|app: &mut App, event: aiden_shell::resize::ResizeEvent, _tx: &mut Tx| {
+            apply_bot_panel_resize(app, event);
+        }),
+        divider_line,
+    );
+    row().key("bot-side-panel").w(layout.width).h_full().min_h(0.0).fill(p.sidebar).child(divider).child(panel_body)
 }
 
 fn apply_browser_state(app: &mut App, state: &BrowserState) {
@@ -2330,6 +2632,7 @@ fn handle_bot_connector_watch_action(app: &mut App, action: ConnectorWatchAction
             app.bots_ui.connector_watch_edits.sync(app.bots_ui.connector_watches.draft.as_ref());
             app.bots_ui.connector_watches.discovered.clear();
             app.bots_ui.connector_watches.preview.clear();
+            app.bots_ui.connector_watches.preview_meta = None;
             app.bots_ui.connector_watches.error = None;
             app.bots_ui.connector_watches.notice = None;
         }
@@ -2338,6 +2641,7 @@ fn handle_bot_connector_watch_action(app: &mut App, action: ConnectorWatchAction
                 app.bots_ui.connector_watches.draft = Some(ConnectorWatchDraft::from_existing(&watch));
                 app.bots_ui.connector_watch_edits.sync(app.bots_ui.connector_watches.draft.as_ref());
                 app.bots_ui.connector_watches.preview.clear();
+                app.bots_ui.connector_watches.preview_meta = None;
                 app.bots_ui.connector_watches.error = None;
                 app.bots_ui.connector_watches.notice = None;
             }
@@ -2353,11 +2657,47 @@ fn handle_bot_connector_watch_action(app: &mut App, action: ConnectorWatchAction
                 match connector_watch_test_payload(&bot_id, &draft) {
                     Ok(input) => {
                         app.bots_ui.connector_watches.preview.clear();
+                        app.bots_ui.connector_watches.preview_meta = None;
                         app.services.bots.watch_test_async(&bot_id, input);
                     }
                     Err(error) => app.bots_ui.connector_watches.error = Some(error),
                 }
             }
+        }
+        ConnectorWatchAction::TestWatch(id) => {
+            let Some(watch) = app.bots_ui.connector_watches.watches.iter().find(|watch| watch.id == id).cloned() else {
+                return;
+            };
+            let Some(bot_id) = bot_id else { return };
+            app.bots_ui.connector_watches.error = None;
+            app.bots_ui.connector_watches.preview.clear();
+            app.bots_ui.connector_watches.preview_meta = None;
+            let input = serde_json::json!({
+                "botId": bot_id,
+                "id": watch.id,
+                "expectedRevision": watch.revision,
+            });
+            app.services.bots.watch_test_async(&bot_id, input);
+        }
+        ConnectorWatchAction::OpenModel(id) => {
+            if let Some(watch) = app.bots_ui.connector_watches.watches.iter().find(|watch| watch.id == id).cloned() {
+                open_routine_model_dialog(app, &watch.id, &watch.name);
+            }
+        }
+        ConnectorWatchAction::LoadSavedVersion => {
+            if let Some(conflict) =
+                app.bots_ui.connector_watches.draft.as_mut().and_then(|draft| draft.conflict_watch.take())
+            {
+                app.bots_ui.connector_watches.draft = Some(ConnectorWatchDraft::from_existing(&conflict));
+                app.bots_ui.connector_watch_edits.sync(app.bots_ui.connector_watches.draft.as_ref());
+                app.bots_ui.connector_watches.preview.clear();
+                app.bots_ui.connector_watches.preview_meta = None;
+                app.bots_ui.connector_watches.error = None;
+            }
+        }
+        ConnectorWatchAction::Refresh => {
+            app.bots_ui.connector_watches.error = None;
+            load_bot_panel(app, "watches");
         }
         ConnectorWatchAction::Submit => {
             let Some(draft) = app.bots_ui.connector_watches.draft.clone() else { return };
@@ -3762,6 +4102,15 @@ pub(super) fn pick_bot_files(app: &mut App, tx: &mut Tx) {
     if poll_remote_bot(app, tx) {
         app.bots_ui.remote_bot_transport.dirty = true;
     }
+    if let Some((host_id, bot_id)) = app.bots_ui.pick_remote_files_for.take() {
+        tx.open_files(
+            rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
+            move |app: &mut App, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
+                let Ok(Some(paths)) = result else { return };
+                attach_remote_bot_files(app, &host_id, &bot_id, &paths);
+            },
+        );
+    }
     let Some(bot_id) = app.bots_ui.pick_files_for.take() else { return };
     tx.open_files(
         rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
@@ -3770,6 +4119,51 @@ pub(super) fn pick_bot_files(app: &mut App, tx: &mut Tx) {
             attach_bot_files(app, &bot_id, &paths);
         },
     );
+}
+
+/// Adds picked files to the open paired-computer Bot chat using the shared attachment reader.
+pub(super) fn attach_remote_bot_files(app: &mut App, host_id: &str, bot_id: &str, paths: &[PathBuf]) {
+    let mut incoming = Vec::new();
+    for path in paths {
+        match crate::attachment_intake::read_attachment(path) {
+            Ok(file) => {
+                let kind = if file.kind == aiden_protocol::AttachmentKind::Image { "image" } else { "text" };
+                let data = match file.kind {
+                    aiden_protocol::AttachmentKind::Image => file.data.unwrap_or_default(),
+                    aiden_protocol::AttachmentKind::Text => file.text.map(|t| t.to_string()).unwrap_or_default(),
+                };
+                incoming.push(RemoteBotAttachment {
+                    name: file.name.to_string(),
+                    mime_type: file.mime_type,
+                    kind: kind.to_owned(),
+                    data,
+                });
+            }
+            Err(error) => app.toast_error_now(&error, None),
+        }
+    }
+    if incoming.is_empty() {
+        return;
+    }
+    if let Some(active) = app
+        .bots_ui
+        .remote_bot
+        .as_mut()
+        .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
+    {
+        active.state.add_attachments(incoming);
+        save_remote_bot_draft(
+            &mut app.bots_ui.remote_drafts,
+            &mut app.bots_ui.remote_staged_attachments,
+            host_id,
+            bot_id,
+            &active.state.draft,
+            &active.state.attachments,
+            app.env.clock.now_ms(),
+        );
+    }
+    show_remote_bot_notices(app);
+    app.sync();
 }
 
 /// Opens the file dialog "Choose photo" asked for.
@@ -3888,9 +4282,15 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
     let (mut answered_waits, mut answers) = (Vec::new(), Vec::new());
     for effect in effects {
         match effect {
-            BotChatEffect::Send { bot_id, request_id, text, when_busy, .. } => {
+            BotChatEffect::Send { bot_id, request_id, text, when_busy, photos } => {
                 let files = app.bots_ui.chat_pane.sending_attachments.get(&request_id).cloned().unwrap_or_default();
-                match read_attachments(&files).and_then(|photos| Ok((photos, text_files_body(&files)?))) {
+                let expected_images = files.iter().filter(|file| file.mime_type.starts_with("image/")).count();
+                match read_attachments(&files).and_then(|attachments| {
+                    if files.len() != photos || attachments.len() != expected_images {
+                        return Err("The attached photo is no longer available. Attach it again and resend.".to_owned());
+                    }
+                    Ok((attachments, text_files_body(&files)?))
+                }) {
                     Ok((attachments, files)) => app.services.bots.send_message_async(
                         &bot_id,
                         BotChatMessage {
@@ -4028,10 +4428,9 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
                 app.bots_ui.held_instructions =
                     Some(HeldInstructionsEdit { bot_id, change_id, edit, focused: false, error: None });
             }
-            BotChatEffect::Connect { .. } => {
-                // Signing in to an app happens in Settings; the card follows once it is connected.
+            BotChatEffect::Connect { plugin_id, .. } => {
                 app.bots_ui.chat_pane.on_connection_result(Ok(()));
-                app.navigate(Route::Settings { section: Some("mcp".to_owned()) });
+                open_connection_setup(app, &plugin_id);
             }
             BotChatEffect::PreviewImage { id, name, data, .. } => {
                 use base64::Engine as _;
@@ -4482,10 +4881,47 @@ pub fn overlays(s: &App, cx: &Cx<App>) -> Vec<El> {
     if let Some((name, image)) = &s.bots_ui.image_preview {
         out.push(image_preview_dialog(s, name, image));
     }
+    let on_mcp_settings = matches!(s.route(), Route::Settings { .. })
+        && s.settings_ui.section == aiden_settings_core::SettingsSection::Mcp;
+    if !on_mcp_settings {
+        let look = aiden_feature_settings::Look::applied(&s.applied, cx.is_reduced_motion());
+        if let Some(setup_dialog) = aiden_feature_settings::mcp::view::preset_setup_overlay(s, &look) {
+            out.push(setup_dialog);
+        }
+    }
     if let Some(heads) = super::bubbles::bubble_heads_overlay(s) {
         out.push(heads);
     }
     out
+}
+
+/// Opens a Bot connection's shared catalog preset setup dialog (`openConnectionSetup` /
+/// `BotConnectionSetupHost` -> `PresetSetupDialog`). Validates `plugin_id` against the Bot
+/// connection catalog, resolves `McpPreset` and `Composio` entries via `suggestion.setup_entry`,
+/// and never auto-connects without explicit user action inside the shared setup dialog (which
+/// supports API keys, Composio, and real OAuth sign-in/authorize/save/test).
+pub(crate) fn open_connection_setup(app: &mut App, plugin_id: &str) -> bool {
+    let Some(suggestion) = aiden_bots::suggest_connection::connection_suggestion_for(plugin_id) else {
+        app.toast_error_now("This connection can't be set up from here.", None);
+        return false;
+    };
+    let preset_id = match &suggestion.setup_entry {
+        aiden_bots::suggest_connection::ConnectionSetupEntry::McpPreset { preset_id } => preset_id.as_str(),
+        aiden_bots::suggest_connection::ConnectionSetupEntry::Composio { preset_id, .. } => *preset_id,
+    };
+    let controls = crate::hosts::mcp_controls::mcp_controls(app);
+    let presets = controls.presets();
+    let Some(preset) = presets.into_iter().find(|item| item.preset.id == preset_id) else {
+        app.toast_error_now(
+            &format!("{} isn't available to connect right now. Try again in a moment.", suggestion.name),
+            None,
+        );
+        return false;
+    };
+    let existing = app.services.mcp.configured_servers().into_iter().find(|server| server.id == preset.server_id);
+    aiden_feature_settings::mcp::view::open_preset_setup_for(app, preset, existing);
+    app.sync();
+    true
 }
 
 const REMOTE_BOT_STREAM_OWNER: &str = "desktop-remote-bot";
@@ -4758,6 +5194,38 @@ fn apply_remote_bot_metadata(app: &App, state: &mut RemoteBotChatViewState) {
     if feed_last_reply_at.is_some() {
         state.feed_last_reply_at = feed_last_reply_at;
     }
+    state.show_tool_activity_setting = app.appearance.show_tool_activity;
+    state.local_bots_show_tool_activity = app.bots_ui.cached_bots.iter().any(|bot| {
+        aiden_bots::types::resolve_bot_chat_activity(bot.chat_activity).level
+            == aiden_bots::types::BotChatActivityLevel::Detailed
+    });
+}
+
+fn remote_bot_draft_key(host_id: &str, bot_id: &str) -> String {
+    format!("remote-bot:{host_id}:{bot_id}")
+}
+
+fn save_remote_bot_draft(
+    drafts: &mut aiden_composer_core::draft_store::DraftStore<UiStateDraftStorage>,
+    staged: &mut HashMap<String, Vec<RemoteBotAttachment>>,
+    host_id: &str,
+    bot_id: &str,
+    text: &str,
+    attachments: &[RemoteBotAttachment],
+    now_ms: i64,
+) {
+    let key = remote_bot_draft_key(host_id, bot_id);
+    if text.is_empty() {
+        drafts.discard(&key);
+    } else {
+        drafts.save_text(&key, text, now_ms as f64);
+        drafts.flush(&key);
+    }
+    if attachments.is_empty() {
+        staged.remove(&key);
+    } else {
+        staged.insert(key, attachments.to_vec());
+    }
 }
 
 fn build_remote_bot_state(app: &App, host_id: &str, bot_id: &str) -> RemoteBotChatViewState {
@@ -4838,12 +5306,23 @@ pub(super) fn open_remote_bot(app: &mut App, host_id: &str, bot_id: &str) {
     app.bots_ui.remote_bot_transport.next_generation = app.bots_ui.remote_bot_transport.next_generation.wrapping_add(1);
     let generation = app.bots_ui.remote_bot_transport.next_generation;
     let mut state = build_remote_bot_state(app, host_id, bot_id);
+    let draft_key = remote_bot_draft_key(host_id, bot_id);
+    app.bots_ui.remote_drafts.mount(&draft_key);
+    let stored = app.bots_ui.remote_drafts.load(&draft_key);
+    if !stored.text.is_empty() {
+        state.draft = stored.text;
+    }
+    if let Some(saved_attachments) = app.bots_ui.remote_staged_attachments.get(&draft_key) {
+        state.attachments = saved_attachments.clone();
+    }
+    let mut edits = BotChatPaneEdits::default();
+    state.sync_edits(&mut edits);
     let effects = state.begin();
     let (connected, host_generation, _) = remote_host_connection_status(app, host_id);
     app.bots_ui.remote_bot = Some(ActiveRemoteBot {
         generation,
         state,
-        edits: BotChatPaneEdits::default(),
+        edits,
         last_host_connected: connected,
         last_host_generation: host_generation,
     });
@@ -4855,6 +5334,18 @@ pub(super) fn close_remote_bot(app: &mut App) {
     let Some(mut active) = app.bots_ui.remote_bot.take() else {
         return;
     };
+    let draft_key = remote_bot_draft_key(&active.state.host_id, &active.state.bot_id);
+    let now_ms = app.now();
+    save_remote_bot_draft(
+        &mut app.bots_ui.remote_drafts,
+        &mut app.bots_ui.remote_staged_attachments,
+        &active.state.host_id,
+        &active.state.bot_id,
+        &active.state.draft,
+        &active.state.attachments,
+        now_ms,
+    );
+    app.bots_ui.remote_drafts.unmount(&draft_key);
     let effects = active.state.end();
     run_remote_bot_effects(app, active.generation, effects);
 }
@@ -5150,6 +5641,14 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
                     changed = true;
                 }
             }
+            RemoteBotIncoming::AvatarPhoto { host_id, bot_id, revision, result } => {
+                app.bots_ui.remote_photo_inflight.remove(&(host_id.clone(), bot_id.clone(), revision.clone()));
+                if let Ok((mime, bytes)) = result
+                    && apply_remote_bot_photo(app, &host_id, &bot_id, &revision, &mime, &bytes)
+                {
+                    changed = true;
+                }
+            }
         }
     }
 
@@ -5185,6 +5684,97 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
 
 pub(super) fn take_remote_bot_changed(app: &mut App) -> bool {
     std::mem::take(&mut app.bots_ui.remote_bot_transport.dirty)
+}
+
+/// Validates and stores a fetched paired Bot avatar PNG (`remoteBotPhotoAsset` contract:
+/// `image/png` MIME, `<= MAX_INLINE_IMAGE_BYTES`, valid PNG decode, matching current revision).
+pub(super) fn apply_remote_bot_photo(
+    app: &mut App,
+    host_id: &str,
+    bot_id: &str,
+    revision: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> bool {
+    if !mime.eq_ignore_ascii_case("image/png")
+        || bytes.is_empty()
+        || bytes.len() > aiden_feature_bots_pages::remote_bot_chat_view::MAX_INLINE_IMAGE_BYTES
+    {
+        return false;
+    }
+    let Ok(decoded) = image::load_from_memory_with_format(bytes, image::ImageFormat::Png) else {
+        return false;
+    };
+    let rgba = decoded.to_rgba8();
+    let pixels = rune::Pixels::new();
+    pixels.set(rgba.width(), rgba.height(), rgba.into_raw());
+    let key = format!("{host_id}/{bot_id}");
+    if let Some(existing) = app.bots_ui.sidebar.remote_photos.get(&key)
+        && existing.revision != revision
+    {
+        return false;
+    }
+    let data_url =
+        format!("data:image/png;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes));
+    app.bots_ui.sidebar.remote_photos.insert(
+        key.clone(),
+        aiden_feature_bots::bot_sidebar::RemotePhotoState { revision: revision.to_owned(), src: Some(data_url) },
+    );
+    app.bots_ui.remote_photo_pixels.insert(key, (revision.to_owned(), pixels));
+    true
+}
+
+/// Drains `BotSidebarState::remote_photo_requests` and fetches each paired Bot's avatar PNG via
+/// `botAvatar` (`remote:peerCall`), deduplicating in-flight requests.
+pub(super) fn drain_remote_photo_requests(app: &mut App) {
+    let pending = std::mem::take(&mut app.bots_ui.sidebar.remote_photo_requests);
+    for (host_id, bot_id, revision) in pending {
+        let key = format!("{host_id}/{bot_id}");
+        if app
+            .bots_ui
+            .sidebar
+            .remote_photos
+            .get(&key)
+            .is_some_and(|photo| photo.revision == revision && photo.src.is_some())
+        {
+            continue;
+        }
+        let inflight_key = (host_id.clone(), bot_id.clone(), revision.clone());
+        if !app.bots_ui.remote_photo_inflight.insert(inflight_key) {
+            continue;
+        }
+        let op = aiden_json::json!({
+            "operation": "botAvatar",
+            "resourceId": bot_id,
+            "itemId": revision,
+        });
+        let h_id = host_id.clone();
+        let b_id = bot_id.clone();
+        let rev = revision.clone();
+        spawn_peer_bot_call(app, host_id, op, move |res| RemoteBotIncoming::AvatarPhoto {
+            host_id: h_id,
+            bot_id: b_id,
+            revision: rev,
+            result: res.and_then(|value| {
+                let mime = value
+                    .get("mimeType")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| RemoteCallError::new("invalid_response", "Invalid avatar response."))?;
+                let bytes = value
+                    .get("bytes")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                            .collect::<Option<Vec<u8>>>()
+                    })
+                    .ok_or_else(|| RemoteCallError::new("invalid_response", "Invalid avatar response."))?;
+                Ok((mime, bytes))
+            }),
+        });
+    }
 }
 
 fn spawn_peer_bot_call<F>(app: &App, host_id: String, operation: aiden_json::Value, map_outcome: F)
@@ -5533,6 +6123,9 @@ fn run_remote_bot_effects(app: &mut App, generation: u64, effects: Vec<RemoteBot
             RemoteBotChatEffect::OpenBotList => {
                 app.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
             }
+            RemoteBotChatEffect::PickAttachments { host_id, bot_id } => {
+                app.bots_ui.pick_remote_files_for = Some((host_id, bot_id));
+            }
         }
     }
 }
@@ -5558,6 +6151,17 @@ fn handle_remote_bot_action(app: &mut App, host_id: &str, bot_id: &str, action: 
     };
     let generation = active.generation;
     let effects = active.state.dispatch(action, &mut active.edits);
+    let (draft, attachments) = (active.state.draft.clone(), active.state.attachments.clone());
+    let now_ms = app.env.clock.now_ms();
+    save_remote_bot_draft(
+        &mut app.bots_ui.remote_drafts,
+        &mut app.bots_ui.remote_staged_attachments,
+        host_id,
+        bot_id,
+        &draft,
+        &attachments,
+        now_ms,
+    );
     run_remote_bot_effects(app, generation, effects);
     show_remote_bot_notices(app);
     app.sync();
@@ -5565,8 +6169,19 @@ fn handle_remote_bot_action(app: &mut App, host_id: &str, bot_id: &str, action: 
 
 fn handle_remote_bot_text(app: &mut App, host_id: &str, bot_id: &str, text: BotPaneText) {
     ensure_active_remote_bot(app, host_id, bot_id);
+    let now_ms = app.env.clock.now_ms();
     if let Some(active) = &mut app.bots_ui.remote_bot {
         active.state.on_text(text);
+        let (draft, attachments) = (active.state.draft.clone(), active.state.attachments.clone());
+        save_remote_bot_draft(
+            &mut app.bots_ui.remote_drafts,
+            &mut app.bots_ui.remote_staged_attachments,
+            host_id,
+            bot_id,
+            &draft,
+            &attachments,
+            now_ms,
+        );
     }
 }
 
@@ -5589,21 +6204,77 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
     let on_text = Rc::new(move |app: &mut App, text: BotPaneText| {
         handle_remote_bot_text(app, &host_t, &bot_t, text);
     });
+    let feed_row =
+        s.bots_ui.sidebar.remote_feeds.get(host_id).and_then(|feed| feed.bots.iter().find(|bot| bot.id == bot_id));
+    let semantic_avatar =
+        feed_row.and_then(|row| row.avatar.as_ref()).and_then(|av| av.semantic.as_ref()).cloned().unwrap_or_default();
+    let bot_display_name = feed_row
+        .map(|row| row.name.clone())
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            s.bots_ui
+                .remote_bot
+                .as_ref()
+                .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
+                .map(|active| active.state.bot_name.clone())
+        })
+        .unwrap_or_else(|| "Bot".to_owned());
+    let photo_key = format!("{host_id}/{bot_id}");
+    let photo_entry = s.bots_ui.sidebar.remote_photos.get(&photo_key);
+    let photo_url = photo_entry.and_then(|photo| photo.src.clone());
+    let photo_pixels = photo_entry.and_then(|photo| {
+        s.bots_ui
+            .remote_photo_pixels
+            .get(&photo_key)
+            .filter(|(rev, _)| rev == &photo.revision)
+            .map(|(_, pixels)| pixels.clone())
+    });
+    let avatar_bot_id = bot_id.to_owned();
+    let avatar_pal = p;
+    let md_theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
+    let hooks = RemoteBotChatViewHooks {
+        render_avatar: Some(Rc::new(move |working: bool| {
+            let mut props =
+                aiden_feature_bots::bot_avatar::BotAvatarProps::new(semantic_avatar.clone(), bot_display_name.clone())
+                    .bot_id(avatar_bot_id.clone())
+                    .size(aiden_feature_bots::bot_avatar::BotAvatarSize::Small)
+                    .working(working);
+            if let Some(url) = &photo_url {
+                props = props
+                    .photo_loading(aiden_feature_bots::bot_avatar::PhotoLoading::Visible)
+                    .photo(url.clone(), photo_pixels.clone());
+            }
+            aiden_feature_bots::bot_avatar::bot_avatar(&props, &avatar_pal)
+        })),
+        render_markdown: Some(Rc::new(
+            move |row_key: &str, body: &str, _pal: &aiden_ui::Pal, _typo: &aiden_ui::Type| {
+                aiden_markdown::ChatMarkdown::<App>::new(row_key.to_owned(), body.to_owned()).build(&md_theme)
+            },
+        )),
+    };
     let inner = match s
         .bots_ui
         .remote_bot
         .as_ref()
         .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
     {
-        Some(active) => {
-            remote_bot_chat_view(&active.state, &active.edits, remote_bot_edits_mut, on_action, on_text, &p, &t)
-        }
+        Some(active) => remote_bot_chat_view_with_hooks(
+            &active.state,
+            &active.edits,
+            remote_bot_edits_mut,
+            &hooks,
+            on_action,
+            on_text,
+            &p,
+            &t,
+        ),
         None => {
             let preview = build_remote_bot_state(s, host_id, bot_id);
-            remote_bot_chat_view(
+            remote_bot_chat_view_with_hooks(
                 &preview,
                 &s.bots_ui.remote_bot_fallback_edits,
                 remote_bot_edits_mut,
+                &hooks,
                 on_action,
                 on_text,
                 &p,
@@ -5644,7 +6315,13 @@ mod tests {
         };
         let paths = crate::launch::test_profile(dir.path());
         crate::launch::bootstrap(&paths).expect("bootstrap");
-        let app = App::new(paths, env);
+        let mut app = App::new(paths, env);
+        drop(aiden_feature_onboarding::host::OnboardingHost::set_onboarding_outcome(
+            &mut app,
+            aiden_settings_core::onboarding::OnboardingOutcome::Completed,
+            None,
+        ));
+        app.onboarding_ui.open = false;
         (dir, app)
     }
 
@@ -5858,12 +6535,7 @@ mod tests {
     #[test]
     fn the_bots_list_opens_pins_pauses_and_asks_before_a_delete() {
         let (_dir, app) = test_app();
-        let mut h = Harness::mount(
-            app,
-            |s, cx| rune::col().child(route_view(s, cx, "/bots")).children(overlays(s, cx)),
-            (1280.0, 900.0),
-            true,
-        );
+        let mut h = Harness::mount(app, crate::view::view, (1280.0, 900.0), true);
         h.update(|s, _| {
             s.navigate(aiden_shell_core::route::Route::parse("/bots"));
             s.sync();
@@ -6253,6 +6925,9 @@ mod tests {
                 template_id: "mail_messages".to_owned(),
                 enabled: true,
                 state: "waiting".to_owned(),
+                source: Default::default(),
+                last_check_at: None,
+                last_error: None,
             };
             s.bots_ui.connector_watches.watches.push(watch);
             handle_bot_connector_watch_action(s, ConnectorWatchAction::OpenEdit("w-1".to_owned()));
@@ -6797,15 +7472,7 @@ mod tests {
         app.bots_ui.sidebar.remote_statuses = vec![status];
         app.bots_ui.sidebar.remote_feeds.insert("host-studio".to_owned(), feed);
 
-        let mut h = Harness::mount(
-            app,
-            |s, cx| {
-                let path = s.route().path();
-                route_view(s, cx, &path)
-            },
-            (1280.0, 900.0),
-            true,
-        );
+        let mut h = Harness::mount(app, crate::view::view, (1280.0, 900.0), true);
         h.update(|s, _| {
             s.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
             s.sync();
@@ -7136,5 +7803,581 @@ mod tests {
         let seen = &again.bots_ui.sidebar.remote_seen;
         assert!(!is_remote_bot_unread(seen, "host-a", "bot-1", Some(2_000)), "the read reply");
         assert!(is_remote_bot_unread(seen, "host-a", "bot-1", Some(2_001)), "a newer one");
+    }
+
+    #[test]
+    fn bots_route_replaces_main_sidebar_and_auto_opens_last_viewed_or_latest_bot() {
+        let (_dir, app) = base_app();
+        // With 0 Bots, `/bots` replaces the main sidebar with the Bots sidebar and stays on empty state.
+        let mut h = Harness::mount(app, crate::view::view, (1280.0, 900.0), true);
+        h.update(|s, _| {
+            s.bots_ui.sidebar.bots_data = Some(Vec::new());
+            s.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
+            s.sync();
+        });
+        assert!(h.by_role("navigation", "Primary").is_none(), "main sidebar replaced on /bots");
+        assert!(h.by_role("navigation", "Bots").is_some(), "Bots sidebar mounted in main slot");
+        assert!(h.by_key("bots-empty-new").is_some(), "empty state shown when 0 Bots exist");
+
+        // Creating two Bots and visiting `/bots` auto-opens the last-viewed Bot (or first row if none).
+        let mut ids = (String::new(), String::new());
+        h.update(|s, _| {
+            let a = s
+                .services
+                .bots
+                .runtime
+                .bot_store
+                .create_with_id("bot-alpha", &aiden_bots::types::BotCreateInput::new("Alpha", "First"))
+                .expect("Alpha");
+            let b = s
+                .services
+                .bots
+                .runtime
+                .bot_store
+                .create_with_id("bot-beta", &aiden_bots::types::BotCreateInput::new("Beta", "Second"))
+                .expect("Beta");
+            let listed = s.services.bots.list_bots().expect("list");
+            s.bots_ui.cached_bots = listed.clone();
+            crate::bots::sidebar::refresh(s, Ok(listed));
+            s.bots_ui.mark_bot_viewed(&b.id, None);
+            ids = (a.id, b.id);
+        });
+        let (first_id, second_id) = ids;
+        h.update(|s, tx| {
+            crate::bots::sidebar::tick_faces(s, tx);
+            s.sync();
+        });
+        assert_eq!(h.state().route().path(), format!("/bots/{second_id}"), "auto-opened last-viewed Bot");
+        assert_ne!(first_id, second_id);
+
+        // Navigating back to `/bots` while the New Bot dialog is open must NOT auto-redirect away.
+        h.update(|s, tx| {
+            s.bots_ui.create_dialog_open = true;
+            s.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
+            crate::bots::sidebar::tick_faces(s, tx);
+            s.sync();
+        });
+        assert_eq!(h.state().route().path(), BOTS_PATH, "create dialog suppresses auto-open");
+    }
+
+    #[test]
+    fn bot_panel_resizes_clamps_persists_independently_of_environment_panel() {
+        use aiden_shell::resize::ResizeEvent;
+        use aiden_shell_core::environment_layout::BOT_PANEL_WIDTH_BOUNDS;
+
+        let (_dir, mut app) = test_app();
+        // Seed a distinct workspace environment width so we prove Bot panel width is stored separately.
+        crate::ui_state::persist(&mut app, crate::environment_ui::ENVIRONMENT_WIDTH_STORAGE_KEY, "460");
+        let listed = app.services.bots.list_bots().expect("list");
+        app.bots_ui.cached_bots = listed.clone();
+        crate::bots::sidebar::refresh(&mut app, Ok(listed));
+        app.navigate(Route::NotFound { pathname: "/bots/bot-ui-test/chat".to_owned() });
+        app.bots_ui.panel_open = true;
+        app.sync();
+
+        let (paths, env) = (app.paths.clone(), app.env.clone());
+        let mut h = Harness::mount(
+            app,
+            |s, cx| {
+                let path = s.route().path();
+                route_view(s, cx, &path)
+            },
+            (1280.0, 900.0),
+            true,
+        );
+        assert!(h.by_key(BOT_PANEL_RESIZE_KEY).is_some(), "Bot panel resize divider mounted");
+        let before = h.state().bots_ui.panel_width.preferred;
+        h.update(|s, _| {
+            apply_bot_panel_resize(s, ResizeEvent::Commit((before + 40.0) as f32));
+        });
+        h.settle();
+        let after = h.state().bots_ui.panel_width.preferred;
+        assert!(after > before, "resize widens Bot panel ({before} -> {after})");
+        assert!(after <= BOT_PANEL_WIDTH_BOUNDS.max, "clamped to Bot panel max");
+
+        // Clamping past bounds never exceeds BOT_PANEL_WIDTH_BOUNDS.
+        h.update(|s, _| {
+            apply_bot_panel_resize(s, ResizeEvent::Commit(5_000.0));
+        });
+        assert_eq!(h.state().bots_ui.panel_width.preferred, BOT_PANEL_WIDTH_BOUNDS.max);
+        let saved = crate::ui_state::load_from(&paths.user_data);
+        assert_eq!(
+            saved.get(crate::environment_ui::ENVIRONMENT_WIDTH_STORAGE_KEY).and_then(aiden_json::Value::as_str),
+            Some("460"),
+            "workspace Environment panel width untouched"
+        );
+        let expected_max = format!("{}", BOT_PANEL_WIDTH_BOUNDS.max as u32);
+        assert_eq!(
+            saved.get(BOT_PANEL_WIDTH_KEY).and_then(aiden_json::Value::as_str),
+            Some(expected_max.as_str()),
+            "Bot panel width persisted under its own key"
+        );
+        drop(h);
+
+        // Fresh App instance restores the saved Bot panel width.
+        let reloaded = App::new(paths, env);
+        assert_eq!(reloaded.bots_ui.panel_width.preferred, BOT_PANEL_WIDTH_BOUNDS.max);
+    }
+
+    #[test]
+    fn bubbling_open_bot_chat_starts_and_ticks_shrink_transition_in_main_window() {
+        let (_dir, mut app) = test_app();
+        let listed = app.services.bots.list_bots().expect("list");
+        app.bots_ui.cached_bots = listed.clone();
+        crate::bots::sidebar::refresh(&mut app, Ok(listed));
+        app.navigate(Route::NotFound { pathname: "/bots/bot-ui-test/chat".to_owned() });
+        app.bots_ui.last_chat_rect.set(Some([260.0, 48.0, 900.0, 780.0]));
+        app.applied.reduce_motion = false;
+        let mut h = Harness::mount(
+            app,
+            |s, cx| {
+                let path = s.route().path();
+                let page = route_view(s, cx, &path);
+                el().w_full().h_full().child(page).children(overlays(s, cx))
+            },
+            (1280.0, 900.0),
+            true,
+        );
+        h.update(|s, _| {
+            crate::bots::bubbles::bubble_bot_with_shrink(s, "bot-ui-test", None);
+            s.sync();
+        });
+        let active = h.state().services.bots.bubbles.active_transition().expect("shrink transition started");
+        assert_eq!(active.transition.kind, aiden_feature_bot_bubbles::shared::BotBubbleTransitionKind::Shrink);
+        assert_eq!(active.transition.bot_id, "bot-ui-test");
+
+        // Tick transition to completion via main-window poll without getting stuck.
+        h.update(|s, tx| {
+            for _ in 0..40 {
+                s.services.bots.bubbles.tick_transition(25);
+                crate::bots::bubbles::poll(s, tx);
+                if s.services.bots.bubbles.active_transition().is_none() {
+                    break;
+                }
+            }
+        });
+        assert!(h.state().services.bots.bubbles.active_transition().is_none(), "shrink transition settles cleanly");
+    }
+
+    #[test]
+    fn remote_bot_chat_persists_draft_and_attachments_across_reopen() {
+        use aiden_feature_bots::bot_sidebar::PeerStatusKind;
+        use aiden_feature_bots_pages::remote_bot_chat_view::RemoteBotAttachment;
+
+        let (_dir, mut app) = test_app();
+        let (host, status, feed) =
+            paired_studio_host("host-studio", "Studio", PeerStatusKind::Connected, "bot-remote-1", "Chief");
+        app.bots_ui.sidebar.bots_data = Some(Vec::new());
+        app.bots_ui.sidebar.remote_hosts = vec![host];
+        app.bots_ui.sidebar.remote_statuses = vec![status];
+        app.bots_ui.sidebar.remote_feeds.insert("host-studio".to_owned(), feed);
+
+        let mut h = Harness::mount(
+            app,
+            |s, cx| {
+                let path = s.route().path();
+                route_view(s, cx, &path)
+            },
+            (1280.0, 900.0),
+            true,
+        );
+        h.update(|s, _| {
+            s.navigate(Route::NotFound { pathname: "/host/host-studio/bots/bot-remote-1/chat".to_owned() });
+            s.sync();
+        });
+        h.update(|s, _| {
+            handle_remote_bot_text(s, "host-studio", "bot-remote-1", BotPaneText::Composer("Draft to keep".to_owned()));
+            if let Some(active) = s.bots_ui.remote_bot.as_mut() {
+                active.state.host_features.push("bot-attachments-v1".to_owned());
+                active.state.add_attachments(vec![RemoteBotAttachment {
+                    name: "doc.png".to_owned(),
+                    mime_type: "image/png".to_owned(),
+                    kind: "image".to_owned(),
+                    data: "AAAA".to_owned(),
+                }]);
+            }
+            // Leave the route (saving draft + staged attachments via `close_remote_bot`) and come back.
+            s.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
+            s.sync();
+        });
+        assert!(h.state().bots_ui.remote_bot.is_none());
+        h.update(|s, _| {
+            s.navigate(Route::NotFound { pathname: "/host/host-studio/bots/bot-remote-1/chat".to_owned() });
+            s.sync();
+        });
+        let active = h.state().bots_ui.remote_bot.as_ref().expect("reopened remote Bot");
+        assert_eq!(active.state.draft, "Draft to keep");
+        assert_eq!(active.state.attachments.len(), 1);
+        assert_eq!(active.state.attachments[0].name, "doc.png");
+
+        // Fresh App instance restores the persisted remote Bot draft from disk (`rust-ui-state.json`).
+        let (paths, env) = (h.state().paths.clone(), h.state().env.clone());
+        drop(h);
+        let mut restarted = App::new(paths, env);
+        let (host2, status2, feed2) =
+            paired_studio_host("host-studio", "Studio", PeerStatusKind::Connected, "bot-remote-1", "Reviewer");
+        restarted.bots_ui.sidebar.remote_hosts = vec![host2];
+        restarted.bots_ui.sidebar.remote_statuses = vec![status2];
+        restarted.bots_ui.sidebar.remote_feeds.insert("host-studio".to_owned(), feed2);
+        restarted.navigate(Route::NotFound { pathname: "/host/host-studio/bots/bot-remote-1/chat".to_owned() });
+        restarted.sync();
+        let restored = restarted.bots_ui.remote_bot.as_ref().expect("restarted remote Bot");
+        assert_eq!(restored.state.draft, "Draft to keep", "draft survives app restart via rust-ui-state.json");
+    }
+
+    #[test]
+    fn in_chat_connect_card_opens_connection_setup_dialog_at_root() {
+        let (_dir, app) = test_app();
+        let mut h =
+            Harness::mount(app, |s, cx| el().w_full().h_full().children(overlays(s, cx)), (1280.0, 900.0), true);
+        // OAuth preset ("linear") opens the shared PresetSetupDialog with OAuth sign-in flow.
+        h.update(|s, _| {
+            run_effects(
+                s,
+                vec![BotChatEffect::Connect { bot_id: "bot-ui-test".to_owned(), plugin_id: "linear".to_owned() }],
+            );
+            s.sync();
+        });
+        assert_eq!(
+            h.state().settings_ui.mcp.setup.as_ref().map(|d| d.state.preset.id.as_str()),
+            Some("linear"),
+            "shared PresetSetupState opens for OAuth preset"
+        );
+        assert!(h.by_role("dialog", "Set up Linear").is_some(), "shared PresetSetupDialog mounted at root");
+        assert!(
+            h.by_role("button", "Sign in with Linear").is_some() || h.by_role("button", "Connect").is_some(),
+            "shared OAuth sign-in action rendered in dialog"
+        );
+        let cancel = h.by_role("button", "Cancel").expect("Cancel button");
+        h.click_node(&cancel);
+        h.settle();
+        assert!(h.state().settings_ui.mcp.setup.is_none());
+
+        // Composio apps ("gmail", "slack") resolve to the Composio preset via `setup_entry`.
+        for plugin_id in ["gmail", "slack"] {
+            h.update(|s, _| {
+                run_effects(
+                    s,
+                    vec![BotChatEffect::Connect { bot_id: "bot-ui-test".to_owned(), plugin_id: plugin_id.to_owned() }],
+                );
+                s.sync();
+            });
+            assert_eq!(
+                h.state().settings_ui.mcp.setup.as_ref().map(|d| d.state.preset.id.as_str()),
+                Some("composio"),
+                "Composio app {plugin_id} resolves to composio preset"
+            );
+            assert!(
+                h.by_role("dialog", "Set up Composio").is_some(),
+                "shared Composio PresetSetupDialog mounted for {plugin_id}"
+            );
+            h.update(|s, _| s.settings_ui.mcp.setup = None);
+            h.settle();
+        }
+    }
+
+    #[test]
+    fn connection_setup_dialog_mounts_once_on_non_connectors_and_connectors_settings_routes() {
+        let (_dir, app) = test_app();
+        let mut h = Harness::mount(app, crate::view::view, (1280.0, 900.0), true);
+
+        // On `/settings?section=providers` (non-Connectors Settings route), root overlay mounts
+        // the shared PresetSetupDialog exactly once for Composio ("gmail") and OAuth ("linear"),
+        // and rejects unknown plugin IDs cleanly.
+        h.update(|s, _| {
+            s.navigate(Route::Settings { section: Some("providers".to_owned()) });
+            s.sync();
+        });
+        assert_eq!(h.state().settings_ui.section, aiden_settings_core::SettingsSection::Providers);
+
+        h.update(|s, _| {
+            assert!(
+                open_connection_setup(s, "gmail"),
+                "gmail opens Composio preset setup on /settings?section=providers"
+            );
+        });
+        h.settle();
+        let composio_dialogs: Vec<_> =
+            h.all_by_role("dialog").into_iter().filter(|n| n.name() == Some("Set up Composio")).collect();
+        assert_eq!(composio_dialogs.len(), 1, "Composio dialog mounts exactly once on /settings?section=providers");
+
+        h.update(|s, _| {
+            s.settings_ui.mcp.setup = None;
+            assert!(
+                open_connection_setup(s, "linear"),
+                "linear opens OAuth preset setup on /settings?section=providers"
+            );
+        });
+        h.settle();
+        let linear_dialogs: Vec<_> =
+            h.all_by_role("dialog").into_iter().filter(|n| n.name() == Some("Set up Linear")).collect();
+        assert_eq!(linear_dialogs.len(), 1, "Linear OAuth dialog mounts exactly once on /settings?section=providers");
+
+        h.update(|s, _| {
+            s.settings_ui.mcp.setup = None;
+            assert!(!open_connection_setup(s, "unknown-plugin"), "unknown plugin rejected on Settings route");
+        });
+        h.settle();
+        assert!(h.state().settings_ui.mcp.setup.is_none());
+
+        // On `/settings?section=mcp` (Connectors page), `mcp::page` renders the dialog and root
+        // overlay skips it so the dialog still appears exactly once (no duplicate modal).
+        h.update(|s, _| {
+            s.navigate(Route::Settings { section: Some("mcp".to_owned()) });
+            s.sync();
+        });
+        assert_eq!(h.state().settings_ui.section, aiden_settings_core::SettingsSection::Mcp);
+        h.update(|s, _| {
+            assert!(open_connection_setup(s, "gmail"), "gmail opens Composio preset setup on /settings?section=mcp");
+        });
+        h.settle();
+        let mcp_composio_dialogs: Vec<_> =
+            h.all_by_role("dialog").into_iter().filter(|n| n.name() == Some("Set up Composio")).collect();
+        assert_eq!(mcp_composio_dialogs.len(), 1, "Composio dialog mounts exactly once on /settings?section=mcp");
+    }
+
+    #[test]
+    fn paired_bot_photo_fetches_validates_and_renders_avatar_photo_in_header() {
+        use aiden_feature_bots::bot_sidebar::PeerStatusKind;
+
+        let (_dir, mut app) = test_app();
+        let (host, status, mut feed) =
+            paired_studio_host("host-studio", "Studio", PeerStatusKind::Connected, "bot-remote-1", "Reviewer");
+        feed.bots[0].avatar = Some(aiden_feature_bots::bot_sidebar::PeerFeedBotAvatar {
+            semantic: None,
+            asset: Some(aiden_feature_bots::bot_sidebar::RemoteBotPhotoAsset {
+                asset_revision: "rev-1".to_owned(),
+                byte_size: 67,
+            }),
+        });
+        app.bots_ui.sidebar.remote_hosts = vec![host];
+        app.bots_ui.sidebar.remote_statuses = vec![status];
+        app.bots_ui.sidebar.remote_feeds.insert("host-studio".to_owned(), feed);
+        app.bots_ui.sidebar.remote_photos.insert(
+            "host-studio/bot-remote-1".to_owned(),
+            aiden_feature_bots::bot_sidebar::RemotePhotoState { revision: "rev-1".to_owned(), src: None },
+        );
+
+        // Build a valid 1x1 PNG in memory.
+        let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([20, 120, 220, 255]));
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png).expect("encode png");
+
+        // Invalid MIME is rejected; valid PNG for matching revision stores src + pixels.
+        assert!(!apply_remote_bot_photo(&mut app, "host-studio", "bot-remote-1", "rev-1", "image/jpeg", &png_bytes));
+        assert!(apply_remote_bot_photo(&mut app, "host-studio", "bot-remote-1", "rev-1", "image/png", &png_bytes));
+
+        let mut h = Harness::mount(
+            app,
+            |s, cx| {
+                let path = s.route().path();
+                route_view(s, cx, &path)
+            },
+            (1280.0, 900.0),
+            true,
+        );
+        h.update(|s, _| {
+            s.navigate(Route::NotFound { pathname: "/host/host-studio/bots/bot-remote-1/chat".to_owned() });
+            s.sync();
+        });
+        h.update(|s, tx| {
+            let generation = s.bots_ui.remote_bot.as_ref().expect("active remote bot").generation;
+            let inbox = Arc::clone(&s.bots_ui.remote_bot_transport.inbox);
+            let wake = s.peers.wake_fn();
+            push_remote_bot_incoming(
+                &inbox,
+                &wake,
+                RemoteBotIncoming::Subscribed {
+                    generation,
+                    result: Ok((
+                        "sub-1".to_owned(),
+                        aiden_feature_bots_pages::remote_bot_session_follower::RemoteBotStream::Streaming,
+                    )),
+                },
+            );
+            let wire =
+                aiden_feature_bots_pages::remote_bot_session::RemoteBotSessionWire::from_wire(&serde_json::json!({
+                    "botId": "bot-remote-1",
+                    "epoch": "e1",
+                    "seq": 1,
+                    "state": "idle",
+                    "interrupted": false,
+                    "hasOlder": false,
+                    "question": null,
+                    "approval": null,
+                    "entries": [],
+                }))
+                .expect("wire");
+            push_remote_bot_incoming(
+                &inbox,
+                &wake,
+                RemoteBotIncoming::Read { generation, request: 1, result: Ok(Box::new(wire)) },
+            );
+            poll_remote_bot(s, tx);
+        });
+        h.settle();
+        assert!(h.by_key("avatar-photo").is_some(), "paired Bot chat header renders fetched avatar-photo");
+    }
+
+    #[test]
+    fn connector_watch_refresh_reloads_watches_tab_not_routines() {
+        let (_dir, mut app) = test_app();
+        app.bots_ui.active_bot_id = Some("bot-ui-test".to_owned());
+        app.bots_ui.connector_watches.error = Some("Temporary failure".to_owned());
+        drop(app.services.bots.live.take_outcomes());
+        handle_bot_connector_watch_action(&mut app, ConnectorWatchAction::Refresh);
+        assert!(app.bots_ui.connector_watches.error.is_none());
+        let mut parts = Vec::new();
+        for _ in 0..200 {
+            for outcome in app.services.bots.live.take_outcomes() {
+                if let super::super::live::BotUiOutcome::Panel { part, .. } = outcome {
+                    parts.push(part);
+                }
+            }
+            if !parts.is_empty() {
+                break;
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
+        }
+        assert!(parts.contains(&BotPanelPart::Watches), "Refresh reloads BotPanelPart::Watches: {parts:?}");
+        assert!(!parts.contains(&BotPanelPart::Routines), "Refresh does not reload unrelated Routines tab: {parts:?}");
+
+        // Clicking Model on a saved watch row while on the Watches tab mounts the routine-model dialog.
+        app.bots_ui.panel_open = true;
+        app.bots_ui.panel_tab = "watches".to_owned();
+        app.bots_ui.connector_watches.watches.push(
+            aiden_feature_bots_pages::connector_watches::BotConnectorWatchView {
+                id: "watch-model-1".to_owned(),
+                bot_id: "bot-ui-test".to_owned(),
+                name: "Receipts".to_owned(),
+                prompt: "File receipts".to_owned(),
+                condition: aiden_feature_bots_pages::connector_watches::BotConnectorWatchCondition::Email {
+                    unread_only: true,
+                    sender: None,
+                    subject: None,
+                },
+                every_minutes: 30,
+                revision: "r1".to_owned(),
+                template_id: "mail_messages".to_owned(),
+                enabled: true,
+                state: "waiting".to_owned(),
+                source: Default::default(),
+                last_check_at: None,
+                last_error: None,
+            },
+        );
+        let mut h = Harness::mount(app, |s, cx| route_view(s, cx, "/bots/bot-ui-test"), (1280.0, 900.0), true);
+        let model_btn = h.by_role("button", "Model for Receipts").expect("Watch Model button on Watches tab");
+        h.click_node(&model_btn);
+        h.settle();
+        assert!(h.state().bots_ui.routine_model_dialog.is_some(), "Watch row Model opens routine_model_dialog state");
+        assert!(
+            h.by_key("bot-routine-model-dialog").is_some(),
+            "routine-model dialog is visibly mounted while on the Watches tab"
+        );
+    }
+
+    #[test]
+    fn bot_list_request_is_tracked_per_history_entry_for_inbox_view() {
+        let (_dir, mut app) = test_app();
+        app.shell.view = aiden_shell_core::sidebar::organize::SidebarView::Inbox;
+        // Opening a Bot directly from Inbox keeps Inbox sidebar (no explicit Bot-list ask).
+        app.open_bot_route("bot-ui-test");
+        assert!(!app.bot_list_requested());
+        assert!(!crate::bots::sidebar::shows_bot_sidebar(&app, &app.route().path()));
+
+        // Explicitly clicking "Bots" in the sidebar sets aidenBotList on the new history entry.
+        app.navigate_to_bot_list();
+        assert!(app.bot_list_requested());
+        assert!(crate::bots::sidebar::shows_bot_sidebar(&app, &app.route().path()));
+
+        // Moving to a Bot route carries the ask.
+        app.open_bot_route("bot-ui-test");
+        assert!(app.bot_list_requested());
+        assert!(crate::bots::sidebar::shows_bot_sidebar(&app, &app.route().path()));
+
+        // Stepping Back past the ask restores the pre-ask Inbox Bot entry.
+        app.traverse_history(-1); // back to /bots (ask = true)
+        assert!(app.bot_list_requested());
+        app.traverse_history(-1); // back to Inbox-opened /bots/bot-ui-test (ask = false)
+        assert!(!app.bot_list_requested());
+        assert!(!crate::bots::sidebar::shows_bot_sidebar(&app, &app.route().path()));
+    }
+
+    #[test]
+    fn bot_chat_send_fails_closed_when_photo_count_mismatches_staged_attachments() {
+        let (_dir, mut app) = test_app();
+        // Emit a Send effect claiming 1 attachment when `sending_attachments` has none: must fail closed.
+        run_effects(
+            &mut app,
+            vec![BotChatEffect::Send {
+                bot_id: "bot-ui-test".to_owned(),
+                request_id: "req-missing-photo".to_owned(),
+                text: "Here is the receipt".to_owned(),
+                photos: 1,
+                when_busy: None,
+            }],
+        );
+        assert!(
+            app.bots_ui.chat_pane.toasts.iter().any(|t| t.message.contains("photo")),
+            "mismatch fails closed with a photo error toast: {:?}",
+            app.bots_ui.chat_pane.toasts
+        );
+
+        // Text-only attachment and image+text pair both succeed without tripping the photo check.
+        app.bots_ui.chat_pane.toasts.clear();
+        let notes_path = _dir.path().join("notes.txt");
+        std::fs::write(&notes_path, "Buy milk").expect("write notes.txt");
+        let text_file = aiden_feature_bots_pages::chat_pane::BotChatAttachment {
+            id: "att-txt".to_owned(),
+            name: "notes.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            path: Some(notes_path.to_string_lossy().into_owned()),
+            data: None,
+        };
+        app.bots_ui.chat_pane.sending_attachments.insert("req-text-only".to_owned(), vec![text_file.clone()]);
+        run_effects(
+            &mut app,
+            vec![BotChatEffect::Send {
+                bot_id: "bot-ui-test".to_owned(),
+                request_id: "req-text-only".to_owned(),
+                text: "Read this".to_owned(),
+                photos: 1,
+                when_busy: None,
+            }],
+        );
+        assert!(
+            app.bots_ui.chat_pane.toasts.is_empty(),
+            "text-file attachment must not fail photo check: {:?}",
+            app.bots_ui.chat_pane.toasts
+        );
+
+        let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([10, 20, 30, 255]));
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png).expect("png");
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png_bytes);
+        let photo_file = aiden_feature_bots_pages::chat_pane::BotChatAttachment {
+            id: "att-img".to_owned(),
+            name: "receipt.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            path: None,
+            data: Some(encoded),
+        };
+        app.bots_ui.chat_pane.sending_attachments.insert("req-mixed".to_owned(), vec![photo_file, text_file]);
+        run_effects(
+            &mut app,
+            vec![BotChatEffect::Send {
+                bot_id: "bot-ui-test".to_owned(),
+                request_id: "req-mixed".to_owned(),
+                text: "Photo and notes".to_owned(),
+                photos: 2,
+                when_busy: None,
+            }],
+        );
+        assert!(
+            app.bots_ui.chat_pane.toasts.is_empty(),
+            "image + text attachment pair must not fail photo check: {:?}",
+            app.bots_ui.chat_pane.toasts
+        );
     }
 }

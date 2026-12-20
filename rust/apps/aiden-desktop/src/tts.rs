@@ -545,7 +545,11 @@ pub fn sync_transcript(app: &mut App) {
             app.tts.refresh_chat_status();
         }
     }
-    app.transcript.read_aloud = read_aloud_state(app);
+    let next_read_aloud = read_aloud_state(app);
+    if app.transcript.read_aloud != next_read_aloud {
+        app.transcript.read_aloud = next_read_aloud;
+        app.bump_transcript_find_rev();
+    }
 }
 
 /// `onActivate`: open the setup page, or read the candidate reply aloud.
@@ -559,22 +563,38 @@ pub fn handle_play(app: &mut App, message_id: &str) {
         Some(source) => drop(app.tts.chat.start(source)),
         None => app.tts.refresh_chat_status(),
     }
-    app.transcript.read_aloud = read_aloud_state(app);
+    let next_read_aloud = read_aloud_state(app);
+    if app.transcript.read_aloud != next_read_aloud {
+        app.transcript.read_aloud = next_read_aloud;
+        app.bump_transcript_find_rev();
+    }
 }
 
 pub fn handle_pause(app: &mut App) {
     app.tts.chat.pause();
-    app.transcript.read_aloud = read_aloud_state(app);
+    let next_read_aloud = read_aloud_state(app);
+    if app.transcript.read_aloud != next_read_aloud {
+        app.transcript.read_aloud = next_read_aloud;
+        app.bump_transcript_find_rev();
+    }
 }
 
 pub fn handle_resume(app: &mut App) {
     app.tts.chat.resume();
-    app.transcript.read_aloud = read_aloud_state(app);
+    let next_read_aloud = read_aloud_state(app);
+    if app.transcript.read_aloud != next_read_aloud {
+        app.transcript.read_aloud = next_read_aloud;
+        app.bump_transcript_find_rev();
+    }
 }
 
 pub fn handle_stop(app: &mut App) {
     app.tts.chat.stop();
-    app.transcript.read_aloud = read_aloud_state(app);
+    let next_read_aloud = read_aloud_state(app);
+    if app.transcript.read_aloud != next_read_aloud {
+        app.transcript.read_aloud = next_read_aloud;
+        app.bump_transcript_find_rev();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -712,7 +732,11 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     }
     if changed {
         show_preview(app);
-        app.transcript.read_aloud = read_aloud_state(app);
+        let next_read_aloud = read_aloud_state(app);
+        if app.transcript.read_aloud != next_read_aloud {
+            app.transcript.read_aloud = next_read_aloud;
+            app.bump_transcript_find_rev();
+        }
     }
     if app.transcript.read_aloud.as_ref().is_some_and(|ra| ra.phase == ReadAloudPhase::Busy) {
         tx.wake_after(BUSY_FRAME);

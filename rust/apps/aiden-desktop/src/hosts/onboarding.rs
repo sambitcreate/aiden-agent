@@ -423,6 +423,10 @@ impl OnboardingHost for App {
         if !aiden_tts::is_gemini_usage_scope(Some(scope)) {
             return Err("Invalid Gemini usage scope.".to_owned());
         }
+        let has_google_auth = self.providers.list.iter().any(|p| p.id == GOOGLE && p.has_key);
+        if !has_google_auth {
+            return Err("Add a Google API key in Providers before updating Gemini access.".to_owned());
+        }
         self.services.config.set_gemini_usage_scope(scope).map_err(|e| e.to_string())?;
         self.reload_settings();
         self.reload_providers();

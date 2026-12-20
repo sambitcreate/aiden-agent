@@ -462,6 +462,78 @@ pub struct UsageLimitWaitBridge {
     pub clock: Arc<dyn Clock>,
 }
 
+/// Tracks every live provider stream opened by [`PiRuntime`] via weak abort handles so
+/// application quit can abort any remaining stalled HTTP/SSE stream without leaking memory.
+#[derive(Default)]
+pub struct StreamShutdownRegistry {
+    shutting_down: std::sync::atomic::AtomicBool,
+    handles: Mutex<Vec<aiden_pi_ai::WeakAbortHandle>>,
+}
+
+impl StreamShutdownRegistry {
+    /// Registers `abort` with this registry. If shutdown has already begun, aborts `abort`
+    /// immediately so no new stalled stream can outlive teardown.
+    pub fn register(&self, abort: &AbortHandle) {
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            abort.abort();
+            return;
+        }
+        let mut handles = self.handles.lock().unwrap_or_else(PoisonError::into_inner);
+        handles.retain(aiden_pi_ai::WeakAbortHandle::is_alive);
+        handles.push(abort.downgrade());
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            abort.abort();
+        }
+    }
+
+    /// Creates a fresh [`AbortHandle`] already registered with this shutdown registry.
+    pub fn new_abort(&self) -> AbortHandle {
+        let abort = AbortHandle::new();
+        self.register(&abort);
+        abort
+    }
+
+    /// Marks shutdown and aborts every still-live provider stream.
+    pub fn abort_all(&self) {
+        self.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+        let handles = {
+            let mut guard = self.handles.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        for handle in handles {
+            handle.abort();
+        }
+    }
+
+    /// Whether shutdown has been signaled on this registry.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Drains `stream` until its terminal message while polling `signal` every 25 ms so a stalled
+/// `spawn_blocking` task exits promptly on cancellation or runtime teardown.
+fn drain_stream_result_cancellable(
+    mut stream: aiden_pi_ai::EventStream,
+    abort: &AbortHandle,
+    signal: &aiden_agent_core::CancelSignal,
+) -> Option<AssistantMessage> {
+    let poll = std::time::Duration::from_millis(25);
+    loop {
+        if signal.is_cancelled() {
+            abort.abort();
+        }
+        match stream.next_event_timeout(poll) {
+            Ok(Some(AssistantMessageEvent::Done { message, .. })) => return Some(message),
+            Ok(Some(AssistantMessageEvent::Error { error, .. })) => return Some(error),
+            Ok(Some(_)) => {}
+            Ok(None) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
 /// The model runtime over `aiden_providers::runtime` (`resolve_model_runtime_with`,
 /// prompt-cache breakpoints via `StableHeadRegistry`, and `pi_transport_stream` on worker threads).
 #[derive(Clone)]
@@ -473,6 +545,7 @@ pub struct PiRuntime {
     stable_heads: Arc<Mutex<StableHeadRegistry>>,
     usage_limits: Option<Arc<UsageLimitWaitBridge>>,
     acp: Option<Arc<crate::turns::acp::DesktopAcpBridge>>,
+    stream_shutdown: Arc<StreamShutdownRegistry>,
 }
 
 impl aiden_providers::local_classifier::LocalClassifierSource for PiRuntime {
@@ -508,7 +581,19 @@ impl PiRuntime {
             stable_heads: Arc::default(),
             usage_limits: None,
             acp: None,
+            stream_shutdown: Arc::default(),
         }
+    }
+
+    /// Shared app-level shutdown registry that aborts any still-open provider HTTP/SSE streams on
+    /// quit.
+    pub fn stream_shutdown(&self) -> Arc<StreamShutdownRegistry> {
+        Arc::clone(&self.stream_shutdown)
+    }
+
+    /// Aborts every live provider stream opened through this runtime and refuses new ones.
+    pub fn abort_all_streams(&self) {
+        self.stream_shutdown.abort_all();
     }
 
     /// Attaches the desktop ACP harness bridge so models using `antigravity-acp` route through
@@ -604,17 +689,31 @@ impl PiRuntime {
         let providers = self.providers.clone();
         let keys = self.keys.clone();
         let redirect = self.redirect.clone();
-        let transport = pi_transport_stream(self.client.clone());
+        let raw_transport = pi_transport_stream(self.client.clone());
+        let shutdown_for_transport = Arc::clone(&self.stream_shutdown);
+        let transport: Arc<StreamSimple> =
+            Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
+                let mut opts = options.clone();
+                let abort = opts.abort.get_or_insert_with(AbortHandle::new).clone();
+                shutdown_for_transport.register(&abort);
+                let stream = raw_transport(model, context, &opts)?;
+                shutdown_for_transport.register(&stream.abort_handle());
+                Ok(stream)
+            });
         let codex = self.providers.3.get().cloned();
+        let shutdown_for_codex = Arc::clone(&self.stream_shutdown);
         let codex_stream: Arc<StreamSimple> = match &codex {
             Some(codex) => {
                 let service = codex.service.clone();
                 Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
-                    let options = aiden_providers::codex_provider::CodexStreamOptions {
-                        request: options.clone(),
-                        ..Default::default()
-                    };
-                    Ok(service.stream_simple(model, context, &options))
+                    let mut opts = options.clone();
+                    let abort = opts.abort.get_or_insert_with(AbortHandle::new).clone();
+                    shutdown_for_codex.register(&abort);
+                    let options =
+                        aiden_providers::codex_provider::CodexStreamOptions { request: opts, ..Default::default() };
+                    let stream = service.stream_simple(model, context, &options);
+                    shutdown_for_codex.register(&stream.abort_handle());
+                    Ok(stream)
                 })
             }
             None => Arc::new(|_: &Model, _: &Context, _: &RuntimeStreamOptions| Err(CODEX_UNAVAILABLE.to_owned())),
@@ -752,7 +851,7 @@ impl PiRuntime {
         // The transcript's system messages carry the prompt and the tool deltas
         // (`toolsAdded`/`toolsRemoved`); pi-ai resolves them per API, so they pass through whole.
         let context = Context { system_prompt: None, messages, tools: None };
-        let abort = AbortHandle::new();
+        let abort = self.stream_shutdown.new_abort();
         let mut base_options = RuntimeStreamOptions { abort: Some(abort.clone()), ..RuntimeStreamOptions::default() };
         base_options.options.reasoning = reasoning;
         base_options.options.session_id = session_id.map(str::to_owned);
@@ -822,7 +921,7 @@ impl PiRuntime {
         reasoning: Option<String>,
         on_response: Option<Arc<aiden_providers::codex_provider::CodexResponseHook>>,
     ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let abort = AbortHandle::new();
+        let abort = self.stream_shutdown.new_abort();
         let options = aiden_pi_ai::SimpleStreamOptions {
             api_key,
             headers,
@@ -902,7 +1001,7 @@ impl PiRuntime {
         let resolved = resolve_model_runtime_with(&deps, provider_id, model_id, None, None)?;
         let context =
             Context { system_prompt: Some(system_prompt), messages, tools: (!tools.is_empty()).then_some(tools) };
-        let abort = AbortHandle::new();
+        let abort = self.stream_shutdown.new_abort();
         let base_options =
             RuntimeStreamOptions { options, abort: Some(abort.clone()), ..RuntimeStreamOptions::default() };
         let stream_result: Mutex<Option<Result<aiden_pi_ai::EventStream, String>>> = Mutex::new(None);
@@ -978,7 +1077,7 @@ impl PiRuntime {
             refuse: false,
         });
         let (tx, rx) = std::sync::mpsc::channel::<AssistantMessageEvent>();
-        let abort = AbortHandle::new();
+        let abort = self.stream_shutdown.new_abort();
         let gate_abort = aiden_limits::usage_limit_gate::AbortSignal::new();
         let active_abort: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1200,7 +1299,7 @@ fn run_usage_limited_attempts(
                 aiden_core::IdSource::uuid(&aiden_core::RandomIds).chars().filter(|c| *c != '-').take(12).collect();
             u64::from_str_radix(&digits, 16).map_or(0.5, |bits| bits as f64 / (1u64 << 48) as f64)
         }),
-        zone: Arc::new(aiden_limits::zone::UTC),
+        zone: Arc::new(crate::turns::limits::IanaLocalZone::system()),
         on_held: {
             let (show, chat_id) = (Arc::clone(&show), chat_id.clone());
             Some(Arc::new(move |wait: aiden_limits::usage_limit_gate::UsageLimitWait| {
@@ -1299,14 +1398,17 @@ impl ModelRuntimePort for PiRuntime {
                     },
                 )
                 .map_err(AgentError::new)?;
+            let signal_for_task = request.signal.clone();
+            let abort_for_task = abort.clone();
             let signal = request.signal.clone();
             tokio::spawn(async move {
                 signal.cancelled().await;
-                abort.abort();
+                abort_for_task.abort();
             });
-            let result = tokio::task::spawn_blocking(move || stream.result())
-                .await
-                .map_err(|e| AgentError::new(e.to_string()))?;
+            let result =
+                tokio::task::spawn_blocking(move || drain_stream_result_cancellable(stream, &abort, &signal_for_task))
+                    .await
+                    .map_err(|e| AgentError::new(e.to_string()))?;
             result.ok_or_else(|| AgentError::new("The model returned no response."))
         })
     }
@@ -1338,14 +1440,17 @@ impl ModelRuntimePort for PiRuntime {
                     },
                 )
                 .map_err(AgentError::new)?;
+            let signal_for_task = request.signal.clone();
+            let abort_for_task = abort.clone();
             let signal = request.signal.clone();
             tokio::spawn(async move {
                 signal.cancelled().await;
-                abort.abort();
+                abort_for_task.abort();
             });
-            let result = tokio::task::spawn_blocking(move || stream.result())
-                .await
-                .map_err(|e| AgentError::new(e.to_string()))?;
+            let result =
+                tokio::task::spawn_blocking(move || drain_stream_result_cancellable(stream, &abort, &signal_for_task))
+                    .await
+                    .map_err(|e| AgentError::new(e.to_string()))?;
             result.ok_or_else(|| AgentError::new("The model returned no response."))
         })
     }

@@ -35,6 +35,16 @@ pub fn cue_wav(kind: DictationCue) -> Vec<u8> {
     encode_mono_int16_wav(&cue_samples(cue_oscillator_config(kind)), CUE_SAMPLE_RATE)
 }
 
+/// Resolves the absolute path of the platform's audio player from `path_env`, skipping empty or
+/// relative `PATH` entries and non-executable files.
+#[must_use]
+pub fn cue_player_in_path(macos: bool, path_env: &str) -> Option<std::path::PathBuf> {
+    if macos {
+        return Some(std::path::PathBuf::from("/usr/bin/afplay"));
+    }
+    ["pw-play", "paplay", "aplay"].into_iter().find_map(|name| find_executable_in_path(path_env, name))
+}
+
 /// The player for this platform, given which programs are on PATH.
 #[must_use]
 pub fn cue_player(macos: bool, has: impl Fn(&str) -> bool) -> Option<&'static str> {
@@ -50,9 +60,23 @@ pub fn system_player() -> Option<&'static str> {
     cue_player(cfg!(target_os = "macos"), on_path)
 }
 
+/// Absolute path to this computer's audio player, when it has one.
+#[allow(clippy::disallowed_methods, reason = "PATH lookup for the system audio player")]
+#[must_use]
+pub fn system_player_path() -> Option<std::path::PathBuf> {
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    cue_player_in_path(cfg!(target_os = "macos"), &path_env)
+}
+
 /// `playDictationCue(kind)` when `dictationSounds` is on: writes the cue under `dir` once and
 /// plays it without waiting. A missing player is silent, as a failed `AudioContext` is.
 pub fn play_cue(dir: &std::path::Path, kind: DictationCue) {
+    let player = system_player_path();
+    play_cue_with(dir, kind, player.as_deref());
+}
+
+/// [`play_cue`] with an explicit player path (for deterministic tests without host audio).
+pub fn play_cue_with(dir: &std::path::Path, kind: DictationCue, player: Option<&std::path::Path>) {
     let name = match kind {
         DictationCue::Start => "start",
         DictationCue::Stop => "stop",
@@ -63,7 +87,7 @@ pub fn play_cue(dir: &std::path::Path, kind: DictationCue) {
     if !path.exists() && (std::fs::create_dir_all(dir).is_err() || std::fs::write(&path, cue_wav(kind)).is_err()) {
         return;
     }
-    let Some(player) = system_player() else { return };
+    let Some(player) = player else { return };
     if let Ok(mut child) = std::process::Command::new(player)
         .arg(&path)
         .stdin(std::process::Stdio::null())
@@ -75,10 +99,36 @@ pub fn play_cue(dir: &std::path::Path, kind: DictationCue) {
     }
 }
 
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_executable_in_path(path_env: &str, name: &str) -> Option<std::path::PathBuf> {
+    std::env::split_paths(path_env).find_map(|dir| {
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
+            return None;
+        }
+        let candidate = dir.join(name);
+        is_executable_file(&candidate).then_some(candidate)
+    })
+}
+
 #[allow(clippy::disallowed_methods, reason = "PATH lookup for the system audio player")]
 fn on_path(name: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
+    find_executable_in_path(&path, name).is_some()
 }
 
 /// The cue a pill state plays (`pill-app.tsx`'s `dictation:state` handler); `recording` plays
@@ -127,5 +177,60 @@ mod tests {
         assert_eq!(cue_for_state("copied"), Some(DictationCue::Success));
         assert_eq!(cue_for_state("error"), Some(DictationCue::Error));
         assert_eq!(cue_for_state("finalizing"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_path_probe_requires_execute_bit_and_skips_relative_entries() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin dir");
+        // Non-executable pw-play must be skipped in favor of executable paplay.
+        let pw = bin.join("pw-play");
+        std::fs::write(&pw, "#!/bin/sh\n").expect("write pw-play");
+        std::fs::set_permissions(&pw, std::fs::Permissions::from_mode(0o644)).expect("non-exec");
+        let pa = bin.join("paplay");
+        std::fs::write(&pa, "#!/bin/sh\n").expect("write paplay");
+        std::fs::set_permissions(&pa, std::fs::Permissions::from_mode(0o755)).expect("exec");
+
+        let path_env = format!(":relative/dir:{}", bin.display());
+        assert_eq!(cue_player_in_path(false, &path_env), Some(pa));
+        assert_eq!(cue_player_in_path(false, ":relative/dir:"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn play_cue_with_writes_wav_and_invokes_injected_player() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let seen = dir.path().join("seen-arg.txt");
+        let tmp = dir.path().join("seen-arg.tmp");
+        let player = dir.path().join("fake-pw-play");
+        std::fs::write(
+            &player,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"$1\" > '{}' && mv '{}' '{}'\n",
+                tmp.display(),
+                tmp.display(),
+                seen.display()
+            ),
+        )
+        .expect("write player");
+        std::fs::set_permissions(&player, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let cues = dir.path().join("cues");
+        play_cue_with(&cues, DictationCue::Success, Some(&player));
+        let expected = cues.join("cue-success.wav");
+        assert!(expected.is_file(), "WAV cue file written");
+        assert_eq!(&std::fs::read(&expected).expect("wav bytes")[..4], b"RIFF");
+        let (_k, tick) = std::sync::mpsc::channel::<()>();
+        for _ in 0..200 {
+            if seen.is_file() {
+                break;
+            }
+            tick.recv_timeout(std::time::Duration::from_millis(10)).ok();
+        }
+        assert_eq!(std::fs::read_to_string(&seen).expect("seen arg"), expected.display().to_string());
     }
 }

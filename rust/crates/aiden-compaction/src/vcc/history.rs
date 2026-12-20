@@ -57,7 +57,7 @@ pub(super) fn archive_of(branch: &[SessionEntry]) -> Result<Archive, VccFailureC
                     }
                 }
             }
-            EntryKind::BranchSummary { summary, from_id } if !summary.trim().is_empty() => {
+            EntryKind::BranchSummary { summary, from_id, .. } if !summary.trim().is_empty() => {
                 let message = AgentMessage::BranchSummary(BranchSummaryMessage {
                     summary: summary.clone(),
                     from_id: from_id.clone(),

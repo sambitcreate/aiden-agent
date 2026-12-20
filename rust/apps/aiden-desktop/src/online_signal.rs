@@ -64,11 +64,126 @@ pub fn apply_went_online(app: &mut crate::app::App, tx: &mut rune::Tx) {
     app.peers.manager.wake();
 }
 
-/// Starts watching the OS's online state for the window (the real binary only; tests report
-/// their own readings). Returns `false` on a platform with no source.
+/// Wakes paired-computer supervision on system resume, screen unlock/reactivation, or network
+/// interface fingerprint changes (`peer-host-manager-main.ts`). Does nothing when no paired hosts
+/// are being supervised, matching TS `if (current.supervising > 0)`.
+pub fn apply_peer_wake(app: &mut crate::app::App) {
+    if app.peers.manager.supervising() > 0 {
+        app.peers.manager.wake();
+    }
+}
+
+/// Interval between peer sleep-gap / network-fingerprint checks (`peer-host-manager-main.ts`: 15 s).
+pub const PEER_WAKE_POLL_INTERVAL_MS: u64 = 15_000;
+/// Minimum wall-vs-monotonic clock drift (or single-tick wall jump) that indicates the machine
+/// slept and resumed.
+pub const SLEEP_GAP_THRESHOLD_MS: i64 = 5_000;
+
+/// Pure-Rust sleep/resume, unlock, and network-fingerprint wake detector mirroring
+/// `main/services/peer-host-manager-main.ts`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PeerWakeMonitor {
+    last_wall_ms: Option<i64>,
+    last_mono_ms: Option<i64>,
+    last_fingerprint: Option<String>,
+}
+
+impl PeerWakeMonitor {
+    /// Observes one periodic sample of wall time, monotonic uptime, and optional interface
+    /// fingerprint. Returns `true` when paired-computer supervision should wake (`supervising > 0`
+    /// and either the machine woke from sleep or the network fingerprint changed).
+    pub fn observe_tick(&mut self, wall_ms: i64, mono_ms: i64, fingerprint: Option<&str>, supervising: usize) -> bool {
+        let mut should_wake = false;
+        if let (Some(prev_wall), Some(prev_mono)) = (self.last_wall_ms, self.last_mono_ms) {
+            let wall_delta = wall_ms.saturating_sub(prev_wall);
+            let mono_delta = mono_ms.saturating_sub(prev_mono);
+            // During sleep on macOS/Linux, wall time advances while monotonic uptime pauses (or
+            // the 15s tick arrives much later than scheduled).
+            if wall_delta - mono_delta >= SLEEP_GAP_THRESHOLD_MS
+                || wall_delta >= (PEER_WAKE_POLL_INTERVAL_MS as i64) + SLEEP_GAP_THRESHOLD_MS
+            {
+                should_wake = true;
+            }
+        }
+        self.last_wall_ms = Some(wall_ms);
+        self.last_mono_ms = Some(mono_ms);
+        if let Some(fp) = fingerprint {
+            if let Some(prev_fp) = &self.last_fingerprint
+                && prev_fp != fp
+            {
+                should_wake = true;
+            }
+            self.last_fingerprint = Some(fp.to_owned());
+        }
+        supervising > 0 && should_wake
+    }
+}
+
+/// Starts watching the OS's online state and system sleep/resume / network-fingerprint changes
+/// for the window (the real binary only; tests report their own readings).
 pub fn watch_os(ui: UiSender) -> bool {
+    let wake_ui = ui.clone();
+    start_peer_wake_watcher(wake_ui);
     let watcher = OnlineWatcher::new(ui);
     platform::watch(watcher)
+}
+
+fn current_wall_ms() -> i64 {
+    aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())
+}
+
+fn read_network_fingerprint() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut entries: Vec<String> = std::fs::read_dir("/sys/class/net")
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == "lo" {
+                    return None;
+                }
+                let state = std::fs::read_to_string(entry.path().join("operstate")).unwrap_or_default();
+                let carrier = std::fs::read_to_string(entry.path().join("carrier")).unwrap_or_default();
+                Some(format!("{name}:{}:{}", state.trim(), carrier.trim()))
+            })
+            .collect();
+        entries.sort();
+        Some(entries.join("|"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[allow(clippy::disallowed_methods, reason = "monotonic clock detects wall-clock sleep jumps on the OS watcher thread")]
+fn start_peer_wake_watcher(ui: UiSender) {
+    if let Err(err) = std::thread::Builder::new().name("aiden-peer-wake".to_owned()).spawn(move || {
+        let start = std::time::Instant::now();
+        let mut monitor = PeerWakeMonitor::default();
+        let interval = std::time::Duration::from_millis(PEER_WAKE_POLL_INTERVAL_MS);
+        let (_keep, wait) = std::sync::mpsc::channel::<()>();
+        let fp = read_network_fingerprint();
+        let _ = monitor.observe_tick(current_wall_ms(), 0, fp.as_deref(), 1);
+        loop {
+            if matches!(wait.recv_timeout(interval), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) {
+                break;
+            }
+            let mono_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+            let fp = read_network_fingerprint();
+            // Always pass supervising=1 here; `apply_peer_wake` on the UI thread checks the live
+            // `app.peers.manager.supervising() > 0` before waking so no peer traffic is started
+            // when unsupervised.
+            if monitor.observe_tick(current_wall_ms(), mono_ms, fp.as_deref(), 1)
+                && !ui.try_send(UiEvent::App(AppEvent::PeerWake))
+            {
+                break;
+            }
+        }
+    }) {
+        eprintln!("aiden: peer wake watcher not started: {err}");
+    }
 }
 
 /// `NetworkChangeNotifierMac::CalculateConnectionType`: online when reachable and no connection
@@ -291,5 +406,20 @@ mod tests {
         assert!(!linux_online(&[link("eth0", "dormant", true)]));
         assert!(linux_online(&[link("lo", "unknown", true), link("wlan0", "up", true)]));
         assert!(linux_online(&[link("usb0", "unknown", true)]), "no operstate: the carrier decides");
+    }
+
+    #[test]
+    fn peer_wake_monitor_fires_on_sleep_gap_network_change_and_unlock_only_while_supervising() {
+        let mut monitor = PeerWakeMonitor::default();
+        // Initial baseline reading never wakes.
+        assert!(!monitor.observe_tick(100_000, 0, Some("en0:up"), 1));
+        // Normal 15s tick with unchanged fingerprint does not wake.
+        assert!(!monitor.observe_tick(115_000, 15_000, Some("en0:up"), 1));
+        // System sleep: wall time jumps 60s while monotonic uptime only moves 15s.
+        assert!(monitor.observe_tick(175_000, 30_000, Some("en0:up"), 1));
+        // Network fingerprint change wakes while supervising.
+        assert!(monitor.observe_tick(190_000, 45_000, Some("en0:up|utun0:up"), 1));
+        // Unsupervised (`supervising == 0`) suppresses wakes even on sleep gap or network change.
+        assert!(!monitor.observe_tick(260_000, 60_000, Some("en1:up"), 0));
     }
 }

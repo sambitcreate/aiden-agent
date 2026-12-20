@@ -308,7 +308,8 @@ impl LocalPty {
         let (cols, rows) = self.with_screen(|vt| (vt.cols(), vt.rows()));
         let (stop_tx, stop_rx) = channel::<()>();
         self.stop_tx = Some(stop_tx);
-        let mut cmd = build_pty_command(&self.resolved_shell, original_shell.as_deref(), cols, rows);
+        let path_env = env.as_ref().and_then(|pairs| pairs.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()));
+        let mut cmd = build_pty_command(&self.resolved_shell, original_shell.as_deref(), cols, rows, path_env);
         if let Some(pairs) = &env {
             cmd.env_clear();
             cmd.envs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
@@ -673,25 +674,74 @@ fn shell_bootstrap(shell: &str, original_shell: Option<&str>, cols: u16, rows: u
     format!("stty cols {cols} rows {rows} 2>/dev/null; {restore}exec {} -i", sh_quote(shell))
 }
 
+/// Resolves the `script(1)` binary path before `cmd.env_clear()` so a minimal child environment
+/// without `PATH` still finds util-linux `script` on Linux.
+pub fn resolve_script_binary(platform: Platform, path_env: Option<&str>, executable: &dyn Fn(&str) -> bool) -> String {
+    if platform == Platform::MacOs {
+        return "/usr/bin/script".to_owned();
+    }
+    for candidate in ["/usr/bin/script", "/bin/script"] {
+        if executable(candidate) {
+            return candidate.to_owned();
+        }
+    }
+    if let Some(path_env) = path_env {
+        for dir in std::env::split_paths(path_env) {
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                continue;
+            }
+            let candidate = dir.join("script");
+            if let Some(text) = candidate.to_str()
+                && executable(text)
+            {
+                return text.to_owned();
+            }
+        }
+    }
+    "script".to_owned()
+}
+
+/// Pure `(program, args)` builder for `script(1)` across macOS (BSD) and Linux (util-linux).
+/// BSD `script` takes the command as arguments after `/dev/null`; util-linux `script` takes it
+/// as one string with `-c` (running `$SHELL -c`, which the caller pins to `/bin/sh`).
+pub fn pty_command_spec(
+    platform: Platform,
+    script_bin: &str,
+    shell: &str,
+    original_shell: Option<&str>,
+    cols: u16,
+    rows: u16,
+) -> (String, Vec<String>) {
+    let bootstrap = shell_bootstrap(shell, original_shell, cols, rows);
+    if platform == Platform::MacOs {
+        (
+            script_bin.to_owned(),
+            vec!["-q".to_owned(), "/dev/null".to_owned(), "/bin/sh".to_owned(), "-c".to_owned(), bootstrap],
+        )
+    } else {
+        (
+            script_bin.to_owned(),
+            vec!["-q".to_owned(), "-f".to_owned(), "-c".to_owned(), bootstrap, "/dev/null".to_owned()],
+        )
+    }
+}
+
 /// Builds an interactive shell on a real PTY without unsafe code: `script(1)` allocates the
 /// PTY and runs a `/bin/sh` bootstrap that sizes it and `exec`s the shell, so the shell is
-/// `script`'s direct child. BSD `script` (macOS) takes the command as arguments after the
-/// output file; util-linux `script` (Linux) takes it as one string with `-c` and runs it with
-/// `$SHELL -c`, which the caller pins to `/bin/sh`.
-fn build_pty_command(shell: &str, original_shell: Option<&str>, cols: u16, rows: u16) -> Command {
-    let bootstrap = shell_bootstrap(shell, original_shell, cols, rows);
-    #[cfg(target_os = "macos")]
-    {
-        let mut cmd = Command::new("/usr/bin/script");
-        cmd.args(["-q", "/dev/null", "/bin/sh", "-c", &bootstrap]);
-        cmd
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut cmd = Command::new("script");
-        cmd.args(["-q", "-f", "-c", &bootstrap, "/dev/null"]);
-        cmd
-    }
+/// `script`'s direct child.
+fn build_pty_command(
+    shell: &str,
+    original_shell: Option<&str>,
+    cols: u16,
+    rows: u16,
+    path_env: Option<&str>,
+) -> Command {
+    let platform = Platform::current();
+    let script_bin = resolve_script_binary(platform, path_env, &is_executable);
+    let (program, args) = pty_command_spec(platform, &script_bin, shell, original_shell, cols, rows);
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    cmd
 }
 
 struct Reader {
@@ -851,6 +901,12 @@ fn spawn_foreground_monitor(
     }));
 }
 
+/// Pure `stty` resize arguments: BSD `-f` on macOS, GNU/util-linux `-F` on Linux.
+pub fn stty_resize_args(platform: Platform, tty: &str, cols: u16, rows: u16) -> Vec<String> {
+    let flag = if platform == Platform::MacOs { "-f" } else { "-F" };
+    vec![flag.to_owned(), tty.to_owned(), "cols".to_owned(), cols.to_string(), "rows".to_owned(), rows.to_string()]
+}
+
 /// Finds the PTY's device from the shell's controlling terminal and sets its size with `stty`
 /// (`-f` on macOS, `-F` elsewhere); the kernel then signals the foreground program.
 fn set_pty_size(root_pid: u32, shared: &Mutex<SharedSession>, cols: u16, rows: u16) {
@@ -863,15 +919,8 @@ fn set_pty_size(root_pid: u32, shared: &Mutex<SharedSession>, cols: u16, rows: u
             tty
         }
     };
-    let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
-    drop(
-        Command::new("stty")
-            .args([flag, &tty, "cols", &cols.to_string(), "rows", &rows.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status(),
-    );
+    let args = stty_resize_args(Platform::current(), &tty, cols, rows);
+    drop(Command::new("stty").args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status());
 }
 
 /// The terminal device of `root_pid`'s child (the shell `script(1)` started), as a `/dev` path.
@@ -1103,6 +1152,111 @@ mod tests {
     fn foreground_command_name_ignores_shell_itself() {
         assert_eq!(foreground_command_name("-zsh", "/bin/zsh"), None);
         assert_eq!(foreground_command_name("/usr/bin/sleep", "/bin/zsh").as_deref(), Some("sleep"));
+    }
+
+    #[test]
+    fn linux_script_pty_command_and_stty_args_match_util_linux_contract() {
+        let bin = resolve_script_binary(Platform::Linux, Some("/opt/bin"), &|p| p == "/usr/bin/script");
+        assert_eq!(bin, "/usr/bin/script");
+        let fallback =
+            resolve_script_binary(Platform::Linux, Some(":relative:/opt/util/bin"), &|p| p == "/opt/util/bin/script");
+        assert_eq!(fallback, "/opt/util/bin/script");
+
+        let (prog, args) =
+            pty_command_spec(Platform::Linux, &bin, "/usr/bin/fish", Some("/home/o'neil/my shell"), 100, 30);
+        assert_eq!(prog, "/usr/bin/script");
+        assert_eq!(args[0], "-q");
+        assert_eq!(args[1], "-f");
+        assert_eq!(args[2], "-c");
+        assert_eq!(args[4], "/dev/null");
+        assert!(args[3].contains("stty cols 100 rows 30 2>/dev/null;"));
+        assert!(args[3].contains("SHELL='/home/o'\\''neil/my shell'; export SHELL;"));
+        assert!(args[3].ends_with("exec '/usr/bin/fish' -i"));
+
+        // Linux ps outputs `pts/N` and stty uses GNU `-F`.
+        let linux_ps = " 200 1 pts/0\n 201 200 pts/3\n";
+        assert_eq!(parse_pty_device(linux_ps, 200).as_deref(), Some("/dev/pts/3"));
+        assert_eq!(
+            stty_resize_args(Platform::Linux, "/dev/pts/3", 120, 40),
+            vec!["-F", "/dev/pts/3", "cols", "120", "rows", "40"]
+        );
+        assert_eq!(
+            stty_resize_args(Platform::MacOs, "/dev/ttys004", 120, 40),
+            vec!["-f", "/dev/ttys004", "cols", "120", "rows", "40"]
+        );
+
+        let linux_fg = " 200 1 200 -1 S script\n 201 200 201 202 S bash\n 202 201 202 202 S+ python3\n";
+        assert_eq!(parse_foreground_command_from_ps(linux_fg, 200, "/bin/bash", false).as_deref(), Some("python3"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_script_shim_executes_bootstrap_under_pinned_sh_and_restores_shell() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Stand-in for util-linux `script -q -f -c <bootstrap> /dev/null`: runs `$SHELL -c <bootstrap>`.
+        let shim = dir.path().join("script");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\n[ \"$1\" = \"-q\" ] && [ \"$2\" = \"-f\" ] && [ \"$3\" = \"-c\" ] && [ \"$5\" = \"/dev/null\" ] || exit 9\nexec \"$SHELL\" -c \"$4\"\n",
+        )
+        .expect("write shim");
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // Stand-in for the target interactive shell: prints restored `$SHELL` and arg `$1`.
+        let fake_shell = dir.path().join("fake-shell");
+        std::fs::write(&fake_shell, "#!/bin/sh\nprintf 'SHELL=%s ARG=%s\\n' \"$SHELL\" \"$1\"\n").expect("write shell");
+        std::fs::set_permissions(&fake_shell, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let (prog, args) = pty_command_spec(
+            Platform::Linux,
+            shim.to_str().expect("utf8"),
+            fake_shell.to_str().expect("utf8"),
+            Some("/usr/bin/custom-shell"),
+            80,
+            24,
+        );
+        let out = Command::new(prog)
+            .args(args)
+            .env_clear()
+            .env("SHELL", "/bin/sh")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("run shim");
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "SHELL=/usr/bin/custom-shell ARG=-i");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_util_linux_script_spawns_and_resizes_real_pty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let history = dir.path().join("history.log");
+        let clock: Arc<dyn Clock> = Arc::new(aiden_core::SystemClock::new());
+        let mut pty = LocalPty::spawn(
+            PtySpec {
+                id: 99,
+                workspace_id: "ws-linux-pty".to_owned(),
+                cwd: dir.path(),
+                platform: Platform::Linux,
+                shell_env: Some("/bin/sh"),
+                env: None,
+                cols: 90,
+                rows: 25,
+                history_path: history,
+            },
+            Arc::clone(&clock),
+            Arc::new(|| {}),
+        );
+        pty.write_input(b"echo linux-script-ok\r");
+        let deadline = clock.now_ms() + 5_000;
+        while clock.now_ms() < deadline {
+            if pty.with_screen(|vt| vt.visible_text().contains("linux-script-ok")) {
+                break;
+            }
+            std::thread::park_timeout(Duration::from_millis(25));
+        }
+        assert!(pty.with_screen(|vt| vt.visible_text().contains("linux-script-ok")));
+        assert!(pty.resize(110, 30));
     }
 
     #[test]

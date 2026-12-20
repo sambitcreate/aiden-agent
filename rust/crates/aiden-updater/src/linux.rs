@@ -114,6 +114,14 @@ pub fn is_regular_app_image(file: &Path, uid: Option<u32>) -> bool {
         return false;
     }
     let Ok(mut file) = std::fs::File::open(file) else { return false };
+    let Ok(opened) = file.metadata() else { return false };
+    if !opened.file_type().is_file()
+        || opened.dev() != metadata.dev()
+        || opened.ino() != metadata.ino()
+        || opened.nlink() != 1
+    {
+        return false;
+    }
     let mut header = [0u8; 11];
     if file.read_exact(&mut header).is_err() {
         return false;

@@ -197,6 +197,16 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
     });
 
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
+        // Wait for the reopened remote chat's transcript and model selection to finish loading
+        // before snapping, and settle row-entry growth animations after each theme change.
+        wait_both(&mut mac_a, &mut mac_b, "remote chat transcript settled for snap", |a, _| {
+            a.state()
+                .peers
+                .remote_ui
+                .pane
+                .as_ref()
+                .is_some_and(|p| !p.loading_initial && p.transcript.messages.len() >= 4)
+        });
         drop(std::fs::create_dir_all(&dir));
         for (mode, suffix) in
             [(aiden_theme::AppearanceMode::Light, "light"), (aiden_theme::AppearanceMode::Dark, "dark")]
@@ -207,6 +217,7 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
             });
             mac_a.advance_clock(400);
             mac_a.pump();
+            mac_a.h.settle();
             drop(mac_a.h.snap_to(std::path::Path::new(&dir).join(format!("peers-remote-turn-{suffix}.png"))));
         }
     }

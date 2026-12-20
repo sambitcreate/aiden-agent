@@ -654,7 +654,7 @@ impl QuickChatWindow {
                         self.state.approvals.withdraw(&id);
                     }
                     // React's FloatingChatApp removes the answered approval rather than showing ApprovalStatusLine.
-                    self.state.approvals.answered = None;
+                    self.state.approvals.clear_answered();
                     dirty = true;
                 }
             }

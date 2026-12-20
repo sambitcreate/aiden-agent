@@ -969,11 +969,17 @@ fn pi_watchdog_caller(
             )?;
             let reader = tokio::task::spawn_blocking(move || {
                 let mut last: Option<(aiden_pi_ai::AssistantMessage, StopReason)> = None;
-                while let Some(ev) = stream.next_event() {
+                let poll = std::time::Duration::from_millis(25);
+                loop {
                     if signal.is_cancelled() {
                         abort.abort();
                         break;
                     }
+                    let ev = match stream.next_event_timeout(poll) {
+                        Ok(Some(ev)) => ev,
+                        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    };
                     match ev {
                         AssistantMessageEvent::Done { reason, message } => last = Some((message, reason)),
                         AssistantMessageEvent::Error { reason, error } => last = Some((error, reason)),

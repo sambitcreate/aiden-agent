@@ -215,9 +215,11 @@ fn open_work_keeps_source_evidence_readable_and_its_editor_usable_at_narrow_widt
     assert!(evidence.text.contains("Keep the original text readable."));
     assert!(!evidence.truncated);
 
-    // Navigate through the real Bots UI: Bots -> Work Helper -> "Work Helper settings" -> the
-    // Settings panel's Open work page (which reads `bots:openWork:snapshot`).
-    app.click_role("button", "Bots");
+    // Navigate through the real Bots UI: Bots sidebar (already mounted on Bot routes) ->
+    // Work Helper -> "Work Helper settings" -> the Settings panel's Open work page.
+    if app.role("navigation", "Bots").is_none() {
+        app.click_role("button", "Bots");
+    }
     app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
     app.click_role("button", BOT_NAME);
     app.wait_until("Work Helper chat opens", |a| a.state().bots_ui.active_bot_id.as_deref() == Some(bot_id.as_str()));

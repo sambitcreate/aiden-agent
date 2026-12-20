@@ -2744,7 +2744,11 @@ fn usage_limit_refusal(wait: &aiden_generation_core::contracts::UsageLimitWaitVi
         .reset_at
         .filter(|reset| *reset > now as f64)
         .map(|reset| {
-            let time = aiden_limits::usage_limits::format_usage_limit_time(reset as i64, now, &aiden_limits::zone::UTC);
+            let time = aiden_limits::usage_limits::format_usage_limit_time(
+                reset as i64,
+                now,
+                &crate::turns::limits::IanaLocalZone::system(),
+            );
             format!(" It resets {time}.")
         })
         .unwrap_or_default();
@@ -2809,8 +2813,11 @@ pub fn apply_event(s: &mut App, event: Event) {
             s.settle_expired_cache(&chat_id);
             let automatic = s.expired_cache.take_automatic_run(&chat_id);
             let cancelled = s.turns.compaction_runs.remove(&chat_id).is_some_and(|run| run.cancel.is_cancelled());
-            if let Some(actions) = s.transcript.failure_actions.as_mut() {
+            if let Some(actions) = s.transcript.failure_actions.as_mut()
+                && actions.busy
+            {
                 actions.busy = false;
+                s.bump_transcript_find_rev();
             }
             match result {
                 Ok(true) => {

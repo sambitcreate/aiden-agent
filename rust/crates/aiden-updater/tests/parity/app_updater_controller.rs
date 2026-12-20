@@ -822,7 +822,8 @@ fn restart_now_uses_aidens_protected_shutdown_before_launching_the_installer() {
 /// ts: production updater awaits downloads and exposes a sender-scoped retry entry point
 #[test]
 fn production_updater_awaits_downloads_and_exposes_a_sender_scoped_retry_entry_point() {
-    assert_eq!(DOWNLOAD_STALL_TIMEOUT_MS, 3 * 60_000);
+    // TS `main/services/app-updater.ts:35`: `const DOWNLOAD_STALL_TIMEOUT_MS = 2 * 60 * 1_000`.
+    assert_eq!(DOWNLOAD_STALL_TIMEOUT_MS, 2 * 60_000);
     let fixture = simulated_service(None);
     assert_eq!(fixture.service.next_retry_delay_ms(), Some(30_000));
     assert_eq!(fixture.service.next_retry_delay_ms(), Some(5 * 60_000));

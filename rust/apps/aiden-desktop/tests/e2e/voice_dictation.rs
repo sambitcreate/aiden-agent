@@ -6,7 +6,7 @@
 //! History on disk; and the composer mic inserting at the caret. Only the OS boundary
 //! (`osascript` paste) is stood in for.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
@@ -64,49 +64,101 @@ pub(crate) fn transcription_server(text: &'static str) -> (String, Arc<Mutex<Vec
     scripted_transcription_server(vec![(200, json!({ "text": text }))])
 }
 
+/// Reads an HTTP/1.1 request's body (handling both `Content-Length` and `Transfer-Encoding:
+/// chunked`) so the server never drops a socket with unread bytes and triggers a TCP RST.
+fn read_http_body<R: std::io::BufRead>(reader: &mut R, content_length: usize, chunked: bool) -> Vec<u8> {
+    if chunked {
+        let mut body = Vec::new();
+        loop {
+            let mut size_line = String::new();
+            if reader.read_line(&mut size_line).is_err() || size_line.is_empty() {
+                break;
+            }
+            let hex = size_line.split(';').next().unwrap_or("").trim();
+            let Ok(size) = usize::from_str_radix(hex, 16) else { break };
+            if size == 0 {
+                let mut tail = String::new();
+                drop(reader.read_line(&mut tail));
+                break;
+            }
+            let mut chunk = vec![0; size];
+            if reader.read_exact(&mut chunk).is_err() {
+                break;
+            }
+            body.extend_from_slice(&chunk);
+            let mut crlf = [0u8; 2];
+            if reader.read_exact(&mut crlf).is_err() {
+                break;
+            }
+        }
+        return body;
+    }
+    let mut body = vec![0; content_length];
+    if content_length > 0 {
+        drop(reader.read_exact(&mut body));
+    }
+    body
+}
+
 /// [`transcription_server`] with one status and body per request; the last one repeats.
 fn scripted_transcription_server(replies: Vec<(u16, Value)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
+    let replies = Arc::new(replies);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut request_line = String::new();
-            if reader.read_line(&mut request_line).is_err() {
-                continue;
-            }
-            let path = request_line.split_whitespace().nth(1).unwrap_or_default().to_owned();
-            let (mut length, mut authorization) = (0usize, String::new());
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
-                    break;
+            let log = Arc::clone(&log);
+            let replies = Arc::clone(&replies);
+            std::thread::spawn(move || {
+                let timeout = Some(std::time::Duration::from_secs(5));
+                drop(stream.set_read_timeout(timeout));
+                drop(stream.set_write_timeout(timeout));
+                let Ok(cloned) = stream.try_clone() else { return };
+                let mut reader = BufReader::new(cloned);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
+                    return;
                 }
-                let lower = line.to_ascii_lowercase();
-                if let Some(v) = lower.strip_prefix("content-length:") {
-                    length = v.trim().parse().unwrap_or(0);
+                let path = request_line.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                let (mut length, mut chunked, mut authorization) = (0usize, false, String::new());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                    if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                        chunked = true;
+                    }
+                    if lower.starts_with("authorization:") {
+                        authorization = line["authorization:".len()..].trim().to_owned();
+                    }
                 }
-                if lower.starts_with("authorization:") {
-                    authorization = line["authorization:".len()..].trim().to_owned();
+                let body = read_http_body(&mut reader, length, chunked);
+                let mut log = log.lock().unwrap();
+                let (status, reply) = &replies[log.len().min(replies.len() - 1)];
+                log.push(Seen { path, authorization, body });
+                drop(log);
+                let reply = aiden_json::to_string(reply);
+                // Flush + half-close write end before dropping so the client sees a clean EOF
+                // instead of a TCP RST under load.
+                if write!(
+                    stream,
+                    "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .is_ok()
+                {
+                    drop(stream.flush());
+                    drop(stream.shutdown(std::net::Shutdown::Write));
                 }
-            }
-            let mut body = vec![0; length];
-            // The fake provider answers whatever arrived; a short body is the client's problem.
-            drop(reader.read_exact(&mut body));
-            let mut log = log.lock().unwrap();
-            let (status, reply) = &replies[log.len().min(replies.len() - 1)];
-            log.push(Seen { path, authorization, body });
-            drop(log);
-            let reply = aiden_json::to_string(reply);
-            // The client may already have gone (a cancelled transcription); nothing to report.
-            drop(write!(
-                stream,
-                "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            ));
+            });
         }
     });
     (format!("{origin}/v1"), seen)
@@ -801,28 +853,43 @@ fn gemini_recording_server(text: &'static str) -> (String, Arc<Mutex<usize>>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut length = 0usize;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
-                    break;
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let timeout = Some(std::time::Duration::from_secs(5));
+                drop(stream.set_read_timeout(timeout));
+                drop(stream.set_write_timeout(timeout));
+                let Ok(cloned) = stream.try_clone() else { return };
+                let mut reader = BufReader::new(cloned);
+                let (mut length, mut chunked) = (0usize, false);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                    if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                        chunked = true;
+                    }
                 }
-                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = v.trim().parse().unwrap_or(0);
+                let _body = read_http_body(&mut reader, length, chunked);
+                *seen.lock().unwrap() += 1;
+                let reply = aiden_json::to_string(&json!({
+                    "steps": [{ "type": "model_output", "content": [{ "type": "text", "text": text }] }]
+                }));
+                if write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .is_ok()
+                {
+                    drop(stream.flush());
+                    drop(stream.shutdown(std::net::Shutdown::Write));
                 }
-            }
-            let mut body = vec![0; length];
-            drop(reader.read_exact(&mut body));
-            *seen.lock().unwrap() += 1;
-            let reply = aiden_json::to_string(&json!({
-                "steps": [{ "type": "model_output", "content": [{ "type": "text", "text": text }] }]
-            }));
-            drop(write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            ));
+            });
         }
     });
     (endpoint, uploads)
@@ -947,12 +1014,15 @@ fn a_recording_gemini_live_could_not_transcribe_is_only_sent_when_the_user_says_
     let (mut app, live, uploads) = gemini_voice_app("from the recording");
     live.0.lock().unwrap().refuse = true;
     set_draft(&mut app, "Draft ");
-    for (answer, expected, sent) in [("Cancel", "Draft ", 0), ("Retry with recording", "Draft from the recording", 1)] {
+    for (attempt, (answer, expected, sent)) in
+        [("Cancel", "Draft ", 0), ("Retry with recording", "Draft from the recording", 1)].into_iter().enumerate()
+    {
+        let attempt = attempt + 1;
         app.click_button("Start voice input");
         app.wait_until("the mic records", |a| a.button("Stop recording").is_some());
-        for _ in 0..20 {
-            app.pump();
-        }
+        let wav_path = app.paths().user_data.join("dictation-captures").join(format!("composer-{attempt}.wav"));
+        app.wait_until("the recorder wrote its WAV header", |_| wav_path.metadata().is_ok_and(|m| m.len() >= 44));
+        app.wait_until("Gemini Live attempted and refused connection", |_| live.calls(|c| c.keys.len() >= attempt));
         app.click_button("Stop recording");
         app.wait_until("the question", |a| a.role("dialog", "Retry Gemini transcription?").is_some());
         assert!(app.has_text_containing("This makes another Gemini API request and may incur cost."));

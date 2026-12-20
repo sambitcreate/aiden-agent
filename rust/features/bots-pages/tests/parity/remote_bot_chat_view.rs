@@ -1148,3 +1148,290 @@ fn the_status_line_names_the_app_and_says_the_bot_is_still_going() {
     h.state().view.sync_edits(&mut edits);
     assert_eq!(edits.composer.text, "", "the fields hold what the chat holds");
 }
+
+/// rust-only: paired Bot chat supports find bar, attach control, photo-capability notice,
+/// tool-activity setting, and header avatar + Markdown rendering hooks.
+#[test]
+fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_render_hooks() {
+    use aiden_feature_bots_pages::remote_bot_chat_view::{RemoteBotChatViewHooks, remote_bot_chat_view_with_hooks};
+    use rune::{el, text};
+
+    fn view_fn_hooks(s: &RemoteHarness, _: &mut Cx<RemoteHarness>) -> El {
+        let (p, t, _) = kit();
+        let hooks = RemoteBotChatViewHooks {
+            render_avatar: Some(Rc::new(|_| el().key("custom-avatar").child(text("AVATAR-SLOT")))),
+            render_markdown: Some(Rc::new(|key, body, _, _| {
+                el().key(format!("custom-md-{key}")).child(text(format!("MD:{body}")))
+            })),
+        };
+        remote_bot_chat_view_with_hooks(
+            &s.view,
+            &s.edits,
+            |st: &mut RemoteHarness| &mut st.edits,
+            &hooks,
+            Rc::new(|st: &mut RemoteHarness, action: RemoteBotChatAction| {
+                let effects = st.view.dispatch(action, &mut st.edits);
+                st.effects.extend(effects);
+            }),
+            Rc::new(|st: &mut RemoteHarness, text: BotPaneText| st.view.on_text(text)),
+            &p,
+            &t,
+        )
+    }
+
+    let entries = json!([
+        message("m1", "user", "Check the dentist schedule"),
+        message("m2", "assistant", "**Dentist** is at 3pm. Also dentist follow-up."),
+    ]);
+
+    let mut view = host();
+    view.bot_name = "Chief".to_owned();
+    view.show_tool_activity_setting = Some(false);
+    view.host_features.push("bot-attachments-v1".to_owned());
+    let effects = view.begin();
+    let mut h = mount_with(RemoteHarness { view, edits: BotChatPaneEdits::default(), effects }, view_fn_hooks);
+    h.settle();
+    answer(&mut h, |view| view.on_subscribed(Ok(("sub_1".to_owned(), RemoteBotStream::Streaming))));
+    let req = last_read(&h);
+    let running = session(json!({
+        "state": "running",
+        "activity": { "phase": "app", "startedAt": 1_000, "app": "Calendar" },
+        "entries": entries,
+    }));
+    answer(&mut h, |view| view.on_read(req, Ok(wire(&running))));
+
+    // Inject a completed tool step into the mapped snapshot entries to verify `activity_level()`
+    // hides recap rows when `show_tool_activity_setting = Some(false)` and shows them when `true`,
+    // while status line wording stays `Follows` ("Using Calendar") independently of the toggle.
+    h.update(|s, _| {
+        if let Some(view) = s.view.follower.view.as_mut() {
+            view.snapshot.entries.insert(
+                1,
+                aiden_feature_bots_pages::turns::BotTranscriptEntry::Assistant {
+                    id: "step-call".to_owned(),
+                    text: String::new(),
+                    tool_calls: vec![aiden_feature_bots_pages::activity_steps::BotTranscriptToolCall {
+                        id: "tc-1".to_owned(),
+                        name: "calendar_list_events".to_owned(),
+                        kind: aiden_feature_bots_pages::activity_steps::BotToolPhase::App,
+                        label: "Checked Calendar".to_owned(),
+                        detail: None,
+                        app: Some("Calendar".to_owned()),
+                    }],
+                    stop_reason: Some("toolUse".to_owned()),
+                    at: Some(1_000),
+                },
+            );
+            view.snapshot.entries.insert(
+                2,
+                aiden_feature_bots_pages::turns::BotTranscriptEntry::ToolResult {
+                    id: "step-res".to_owned(),
+                    tool_call_id: "tc-1".to_owned(),
+                    tool_name: "calendar_list_events".to_owned(),
+                    is_error: false,
+                    status: aiden_feature_bots_pages::activity_steps::BotToolResultStatus::Ok,
+                    at: Some(1_200),
+                },
+            );
+        }
+    });
+    h.settle();
+
+    assert!(h.by_key("custom-avatar").is_some(), "header avatar hook mounts in rb-header-avatar");
+    assert!(all_text(&h).contains("MD:**Dentist** is at 3pm."), "assistant message uses Markdown hook");
+    assert!(h.by_key("rb-tool-activity").is_none(), "no invented rb-tool-activity element");
+    assert!(h.by_key("rb-recap-m1:recap").is_none(), "recap row hidden when show_tool_activity_setting is false");
+    assert!(
+        has_role_name(&h, "group", "Using Calendar"),
+        "status line wording defaults to Follows independently of showToolActivity: {}",
+        all_text(&h)
+    );
+
+    // Enabling show_tool_activity_setting shows recap rows while keeping status line wording.
+    h.update(|s, _| s.view.show_tool_activity_setting = Some(true));
+    h.settle();
+    assert!(h.by_key("rb-recap-m1:recap").is_some(), "recap row shown when setting is true");
+    assert!(has_role_name(&h, "group", "Using Calendar"), "detailed mode keeps Using Calendar in status line");
+
+    // Find bar opens on ⌘F, focuses input, counts every occurrence across rows ("1 of 3"),
+    // steps via Enter/Shift+Enter/⌘G/⇧⌘G, refreshes on streaming updates, and Esc restores focus.
+    h.focus("remote-bot-chat-view");
+    h.press("Meta+f");
+    h.settle();
+    assert!(h.by_key("rb-find-bar").is_some(), "find bar opens on Meta+f");
+    assert_eq!(h.focused().as_deref(), Some("rb-find-input"), "opening find focuses search input");
+    set_text(&mut h, "rb-find-input", "dentist");
+    assert!(all_text(&h).contains("1 of 3"), "counts all 3 occurrences across 2 rows: {}", all_text(&h));
+    h.press("Enter");
+    h.settle();
+    assert!(all_text(&h).contains("2 of 3"), "Enter advances to second occurrence");
+    h.press("Meta+g");
+    h.settle();
+    assert!(all_text(&h).contains("3 of 3"), "Meta+g advances to third occurrence");
+    h.press("Shift+Enter");
+    h.settle();
+    assert!(all_text(&h).contains("2 of 3"), "Shift+Enter steps back");
+    h.press("Shift+Meta+g");
+    h.settle();
+    assert!(all_text(&h).contains("1 of 3"), "Shift+Meta+g steps back");
+
+    // Streaming a new partial containing another match updates the live Find count.
+    emit(&mut h, "partial", json!({ "text": "Reminder: dentist office closes at 5pm." }));
+    assert!(all_text(&h).contains("1 of 4"), "streaming update refreshes match count: {}", all_text(&h));
+
+    // Escape closes Find and returns focus to the prior element.
+    h.press("Escape");
+    h.settle();
+    assert!(h.by_key("rb-find-bar").is_none(), "Escape closes find bar");
+    assert_eq!(h.focused().as_deref(), Some("remote-bot-chat-view"), "Escape restores focus");
+
+    // Attach button emits PickAttachments, staged photo renders a removable chip.
+    click_named(&mut h, "Attach files");
+    assert!(
+        h.state()
+            .effects
+            .iter()
+            .any(|fx| matches!(fx, RemoteBotChatEffect::PickAttachments { host_id, bot_id } if host_id == "host_a" && bot_id == "bot_1")),
+        "Attach button requests file picker"
+    );
+    h.update(|s, _| {
+        s.view.add_attachments(vec![RemoteBotAttachment {
+            name: "receipt.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            kind: "image".to_owned(),
+            data: "AAAA".to_owned(),
+        }]);
+    });
+    h.settle();
+    assert!(all_text(&h).contains("receipt.png"), "staged photo chip rendered");
+    click_named(&mut h, "Remove receipt.png");
+    assert!(!all_text(&h).contains("receipt.png"), "staged photo removed");
+
+    // Staging enforces the 10-photo protocol limit and 16 MiB inline-byte cap before uploading.
+    h.update(|s, _| {
+        let eleven: Vec<RemoteBotAttachment> = (0..11)
+            .map(|i| RemoteBotAttachment {
+                name: format!("pic-{i}.png"),
+                mime_type: "image/png".to_owned(),
+                kind: "image".to_owned(),
+                data: "AAAA".to_owned(),
+            })
+            .collect();
+        s.view.add_attachments(eleven);
+    });
+    h.settle();
+    assert_eq!(h.state().view.attachments.len(), 10, "11th photo refused at staging");
+    assert!(all_text(&h).contains("up to 10 photos"), "10-photo limit toast shown: {}", all_text(&h));
+    h.update(|s, _| {
+        s.view.attachments.clear();
+        s.view.toasts.clear();
+        s.view.add_attachments(vec![RemoteBotAttachment {
+            name: "huge.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            kind: "text".to_owned(),
+            data: "x".repeat(16 * 1024 * 1024 + 1),
+        }]);
+    });
+    h.settle();
+    assert!(h.state().view.attachments.is_empty(), "oversized file refused at staging");
+    assert!(all_text(&h).contains("16 MB"), "16 MiB limit toast shown: {}", all_text(&h));
+
+    // Cumulative 16 MiB budget across all staged attachments: two 9 MiB text files refuse the 2nd.
+    h.update(|s, _| {
+        s.view.attachments.clear();
+        s.view.toasts.clear();
+        let nine_mib = "a".repeat(9 * 1024 * 1024);
+        s.view.add_attachments(vec![
+            RemoteBotAttachment {
+                name: "part1.txt".to_owned(),
+                mime_type: "text/plain".to_owned(),
+                kind: "text".to_owned(),
+                data: nine_mib.clone(),
+            },
+            RemoteBotAttachment {
+                name: "part2.txt".to_owned(),
+                mime_type: "text/plain".to_owned(),
+                kind: "text".to_owned(),
+                data: nine_mib,
+            },
+        ]);
+    });
+    h.settle();
+    assert_eq!(h.state().view.attachments.len(), 1, "second 9 MiB text file refused by cumulative 16 MiB cap");
+    assert_eq!(h.state().view.attachments[0].name, "part1.txt");
+    assert!(all_text(&h).contains("16 MB"), "cumulative 16 MiB toast shown: {}", all_text(&h));
+
+    // Cumulative 16 MiB budget across staged photos: three 8 MiB photos accept 2 (16 MiB) and refuse the 3rd.
+    h.update(|s, _| {
+        s.view.attachments.clear();
+        s.view.toasts.clear();
+        // 8 MiB decoded == (8 * 1024 * 1024 / 3) * 4 base64 chars (~11,184,812 chars, padded to 4-byte boundary).
+        let eight_mib_b64 = "A".repeat(((8 * 1024 * 1024) / 3) * 4);
+        s.view.add_attachments(
+            (0..3)
+                .map(|i| RemoteBotAttachment {
+                    name: format!("big-{i}.png"),
+                    mime_type: "image/png".to_owned(),
+                    kind: "image".to_owned(),
+                    data: eight_mib_b64.clone(),
+                })
+                .collect(),
+        );
+    });
+    h.settle();
+    assert_eq!(h.state().view.attachments.len(), 2, "third 8 MiB photo refused by cumulative 16 MiB cap");
+    assert!(all_text(&h).contains("16 MB"), "cumulative photo 16 MiB toast shown: {}", all_text(&h));
+
+    // `send_draft` also enforces the cumulative 16 MiB budget if staged attachments exceed it.
+    let effects_before = h.state().effects.len();
+    h.update(|s, _| {
+        s.view.attachments.clear();
+        s.view.toasts.clear();
+        let nine_mib = "b".repeat(9 * 1024 * 1024);
+        s.view.attachments.push(RemoteBotAttachment {
+            name: "s1.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            kind: "text".to_owned(),
+            data: nine_mib.clone(),
+        });
+        s.view.attachments.push(RemoteBotAttachment {
+            name: "s2.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            kind: "text".to_owned(),
+            data: nine_mib,
+        });
+        let fx = s.view.dispatch(RemoteBotChatAction::Send, &mut s.edits);
+        s.effects.extend(fx);
+    });
+    h.settle();
+    assert_eq!(h.state().effects.len(), effects_before, "oversized aggregate send emits no upload/send effect");
+    assert!(all_text(&h).contains("16 MB"), "send_draft enforces cumulative 16 MiB cap: {}", all_text(&h));
+    h.update(|s, _| s.view.attachments.clear());
+
+    // Older host without `bot-attachments-v1` shows NO unconditional notice, and emits the exact
+    // Update Aiden toast only when the person tries to attach/send a photo.
+    h.update(|s, _| {
+        s.view.toasts.clear();
+        s.view.host_features.retain(|f| f != "bot-attachments-v1");
+    });
+    h.settle();
+    assert!(h.by_key("rb-photos-notice").is_none(), "no unconditional photo notice on idle composer");
+    assert!(
+        !all_text(&h).contains("Update Aiden on Studio to send photos to Chief."),
+        "no photo warning before user tries to attach a photo"
+    );
+    h.update(|s, _| {
+        s.view.add_attachments(vec![RemoteBotAttachment {
+            name: "photo.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            kind: "image".to_owned(),
+            data: "AAAA".to_owned(),
+        }]);
+    });
+    h.settle();
+    assert!(
+        all_text(&h).contains("Update Aiden on Studio to send photos to Chief."),
+        "action-triggered photo notice shown: {}",
+        all_text(&h)
+    );
+}

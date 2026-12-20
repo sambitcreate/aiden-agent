@@ -830,21 +830,51 @@ impl AppHarness {
     // -------------------------------------------------------------------------------------
     // Actions.
 
-    /// Clicks the live element `role`/`name`, waiting for it to appear.
+    /// Clicks the live element `role`/`name`, waiting for it to appear and remain stationary across
+    /// the hover frame before dispatching the press (Playwright's stability + actionability check).
     #[track_caller]
     pub fn click_role(&mut self, role: &str, name: &str) {
-        // Playwright's click scrolls the target into view first.
-        if let Some(key) = self.role(role, name).filter(|n| !self.hittable(n)).and_then(|n| n.info.key.clone()) {
-            self.h.update(|_, tx| tx.scroll_into_view(key));
+        // Playwright's click scrolls the target into view and verifies it stays stable across the
+        // hover frame so an async layout shift (e.g. an HTML visual reporting its height during
+        // `App::tick` inside `hover_at`) never makes `pointer_down` miss at stale coordinates.
+        let rounds = DEFAULT_WAIT_MS / 5;
+        let mut last_scrolled: Option<(String, [f32; 4])> = None;
+        for _ in 0..rounds {
             self.pump();
+            if let Some(node) = self.role(role, name) {
+                if self.hittable(&node) {
+                    let (x, y) = node.center();
+                    self.h.hover_at(x, y);
+                    if let Some(after) = self.role(role, name) {
+                        let (ax, ay) = after.center();
+                        if (ax - x).abs() <= 0.5 && (ay - y).abs() <= 0.5 && self.hittable(&after) {
+                            self.h.press_at(ax, ay);
+                            self.pump();
+                            return;
+                        }
+                    }
+                    last_scrolled = None;
+                    continue;
+                }
+                if let Some(key) = node.info.key.clone() {
+                    let pos = (key.clone(), node.info.rect);
+                    if last_scrolled.as_ref() != Some(&pos) {
+                        last_scrolled = Some(pos);
+                        self.h.update(|_, tx| tx.scroll_into_view(key));
+                        self.pump();
+                        continue;
+                    }
+                }
+            } else {
+                last_scrolled = None;
+            }
+            self.signal.wait(5);
         }
-        self.wait_until(&format!("{role} \"{name}\" to take clicks"), |a| {
-            a.role(role, name).is_some_and(|n| a.hittable(&n))
-        });
-        if let Some(node) = self.role(role, name) {
-            self.h.click_node(&node);
-        }
-        self.pump();
+        panic!(
+            "timed out waiting for {role} \"{name}\" to take clicks\ntoasts: {:?}\ntree: {}",
+            self.state().live_toasts(),
+            self.h.tree()
+        );
     }
 
     /// Whether a click at `node`'s centre lands on it (no closing layer or overlay above it),
@@ -862,13 +892,31 @@ impl AppHarness {
     /// Clicks the first live `role` whose name starts with `prefix` (a `/^prefix/u` locator).
     #[track_caller]
     pub fn click_starting(&mut self, role: &str, prefix: &str) {
-        self.wait_until(&format!("{role} starting \"{prefix}\" to take clicks"), |a| {
-            a.starting_with(role, prefix).is_some_and(|n| a.hittable(&n))
-        });
-        if let Some(node) = self.starting_with(role, prefix) {
-            self.h.click_node(&node);
+        let rounds = DEFAULT_WAIT_MS / 5;
+        for _ in 0..rounds {
+            self.pump();
+            if let Some(node) = self.starting_with(role, prefix)
+                && self.hittable(&node)
+            {
+                let (x, y) = node.center();
+                self.h.hover_at(x, y);
+                if let Some(after) = self.starting_with(role, prefix) {
+                    let (ax, ay) = after.center();
+                    if (ax - x).abs() <= 0.5 && (ay - y).abs() <= 0.5 && self.hittable(&after) {
+                        self.h.press_at(ax, ay);
+                        self.pump();
+                        return;
+                    }
+                }
+                continue;
+            }
+            self.signal.wait(5);
         }
-        self.pump();
+        panic!(
+            "timed out waiting for {role} starting \"{prefix}\" to take clicks\ntoasts: {:?}\ntree: {}",
+            self.state().live_toasts(),
+            self.h.tree()
+        );
     }
 
     /// Clicks the element keyed `key`, waiting for it to appear.

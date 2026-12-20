@@ -36,3 +36,10 @@ pretty_assertions.workspace = true
 
 [lints]
 workspace = true
+
+# Opt-in headless transcript perf harness (`cargo xtask test --profile manual -p aiden-feature-transcript`):
+# mirrors `scripts/harness-transcript-performance.mjs` without GPU, windows, network, or real profiles.
+[[test]]
+name = "manual"
+path = "tests/manual/main.rs"
+test = false

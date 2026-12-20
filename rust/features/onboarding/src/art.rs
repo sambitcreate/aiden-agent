@@ -157,6 +157,9 @@ fn bot_face(size: f32, look: &Look) -> El {
 pub fn feature_vignette(id: &str, platform: Platform, look: &Look) -> Option<El> {
     Some(match id {
         "bots" => bots_art(look),
+        "botOpenWork" => bot_open_work_art(look),
+        "botRoutineModels" => bot_routine_models_art(look),
+        "botPeers" => bot_peers_art(look),
         "subagents" => subagents_art(look),
         "schedules" => scheduled_automations_art(look),
         "keepGoing" => keep_going_art(look),
@@ -199,7 +202,12 @@ pub fn bots_art(look: &Look) -> El {
             .fill(look.p.control)
             .child(words("Instructions updated · Undo", look).truncate()),
     );
-    let chat = group("bots-chat", "Chief's first chat").gap(5.0).child(ask).child(answer).child(receipt);
+    let chat = group("bots-chat", "Chief's first chat")
+        .gap(5.0)
+        .child(ask)
+        .child(answer)
+        .child(receipt)
+        .child(bar(0.74, look));
     let floating = row()
         .key("onboarding-art-bots-bubble")
         .role("group")
@@ -231,11 +239,133 @@ pub fn bots_art(look: &Look) -> El {
                 .w_full()
                 .items_start()
                 .gap(6.0)
-                .child(window(look).grow(1.0).min_w(0.0).padding(6.0).gap(5.0).child(head).child(chat))
+                .child(
+                    window(look)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .padding(6.0)
+                        .gap(5.0)
+                        .child(head)
+                        .child(el().w_full().h(1.0).fill(look.p.separator))
+                        .child(chat),
+                )
                 .child(floating),
         )
         .child(chip(Some(&lucide::CALENDAR_CLOCK), "Every Sunday at 9:00 AM", look))
         .child(chip(Some(&lucide::MESSAGE_SQUARE), "COS replied", look))
+}
+
+/// `BotOpenWorkArt`: task rows (Open, Waiting, Done) with a raised Undo card.
+pub fn bot_open_work_art(look: &Look) -> El {
+    let task_row = |top: f32, sub: f32, icon_ref: Option<&'static rune::Icon>, badge: &str| {
+        row()
+            .w_full()
+            .items_center()
+            .gap(4.0)
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(ink(top, look)).child(bar(sub, look)))
+            .child(chip(icon_ref, badge, look))
+    };
+    let list_card = window(look)
+        .padding(6.0)
+        .gap(4.0)
+        .child(
+            row().items_center().gap(4.0).child(glyph(&lucide::LIST_TODO, look)).child(strong_words("Open work", look)),
+        )
+        .child(task_row(0.84, 0.60, None, "Open"))
+        .child(task_row(0.70, 0.82, Some(&lucide::CLOCK_3), "Waiting"))
+        .child(task_row(0.78, 0.54, Some(&lucide::CHECK), "Done"));
+    let undo = window(look).padding(6.0).gap(4.0).child(bar(0.92, look)).child(bar(0.64, look)).child(chip(
+        Some(&lucide::UNDO_2),
+        "Undo",
+        look,
+    ));
+    stage("botOpenWork", look).child(list_card).child(undo)
+}
+
+/// `BotRoutineModelsArt`: routine model selector (Bot default / chosen model + Thinking · High)
+/// with a raised Fallback chosen card.
+pub fn bot_routine_models_art(look: &Look) -> El {
+    let radio = |checked: bool| {
+        el().size(7.0, 7.0).circle().fill(if checked { look.p.fill_accent.rest } else { look.p.control })
+    };
+    let chooser =
+        window(look)
+            .padding(6.0)
+            .gap(4.0)
+            .child(
+                row()
+                    .items_center()
+                    .gap(4.0)
+                    .child(glyph(&lucide::BLOCKS, look))
+                    .child(strong_words("Routine model", look)),
+            )
+            .child(
+                row().w_full().items_center().gap(4.0).child(radio(false)).child(
+                    col().grow(1.0).min_w(0.0).gap(2.0).child(words("Bot default", look)).child(bar(0.76, look)),
+                ),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .padding(4.0)
+                    .gap(4.0)
+                    .radius(RADII.xs)
+                    .fill(look.p.control)
+                    .child(
+                        row()
+                            .w_full()
+                            .items_center()
+                            .gap(4.0)
+                            .child(radio(true))
+                            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(ink(0.80, look)).child(bar(0.56, look)))
+                            .child(glyph(&lucide::CHEVRON_DOWN, look)),
+                    )
+                    .child(chip(None, "Thinking · High", look)),
+            );
+    let fallback = window(look)
+        .padding(6.0)
+        .gap(4.0)
+        .child(chip(Some(&lucide::CHECK), "Fallback chosen", look))
+        .child(bar(0.86, look))
+        .child(chip(None, "Save", look));
+    stage("botRoutineModels", look).child(chooser).child(fallback)
+}
+
+/// `BotPeersArt`: Bot messaging pair approval rows and a raised Exchange card.
+pub fn bot_peers_art(look: &Look) -> El {
+    let pair_card = window(look)
+        .padding(6.0)
+        .gap(4.0)
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(glyph(&lucide::ARROW_LEFT_RIGHT, look))
+                .child(strong_words("Bot messaging", look)),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(4.0)
+                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(ink(0.84, look)).child(bar(0.68, look)))
+                .child(chip(Some(&lucide::CHECK), "Approved", look)),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(4.0)
+                .child(glyph(&lucide::SHIELD_CHECK, look))
+                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(ink(0.88, look)).child(bar(0.74, look))),
+        );
+    let exchange = window(look)
+        .padding(6.0)
+        .gap(4.0)
+        .child(chip(Some(&lucide::ARROW_LEFT_RIGHT), "Exchange", look))
+        .child(bar(0.92, look))
+        .child(chip(None, "View exchange", look));
+    stage("botPeers", look).child(pair_card).child(exchange)
 }
 
 /// `NativeSubagentsArt`: the helper list beside the selected helper's own chat.

@@ -206,13 +206,26 @@ pub fn open_preset_setup<H: SettingsHost>(
     existing: Option<McpServer>,
     tx: &mut Tx,
 ) {
+    open_preset_setup_for(host, state, existing);
+    let _ = tx;
+}
+
+/// Opens the catalog preset setup dialog without requiring a view [`Tx`] (used by Bot connect
+/// cards and paired-device connection requests outside Settings).
+pub fn open_preset_setup_for<H: SettingsHost>(host: &mut H, state: McpPresetStateRecord, existing: Option<McpServer>) {
     let mac_app =
         if state.preset.transport() == "stdio" { Some(host.mcp_mac_app_status(&state.preset.id)) } else { None };
     let mut setup = PresetSetupState::open_for(state, existing, mac_app);
     let ui = host.settings_ui_mut();
     setup.dialog.open(&mut ui.layers, None);
     ui.mcp.setup = Some(setup);
-    let _ = tx;
+}
+
+/// Renders the shared catalog preset setup dialog (`PresetSetupDialog`) when open outside the
+/// Settings page (for Bot connect cards and paired-device connection requests).
+pub fn preset_setup_overlay<H: SettingsHost + 'static>(host: &H, look: &Look) -> Option<El> {
+    let setup = host.settings_ui().mcp.setup.as_ref()?;
+    Some(preset_setup_dialog(host, setup, look))
 }
 
 fn toggle_server<H: SettingsHost>(host: &mut H, server: McpServer, enabled: bool, confirmed: bool) {

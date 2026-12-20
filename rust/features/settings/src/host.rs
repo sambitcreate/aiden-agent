@@ -508,9 +508,22 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     }
     /// `appUpdates:check` (a manual check).
     fn check_for_updates(&mut self) -> Result<AppUpdateCheckOutcome, String>;
+    /// Non-blocking `appUpdates:check`: returns `None` when a background check is in flight
+    /// (the host settles via [`crate::about::finish_update_check`]), or `Some(result)` when
+    /// synchronous. Defaults to [`Self::check_for_updates`].
+    fn start_update_check(&mut self) -> Option<Result<AppUpdateCheckOutcome, String>> {
+        Some(self.check_for_updates())
+    }
     /// `appUpdates:restart`: v0.1 builds cannot restart into an update.
     fn restart_to_update(&mut self) -> Result<AppUpdateRestartResult, String> {
         Ok(AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Unavailable))
+    }
+    /// Non-blocking `appUpdates:restart`: returns `None` when a privileged install (e.g. Linux
+    /// DEB/RPM `pkexec`) is running off the UI thread (settling later via
+    /// [`crate::about::finish_restart_to_update`] / [`crate::update_banner::finish_restart`]), or
+    /// `Some(result)` when immediate. Defaults to [`Self::restart_to_update`].
+    fn start_restart_to_update(&mut self) -> Option<Result<AppUpdateRestartResult, String>> {
+        Some(self.restart_to_update())
     }
     /// Opens an external URL through the `aiden_core::Opener` seam.
     fn open_external(&mut self, url: &str) -> Result<(), String>;

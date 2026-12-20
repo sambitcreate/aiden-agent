@@ -61,6 +61,29 @@ impl ConnectorSourceChoice {
     }
 }
 
+/// Source labels on a saved watch (`watch.source`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotConnectorWatchSourceLabels {
+    #[serde(default)]
+    pub provider_label: String,
+    #[serde(default)]
+    pub account_label: String,
+    #[serde(default)]
+    pub resource_label: String,
+}
+
+impl BotConnectorWatchSourceLabels {
+    /// `"providerLabel · accountLabel · resourceLabel"`, skipping empty parts.
+    pub fn display_line(&self) -> Option<String> {
+        let parts: Vec<&str> = [self.provider_label.trim(), self.account_label.trim(), self.resource_label.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() { None } else { Some(parts.join(" · ")) }
+    }
+}
+
 /// Saved watch view (`BotConnectorWatchView`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +98,94 @@ pub struct BotConnectorWatchView {
     pub template_id: String,
     pub enabled: bool,
     pub state: String,
+    #[serde(default)]
+    pub source: BotConnectorWatchSourceLabels,
+    #[serde(default)]
+    pub last_check_at: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+impl BotConnectorWatchView {
+    /// Human-readable status text (`watchStatus` in `bot-connector-watches.tsx`).
+    pub fn status_text(&self) -> String {
+        self.status_text_at(None)
+    }
+
+    /// Human-readable status text with optional `now_ms` for relative-time formatting
+    /// (`formatRelativeTime(watch.lastCheckAt)` in `bot-connector-watches.tsx`).
+    pub fn status_text_at(&self, now_ms: Option<i64>) -> String {
+        if let Some(err) = self.last_error.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return err.to_owned();
+        }
+        let checked = match self.last_check_at {
+            Some(at) => match now_ms {
+                Some(now) => format!("Checked {}", format_watch_relative_time(at, now)),
+                None => "Checked recently".to_owned(),
+            },
+            None => "First check pending".to_owned(),
+        };
+        if !self.enabled {
+            return format!("Paused · {checked}");
+        }
+        let result = match self.state.as_str() {
+            "waiting" => "Watching for changes",
+            "empty" => "No matching items",
+            "unchanged" => "No change",
+            "changed" => "Change delivered",
+            "error" => "Check failed",
+            "paused" => "Paused",
+            other if !other.is_empty() => other,
+            _ => "Watching for changes",
+        };
+        format!("{checked} · {result}")
+    }
+
+    /// `"Every {every_minutes} minutes · {status_text}"`.
+    pub fn schedule_status_line(&self) -> String {
+        self.schedule_status_line_at(None)
+    }
+
+    /// `"Every {every_minutes} minutes · {status_text_at(now_ms)}"`.
+    pub fn schedule_status_line_at(&self, now_ms: Option<i64>) -> String {
+        format!("Every {} minutes · {}", self.every_minutes, self.status_text_at(now_ms))
+    }
+}
+
+/// Relative time matching `formatRelativeTime` in `renderer/lib/relative-time.ts`.
+pub fn format_watch_relative_time(timestamp_ms: i64, now_ms: i64) -> String {
+    let delta = (timestamp_ms as f64) - (now_ms as f64);
+    let abs = delta.abs();
+    let format_unit = |value: i64, singular: &str, plural: &str| -> String {
+        if value == 0 {
+            return "now".to_owned();
+        }
+        if value < 0 {
+            let n = value.unsigned_abs();
+            format!("{n} {} ago", if n == 1 { singular } else { plural })
+        } else {
+            let n = value as u64;
+            format!("in {n} {}", if n == 1 { singular } else { plural })
+        }
+    };
+    if abs < 90_000.0 {
+        let secs = (delta / 1_000.0).round() as i64;
+        return format_unit(secs, "second", "seconds");
+    }
+    if abs < 90.0 * 60_000.0 {
+        let mins = (delta / 60_000.0).round() as i64;
+        return format_unit(mins, "minute", "minutes");
+    }
+    if abs < 36.0 * 3_600_000.0 {
+        let hours = (delta / 3_600_000.0).round() as i64;
+        return format_unit(hours, "hour", "hours");
+    }
+    let days = (delta / 86_400_000.0).round() as i64;
+    match days {
+        -1 => "yesterday".to_owned(),
+        1 => "tomorrow".to_owned(),
+        other => format_unit(other, "day", "days"),
+    }
 }
 
 /// Create payload (`BotConnectorWatchCreateInput`).
@@ -340,14 +451,39 @@ pub enum ConnectorWatchAction {
     OpenEdit(String),
     DiscoverSources,
     TestCheck,
+    TestWatch(String),
+    OpenModel(String),
     Submit,
     KeepEditsAgainstNewer,
+    LoadSavedVersion,
+    Refresh,
     ToggleEnabled { id: String, enabled: bool },
     RunNow(String),
     RequestRemove(String),
     ConfirmRemove,
     CancelRemove,
     RetryPending,
+}
+
+/// Metadata from a watch test check (`BotConnectorWatchTestResult` counts & result).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotConnectorWatchPreviewMeta {
+    pub item_count: usize,
+    pub change_count: usize,
+    pub result: String,
+}
+
+impl BotConnectorWatchPreviewMeta {
+    /// TS preview summary (`bot-connector-watches.tsx`):
+    /// `"{itemCount} matching item(s) · {changeCount} change(s) · {result}. No baseline saved and no Bot run started."`
+    pub fn description(&self) -> String {
+        let items = if self.item_count == 1 { "item" } else { "items" };
+        let changes = if self.change_count == 1 { "change" } else { "changes" };
+        format!(
+            "{} matching {items} · {} {changes} · {}. No baseline saved and no Bot run started.",
+            self.item_count, self.change_count, self.result
+        )
+    }
 }
 
 /// UI state for `BotConnectorWatches`.
@@ -360,9 +496,178 @@ pub struct BotConnectorWatchesState {
     pub discovered: Vec<ConnectorSourceChoice>,
     pub draft: Option<ConnectorWatchDraft>,
     pub preview: Vec<String>,
+    pub preview_meta: Option<BotConnectorWatchPreviewMeta>,
     pub confirm_remove_id: Option<String>,
     pub error: Option<String>,
     pub notice: Option<String>,
+    pub now_ms: Option<i64>,
+}
+
+fn watch_error_callout<S: 'static>(
+    err: &str,
+    on_action: &crate::ActionCallback<S, ConnectorWatchAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let cb = on_action.clone();
+    col()
+        .key("cw-error")
+        .role("alert")
+        .gap(4.0)
+        .child(text("Watch needs attention").font(t.small_strong).color(p.text))
+        .child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(text(err.to_owned()).font(t.small).color(p.status(Tone::Red).ink))
+                .child(
+                    Button::new("cw-refresh", "Refresh watches")
+                        .size(Size::Small)
+                        .variant(Variant::Filled)
+                        .on_press(move |s: &mut S, _tx| cb(s, ConnectorWatchAction::Refresh))
+                        .build(p, t),
+                ),
+        )
+}
+
+fn saved_watch_row<S: 'static>(
+    w: &BotConnectorWatchView,
+    now_ms: Option<i64>,
+    frozen: bool,
+    on_action: &crate::ActionCallback<S, ConnectorWatchAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let id_tog = w.id.clone();
+    let next_en = !w.enabled;
+    let cb_tog = on_action.clone();
+    let id_test = w.id.clone();
+    let cb_test = on_action.clone();
+    let id_run = w.id.clone();
+    let cb_run = on_action.clone();
+    let id_model = w.id.clone();
+    let cb_model = on_action.clone();
+    let id_ed = w.id.clone();
+    let cb_ed = on_action.clone();
+    let id_rm = w.id.clone();
+    let cb_rm = on_action.clone();
+    let title_row = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(text(w.name.clone()).font(t.strong).color(p.text))
+        .child(switch(
+            &format!("cw-switch-{}", w.id),
+            &format!("{} on", w.name),
+            w.enabled,
+            move |s: &mut S| cb_tog(s, ConnectorWatchAction::ToggleEnabled { id: id_tog.clone(), enabled: next_en }),
+            p,
+        ));
+    let mut header = col().w_full().gap(2.0).child(title_row);
+    if let Some(source_line) = w.source.display_line() {
+        header =
+            header.child(el().key(format!("cw-source-{}", w.id)).child(text(source_line).font(t.small).color(p.text2)));
+    }
+    header = header.child(
+        el().key(format!("cw-status-{}", w.id))
+            .child(text(w.schedule_status_line_at(now_ms)).font(t.small).color(p.text3)),
+    );
+    let actions = row()
+        .items_center()
+        .gap(4.0)
+        .child(
+            Button::new(format!("cw-test-{}", w.id), "Test")
+                .aria_label(format!("Test {}", w.name))
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .disabled(frozen)
+                .on_press(move |s: &mut S, _tx| cb_test(s, ConnectorWatchAction::TestWatch(id_test.clone())))
+                .build(p, t),
+        )
+        .child(
+            Button::new(format!("cw-run-{}", w.id), "Run")
+                .aria_label(format!("Run {} now", w.name))
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .disabled(frozen)
+                .on_press(move |s: &mut S, _tx| cb_run(s, ConnectorWatchAction::RunNow(id_run.clone())))
+                .build(p, t),
+        )
+        .child(
+            Button::new(format!("cw-model-{}", w.id), "Model")
+                .aria_label(format!("Model for {}", w.name))
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .disabled(frozen)
+                .on_press(move |s: &mut S, _tx| cb_model(s, ConnectorWatchAction::OpenModel(id_model.clone())))
+                .build(p, t),
+        )
+        .child(
+            Button::new(format!("cw-edit-{}", w.id), "Edit")
+                .aria_label(format!("Edit watch {}", w.name))
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .disabled(frozen)
+                .on_press(move |s: &mut S, _tx| cb_ed(s, ConnectorWatchAction::OpenEdit(id_ed.clone())))
+                .build(p, t),
+        )
+        .child(
+            Button::new(format!("cw-remove-{}", w.id), "Remove")
+                .aria_label(format!("Remove watch {}", w.name))
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .disabled(frozen)
+                .on_press(move |s: &mut S, _tx| cb_rm(s, ConnectorWatchAction::RequestRemove(id_rm.clone())))
+                .build(p, t),
+        );
+    col().key(format!("cw-row-{}", w.id)).w_full().gap(4.0).child(header).child(actions)
+}
+
+fn watch_conflict_panel<S: 'static>(
+    conflict: &BotConnectorWatchView,
+    frozen: bool,
+    on_action: &crate::ActionCallback<S, ConnectorWatchAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let cb_keep = on_action.clone();
+    let cb_load = on_action.clone();
+    let mut parts = vec![conflict.name.as_str()];
+    if !conflict.source.account_label.trim().is_empty() {
+        parts.push(conflict.source.account_label.trim());
+    }
+    if !conflict.source.resource_label.trim().is_empty() {
+        parts.push(conflict.source.resource_label.trim());
+    }
+    let summary = format!("Latest saved version: {}", parts.join(" · "));
+    let mut card = col()
+        .key("cw-conflict")
+        .gap(4.0)
+        .child(text("Watch changed elsewhere").font(t.small_strong).color(p.status(Tone::Red).ink))
+        .child(text(summary).font(t.small).color(p.text2));
+    if !conflict.prompt.trim().is_empty() {
+        card = card.child(text(conflict.prompt.clone()).font(t.small).color(p.text));
+    }
+    card.child(
+        row()
+            .gap(8.0)
+            .child(
+                Button::new("cw-keep-edits", "Keep my edits against this version")
+                    .size(Size::Small)
+                    .disabled(frozen)
+                    .on_press(move |s: &mut S, _tx| cb_keep(s, ConnectorWatchAction::KeepEditsAgainstNewer))
+                    .build(p, t),
+            )
+            .child(
+                Button::new("cw-load-saved", "Load saved version")
+                    .size(Size::Small)
+                    .variant(Variant::Transparent)
+                    .disabled(frozen)
+                    .on_press(move |s: &mut S, _tx| cb_load(s, ConnectorWatchAction::LoadSavedVersion))
+                    .build(p, t),
+            ),
+    )
 }
 
 /// Renders `BotConnectorWatches` (`bot-connector-watches.tsx`).
@@ -382,9 +687,7 @@ pub fn bot_connector_watches_view<S: 'static>(
     }
 
     if let Some(err) = &state.error {
-        root = root.child(
-            el().key("cw-error").role("alert").child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink)),
-        );
+        root = root.child(watch_error_callout(err, &on_action, p, t));
     }
     if let Some(msg) = &state.notice {
         root = root.child(el().key("cw-notice").role("status").child(text(msg.clone()).font(t.small).color(p.text2)));
@@ -423,60 +726,7 @@ pub fn bot_connector_watches_view<S: 'static>(
         root = root.child(text("No connected-app watches").font(t.small).color(p.text2));
     } else {
         for w in &state.watches {
-            let id_ed = w.id.clone();
-            let cb_ed = on_action.clone();
-            let id_tog = w.id.clone();
-            let next_en = !w.enabled;
-            let cb_tog = on_action.clone();
-            let id_run = w.id.clone();
-            let cb_run = on_action.clone();
-            let id_rm = w.id.clone();
-            let cb_rm = on_action.clone();
-            root = root.child(
-                row()
-                    .key(format!("cw-row-{}", w.id))
-                    .items_center()
-                    .gap(8.0)
-                    .child(text(w.name.clone()).font(t.strong).color(p.text))
-                    .child(switch(
-                        &format!("cw-switch-{}", w.id),
-                        &format!("{} on", w.name),
-                        w.enabled,
-                        move |s: &mut S| {
-                            cb_tog(s, ConnectorWatchAction::ToggleEnabled { id: id_tog.clone(), enabled: next_en })
-                        },
-                        p,
-                    ))
-                    .child(
-                        Button::new(format!("cw-edit-{}", w.id), "Edit")
-                            .aria_label(format!("Edit watch {}", w.name))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .disabled(frozen)
-                            .on_press(move |s: &mut S, _tx| cb_ed(s, ConnectorWatchAction::OpenEdit(id_ed.clone())))
-                            .build(p, t),
-                    )
-                    .child(
-                        Button::new(format!("cw-run-{}", w.id), "Run now")
-                            .aria_label(format!("Run {} now", w.name))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .disabled(frozen)
-                            .on_press(move |s: &mut S, _tx| cb_run(s, ConnectorWatchAction::RunNow(id_run.clone())))
-                            .build(p, t),
-                    )
-                    .child(
-                        Button::new(format!("cw-remove-{}", w.id), "Remove")
-                            .aria_label(format!("Remove watch {}", w.name))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .disabled(frozen)
-                            .on_press(move |s: &mut S, _tx| {
-                                cb_rm(s, ConnectorWatchAction::RequestRemove(id_rm.clone()))
-                            })
-                            .build(p, t),
-                    ),
-            );
+            root = root.child(saved_watch_row(w, state.now_ms, frozen, &on_action, p, t));
         }
     }
 
@@ -549,19 +799,8 @@ pub fn bot_connector_watches_view<S: 'static>(
             );
         }
 
-        if draft.conflict_watch.is_some() {
-            let cb_keep = on_action.clone();
-            form = form.child(
-                row()
-                    .gap(8.0)
-                    .child(text("Watch changed elsewhere").font(t.small).color(p.status(Tone::Red).ink))
-                    .child(
-                        Button::new("cw-keep-edits", "Keep my edits against this version")
-                            .size(Size::Small)
-                            .on_press(move |s: &mut S, _tx| cb_keep(s, ConnectorWatchAction::KeepEditsAgainstNewer))
-                            .build(p, t),
-                    ),
-            );
+        if let Some(conflict) = &draft.conflict_watch {
+            form = form.child(watch_conflict_panel(conflict, frozen, &on_action, p, t));
         }
 
         let cb_disc = on_action.clone();
@@ -595,10 +834,25 @@ pub fn bot_connector_watches_view<S: 'static>(
                         .build(p, t),
                 ),
         );
+        if let Some(meta) = &state.preview_meta {
+            form = form
+                .child(el().key("cw-preview-meta").child(text(meta.description()).font(t.small).color(p.text2).wrap()));
+        }
         for line in &state.preview {
             form = form.child(text(line.clone()).font(t.small).color(p.text2));
         }
         root = root.child(form);
+    } else if state.preview_meta.is_some() || !state.preview.is_empty() {
+        let mut preview =
+            col().key("cw-preview").gap(4.0).child(text("Test check result").font(t.small_strong).color(p.text));
+        if let Some(meta) = &state.preview_meta {
+            preview = preview
+                .child(el().key("cw-preview-meta").child(text(meta.description()).font(t.small).color(p.text2).wrap()));
+        }
+        for line in &state.preview {
+            preview = preview.child(text(line.clone()).font(t.small).color(p.text2));
+        }
+        root = root.child(preview);
     }
 
     if state.confirm_remove_id.is_some() {
@@ -706,9 +960,7 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
     }
 
     if let Some(err) = &state.error {
-        root = root.child(
-            el().key("cw-error").role("alert").child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink)),
-        );
+        root = root.child(watch_error_callout(err, &on_action, p, t));
     }
     if let Some(msg) = &state.notice {
         root = root.child(el().key("cw-notice").role("status").child(text(msg.clone()).font(t.small).color(p.text2)));
@@ -747,60 +999,7 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
         root = root.child(text("No connected-app watches").font(t.small).color(p.text2));
     } else {
         for w in &state.watches {
-            let id_ed = w.id.clone();
-            let cb_ed = on_action.clone();
-            let id_tog = w.id.clone();
-            let next_en = !w.enabled;
-            let cb_tog = on_action.clone();
-            let id_run = w.id.clone();
-            let cb_run = on_action.clone();
-            let id_rm = w.id.clone();
-            let cb_rm = on_action.clone();
-            root = root.child(
-                row()
-                    .key(format!("cw-row-{}", w.id))
-                    .items_center()
-                    .gap(8.0)
-                    .child(text(w.name.clone()).font(t.strong).color(p.text))
-                    .child(switch(
-                        &format!("cw-switch-{}", w.id),
-                        &format!("{} on", w.name),
-                        w.enabled,
-                        move |s: &mut S| {
-                            cb_tog(s, ConnectorWatchAction::ToggleEnabled { id: id_tog.clone(), enabled: next_en })
-                        },
-                        p,
-                    ))
-                    .child(
-                        Button::new(format!("cw-edit-{}", w.id), "Edit")
-                            .aria_label(format!("Edit watch {}", w.name))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .disabled(frozen)
-                            .on_press(move |s: &mut S, _tx| cb_ed(s, ConnectorWatchAction::OpenEdit(id_ed.clone())))
-                            .build(p, t),
-                    )
-                    .child(
-                        Button::new(format!("cw-run-{}", w.id), "Run now")
-                            .aria_label(format!("Run {} now", w.name))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .disabled(frozen)
-                            .on_press(move |s: &mut S, _tx| cb_run(s, ConnectorWatchAction::RunNow(id_run.clone())))
-                            .build(p, t),
-                    )
-                    .child(
-                        Button::new(format!("cw-remove-{}", w.id), "Remove")
-                            .aria_label(format!("Remove watch {}", w.name))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .disabled(frozen)
-                            .on_press(move |s: &mut S, _tx| {
-                                cb_rm(s, ConnectorWatchAction::RequestRemove(id_rm.clone()))
-                            })
-                            .build(p, t),
-                    ),
-            );
+            root = root.child(saved_watch_row(w, state.now_ms, frozen, &on_action, p, t));
         }
     }
 
@@ -1052,25 +1251,29 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
             );
         }
 
-        if draft.conflict_watch.is_some() {
-            let cb_keep = on_action.clone();
-            form = form.child(
-                row()
-                    .gap(8.0)
-                    .child(text("Watch changed elsewhere").font(t.small).color(p.status(Tone::Red).ink))
-                    .child(
-                        Button::new("cw-keep-edits", "Keep my edits against this version")
-                            .size(Size::Small)
-                            .on_press(move |s: &mut S, _tx| cb_keep(s, ConnectorWatchAction::KeepEditsAgainstNewer))
-                            .build(p, t),
-                    ),
-            );
+        if let Some(conflict) = &draft.conflict_watch {
+            form = form.child(watch_conflict_panel(conflict, frozen, &on_action, p, t));
         }
 
+        if let Some(meta) = &state.preview_meta {
+            form = form
+                .child(el().key("cw-preview-meta").child(text(meta.description()).font(t.small).color(p.text2).wrap()));
+        }
         for line in &state.preview {
             form = form.child(text(line.clone()).font(t.small).color(p.text2));
         }
         root = root.child(form);
+    } else if state.preview_meta.is_some() || !state.preview.is_empty() {
+        let mut preview =
+            col().key("cw-preview").gap(4.0).child(text("Test check result").font(t.small_strong).color(p.text));
+        if let Some(meta) = &state.preview_meta {
+            preview = preview
+                .child(el().key("cw-preview-meta").child(text(meta.description()).font(t.small).color(p.text2).wrap()));
+        }
+        for line in &state.preview {
+            preview = preview.child(text(line.clone()).font(t.small).color(p.text2));
+        }
+        root = root.child(preview);
     }
 
     if state.confirm_remove_id.is_some() {

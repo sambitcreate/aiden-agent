@@ -149,9 +149,16 @@ impl PersistentSessions {
                 })
                 .await
                 .map(|_| ()),
-            EntryKind::BranchSummary { summary, from_id } => {
-                journal.append_branch_summary(&from_id, &summary).await.map(|_| ())
-            }
+            EntryKind::BranchSummary { summary, from_id, details, from_hook } => journal
+                .append_branch_summary_with(aiden_agent_runtime::BranchSummaryAppend {
+                    id: Some(entry.id),
+                    from_id: (!from_id.is_empty()).then_some(from_id),
+                    summary,
+                    details,
+                    from_hook,
+                })
+                .await
+                .map(|_| ()),
             EntryKind::Custom { custom_type, data } => {
                 journal.append_custom_entry(&custom_type, data).await.map(|_| ())
             }

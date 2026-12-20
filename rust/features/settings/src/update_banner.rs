@@ -92,6 +92,13 @@ pub fn sync_update_banner<H: SettingsHost>(host: &mut H) {
     if update_banner_key(&snapshot).is_none() {
         ui.dismissed_key = None;
     }
+    // Keep About's `update_busy` from remaining stuck if a restart handoff moved out of Ready.
+    if !matches!(
+        snapshot,
+        AppUpdateSnapshot::Checking { .. } | AppUpdateSnapshot::Downloading { .. } | AppUpdateSnapshot::Ready { .. }
+    ) {
+        host.settings_ui_mut().about.update_busy = false;
+    }
 }
 
 fn open_key<H: SettingsHost>(host: &H) -> Option<String> {
@@ -112,7 +119,15 @@ pub fn retry<H: SettingsHost>(host: &mut H) {
         return;
     }
     host.settings_ui_mut().update_banner.retrying = true;
-    match host.check_for_updates() {
+    if let Some(result) = host.start_update_check() {
+        finish_retry(host, result);
+    }
+    sync_update_banner(host);
+}
+
+/// Settle an asynchronous or synchronous sidebar banner "Try again" check.
+pub fn finish_retry<H: SettingsHost>(host: &mut H, result: Result<AppUpdateCheckOutcome, String>) {
+    match result {
         Ok(AppUpdateCheckOutcome::Unavailable) => {
             host.settings_ui_mut().update_banner.retrying = false;
             host.toast_error(copy::UNAVAILABLE, None);
@@ -138,7 +153,14 @@ pub fn restart<H: SettingsHost>(host: &mut H, blocked_reason: Option<&str>) {
     let started_ms = host.now_ms();
     host.settings_ui_mut().update_banner.restarting = true;
     host.settings_ui_mut().update_banner.restarting_since_ms = Some(started_ms);
-    let message = match host.restart_to_update() {
+    if let Some(result) = host.start_restart_to_update() {
+        finish_restart(host, result);
+    }
+}
+
+/// Settle an asynchronous or synchronous sidebar banner "Update and restart" action.
+pub fn finish_restart<H: SettingsHost>(host: &mut H, result: Result<aiden_updater::AppUpdateRestartResult, String>) {
+    let message = match result {
         Ok(result) => update_restart_error(result).map(str::to_owned),
         Err(message) => Some(if message.is_empty() { copy::RESTART_FAILED.to_owned() } else { message }),
     };

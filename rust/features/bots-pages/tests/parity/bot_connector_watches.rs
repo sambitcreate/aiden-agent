@@ -43,6 +43,9 @@ struct CwFixture {
     journal: ConnectorWatchJournal,
     discoveries: usize,
     checks: usize,
+    tested_watches: Vec<String>,
+    model_opened: Vec<String>,
+    refreshes: usize,
     runs: usize,
     create_ids: Vec<String>,
     run_ids: Vec<String>,
@@ -63,13 +66,18 @@ impl CwFixture {
                 discovered: Vec::new(),
                 draft: None,
                 preview: Vec::new(),
+                preview_meta: None,
                 confirm_remove_id: None,
                 error: None,
                 notice: None,
+                now_ms: None,
             },
             journal: ConnectorWatchJournal::default(),
             discoveries: 0,
             checks: 0,
+            tested_watches: Vec::new(),
+            model_opened: Vec::new(),
+            refreshes: 0,
             runs: 0,
             create_ids: Vec::new(),
             run_ids: Vec::new(),
@@ -105,6 +113,9 @@ impl CwFixture {
                 template_id: tpl.to_owned(),
                 enabled: true,
                 state: "waiting".to_owned(),
+                source: Default::default(),
+                last_check_at: None,
+                last_error: None,
             });
         }
         if self.drop_first_create && self.create_ids.len() == 1 {
@@ -182,6 +193,25 @@ fn view(f: &CwFixture, _: &mut Cx<CwFixture>) -> El {
                 } else {
                     vec!["Meeting notes".to_owned(), "New receipt".to_owned()]
                 };
+            }
+            ConnectorWatchAction::TestWatch(id) => {
+                st.checks += 1;
+                st.tested_watches.push(id);
+                st.state.preview = vec!["1 matching items · 0 changes · unchanged".to_owned()];
+            }
+            ConnectorWatchAction::OpenModel(id) => {
+                st.model_opened.push(id);
+            }
+            ConnectorWatchAction::LoadSavedVersion => {
+                if let Some(conflict) = st.state.draft.as_mut().and_then(|d| d.conflict_watch.take()) {
+                    st.state.draft = Some(ConnectorWatchDraft::from_existing(&conflict));
+                    st.state.error = None;
+                    st.state.preview.clear();
+                }
+            }
+            ConnectorWatchAction::Refresh => {
+                st.refreshes += 1;
+                st.state.error = None;
             }
             ConnectorWatchAction::Submit => {
                 let Some(d) = st.state.draft.clone() else { return };
@@ -427,6 +457,9 @@ fn a_revision_conflict_preserves_edits_and_requires_review_before_replacing_the_
         template_id: "mail_messages".to_owned(),
         enabled: true,
         state: "waiting".to_owned(),
+        source: Default::default(),
+        last_check_at: None,
+        last_error: None,
     });
     let mut h = mount_with(f, view);
     h.click("cw-edit-w-1");
@@ -462,6 +495,9 @@ fn pause_run_and_confirmed_deletion_act_on_the_current_watch_and_refresh_its_row
         template_id: "mail_messages".to_owned(),
         enabled: true,
         state: "waiting".to_owned(),
+        source: Default::default(),
+        last_check_at: None,
+        last_error: None,
     });
     let mut h = mount_with(f, view);
     h.click("cw-switch-w-1");
@@ -509,6 +545,9 @@ fn a_rejected_retry_cannot_discard_an_earlier_unknown_run_or_allow_a_fresh_ident
         template_id: "mail_messages".to_owned(),
         enabled: true,
         state: "waiting".to_owned(),
+        source: Default::default(),
+        last_check_at: None,
+        last_error: None,
     });
     let mut h = mount_with(f, view);
     h.click("cw-run-w-1");
@@ -562,4 +601,106 @@ fn a_valid_escaped_prompt_retains_its_uncertain_create_across_remount_and_perfor
     assert_eq!(h.state().create_ids[0], h.state().create_ids[1]);
     assert_eq!(h.state().state.watches.len(), 1);
     assert!(h.state().journal.is_empty());
+}
+
+#[test]
+fn saved_watch_rows_show_source_line_test_model_buttons_and_conflict_load_saved_version() {
+    use aiden_feature_bots_pages::connector_watches::BotConnectorWatchSourceLabels;
+    let mut f = CwFixture::new(false);
+    f.state.watches.push(BotConnectorWatchView {
+        id: "w-1".to_owned(),
+        bot_id: BOT_ID.to_owned(),
+        name: "Receipts".to_owned(),
+        prompt: "File receipts".to_owned(),
+        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None, subject: None },
+        every_minutes: 30,
+        revision: "r1".to_owned(),
+        template_id: "mail_messages".to_owned(),
+        enabled: true,
+        state: "waiting".to_owned(),
+        source: BotConnectorWatchSourceLabels {
+            provider_label: "Gmail".to_owned(),
+            account_label: "work@example.com".to_owned(),
+            resource_label: "Inbox".to_owned(),
+        },
+        last_check_at: None,
+        last_error: None,
+    });
+    let mut h = mount_with(f, view);
+    let txt = all_text(&h);
+    assert!(txt.contains("Gmail · work@example.com · Inbox"), "source line missing: {txt}");
+    assert!(
+        txt.contains("Every 30 minutes · First check pending · Watching for changes"),
+        "status line missing: {txt}"
+    );
+    assert!(has_role_name(&h, "button", "Test Receipts"), "row Test button missing");
+    assert!(has_role_name(&h, "button", "Model for Receipts"), "row Model button missing");
+
+    h.click("cw-test-w-1");
+    h.settle();
+    assert_eq!(h.state().tested_watches, vec!["w-1".to_owned()]);
+    assert!(all_text(&h).contains("Test check result"));
+
+    h.click("cw-model-w-1");
+    h.settle();
+    assert_eq!(h.state().model_opened, vec!["w-1".to_owned()]);
+
+    // Trigger conflict and click "Load saved version" to reset draft to server's latest version.
+    h.click("cw-edit-w-1");
+    h.settle();
+    h.update(|s, _| s.state.draft.as_mut().unwrap().prompt = "My local edit".to_owned());
+    h.update(|s, _| {
+        s.state.watches[0].revision = "r2".to_owned();
+        s.state.watches[0].prompt = "Saved on phone".to_owned();
+    });
+    h.click("cw-submit");
+    h.settle();
+    let txt = all_text(&h);
+    assert!(
+        txt.contains("Latest saved version: Receipts · work@example.com · Inbox"),
+        "conflict summary missing: {txt}"
+    );
+    assert!(has_role_name(&h, "button", "Load saved version"));
+    h.click("cw-load-saved");
+    h.settle();
+    let draft = h.state().state.draft.as_ref().unwrap();
+    assert_eq!(draft.prompt, "Saved on phone");
+    assert_eq!(draft.expected_revision.as_deref(), Some("r2"));
+    assert!(draft.conflict_watch.is_none());
+
+    // When preview_meta is populated, test check renders TS item/change/result summary.
+    h.update(|s, _| {
+        s.state.preview_meta = Some(aiden_feature_bots_pages::connector_watches::BotConnectorWatchPreviewMeta {
+            item_count: 3,
+            change_count: 1,
+            result: "changed".to_owned(),
+        });
+    });
+    h.settle();
+    let txt = all_text(&h);
+    assert!(
+        txt.contains("3 matching items · 1 change · changed. No baseline saved and no Bot run started."),
+        "preview metadata copy missing: {txt}"
+    );
+
+    // When last_check_at and now_ms are set, status line formats relative check time.
+    h.update(|s, _| {
+        s.state.now_ms = Some(10_000_000);
+        s.state.watches[0].last_check_at = Some(10_000_000 - 5 * 60_000);
+    });
+    h.settle();
+    let txt = all_text(&h);
+    assert!(
+        txt.contains("Every 30 minutes · Checked 5 minutes ago · Watching for changes"),
+        "relative check time missing: {txt}"
+    );
+
+    // Error callout includes Refresh watches button.
+    h.update(|s, _| s.state.error = Some("Load failed".to_owned()));
+    h.settle();
+    assert!(has_role_name(&h, "button", "Refresh watches"));
+    h.click("cw-refresh");
+    h.settle();
+    assert_eq!(h.state().refreshes, 1);
+    assert!(h.state().state.error.is_none());
 }

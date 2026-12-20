@@ -323,6 +323,14 @@ fn handle_voice_input_action(app: &mut App, action: VoiceInputAction) {
 
 /// `saveGeminiSetup`: Gemini for voice with the chosen access and its default model.
 pub fn confirm_gemini_voice_setup(app: &mut App, scope: &str) {
+    let google = aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
+    let has_google_auth = app.providers.list.iter().any(|p| p.id == google && p.has_key);
+    if !has_google_auth {
+        app.voice_ui.voice_input.gemini_error =
+            Some("Add a Google API key in Providers before enabling Gemini voice.".to_owned());
+        app.sync();
+        return;
+    }
     let model = aiden_voice::transcription::resolve_cloud_voice_model("gemini", None);
     match app.services.config.set_gemini_voice_setup(scope, &model) {
         Ok(_) => {
@@ -496,8 +504,8 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
             );
             match (res, audio_out) {
                 (Ok(_), Some(Some(audio))) => match play_recording(app, &id, &audio) {
-                    Ok(child) => {
-                        app.dictation.playback = Some((id.clone(), child));
+                    Ok(playback) => {
+                        app.dictation.playback = Some(playback);
                         app.voice_ui.history.playing_id = Some(id);
                     }
                     Err(()) => app.toast_error_now("Aiden couldn’t play the recording.", None),
@@ -563,20 +571,124 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
     }
 }
 
+/// Writes a temporary dictation playback WAV with owner-only permissions (`0700` dir / `0600` file
+/// on Unix), replacing any stale file so loose permissions can never persist.
+fn write_private_playback_wav(dir: &std::path::Path, id: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid playback id"));
+    }
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let path = dir.join(format!("playback-{id}.wav"));
+    // Remove any pre-existing file before `create_new` so a stale world-readable copy is never reused.
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open.mode(0o600);
+    }
+    let mut file = open.open(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Err(err) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            std::fs::remove_file(&path).ok();
+            return Err(err);
+        }
+    }
+    if let Err(err) = file.write_all(bytes) {
+        drop(file);
+        std::fs::remove_file(&path).ok();
+        return Err(err);
+    }
+    Ok(path)
+}
+
+/// Plays a saved recording with `player` using a private staging WAV deleted when playback ends,
+/// stops, fails to spawn, or drops.
+fn play_recording_with_player(
+    dir: &std::path::Path,
+    player: &std::path::Path,
+    id: &str,
+    audio: &aiden_voice::history_store::DictationAudio,
+) -> Result<crate::dictation::HistoryPlayback, ()> {
+    if audio.mime_type != aiden_voice::history_store::DictationAudioMime::Wav {
+        return Err(());
+    }
+    let path = write_private_playback_wav(dir, id, &audio.bytes).map_err(|_| ())?;
+    match std::process::Command::new(player)
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => Ok(crate::dictation::HistoryPlayback { id: id.to_owned(), child, path }),
+        Err(_) => {
+            std::fs::remove_file(&path).ok();
+            Err(())
+        }
+    }
+}
+
 /// Plays a saved recording with the system player (`new Audio(url).play()`).
 fn play_recording(
     app: &App,
     id: &str,
     audio: &aiden_voice::history_store::DictationAudio,
-) -> Result<std::process::Child, ()> {
-    if !cfg!(target_os = "macos") || audio.mime_type != aiden_voice::history_store::DictationAudioMime::Wav {
-        return Err(());
-    }
+) -> Result<crate::dictation::HistoryPlayback, ()> {
+    let player = crate::dictation_sounds::system_player_path().ok_or(())?;
     let dir = app.paths.user_data.join("dictation-captures");
-    std::fs::create_dir_all(&dir).map_err(|_| ())?;
-    let path = dir.join(format!("playback-{id}.wav"));
-    std::fs::write(&path, &audio.bytes).map_err(|_| ())?;
-    std::process::Command::new("/usr/bin/afplay").arg(&path).spawn().map_err(|_| ())
+    play_recording_with_player(&dir, &player, id, audio)
+}
+
+/// Settles an asynchronous Linux GlobalShortcuts portal bind started by [`handle_shortcut_patch`].
+/// Stale completions (superseded by a newer activation-mode change) are discarded and close the
+/// portal if the latest preference no longer wants hold-to-talk.
+pub(crate) fn finish_hold_portal_bind(
+    app: &mut App,
+    rev: u64,
+    mode: DictationActivationMode,
+    outcome: Result<(), String>,
+) -> bool {
+    if rev != app.dictation.hold_bind_rev {
+        if !app.dictation.hold_bind_latest_hold {
+            app.dictation.linux_portal.close();
+        }
+        return false;
+    }
+    app.voice_ui.shortcut.behavior_busy = false;
+    if outcome.is_err() {
+        app.voice_ui.shortcut.fail_behavior_save();
+        return true;
+    }
+    let patch_val = json!({ "dictationActivationMode": mode.as_str() });
+    if app.services.settings.set(&patch_val).is_err() {
+        app.dictation.linux_portal.close();
+        app.voice_ui.shortcut.fail_behavior_save();
+        return true;
+    }
+    app.reload_settings();
+    app.broadcast_notification(
+        crate::shell_wiring::SETTINGS_CHANGED_CHANNEL,
+        &json!({ "dictationActivationMode": mode.as_str() }),
+    );
+    app.sync();
+    let raw = app.services.settings.get_raw().unwrap_or_default();
+    apply_raw_voice_settings(&mut app.voice_ui, &Value::Object(raw));
+    true
 }
 
 /// `DictationShortcutSettings`' saves and buttons.
@@ -585,21 +697,30 @@ fn handle_shortcut_patch(app: &mut App, patch: DictationShortcutPatch) {
     let saved = match patch {
         DictationShortcutPatch::ActivationMode(mode) => {
             let hold = mode != DictationActivationMode::Toggle;
+            let rev = app.dictation.hold_bind_rev.wrapping_add(1);
+            app.dictation.hold_bind_rev = rev;
+            app.dictation.hold_bind_latest_hold = hold;
+            if hold && app.dictation.linux_portal.needs_bind() {
+                // Run the Linux GlobalShortcuts portal bind off the UI thread so the window stays
+                // responsive while the desktop permission dialog is open.
+                let tx = app.dictation.hold_bind_tx.clone();
+                let ui = app.services.ui.clone();
+                app.dictation.hold_bind_pending = app.dictation.hold_bind_pending.saturating_add(1);
+                app.dictation.linux_portal.start_bind_async(move |outcome| {
+                    tx.send((rev, mode, outcome)).ok();
+                    ui.wake();
+                });
+                return;
+            }
             let patch_val = json!({ "dictationActivationMode": mode.as_str() });
-            let settings = &app.services.settings;
-            let res =
-                crate::dictation_linux::block_on_ready(app.dictation.hold_settings_tx.apply(hold, move |is_current| {
-                    let patch_val = patch_val.clone();
-                    async move {
-                        if !is_current() {
-                            return Ok(());
-                        }
-                        settings.set(&patch_val).map(|_| ()).map_err(|e| e.to_string())
-                    }
-                }));
+            let res = app.services.settings.set(&patch_val).map(|_| ()).map_err(|e| e.to_string());
             if res.is_err() {
                 app.voice_ui.shortcut.fail_behavior_save();
                 return;
+            }
+            if !hold {
+                // Close unconditionally so even a still-pending portal bind cancels immediately.
+                app.dictation.linux_portal.close();
             }
             app.reload_settings();
             app.broadcast_notification(
@@ -816,4 +937,111 @@ pub fn poll_model_downloads(app: &mut App) -> bool {
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod gemini_key_guard_tests {
+    use super::*;
+    use crate::launch::{bootstrap, launch_env, test_profile};
+    use aiden_core::{EnvSnapshot, Platform};
+    use aiden_feature_onboarding::host::OnboardingHost;
+
+    fn test_app() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_profile(dir.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
+        bootstrap(&paths).unwrap();
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        (dir, App::new(paths, env))
+    }
+
+    #[test]
+    fn gemini_voice_and_onboarding_access_refuse_without_google_api_key() {
+        let (_dir, mut app) = test_app();
+        // Ensure no Google key is present in this test profile.
+        app.providers.list.retain(|p| p.id != aiden_shared::google_provider::GOOGLE_PROVIDER_ID);
+
+        let err = app.set_gemini_usage_scope("transcription_only").unwrap_err();
+        assert_eq!(err, "Add a Google API key in Providers before updating Gemini access.");
+
+        confirm_gemini_voice_setup(&mut app, "transcription_only");
+        assert_eq!(
+            app.voice_ui.voice_input.gemini_error.as_deref(),
+            Some("Add a Google API key in Providers before enabling Gemini voice.")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn play_recording_uses_owner_only_mode_and_deletes_temp_wav_on_stop_drop_and_spawn_failure() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let captures = dir.path().join("dictation-captures");
+        let audio = aiden_voice::history_store::DictationAudio {
+            mime_type: aiden_voice::history_store::DictationAudioMime::Wav,
+            bytes: b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec(),
+        };
+
+        // 1) Spawn failure must delete the staging WAV immediately.
+        let missing_player = dir.path().join("no-such-player");
+        assert!(play_recording_with_player(&captures, &missing_player, "entry-fail", &audio).is_err());
+        assert!(!captures.join("playback-entry-fail.wav").exists(), "failed spawn must clean up WAV");
+
+        // 2) Successful playback writes 0700 dir + 0600 file and deletes the WAV when stopped/dropped.
+        let player = dir.path().join("fake-player.sh");
+        std::fs::write(&player, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&player, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let playback = play_recording_with_player(&captures, &player, "entry-1", &audio).expect("playback started");
+        let wav_path = playback.path.clone();
+        assert!(wav_path.exists());
+        let dir_mode = std::fs::metadata(&captures).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&wav_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "capture dir must be owner-only 0700");
+        assert_eq!(file_mode, 0o600, "staging playback WAV must be owner-only 0600");
+
+        let (_app_dir, mut app) = test_app();
+        app.dictation.playback = Some(playback);
+        app.dictation.stop_playback();
+        assert!(!wav_path.exists(), "stop_playback must delete the staging playback WAV");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn toggling_off_during_pending_linux_portal_bind_cancels_helper_immediately() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (dir, mut app) = test_app();
+        let stalled = dir.path().join("stalled-portal.sh");
+        std::fs::write(&stalled, "#!/bin/sh\nwhile :; do sleep 0.05; done\n").unwrap();
+        std::fs::set_permissions(&stalled, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        app.dictation.linux_portal = std::sync::Arc::new(
+            crate::dictation_linux::LinuxPortalHost::with_platform_override(true, true, Some(stalled)),
+        );
+
+        // 1) Start Hold mode -> kicks off background portal bind (returns immediately without blocking).
+        app.voice_ui.shortcut.behavior_busy = true;
+        handle_shortcut_patch(&mut app, DictationShortcutPatch::ActivationMode(DictationActivationMode::Hold));
+        assert_eq!(app.dictation.hold_bind_pending, 1);
+
+        // Give the background thread a brief moment to spawn the helper, then switch back to Toggle.
+        let (_k, tick) = std::sync::mpsc::channel::<()>();
+        tick.recv_timeout(std::time::Duration::from_millis(80)).ok();
+
+        handle_shortcut_patch(&mut app, DictationShortcutPatch::ActivationMode(DictationActivationMode::Toggle));
+
+        // The stalled bind must abort well before the 120s timeout and send its stale completion.
+        let (rev, mode, outcome) = app
+            .dictation
+            .hold_bind_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("toggling back to Toggle must cancel pending Linux portal bind immediately");
+        assert!(outcome.is_err(), "cancelled bind must settle with error, got {outcome:?}");
+        app.dictation.hold_bind_pending = app.dictation.hold_bind_pending.saturating_sub(1);
+        assert!(!finish_hold_portal_bind(&mut app, rev, mode, outcome), "stale completion must be discarded");
+        assert_eq!(app.dictation.hold_bind_pending, 0);
+        assert!(!app.dictation.linux_portal.active());
+    }
 }

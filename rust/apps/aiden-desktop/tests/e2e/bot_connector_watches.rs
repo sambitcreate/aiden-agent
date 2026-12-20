@@ -953,7 +953,7 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
     let run = PendingConnectorWatchOp::RunNow(BotConnectorWatchIdentityInput {
         bot_id: BOT_CALENDAR.to_owned(),
         id: id.clone(),
-        mutation_id: "00000000-0000-4000-8000-000000000042".to_owned(),
+        mutation_id: "00000000-0000-4000-8000-eeeeeeee0042".to_owned(),
         expected_revision: revision.as_str().expect("revision").to_owned(),
     });
     let saved = Arc::clone(&app.state().services.bots.runtime.pending_changes);

@@ -43,3 +43,11 @@ test-group = "serial"
 [profile.manual]
 default-filter = "binary(manual)"
 fail-fast = false
+retries = 0
+
+[profile.manual.junit]
+path = "junit.xml"
+
+[[profile.manual.overrides]]
+filter = "binary(manual)"
+test-group = "serial"

@@ -5,7 +5,7 @@
 //! usage-limit waits are `userData/usage-limits.json`, all on `aiden-limits`' stores with the TS
 //! options. Admission refuses only at a spending limit (D18); a provider usage limit makes the
 //! turn's request wait on the gate (`usage-limit-stream.ts`) instead of refusing up front.
-//! Bot months read local time; Bots are outside v0.1, so the zone is UTC.
+//! Bot spending months and usage-limit labels read the host's local time zone (`IanaLocalZone`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,7 +27,33 @@ use aiden_limits::usage_limit_gate::{GateClock, UsageLimitGate};
 use aiden_limits::usage_store::{
     UsageCostStatus, UsageRequestRecord, UsageRequestStatus, UsageStore, UsageStoreOptions, UsageTokens,
 };
-use aiden_limits::zone::UTC;
+use aiden_limits::zone::LocalZone;
+
+/// Host local time zone backed by `aiden-schedule`'s IANA zone database (`system_timezone` +
+/// `utc_offset_secs`). Falls back to UTC (0 ms) only if the host zone cannot be resolved.
+#[derive(Debug, Clone)]
+pub struct IanaLocalZone {
+    tz: String,
+}
+
+impl IanaLocalZone {
+    /// Reads the current system IANA timezone name once.
+    pub fn system() -> Self {
+        Self { tz: aiden_schedule::tz::system_timezone() }
+    }
+
+    /// Pins a specific IANA timezone name (useful for deterministic cross-zone tests).
+    pub fn named(tz: impl Into<String>) -> Self {
+        Self { tz: tz.into() }
+    }
+}
+
+impl LocalZone for IanaLocalZone {
+    fn offset_ms(&self, utc_ms: i64) -> i64 {
+        let secs = utc_ms.div_euclid(1_000);
+        aiden_schedule::tz::utc_offset_secs(&self.tz, secs).map_or(0, |offset| i64::from(offset) * 1_000)
+    }
+}
 
 use crate::turns::generation::ProviderBook;
 
@@ -197,6 +223,17 @@ impl Limits {
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdSource>,
     ) -> Self {
+        Self::open_with_zone(user_data, stores, clock, ids, Arc::new(IanaLocalZone::system()))
+    }
+
+    /// Opens limits with an explicit [`LocalZone`] (used by tests to pin a deterministic non-UTC zone).
+    pub fn open_with_zone(
+        user_data: &Path,
+        stores: Arc<PortableConfigStores>,
+        clock: Arc<dyn Clock>,
+        ids: Arc<dyn IdSource>,
+        zone: Arc<dyn LocalZone>,
+    ) -> Self {
         let seams = StoreSeams { clock: clock.clone(), ids, sync_directory: None };
         let persistence = DataStoreSpendingPersistence::new(spending_store(user_data, seams.clone(), true), true);
         let wait_hours: Arc<dyn Fn() -> Option<f64> + Send + Sync> = {
@@ -214,13 +251,13 @@ impl Limits {
             }),
             broadcast: Arc::new(|_| Ok(())),
             clock: clock.clone(),
-            zone: Arc::new(UTC),
+            zone: Arc::clone(&zone),
             on_error: None,
         });
         let usage = UsageStore::new(
             Arc::new(DataStoreUsagePersistence(usage_store_file(user_data, seams.clone()))),
             clock.clone(),
-            Arc::new(UTC),
+            zone,
             UsageStoreOptions::default(),
         );
         let usage_limits_store = Arc::new(usage_limits_store_file(user_data, seams));
@@ -524,5 +561,57 @@ mod tests {
         assert_eq!(held.next_try_at, (clock.now_ms() + 60_000) as f64);
         // TS waits for the reset inside the provider request; admission never refuses up front.
         assert!(reloaded.check_admission(&UsageOwner::Chat("c1".to_owned()), "anthropic", "claude-sonnet").is_none());
+    }
+
+    #[test]
+    fn bot_spending_months_use_local_time_zone_across_utc_month_boundary_and_dst() {
+        // 2026-01-01T02:00:00Z is still 2025-12-31 21:00 in America/New_York (UTC-5),
+        // and already 2026-01-01 11:00 in Asia/Tokyo (UTC+9).
+        let instant_ms = 1_767_232_800_000_i64;
+        let ny = IanaLocalZone::named("America/New_York");
+        let tokyo = IanaLocalZone::named("Asia/Tokyo");
+        assert_eq!(
+            aiden_limits::spending_core::spending_month(&ny, instant_ms as f64, Some(1)).key,
+            "2025-12-01",
+            "America/New_York is still in December at 2026-01-01T02:00Z"
+        );
+        assert_eq!(
+            aiden_limits::spending_core::spending_month(&tokyo, instant_ms as f64, Some(1)).key,
+            "2026-01-01",
+            "Asia/Tokyo is already in January at 2026-01-01T02:00Z"
+        );
+        // DST transition check: 2026-03-08T07:30:00Z is 03:30 EDT (UTC-4) vs 2026-03-08T06:30:00Z = 01:30 EST (UTC-5).
+        assert_eq!(ny.offset_ms(1_772_951_400_000), -5 * 3_600_000);
+        assert_eq!(ny.offset_ms(1_772_955_000_000), -4 * 3_600_000);
+
+        // End-to-end through Limits::open_with_zone: Bot spending month key reflects the local zone.
+        let temp = TempDir::new().unwrap();
+        let clock = Arc::new(FakeClock::new(instant_ms));
+        let user_data = temp.path().join("userData");
+        let config_dir = temp.path().join("config");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let stores = Arc::new(PortableConfigStores::new(
+            ConfigRoots { portable: config_dir, user_data: user_data.clone(), home },
+            StoreHooks::default(),
+        ));
+        let limits = Limits::open_with_zone(
+            &user_data,
+            stores,
+            clock,
+            Arc::new(aiden_core::SequentialIds::new(1, 1)),
+            Arc::new(ny),
+        );
+        let status = limits.spending.status(aiden_limits::spending_core::ScopeKind::Bot, "bot-ny").expect("bot status");
+        assert!(status.is_none(), "no limit set yet");
+        let month_key = aiden_limits::spending_core::spending_month(
+            &IanaLocalZone::named("America/New_York"),
+            instant_ms as f64,
+            Some(1),
+        )
+        .key;
+        assert_eq!(month_key, "2025-12-01");
     }
 }

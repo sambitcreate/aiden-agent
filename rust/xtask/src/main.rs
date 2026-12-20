@@ -14,7 +14,7 @@ use aiden_xtask::paths::Repo;
 use aiden_xtask::update_model_capabilities::{
     UpdateOptions, UreqFetch, default_destination, update_model_capabilities,
 };
-use aiden_xtask::{aiden_rules, arch, ledger, runner, seed};
+use aiden_xtask::{aiden_rules, arch, ledger, packaging, runner, seed};
 
 /// The milestone `ci` gates on (master plan 8.1).
 const GATE_MILESTONE: &str = "v0.7";
@@ -41,6 +41,7 @@ const USAGE: &str = "usage: cargo xtask <command>
                                         compare the pinned Pi catalog's model ids with a saved
                                         live list (offline; never fetches)
   build-browser-engine [--release]      build and bundle the CEF 156.4.0 Aiden Browser Engine sidecar
+  package macos|linux|audit ...         stage, sign/notarize, and package macOS/Linux releases (offline; no downloads)
   ci                                    fmt, clippy, arch-check, aiden-rules, catalog check, parity
                                         check, tests, then the GATE_MILESTONE gate (v0.7; fails until met)
 
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
         Some("catalog") => catalog_cmd(&repo, &args[1..]),
         Some("model-catalog-check") => model_catalog_check_cmd(&args[1..]),
         Some("build-browser-engine") => build_browser_engine_cmd(&repo, &args[1..]),
+        Some("package") => package_cmd(&repo, &args[1..]),
         Some("ci") => ci(&repo),
         _ => {
             eprintln!("{USAGE}");
@@ -377,6 +379,181 @@ fn build_browser_engine_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
     }
     let status = cmd.status().map_err(|e| fail(format!("build-browser-engine: {e}")))?;
     if status.success() { Ok(()) } else { Err(1) }
+}
+
+fn package_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
+    match args.first().map(String::as_str) {
+        Some("macos") => {
+            let rest = &args[1..];
+            let version = value(rest, "--version").ok_or_else(|| fail("package macos needs --version <x.y.z>"))?;
+            let arch = value(rest, "--arch").unwrap_or_else(|| "arm64".to_owned());
+            let binary_path = value(rest, "--binary")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo.rust().join("target/release/aiden-desktop"));
+            let output_dir =
+                value(rest, "--output").map(PathBuf::from).unwrap_or_else(|| repo.root.join("release/rust-macos"));
+            let distribution = flag(rest, "--distribution");
+            let speech_packages_dir = value(rest, "--speech-packages-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo.root.join("node_modules"));
+            let require_browser_engine = flag(rest, "--require-browser-engine")
+                || (distribution && !flag(rest, "--allow-missing-browser-engine"));
+            let notarization_env = collect_notarization_cli_env(rest)?;
+            let config = packaging::macos::MacPackageConfig {
+                version,
+                arch,
+                binary_path,
+                repo_root: repo.root.clone(),
+                output_dir,
+                enable_auto_updates: flag(rest, "--enable-auto-updates"),
+                distribution,
+                speech_packages_dir,
+                require_browser_engine,
+                verify_binary_format: !flag(rest, "--skip-binary-format-check"),
+                verify_binary_version: true,
+                host_platform: std::env::consts::OS.to_owned(),
+                vendor_pins: packaging::signing::VendorPins::production(),
+                signing_identity: value(rest, "--sign-identity"),
+                notarization_env,
+                create_archives: flag(rest, "--archives"),
+            };
+            let out =
+                packaging::macos::package_macos_release(&config, &packaging::SystemCommandRunner).map_err(fail)?;
+            println!("packaged macOS bundle: {}", out.app_bundle.display());
+            if let Some(zip) = out.zip_path {
+                println!("  zip: {}", zip.display());
+            }
+            if let Some(dmg) = out.dmg_path {
+                println!("  dmg: {}", dmg.display());
+            }
+            if let Some(feed) = out.update_feed {
+                println!("  feed: {}", feed.display());
+            }
+            if let Some(sums) = out.sha256sums {
+                println!("  sha256sums: {}", sums.display());
+            }
+            Ok(())
+        }
+        Some("linux") => {
+            let rest = &args[1..];
+            let version = value(rest, "--version").ok_or_else(|| fail("package linux needs --version <x.y.z>"))?;
+            let arch = value(rest, "--arch").unwrap_or_else(|| "x64".to_owned());
+            let binary_path = value(rest, "--binary")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo.rust().join("target/release/aiden-desktop"));
+            let output_dir =
+                value(rest, "--output").map(PathBuf::from).unwrap_or_else(|| repo.root.join("release/rust-linux"));
+            let requested = values(rest, "--format");
+            let formats = if requested.is_empty() {
+                vec![
+                    packaging::linux::LinuxPackageFormat::AppImage,
+                    packaging::linux::LinuxPackageFormat::Deb,
+                    packaging::linux::LinuxPackageFormat::Rpm,
+                ]
+            } else {
+                let mut parsed = Vec::new();
+                for name in requested {
+                    match name.as_str() {
+                        "appimage" => parsed.push(packaging::linux::LinuxPackageFormat::AppImage),
+                        "deb" => parsed.push(packaging::linux::LinuxPackageFormat::Deb),
+                        "rpm" => parsed.push(packaging::linux::LinuxPackageFormat::Rpm),
+                        other => return Err(fail(format!("unknown Linux package format: {other}"))),
+                    }
+                }
+                parsed
+            };
+            let speech_packages_dir = value(rest, "--speech-packages-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo.root.join("node_modules"));
+            let config = packaging::linux::LinuxPackageConfig {
+                version,
+                arch,
+                formats,
+                binary_path,
+                repo_root: repo.root.clone(),
+                output_dir,
+                enable_auto_updates: flag(rest, "--enable-auto-updates"),
+                distribution: flag(rest, "--distribution"),
+                speech_packages_dir,
+                verify_binary_format: !flag(rest, "--skip-binary-format-check"),
+                verify_binary_version: true,
+                build_packages: flag(rest, "--build-packages"),
+                appimagetool: value(rest, "--appimagetool").map(PathBuf::from),
+                dpkg_deb: value(rest, "--dpkg-deb")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(packaging::linux::LinuxPackageConfig::default_dpkg_deb),
+                rpmbuild: value(rest, "--rpmbuild")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(packaging::linux::LinuxPackageConfig::default_rpmbuild),
+            };
+            let out =
+                packaging::linux::package_linux_release(&config, &packaging::SystemCommandRunner).map_err(fail)?;
+            println!("staged {} Linux format(s)", out.staged_dirs.len());
+            for (fmt, path) in &out.packages {
+                println!("  {}: {}", fmt.package_type_str(), path.display());
+            }
+            if let Some(feed) = out.update_feed {
+                println!("  feed: {}", feed.display());
+            }
+            if let Some(sums) = out.sha256sums {
+                println!("  sha256sums: {}", sums.display());
+            }
+            Ok(())
+        }
+        Some("audit") => {
+            let rest = &args[1..];
+            let dir = value(rest, "--dir").ok_or_else(|| fail("package audit needs --dir <bundle-path>"))?;
+            let is_linux = flag(rest, "--linux");
+            let distribution = flag(rest, "--distribution");
+            match packaging::audit_staged_tree_with_options(&PathBuf::from(&dir), is_linux, distribution) {
+                Ok(()) => {
+                    println!("package audit passed: {dir}");
+                    Ok(())
+                }
+                Err(problems) => {
+                    for p in &problems {
+                        eprintln!("error: {p}");
+                    }
+                    Err(1)
+                }
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            Err(2)
+        }
+    }
+}
+
+fn collect_notarization_cli_env(args: &[String]) -> Result<Option<std::collections::BTreeMap<String, String>>, u8> {
+    let mut map = std::collections::BTreeMap::new();
+    if let Some(profile) = value(args, "--notarize-keychain-profile") {
+        map.insert("APPLE_KEYCHAIN_PROFILE".to_owned(), profile);
+    }
+    if let Some(keychain) = value(args, "--notarize-keychain") {
+        map.insert("APPLE_KEYCHAIN".to_owned(), keychain);
+    }
+    if let Some(key) = value(args, "--notarize-api-key") {
+        map.insert("APPLE_API_KEY".to_owned(), key);
+    }
+    if let Some(key_id) = value(args, "--notarize-api-key-id") {
+        map.insert("APPLE_API_KEY_ID".to_owned(), key_id);
+    }
+    if let Some(issuer) = value(args, "--notarize-api-issuer") {
+        map.insert("APPLE_API_ISSUER".to_owned(), issuer);
+    }
+    if let Some(apple_id) = value(args, "--notarize-apple-id") {
+        map.insert("APPLE_ID".to_owned(), apple_id);
+    }
+    if let Some(pw_file) = value(args, "--notarize-password-file") {
+        let pw = std::fs::read_to_string(&pw_file)
+            .map_err(|e| fail(format!("read --notarize-password-file {pw_file}: {e}")))?;
+        map.insert("APPLE_APP_SPECIFIC_PASSWORD".to_owned(), pw.trim().to_owned());
+    }
+    if let Some(team) = value(args, "--notarize-team-id") {
+        map.insert("APPLE_TEAM_ID".to_owned(), team);
+    }
+    Ok(if map.is_empty() { None } else { Some(map) })
 }
 
 fn ci(repo: &Repo) -> Result<(), u8> {

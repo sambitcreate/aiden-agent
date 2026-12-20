@@ -374,6 +374,12 @@ impl SessionPort for WithoutForgottenFactsSession {
     async fn append_branch_summary(&self, from_id: &str, summary: &str) -> Result<String, SessionError> {
         self.inner.append_branch_summary(from_id, summary).await
     }
+    async fn append_branch_summary_with(
+        &self,
+        append: aiden_agent_runtime::session::BranchSummaryAppend,
+    ) -> Result<String, SessionError> {
+        self.inner.append_branch_summary_with(append).await
+    }
 
     async fn append_custom_entry(&self, custom_type: &str, data: Value) -> Result<String, SessionError> {
         self.inner.append_custom_entry(custom_type, data).await

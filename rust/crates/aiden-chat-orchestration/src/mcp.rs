@@ -11,6 +11,7 @@ pub mod provider_auth;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_agent_core::{AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
@@ -46,7 +47,9 @@ use aiden_mcp::inventory::{
 };
 use aiden_mcp::mac_apps::{McpMacAppProbe as _, SystemMacAppProbe, desktop_stdio_launch};
 use aiden_mcp::presets::{McpPresetHost, assert_mcp_preset_server};
-use aiden_mcp::resources::{LiveResourceClient, McpResourcePart, McpResourceTool, create_mcp_resource_tool};
+use aiden_mcp::resources::{
+    LiveResourceClient, McpResourceClient, McpResourcePart, McpResourceTool, create_mcp_resource_tool,
+};
 use aiden_mcp::result::mcp_agent_tool_presentation_for_tool;
 use aiden_mcp::rpc::{AbortSignal, CallOptions, McpClient, McpError, McpFuture, Transport};
 use aiden_mcp::schema::normalize_mcp_tool_input_schema;
@@ -206,6 +209,11 @@ pub fn mcp_context_tools(tools: &[Arc<dyn AgentTool>], metadata: &[McpAgentTool]
         .collect()
 }
 
+/// TS `MCP_IDLE_CONNECTION_MS` (`main/services/mcp.ts:94`): close idle connections after 10 min.
+pub const MCP_IDLE_CONNECTION_MS: i64 = 10 * 60_000;
+/// TS `MCP_IDLE_SWEEP_MS` (`main/services/mcp.ts:95`): periodic idle sweep cadence (60 s).
+pub const MCP_IDLE_SWEEP_MS: u64 = 60_000;
+
 /// Manages on-demand MCP server connections, guarded tool inventories, and `AgentTool` wrappers
 /// for both desktop and headless server turns.
 pub struct McpManager {
@@ -213,17 +221,17 @@ pub struct McpManager {
     approvals: Arc<McpStdioApprovalStore>,
     env: EnvSnapshot,
     /// `clients`: one live connection per server, bound to its connection generation.
-    clients: GenerationBoundConnectionCache<McpClient, McpError>,
+    clients: Arc<GenerationBoundConnectionCache<McpClient, McpError>>,
     /// The credential snapshot each published client connected with (keyed by server id, tagged
     /// with the client's address): a changed snapshot supersedes the live connection.
-    snapshots: Mutex<HashMap<String, (usize, String)>>,
+    snapshots: Arc<Mutex<HashMap<String, (usize, String)>>>,
     /// `statusClients`: one-shot Settings probes (`mcp:status`, `mcp:testDraft`).
     status_clients: GenerationBoundConnectionAttempts<McpClient>,
     /// `built`: tools built for a server, reused while client, inventory, identity and lease hold.
     built: McpBuiltToolsMemo<Arc<BuiltMcpTools>>,
     inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
     admission: Arc<McpAdmissionQueue>,
-    leases: McpConfigurationLeaseRegistry,
+    leases: Arc<McpConfigurationLeaseRegistry>,
     recent_failures: Arc<McpRecentFailures>,
     /// `markMcpToolExposure` marks the built tool object itself, so a turn, a later turn and
     /// `peekBuiltTools` all see one object: each built tool's exposed wrapper, by its address.
@@ -231,6 +239,11 @@ pub struct McpManager {
     activity: Arc<McpConnectionActivity>,
     status_registry: McpLiveStatusRegistry,
     runtime: OnceLock<tokio::runtime::Runtime>,
+    /// Set on `Drop` so no idle sweep or transparent reconnect starts during/after shutdown.
+    closed: Arc<AtomicBool>,
+    /// Single periodic idle-sweep timer handle fenced by a monotonic token so a retiring sweep
+    /// cannot clear a newly armed replacement.
+    idle_sweep: Arc<Mutex<IdleSweepSlot>>,
     diagnostics_writer: Mutex<Option<McpDiagnosticsWriter>>,
     diagnostics: OnceLock<McpDiagnosticsReporter>,
     /// `aiden serve`: the servers come from `aiden-mcp.json`, which only `aiden mcp add` writes,
@@ -238,11 +251,11 @@ pub struct McpManager {
     /// (`createCliMcpPool`). The desktop always requires its device launch approval.
     config_approves_launch: bool,
     /// Where sealed connector values and preset keys live (`secrets`).
-    secrets: Mutex<Option<Arc<dyn controls::McpSecretStore>>>,
+    secrets: Arc<Mutex<Option<Arc<dyn controls::McpSecretStore>>>>,
     /// Browser sign-in for remote servers (`mcp-oauth.ts`); without it an OAuth server is refused.
-    oauth: Mutex<Option<Arc<aiden_mcp_oauth::app::McpOAuthServices>>>,
+    oauth: Arc<Mutex<Option<Arc<aiden_mcp_oauth::app::McpOAuthServices>>>>,
     /// Provider-key sharing (`mcp-provider-auth.ts`); without it an `authProvider` server is refused.
-    provider_auth: Mutex<Option<Arc<provider_auth::McpProviderAuthService>>>,
+    provider_auth: Arc<Mutex<Option<Arc<provider_auth::McpProviderAuthService>>>>,
     /// The durable pending-credential-cleanup journal (`mcp-credential-cleanup.ts`); without it a
     /// save or removal clears credentials immediately instead of journaling the intent.
     cleanup_journal: Mutex<Option<Arc<aiden_mcp_oauth::journal::McpCredentialCleanupJournal>>>,
@@ -252,7 +265,7 @@ pub struct McpManager {
     config_safe: Mutex<Option<McpConfigSafety>>,
     /// Test seam: the HTTP transport used for remote connectors (`SystemFetch` when unset), so a
     /// test can drive a loopback service without TLS.
-    http_fetch: Mutex<Option<Arc<dyn McpFetch>>>,
+    http_fetch: Arc<Mutex<Option<Arc<dyn McpFetch>>>>,
 }
 
 /// `portableConfigSafeForCredentialReconciliation`, re-reading the portable config from disk.
@@ -386,13 +399,13 @@ impl McpManager {
             servers_loader,
             approvals: Arc::new(McpStdioApprovalStore::new(move || approvals_path.clone())),
             env,
-            clients: GenerationBoundConnectionCache::new(ConnectionCacheOptions {
+            clients: Arc::new(GenerationBoundConnectionCache::new(ConnectionCacheOptions {
                 bounds,
                 on_lifecycle: Some(Arc::new(move |id, event| {
                     record_mcp_connection_lifecycle(&lifecycle_registry, id, &event);
                 })),
-            }),
-            snapshots: Mutex::new(HashMap::new()),
+            })),
+            snapshots: Arc::new(Mutex::new(HashMap::new())),
             status_clients: GenerationBoundConnectionAttempts::with_bounds(bounds),
             built: McpBuiltToolsMemo::new(),
             inventory_cache: Arc::new(McpToolInventoryCache::new(
@@ -400,21 +413,23 @@ impl McpManager {
                 Arc::clone(&now_i64),
             )),
             admission: Arc::new(McpAdmissionQueue::new()),
-            leases: McpConfigurationLeaseRegistry::new(),
+            leases: Arc::new(McpConfigurationLeaseRegistry::new()),
             recent_failures: Arc::new(McpRecentFailures::new(MCP_RECENT_FAILURE_MS, Arc::clone(&now_i64))),
             exposed: Arc::new(McpExposedTools::default()),
             activity: Arc::new(McpConnectionActivity::new(now_i64)),
             status_registry,
             runtime: OnceLock::new(),
+            closed: Arc::new(AtomicBool::new(false)),
+            idle_sweep: Arc::new(Mutex::new(IdleSweepSlot::default())),
             diagnostics_writer: Mutex::new(None),
             diagnostics: OnceLock::new(),
             config_approves_launch: false,
-            secrets: Mutex::new(None),
-            oauth: Mutex::new(None),
-            provider_auth: Mutex::new(None),
+            secrets: Arc::new(Mutex::new(None)),
+            oauth: Arc::new(Mutex::new(None)),
+            provider_auth: Arc::new(Mutex::new(None)),
             cleanup_journal: Mutex::new(None),
             config_safe: Mutex::new(None),
-            http_fetch: Mutex::new(None),
+            http_fetch: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -833,6 +848,7 @@ impl McpManager {
                 .await;
             });
         }
+        self.stop_idle_sweep_if_empty();
     }
 
     /// Disconnects a removed server and drops its per-id bookkeeping (`forget`).
@@ -847,11 +863,13 @@ impl McpManager {
             });
         }
         self.activity.forget(server_id);
+        self.stop_idle_sweep_if_empty();
     }
 
     /// Closes every live connection and probe and clears recent-failure caches (`mcp:reconnect`,
     /// `closeAll`): every server is retried, including ones that never connected.
     pub fn reconnect_all(&self) {
+        self.stop_idle_sweep();
         self.recent_failures.clear_all();
         self.built.clear();
         let mut ids: Vec<String> = self.clients.ids();
@@ -862,6 +880,82 @@ impl McpManager {
         }
         for id in ids {
             self.disconnect(&id);
+        }
+    }
+
+    /// `closeIdleConnections()` (`main/services/mcp.ts:510-514`): closes connections with no call
+    /// in flight that have been idle for at least [`MCP_IDLE_CONNECTION_MS`], without superseding
+    /// their generation, and stops the idle sweep once no connections remain.
+    pub async fn close_idle_connections(&self) -> usize {
+        let closed = close_idle_connections_on(&self.clients, &self.activity, MCP_IDLE_CONNECTION_MS).await;
+        self.stop_idle_sweep_if_empty();
+        closed
+    }
+
+    /// Synchronous wrapper around [`Self::close_idle_connections`] for callers outside the MCP
+    /// runtime. Does not start the runtime if it has never connected anything.
+    pub fn close_idle_connections_now(&self) -> usize {
+        if self.runtime.get().is_none() {
+            return 0;
+        }
+        self.run_on_runtime(|| self.close_idle_connections())
+    }
+
+    /// Whether the periodic idle sweep timer is currently scheduled.
+    pub fn has_idle_sweep(&self) -> bool {
+        lock(&self.idle_sweep).active.is_some()
+    }
+
+    fn schedule_idle_sweep(&self) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        schedule_idle_sweep_on(
+            &handle,
+            Arc::clone(&self.clients),
+            Arc::clone(&self.activity),
+            Arc::clone(&self.closed),
+            Arc::clone(&self.idle_sweep),
+        );
+    }
+
+    fn stop_idle_sweep(&self) {
+        if let Some((_, handle)) = lock(&self.idle_sweep).active.take() {
+            handle.abort();
+        }
+    }
+
+    fn stop_idle_sweep_if_empty(&self) {
+        let mut guard = lock(&self.idle_sweep);
+        if self.clients.ids().is_empty()
+            && let Some((_, handle)) = guard.active.take()
+        {
+            handle.abort();
+        }
+    }
+
+    fn live_reconnector(&self) -> LiveClientReconnector {
+        LiveClientReconnector {
+            clients: Arc::clone(&self.clients),
+            snapshots: Arc::clone(&self.snapshots),
+            inventory_cache: Arc::clone(&self.inventory_cache),
+            admission: Arc::clone(&self.admission),
+            leases: Arc::clone(&self.leases),
+            recent_failures: Arc::clone(&self.recent_failures),
+            activity: Arc::clone(&self.activity),
+            status_registry: self.status_registry.clone(),
+            approvals: Arc::clone(&self.approvals),
+            env: self.env.clone(),
+            config_approves_launch: self.config_approves_launch,
+            secrets: Arc::clone(&self.secrets),
+            oauth: Arc::clone(&self.oauth),
+            provider_auth: Arc::clone(&self.provider_auth),
+            http_fetch: Arc::clone(&self.http_fetch),
+            closed: Arc::clone(&self.closed),
+            idle_sweep: Arc::clone(&self.idle_sweep),
         }
     }
 
@@ -879,7 +973,8 @@ impl McpManager {
             .clients
             .peek_connected(server_id)
             .ok_or_else(|| format!("The connector \"{server_id}\" isn't open."))?;
-        self.run_on_runtime(|| async move {
+        let end_activity = self.activity.begin(server_id);
+        let outcome = self.run_on_runtime(|| async move {
             let result = aiden_mcp::inventory::call_mcp_tool(
                 client.as_ref(),
                 aiden_mcp::inventory::McpToolCallParams { name: tool.to_owned(), arguments },
@@ -888,7 +983,9 @@ impl McpManager {
             .await
             .map_err(|error| error.to_string())?;
             Ok(result.to_value())
-        })
+        });
+        end_activity();
+        outcome
     }
 
     /// The server's live-connection generation (`connectionGeneration`); a disconnect advances it.
@@ -953,8 +1050,13 @@ impl McpManager {
     }
 
     async fn connect_or_reuse(&self, server: &McpServer) -> Result<(Arc<McpClient>, u64), McpError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(McpError::io("The MCP manager is closed."));
+        }
         let snapshot = aiden_json::to_string(&mcp_credential_connection_snapshot(server));
         if let Some(found) = self.reusable(&server.id, &snapshot) {
+            self.activity.touch(&server.id);
+            self.schedule_idle_sweep();
             return Ok(found);
         }
 
@@ -1049,6 +1151,7 @@ impl McpManager {
                 }
                 lock(&self.snapshots).insert(server.id.clone(), (Arc::as_ptr(&client) as usize, snapshot));
                 self.activity.touch(&server.id);
+                self.schedule_idle_sweep();
                 Ok((client, generation))
             })
             .await
@@ -1105,7 +1208,8 @@ impl McpManager {
         server: &McpServer,
         naming: &[McpToolNamingServer],
     ) -> Result<ServerTools, McpError> {
-        let (client, _generation) = self.ensure_connected(server).await?;
+        let (client, generation) = self.ensure_connected(server).await?;
+        let reconnector = self.live_reconnector();
         let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
         let guarded = self.load_guarded_inventory(server, &client).await?;
         lease.assert_current().map_err(McpError::io)?;
@@ -1129,7 +1233,16 @@ impl McpManager {
         let tool_prefix = mcp_server_tool_prefix(&self_naming, naming);
         // The resource tool keeps a per-turn resource listing, so it is always new.
         let resource_tool = (!composio && has_resources(&client)).then(|| {
-            Arc::new(create_mcp_resource_tool(server, Arc::new(LiveResourceClient(Arc::clone(&client))), lease.clone()))
+            Arc::new(create_mcp_resource_tool(
+                server,
+                Arc::new(ReconnectingResourceClient {
+                    server: server.clone(),
+                    generation,
+                    cached_client: Arc::clone(&client),
+                    reconnector: reconnector.clone(),
+                }),
+                lease.clone(),
+            ))
         });
 
         // Same client, same inventory, same server identity and a still-current lease: reuse the
@@ -1164,6 +1277,8 @@ impl McpManager {
                 let mut built = self.build_server_tools(
                     server,
                     &client,
+                    generation,
+                    &reconnector,
                     &guarded,
                     &plan,
                     &raw_names,
@@ -1184,6 +1299,8 @@ impl McpManager {
                                 parameters: tool.parameters().clone(),
                                 server: server.clone(),
                                 client: Arc::clone(&client),
+                                generation,
+                                reconnector: reconnector.clone(),
                                 inventory_cache: Arc::clone(&self.inventory_cache),
                                 lease: lease.clone(),
                             }) as Arc<dyn AgentTool>
@@ -1234,6 +1351,8 @@ impl McpManager {
         &self,
         server: &McpServer,
         client: &Arc<McpClient>,
+        generation: u64,
+        reconnector: &LiveClientReconnector,
         guarded: &GuardedMcpInventory,
         plan: &aiden_mcp::exposure::McpServerExposurePlan,
         raw_names: &[String],
@@ -1315,7 +1434,10 @@ impl McpManager {
                 description: presentation.description,
                 parameters,
                 remote_name: tool_name.to_owned(),
+                server: server.clone(),
+                generation,
                 client: Arc::clone(client),
+                reconnector: reconnector.clone(),
                 guard: guarded.guard.clone(),
                 inventory_cache: Arc::clone(&self.inventory_cache),
                 lease: lease.clone(),
@@ -1746,9 +1868,316 @@ fn utf16_prefix(value: &str, units: usize) -> String {
     out
 }
 
+async fn close_idle_connections_on(
+    clients: &GenerationBoundConnectionCache<McpClient, McpError>,
+    activity: &McpConnectionActivity,
+    idle_ms: i64,
+) -> usize {
+    let connected = clients.connected_ids();
+    let refs: Vec<&str> = connected.iter().map(String::as_str).collect();
+    let idle = activity.idle(&refs, idle_ms);
+    let mut closed = 0usize;
+    for id in idle {
+        if clients.close_idle(&id).await {
+            closed += 1;
+        }
+    }
+    closed
+}
+
+#[derive(Default)]
+struct IdleSweepSlot {
+    next_token: u64,
+    active: Option<(u64, tokio::task::AbortHandle)>,
+}
+
+impl IdleSweepSlot {
+    fn clear_if_token(&mut self, token: u64) -> bool {
+        if self.active.as_ref().is_some_and(|(active_token, _)| *active_token == token) {
+            self.active = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn schedule_idle_sweep_on(
+    runtime: &tokio::runtime::Handle,
+    clients: Arc<GenerationBoundConnectionCache<McpClient, McpError>>,
+    activity: Arc<McpConnectionActivity>,
+    closed: Arc<AtomicBool>,
+    slot: Arc<Mutex<IdleSweepSlot>>,
+) {
+    if closed.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut guard = lock(&slot);
+    if guard.active.is_some() {
+        return;
+    }
+    guard.next_token = guard.next_token.wrapping_add(1);
+    let token = guard.next_token;
+    let slot_for_task = Arc::clone(&slot);
+    let task = runtime.spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(MCP_IDLE_SWEEP_MS));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume the immediate first tick so the first sweep fires after MCP_IDLE_SWEEP_MS.
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            if closed.load(Ordering::SeqCst) {
+                lock(&slot_for_task).clear_if_token(token);
+                break;
+            }
+            let _closed = close_idle_connections_on(&clients, &activity, MCP_IDLE_CONNECTION_MS).await;
+            // Hold the slot mutex across the emptiness check and slot clear so a concurrent
+            // `connect` + `schedule_idle_sweep_on` cannot be wiped out by a retiring task.
+            let mut guard = lock(&slot_for_task);
+            if closed.load(Ordering::SeqCst) || clients.ids().is_empty() {
+                guard.clear_if_token(token);
+                break;
+            }
+        }
+    });
+    guard.active = Some((token, task.abort_handle()));
+}
+
+/// Detached reconnection handle (`withLiveClient` in `main/services/mcp.ts:404-419`): lets built
+/// tools and resource clients transparently reconnect a connection closed by idle expiry under
+/// the same generation without keeping `McpManager` or its tokio runtime alive past `Drop`.
+#[derive(Clone)]
+struct LiveClientReconnector {
+    clients: Arc<GenerationBoundConnectionCache<McpClient, McpError>>,
+    snapshots: Arc<Mutex<HashMap<String, (usize, String)>>>,
+    inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
+    admission: Arc<McpAdmissionQueue>,
+    leases: Arc<McpConfigurationLeaseRegistry>,
+    recent_failures: Arc<McpRecentFailures>,
+    activity: Arc<McpConnectionActivity>,
+    status_registry: McpLiveStatusRegistry,
+    approvals: Arc<McpStdioApprovalStore>,
+    env: EnvSnapshot,
+    config_approves_launch: bool,
+    secrets: Arc<Mutex<Option<Arc<dyn controls::McpSecretStore>>>>,
+    oauth: Arc<Mutex<Option<Arc<aiden_mcp_oauth::app::McpOAuthServices>>>>,
+    provider_auth: Arc<Mutex<Option<Arc<provider_auth::McpProviderAuthService>>>>,
+    http_fetch: Arc<Mutex<Option<Arc<dyn McpFetch>>>>,
+    closed: Arc<AtomicBool>,
+    idle_sweep: Arc<Mutex<IdleSweepSlot>>,
+}
+
+impl LiveClientReconnector {
+    fn assert_generation(&self, server_id: &str, generation: u64) -> Result<(), McpError> {
+        if self.closed.load(Ordering::SeqCst) || self.clients.generation(server_id) != generation {
+            return Err(McpError::io("The MCP connection was superseded."));
+        }
+        Ok(())
+    }
+
+    async fn resolve_live(
+        &self,
+        server: &McpServer,
+        generation: u64,
+        cached: &Arc<McpClient>,
+    ) -> Result<Arc<McpClient>, McpError> {
+        self.assert_generation(&server.id, generation)?;
+        if self.clients.is_connected(&server.id, cached) && !cached.is_closed() {
+            return Ok(Arc::clone(cached));
+        }
+        // Idle expiry (or transport loss) closed this client without superseding its generation:
+        // reconnect transparently under `generation`. A configuration change still fails above.
+        self.reconnect_for_generation(server, generation).await
+    }
+
+    async fn reconnect_for_generation(&self, server: &McpServer, generation: u64) -> Result<Arc<McpClient>, McpError> {
+        self.assert_generation(&server.id, generation)?;
+        let snapshot = aiden_json::to_string(&mcp_credential_connection_snapshot(server));
+        self.admission
+            .shared(&server.id, async {
+                self.assert_generation(&server.id, generation)?;
+                if let Some(existing) = self.clients.peek_connected(&server.id)
+                    && !existing.is_closed()
+                {
+                    let addr = Arc::as_ptr(&existing) as usize;
+                    let same = lock(&self.snapshots)
+                        .get(&server.id)
+                        .is_some_and(|(connected, credentials)| *connected == addr && *credentials == snapshot);
+                    if same {
+                        self.activity.touch(&server.id);
+                        return Ok(existing);
+                    }
+                }
+                if let Some((recent, _)) = self.recent_failures.recent(&server.id, generation) {
+                    return Err(recent);
+                }
+                let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
+                let http_fetch: Arc<dyn McpFetch> =
+                    lock(&self.http_fetch).clone().unwrap_or_else(|| SystemFetch::new());
+                let factory = TransportFactory {
+                    env: self.env.clone(),
+                    oauth: lock(&self.oauth).clone(),
+                    provider_auth: lock(&self.provider_auth).clone(),
+                    http_fetch,
+                    status_registry: self.status_registry.clone(),
+                };
+                let mut deps = ManagerCredentialDeps {
+                    approvals: Arc::clone(&self.approvals),
+                    approve_draft: false,
+                    enforce_launch_rules: !self.config_approves_launch,
+                    secrets: lock(&self.secrets).clone(),
+                    is_current: None,
+                };
+                let target = server.clone();
+                let connect_lease = lease.clone();
+                let watch_cache = Arc::clone(&self.inventory_cache);
+                let close_cache = Arc::clone(&self.inventory_cache);
+                let connected = self
+                    .clients
+                    .get_or_connect(
+                        &server.id,
+                        || McpClient::new(CLIENT_NAME, CLIENT_VERSION),
+                        move |client, connection_is_current, on_closed| {
+                            let closed_client = Arc::downgrade(&client);
+                            let closed_cache = Arc::clone(&watch_cache);
+                            let closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                                if let Some(closed) = closed_client.upgrade() {
+                                    let closed: Arc<dyn McpInventoryClient> = closed;
+                                    closed_cache.forget(&closed);
+                                }
+                                on_closed();
+                            });
+                            client.on_close(Arc::clone(&closed));
+                            let watched: Arc<dyn McpInventoryClient> = client.clone();
+                            watch_cache.watch(&watched);
+                            let is_current: Current =
+                                Arc::new(move || connect_lease.assert_current().is_ok() && connection_is_current());
+                            deps.is_current = Some(Arc::clone(&is_current));
+                            Box::pin(
+                                async move { factory.connect(&target, &deps, &client, is_current, Some(closed)).await },
+                            )
+                        },
+                        move |client| {
+                            let forgotten: Arc<dyn McpInventoryClient> = client.clone();
+                            close_cache.forget(&forgotten);
+                            Box::pin(async move {
+                                client.close().await.ok();
+                            })
+                        },
+                        Some(generation),
+                    )
+                    .await;
+                let client = match connected {
+                    Ok(client) => client,
+                    Err(error) => {
+                        if !matches!(error.kind(), aiden_mcp::rpc::McpErrorKind::Cancelled)
+                            && self.clients.generation(&server.id) == generation
+                        {
+                            self.recent_failures.record(&server.id, generation, error.clone());
+                        }
+                        return Err(error);
+                    }
+                };
+                if lease.assert_current().is_err() || self.clients.generation(&server.id) != generation {
+                    if self.clients.is_connected(&server.id, &client) {
+                        self.clients.close_idle(&server.id).await;
+                    }
+                    return Err(McpError::io("The MCP connection was superseded."));
+                }
+                lock(&self.snapshots).insert(server.id.clone(), (Arc::as_ptr(&client) as usize, snapshot));
+                self.activity.touch(&server.id);
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    schedule_idle_sweep_on(
+                        &handle,
+                        Arc::clone(&self.clients),
+                        Arc::clone(&self.activity),
+                        Arc::clone(&self.closed),
+                        Arc::clone(&self.idle_sweep),
+                    );
+                }
+                Ok(client)
+            })
+            .await
+    }
+
+    /// `withLiveClient`: tracks in-flight activity so the sweep never closes mid-call, and
+    /// transparently reconnects an idle-closed connection under `generation`.
+    async fn with_live_client<R, F, Fut>(
+        &self,
+        server: &McpServer,
+        generation: u64,
+        cached: &Arc<McpClient>,
+        request: F,
+    ) -> Result<R, McpError>
+    where
+        F: FnOnce(Arc<McpClient>) -> Fut,
+        Fut: std::future::Future<Output = Result<R, McpError>>,
+    {
+        let end = self.activity.begin(&server.id);
+        let outcome = match self.resolve_live(server, generation, cached).await {
+            Ok(live) => request(live).await,
+            Err(err) => Err(err),
+        };
+        end();
+        outcome
+    }
+}
+
+/// Resource client wrapper that routes every paged resource request through `with_live_client`
+/// (matching TS `main/services/mcp.ts:734-736`).
+struct ReconnectingResourceClient {
+    server: McpServer,
+    generation: u64,
+    cached_client: Arc<McpClient>,
+    reconnector: LiveClientReconnector,
+}
+
+impl McpResourceClient for ReconnectingResourceClient {
+    fn list_resources<'a>(
+        &'a self,
+        params: Option<Value>,
+        options: CallOptions,
+    ) -> McpFuture<'a, Result<Value, McpError>> {
+        Box::pin(async move {
+            self.reconnector
+                .with_live_client(&self.server, self.generation, &self.cached_client, |live| async move {
+                    LiveResourceClient(live).list_resources(params, options).await
+                })
+                .await
+        })
+    }
+
+    fn list_resource_templates<'a>(
+        &'a self,
+        params: Option<Value>,
+        options: CallOptions,
+    ) -> McpFuture<'a, Result<Value, McpError>> {
+        Box::pin(async move {
+            self.reconnector
+                .with_live_client(&self.server, self.generation, &self.cached_client, |live| async move {
+                    LiveResourceClient(live).list_resource_templates(params, options).await
+                })
+                .await
+        })
+    }
+
+    fn read_resource<'a>(&'a self, params: Value, options: CallOptions) -> McpFuture<'a, Result<Value, McpError>> {
+        Box::pin(async move {
+            self.reconnector
+                .with_live_client(&self.server, self.generation, &self.cached_client, |live| async move {
+                    LiveResourceClient(live).read_resource(params, options).await
+                })
+                .await
+        })
+    }
+}
+
 impl Drop for McpManager {
     fn drop(&mut self) {
-        // Close everything and refuse later connections (application shutdown).
+        // Close everything, cancel the periodic idle sweep, and refuse later connections
+        // (application shutdown).
+        self.closed.store(true, Ordering::SeqCst);
+        self.stop_idle_sweep();
         if self.runtime.get().is_some() {
             self.run_on_runtime(|| async {
                 futures_util::future::join(self.clients.shutdown(), self.status_clients.shutdown()).await;
@@ -1763,7 +2192,10 @@ struct LiveMcpAgentTool {
     description: String,
     parameters: Value,
     remote_name: String,
+    server: McpServer,
+    generation: u64,
     client: Arc<McpClient>,
+    reconnector: LiveClientReconnector,
     guard: McpToolCallGuard,
     inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
     lease: aiden_mcp::config_lease::McpConfigurationLease,
@@ -1879,6 +2311,8 @@ struct ComposioMcpAgentTool {
     parameters: Value,
     server: McpServer,
     client: Arc<McpClient>,
+    generation: u64,
+    reconnector: LiveClientReconnector,
     inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
     lease: aiden_mcp::config_lease::McpConfigurationLease,
 }
@@ -1921,22 +2355,32 @@ impl AgentTool for ComposioMcpAgentTool {
         };
         let runtime = tokio::runtime::Handle::current();
         let inspect: aiden_composio::service_tool::ComposioInspectFn = {
-            let client = Arc::clone(&self.client);
+            let server = self.server.clone();
+            let generation = self.generation;
+            let cached_client = Arc::clone(&self.client);
+            let reconnector = self.reconnector.clone();
             let cache = Arc::clone(&self.inventory_cache);
             let lease = self.lease.clone();
             let abort = abort.clone();
             let runtime = runtime.clone();
             Arc::new(move || {
                 lease.assert_current()?;
-                let inv_client: Arc<dyn McpInventoryClient> = client.clone();
-                let current = runtime
-                    .block_on(cache.load(&inv_client, inventory_reader(&client), Some(abort.clone()), true))
+                let (live_client, current) = runtime
+                    .block_on(reconnector.with_live_client(&server, generation, &cached_client, |live| {
+                        let cache = Arc::clone(&cache);
+                        let abort = abort.clone();
+                        async move {
+                            let inv_client: Arc<dyn McpInventoryClient> = live.clone();
+                            let current = cache.load(&inv_client, inventory_reader(&live), Some(abort), true).await?;
+                            Ok((live, current))
+                        }
+                    }))
                     .map_err(|error| error.message().to_owned())?;
                 lease.assert_current()?;
                 Ok(Arc::new(ComposioLivePort {
                     tools: composio_remote_tools(&current.tools),
                     guard: current.guard,
-                    client: Arc::clone(&client),
+                    client: live_client,
                     lease: lease.clone(),
                     abort: abort.clone(),
                     runtime: runtime.clone(),
@@ -2149,7 +2593,10 @@ impl AgentTool for LiveMcpAgentTool {
         _updates: ToolUpdates,
     ) -> Result<AgentToolResult, ToolFailure> {
         let (abort, cancel_task) = cancel_on(signal);
-        let client = Arc::clone(&self.client);
+        let server = self.server.clone();
+        let generation = self.generation;
+        let cached_client = Arc::clone(&self.client);
+        let reconnector = self.reconnector.clone();
         let discovered = self.guard.clone();
         let cache = Arc::clone(&self.inventory_cache);
         let remote_name = self.remote_name.clone();
@@ -2158,37 +2605,47 @@ impl AgentTool for LiveMcpAgentTool {
         let output = execute_mcp_agent_tool_async(
             async move {
                 lease.assert_current().map_err(ToolOutputError::Detail)?;
-                // A server that does not announce `tools.listChanged` is re-listed before each
-                // call, so a tool whose schema or effect changed since discovery is refused.
-                let needs_fresh_list = client
-                    .server_capabilities()
-                    .as_ref()
-                    .and_then(|caps| caps.get("tools"))
-                    .and_then(|tools| tools.get("listChanged"))
-                    .and_then(Value::as_bool)
-                    != Some(true);
-                let inv_client: Arc<dyn McpInventoryClient> = client.clone();
-                let current = cache.load(&inv_client, inventory_reader(&client), Some(abort.clone()), needs_fresh_list);
-                let result = call_mcp_tool_on_live_client(
-                    &discovered,
-                    async move { current.await.map(|inventory| inventory.guard) },
-                    McpToolCallParams { name: remote_name, arguments: Some(Value::Object(arguments)) },
-                    client.as_ref(),
-                    McpGuardedCallOptions {
-                        call: CallOptions {
-                            timeout_ms: Some(MCP_TOOL_CALL_TIMEOUT_MS),
-                            signal: Some(abort),
-                            ..CallOptions::default()
-                        },
-                        // The model reads this result; a schema mismatch is logged, not thrown
-                        // after the side effect.
-                        output_schema: McpOutputSchemaMode::Advisory,
-                        on_output_schema_diagnostic: None,
-                    },
-                )
-                .await
-                .map_err(|err| ToolOutputError::Detail(err.message().to_owned()))?;
-                Ok(result.to_value())
+                let initial_client = Arc::clone(&cached_client);
+                reconnector
+                    .with_live_client(&server, generation, &cached_client, |client| async move {
+                        lease.assert_current().map_err(McpError::io)?;
+                        // A server that does not announce `tools.listChanged` is re-listed before
+                        // each call, so a tool whose schema or effect changed since discovery is
+                        // refused. Reconnecting after an idle close also re-lists on the new client.
+                        let reconnected = !Arc::ptr_eq(&client, &initial_client);
+                        let needs_fresh_list = reconnected
+                            || client
+                                .server_capabilities()
+                                .as_ref()
+                                .and_then(|caps| caps.get("tools"))
+                                .and_then(|tools| tools.get("listChanged"))
+                                .and_then(Value::as_bool)
+                                != Some(true);
+                        let inv_client: Arc<dyn McpInventoryClient> = client.clone();
+                        let current =
+                            cache.load(&inv_client, inventory_reader(&client), Some(abort.clone()), needs_fresh_list);
+                        let result = call_mcp_tool_on_live_client(
+                            &discovered,
+                            async move { current.await.map(|inventory| inventory.guard) },
+                            McpToolCallParams { name: remote_name, arguments: Some(Value::Object(arguments)) },
+                            client.as_ref(),
+                            McpGuardedCallOptions {
+                                call: CallOptions {
+                                    timeout_ms: Some(MCP_TOOL_CALL_TIMEOUT_MS),
+                                    signal: Some(abort),
+                                    ..CallOptions::default()
+                                },
+                                // The model reads this result; a schema mismatch is logged, not
+                                // thrown after the side effect.
+                                output_schema: McpOutputSchemaMode::Advisory,
+                                on_output_schema_diagnostic: None,
+                            },
+                        )
+                        .await?;
+                        Ok(result.to_value())
+                    })
+                    .await
+                    .map_err(|err| ToolOutputError::Detail(err.message().to_owned()))
             },
             None,
         )
@@ -2314,6 +2771,7 @@ mod tests {
                     )
                     .unwrap(),
                     "tools/list" => tools.clone(),
+                    "tools/call" => aiden_json::parse(r#"{"content":[{"type":"text","text":"ok"}]}"#).unwrap(),
                     _ => Value::Object(Object::new()),
                 };
                 let mut reply = Object::new();
@@ -2406,5 +2864,102 @@ mod tests {
         assert_eq!(mcp.configured_servers().len(), 1);
         assert!(mcp.live_statuses().is_empty());
         assert!(mcp.runtime.get().is_none(), "no runtime until a turn or the person asks");
+    }
+
+    #[test]
+    fn idle_sweep_closes_only_after_threshold_respects_in_flight_and_reconnects_transparently() {
+        let tools =
+            aiden_json::parse(r#"{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":{}}}]}"#)
+                .unwrap();
+        let (url, _seen) = serve_http_mcp(tools);
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(aiden_core::FakeClock::new(1_000));
+        let server = McpServer {
+            id: "idle-srv".to_owned(),
+            name: "Idle".to_owned(),
+            transport: McpTransport::Http,
+            url: Some(url),
+            enabled: true,
+            ..McpServer::default()
+        };
+        let mcp = McpManager::new(
+            Arc::new(move || vec![server.clone()]),
+            dir.path().join("mcp-approvals.json"),
+            EnvSnapshot::default(),
+            clock.clone(),
+        );
+        let turn = mcp.turn_tools(None, None, false);
+        assert_eq!(turn.tools.len(), 1);
+        assert!(mcp.has_existing_connector("idle-srv"));
+        assert!(mcp.has_idle_sweep(), "connecting schedules the periodic idle sweep");
+        let gen_before = mcp.connection_generation("idle-srv");
+
+        // Just before 10 min threshold: stays open.
+        clock.advance((MCP_IDLE_CONNECTION_MS - 1) as u64);
+        assert_eq!(mcp.close_idle_connections_now(), 0);
+        assert!(mcp.has_existing_connector("idle-srv"));
+
+        // While a call is in flight past 10 min: never closed.
+        let end_in_flight = mcp.activity.begin("idle-srv");
+        clock.advance(60_000);
+        assert_eq!(mcp.close_idle_connections_now(), 0);
+        assert!(mcp.has_existing_connector("idle-srv"));
+        end_in_flight();
+
+        // Still fresh right after in-flight call ended; advance full 10 min -> idle-closed!
+        clock.advance((MCP_IDLE_CONNECTION_MS - 1) as u64);
+        assert_eq!(mcp.close_idle_connections_now(), 0);
+        clock.advance(1);
+        assert_eq!(mcp.close_idle_connections_now(), 1);
+        assert!(!mcp.has_existing_connector("idle-srv"), "idle connection closed");
+        assert!(!mcp.has_idle_sweep(), "sweep stops when no clients remain");
+        assert_eq!(mcp.connection_generation("idle-srv"), gen_before, "idle close does not supersede generation");
+
+        // `call_existing_tool` must NOT reconnect an idle-closed server (scheduled watch rule).
+        assert!(mcp.call_existing_tool("idle-srv", "lookup", None).is_err());
+        assert!(!mcp.has_existing_connector("idle-srv"));
+
+        // Running the built tool transparently reconnects under the same generation (`withLiveClient`).
+        let tool = Arc::clone(&turn.tools[0]);
+        let outcome = mcp.run_on_runtime(|| async move {
+            tool.execute("call-1", Object::new(), CancelSignal::new(), ToolUpdates::default()).await
+        });
+        assert!(outcome.is_ok(), "transparent reconnect after idle close should succeed: {outcome:?}");
+        assert!(mcp.has_existing_connector("idle-srv"), "reconnected client is cached again");
+        assert!(mcp.has_idle_sweep(), "reconnecting re-arms the idle sweep");
+        assert_eq!(mcp.connection_generation("idle-srv"), gen_before);
+
+        // Superseding the connection via disconnect (config change) fails the old tool instead of reconnecting.
+        mcp.disconnect("idle-srv");
+        let tool_after_disconnect = Arc::clone(&turn.tools[0]);
+        let superseded = mcp.run_on_runtime(|| async move {
+            tool_after_disconnect.execute("call-2", Object::new(), CancelSignal::new(), ToolUpdates::default()).await
+        });
+        assert!(superseded.is_err(), "superseded generation must fail instead of reconnecting");
+        assert!(!mcp.has_existing_connector("idle-srv"));
+    }
+
+    #[test]
+    fn idle_sweep_slot_stale_token_cannot_clear_newer_scheduled_sweep() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let mut slot = IdleSweepSlot::default();
+            let t1 = tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            });
+            slot.next_token = 1;
+            slot.active = Some((1, t1.abort_handle()));
+            let t2 = tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            });
+            slot.next_token = 2;
+            slot.active = Some((2, t2.abort_handle()));
+            assert!(!slot.clear_if_token(1), "stale retiring sweep must not wipe newer armed sweep");
+            assert!(slot.active.is_some());
+            assert!(slot.clear_if_token(2), "matching token clears the active sweep");
+            assert!(slot.active.is_none());
+            t1.abort();
+            t2.abort();
+        });
     }
 }

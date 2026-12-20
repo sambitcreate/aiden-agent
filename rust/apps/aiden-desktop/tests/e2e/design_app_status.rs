@@ -18,27 +18,74 @@ const GRACE: &str = "AIDEN_E2E_DESIGN_APP_GRACE_MS";
 const CONNECT_SHEET: &str = "Connect running server";
 
 /// A dev server the person runs from the workspace folder, never Aiden. The test and the app share
-/// one process here, so a shell starts it and leaves: the server isn't one of the app's children.
-struct OwnServer(u32);
+/// one process here, so a shell in its own process group starts it and exits: `node` is reparented
+/// to PID 1 (not one of Aiden's children) while keeping an isolated PGID for clean teardown.
+struct OwnServer {
+    pid: u32,
+    pgid: u32,
+    _log_dir: Option<tempfile::TempDir>,
+}
 
 impl OwnServer {
     fn start(dir: &Path, args: &[&str]) -> Self {
-        let started = Command::new("/bin/sh")
-            .args(["-c", "node server.mjs \"$@\" </dev/null >/dev/null 2>&1 & echo $!", "sh"])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .expect("the shell starts the person's server");
-        Self(String::from_utf8_lossy(&started.stdout).trim().parse().expect("the server's pid"))
+        Self::start_with_log(dir, args, None)
     }
 
-    fn on_port(dir: &Path, port: u16) -> Self {
-        Self::start(dir, &["--host", "127.0.0.1", "--port", &port.to_string()])
+    fn start_with_log(dir: &Path, args: &[&str], log: Option<(tempfile::TempDir, std::path::PathBuf)>) -> Self {
+        use std::os::unix::process::CommandExt as _;
+        let (log_dir, redirect) = match log {
+            Some((td, path)) => (Some(td), path.to_string_lossy().into_owned()),
+            None => (None, "/dev/null".to_owned()),
+        };
+        let started = Command::new("/bin/sh")
+            .args(["-c", "log=$1; shift; node server.mjs \"$@\" </dev/null >\"$log\" 2>&1 & echo \"$$ $!\"", "sh"])
+            .arg(&redirect)
+            .args(args)
+            .current_dir(dir)
+            .process_group(0)
+            .output()
+            .expect("the shell starts the person's server");
+        let text = String::from_utf8_lossy(&started.stdout);
+        let mut parts = text.split_whitespace();
+        let pgid: u32 = parts.next().and_then(|s| s.parse().ok()).expect("the launcher pgid");
+        let pid: u32 = parts.next().and_then(|s| s.parse().ok()).expect("the server's pid");
+        Self { pid, pgid, _log_dir: log_dir }
+    }
+
+    /// Starts `server.mjs` bound directly to an OS-assigned loopback port (`--port 0`), reading the
+    /// bound port from its `Local: http://127.0.0.1:<port>/` line. Eliminates the bind-then-close
+    /// TOCTOU port race with parallel tests.
+    fn start_bound(dir: &Path) -> (Self, u16) {
+        let log_dir = tempfile::tempdir().expect("server log dir");
+        let log_path = log_dir.path().join("server.log");
+        let own = Self::start_with_log(dir, &["--host", "127.0.0.1", "--port", "0"], Some((log_dir, log_path.clone())));
+        let watch = aiden_e2e::Stopwatch::start();
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&log_path)
+                && let Some(port) = text.lines().find_map(|line| {
+                    let rest = line.split("http://127.0.0.1:").nth(1)?;
+                    rest.split('/').next()?.parse::<u16>().ok().filter(|&p| p > 0)
+                })
+            {
+                return (own, port);
+            }
+            assert!(
+                own.signal("-0"),
+                "the person's server exited before listening: {}",
+                std::fs::read_to_string(&log_path).unwrap_or_default()
+            );
+            assert!(
+                !watch.passed(std::time::Duration::from_secs(15)),
+                "the person's server never printed its bound port: {}",
+                std::fs::read_to_string(&log_path).unwrap_or_default()
+            );
+            aiden_e2e::pause(std::time::Duration::from_millis(25));
+        }
     }
 
     /// Sends `signal`; `0` only asks whether the server still runs.
     fn signal(&self, signal: &str) -> bool {
-        let sent = Command::new("/bin/kill").args([signal, &self.0.to_string()]).output();
+        let sent = Command::new("/bin/kill").args([signal, &self.pid.to_string()]).output();
         sent.is_ok_and(|done| done.status.success())
     }
 }
@@ -46,6 +93,8 @@ impl OwnServer {
 impl Drop for OwnServer {
     fn drop(&mut self) {
         self.signal("-KILL");
+        // Safe because `start_with_log` created an isolated process group (`process_group(0)`).
+        drop(Command::new("/bin/kill").args(["-KILL", "--", &format!("-{}", self.pgid)]).output());
     }
 }
 
@@ -55,11 +104,6 @@ fn bundled_browser_engine() -> std::path::PathBuf {
         .join("../../target/Aiden Browser Engine.app/Contents/MacOS/aiden-browser-engine");
     assert!(path.is_file(), "run `cargo xtask build-browser-engine` first: {}", path.display());
     path
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
-    listener.local_addr().expect("its address").port()
 }
 
 fn graced() -> AppHarness {
@@ -150,9 +194,8 @@ fn connect_running_server_connects_the_persons_server_and_disconnect_leaves_it_a
     seed_app(app.workspace_dir(), "node server.mjs", None);
     let chat_id = open_design_chat(&mut app, DESIGN_CHAT);
     decline_first_card(&mut app, &chat_id);
-    let port = free_port();
+    let (own, port) = OwnServer::start_bound(app.workspace_dir());
     let origin = format!("http://127.0.0.1:{port}");
-    let own = OwnServer::on_port(app.workspace_dir(), port);
     wait_long(&mut app, "the person's server", 15_000, |_| answers(&origin));
     choose(&mut app, "Connect running server\u{2026}");
     app.wait_until("the sheet", |a| connect_sheet(a).is_some());
@@ -321,13 +364,12 @@ fn a_canvas_json_url_root_asks_with_the_attach_card_and_reconnects_without_one()
     let mut app = launch(&[(GRACE, "2000")]);
     let dir = app.workspace_dir().to_path_buf();
     seed_app(&dir, "node server.mjs", None);
-    let port = free_port();
+    let (_own, port) = OwnServer::start_bound(&dir);
     let origin = format!("http://127.0.0.1:{port}");
     write(
         &dir.join(".aiden/canvas.json"),
         &format!(r#"{{ "version": 1, "apps": [{{ "root": ".", "url": "{origin}" }}] }}"#),
     );
-    let _own = OwnServer::on_port(&dir, port);
     let watch = aiden_e2e::Stopwatch::start();
     while !answers(&origin) {
         assert!(!watch.passed(std::time::Duration::from_secs(15)), "the person's server never listened");

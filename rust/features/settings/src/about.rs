@@ -177,7 +177,14 @@ pub fn check_for_updates<H: SettingsHost>(host: &mut H) {
         return;
     }
     host.settings_ui_mut().about.update_busy = true;
-    match host.check_for_updates() {
+    if let Some(result) = host.start_update_check() {
+        finish_update_check(host, result);
+    }
+}
+
+/// Settle an asynchronous or synchronous manual update check in Settings → About.
+pub fn finish_update_check<H: SettingsHost>(host: &mut H, result: Result<AppUpdateCheckOutcome, String>) {
+    match result {
         Ok(AppUpdateCheckOutcome::UpToDate) => {
             let version = match host.app_info() {
                 AppInfoState::Ready(info) => Some(info.version),
@@ -205,7 +212,17 @@ pub fn restart_to_update<H: SettingsHost>(host: &mut H) {
         return;
     }
     host.settings_ui_mut().about.update_busy = true;
-    let message = match host.restart_to_update() {
+    if let Some(result) = host.start_restart_to_update() {
+        finish_restart_to_update(host, result);
+    }
+}
+
+/// Settle an asynchronous or synchronous `restartToUpdate` action in Settings → About.
+pub fn finish_restart_to_update<H: SettingsHost>(
+    host: &mut H,
+    result: Result<aiden_updater::AppUpdateRestartResult, String>,
+) {
+    let message = match result {
         Ok(result) => update_restart_error(result),
         Err(_) => Some(copy::RESTART_FAILED),
     };

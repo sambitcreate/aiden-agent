@@ -704,11 +704,11 @@ pub(crate) fn summary_from_json(value: &Value) -> Option<ForkSummary> {
 
 /// Renders the `ForkSummaryCard` after `after_message_id` when the open chat carries a fork summary
 /// anchored to that message (`TranscriptHost::fork_summary_slot`).
+///
+/// Uses the in-memory summary cached on [`App::open_chat_fork_summary`] by [`App::reload_transcript`]
+/// so neither painting nor per-tick Find-in-chat fingerprinting reads the chat JSON from disk.
 pub fn fork_summary_slot(app: &App, after_message_id: &str) -> Option<El> {
-    let chat_id = app.open_chat_id()?;
-    let chat = app.services.chats.get(chat_id).ok().flatten()?;
-    let summary_val = chat.get("forkedFrom")?.get("summary")?;
-    let summary = summary_from_json(summary_val)?;
+    let summary = app.open_chat_fork_summary.as_ref()?;
     if summary.after_message_id != after_message_id {
         return None;
     }
@@ -717,9 +717,38 @@ pub fn fork_summary_slot(app: &App, after_message_id: &str) -> Option<El> {
         ForkSummaryCardOptions { busy: app.transcript_ui.fork_summary_busy, open, now_s: (app.now() as f64) / 1_000.0 };
     let theme = MarkdownTheme::new(&app.applied, app.applied.reduce_motion);
     let anchor = summary.after_message_id.clone();
-    Some(aiden_feature_transcript::fork_summary::view(&summary, options, &theme, move |s: &mut App, action, tx| {
+    Some(aiden_feature_transcript::fork_summary::view(summary, options, &theme, move |s: &mut App, action, tx| {
         handle_fork_summary_action(s, &anchor, action, tx);
     }))
+}
+
+/// Cheap O(1) in-memory fingerprint of the open local chat's fork-summary card state without
+/// building a Rune `El` or reading the chat JSON from disk.
+pub fn fork_summary_fingerprint(app: &App) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    let Some(chat_id) = app.open_chat_id() else {
+        0u8.hash(&mut h);
+        return h.finish();
+    };
+    let Some(summary) = app.open_chat_fork_summary.as_ref() else {
+        0u8.hash(&mut h);
+        return h.finish();
+    };
+    1u8.hash(&mut h);
+    chat_id.hash(&mut h);
+    summary.after_message_id.hash(&mut h);
+    std::mem::discriminant(&summary.state).hash(&mut h);
+    summary.instructions.hash(&mut h);
+    summary.text.hash(&mut h);
+    summary.error.hash(&mut h);
+    if let Some(files) = &summary.files {
+        files.read.hash(&mut h);
+        files.modified.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// `runForkSummaryAction` (`chat-pane.tsx`): Cancel stops the running attempt (main publishes the

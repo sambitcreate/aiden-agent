@@ -4,8 +4,9 @@
 //! Electron's `app.isPackaged` is true when the binary runs from an installed application bundle
 //! (a `*.app/Contents/MacOS/<bin>` on macOS). A Rust build has no Electron, so the faithful
 //! equivalent is a release build (`!debug_assertions`) running from a macOS `.app` bundle; on
-//! Linux and Windows, where a standalone binary has no standard bundle layout, the release build
-//! alone is the equivalent. `isPackagedRuntime` is that value narrowed by `isDevelopmentRuntime`
+//! Linux, where a standalone binary has no standard bundle layout, the release build alone is the
+//! equivalent. Windows and other hosts (`Platform::Other`) are unsupported for v1.0 and never
+//! report as packaged. `isPackagedRuntime` is that value narrowed by `isDevelopmentRuntime`
 //! (`AIDEN_RUNTIME_PROFILE=development` never counts as packaged).
 
 use std::path::Path;
@@ -31,14 +32,17 @@ fn is_macos_app_bundle(exe: Option<&Path>) -> bool {
         && bundle_dir.extension().and_then(|e| e.to_str()) == Some("app")
 }
 
-/// `app.isPackaged` for a Rust build: a release binary, and on macOS one inside a `.app` bundle.
+/// `app.isPackaged` for a Rust build: a release binary on a supported host (macOS `.app` bundle or
+/// Linux release binary). Unsupported hosts (`Platform::Other`, including Windows) are never
+/// packaged.
 ///
 /// This is the value [`crate::resolve_runtime_profile`] takes as `isPackaged`.
 #[must_use]
 pub fn is_packaged_build_for(platform: Platform, exe: Option<&Path>, debug_assertions: bool) -> bool {
     match platform {
         Platform::MacOs => !debug_assertions && is_macos_app_bundle(exe),
-        _ => !debug_assertions,
+        Platform::Linux => !debug_assertions,
+        Platform::Other => false,
     }
 }
 
@@ -110,5 +114,17 @@ mod tests {
         let bundle = Path::new("/Applications/Aiden.app/Contents/MacOS/aiden-desktop");
         assert!(is_packaged_build_for(Platform::MacOs, Some(bundle), false));
         assert!(is_packaged_runtime_for(&env, Platform::MacOs, Some(bundle), false));
+    }
+
+    #[test]
+    fn unsupported_other_platform_is_never_packaged() {
+        let env = EnvSnapshot::from_pairs::<&str, &str>([]);
+        let prod_env = EnvSnapshot::from_pairs([("AIDEN_RUNTIME_PROFILE", "production")]);
+        let bundle = Path::new("/Applications/Aiden.app/Contents/MacOS/aiden-desktop");
+
+        assert!(!is_packaged_build_for(Platform::Other, None, false));
+        assert!(!is_packaged_build_for(Platform::Other, Some(bundle), false));
+        assert!(!is_packaged_runtime_for(&env, Platform::Other, None, false));
+        assert!(!is_packaged_runtime_for(&prod_env, Platform::Other, Some(bundle), false));
     }
 }

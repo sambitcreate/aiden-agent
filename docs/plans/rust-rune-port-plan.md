@@ -201,20 +201,50 @@ v0.1–v0.7 all met). The v0.7 row closed every remaining ledger entry (Images S
 remaining desktop parity rows, policy scripts and deferred cases); wave V9 (2026-12-20) closed the
 five v0.7 desktop-parity gaps (Codex sign-in, Apple Foundation Models, compaction preferences, cloud
 transcription usage, local crash capture), with residuals in section 8.9.
-Remaining work is v1.0: signed packaging and updates for macOS and Linux, the Windows decision,
-performance budgets, a React golden-reference refresh (report-only drift), the remaining carry-overs
-below, and the Electron cutover plan. Open carry-overs (sections 8.4–8.9; `.orch/reports/` have detail):
-- Gaps against Electron in the Bot pages, listed in section 8.7.
-- App-level quit while a provider SSE stream stalls still waits on the blocking stream read (e2e
-  closes open streams via `FakeProvider::close_open_streams`; app quit cancellation follow-up).
-- Linux: package the global-shortcuts portal helper and move its bind off the UI thread; run the
-  Linux voice paste and sounds, the `script(1)` terminal and the pkexec helper tests on Linux;
-  wire the Linux updater (`linux_package_eligible`) with v1.0 packaging.
-- Goldens stay report-only: settings (0/8 baseline), onboarding (0/5 pixel), composer, providers
-  and transcript pixel diffs (tests.md 3.6.2).
-- Older items from v0.2 that later waves did not touch still stand: fork-summary branch ids, MCP idle
-  sweep, the phone path's `decideOwedTurnApproval`, Find in chat fingerprint cost, Linux golden
-  twins, the model picker's modal popover.
+**v1.0 implementation wave V10 landed (2026-12-20):** the five workstreams (W10-1 packaging/updates,
+W10-2 runtime carry-overs, W10-3 Bot pages, W10-4 performance/flakes, W10-5 goldens/cutover/docs) are
+implemented, reviewed by independent reviewers until ACCEPT, and verified on the baseline:
+- **Windows decision:** Windows is **unsupported and out of scope for v1.0** (macOS and Linux only;
+  see [docs/electron-cutover.md](../electron-cutover.md#1-explicit-v10-platform-decision-macos-and-linux-only-no-windows),
+  `main/services/host-platform-capabilities.ts`, `aiden-profile/src/capabilities.rs`, and
+  `aiden-profile/src/runtime_mode.rs`).
+- **Signed packaging & updates:** `aiden-updater` has a production feed/download/SHA-512/AppImage/
+  macOS bundle-swap engine and desktop packaged-runtime detection; `aiden-xtask package
+  macos|linux|audit` builds/signs/notarizes or stages packages and bundles the native helpers;
+  `rust/PACKAGING.md` documents offline verification and the remaining real signing/notarization,
+  Linux package-tool, and CI release steps.
+- **Runtime & v0.2 carry-overs:** app quit cancels stalled provider HTTP/SSE reads; Linux
+  GlobalShortcuts portal bind runs off the UI thread (120 s timeout, 4096-byte response cap) with
+  immediate Toggle cancellation; Linux dictation sounds/paste and `script(1)` resolution/contract
+  tests are wired; fork-summary journals write explicit ids/nul `fromId`/details in TS field order;
+  MCP has a 10 min/60 s idle sweep and transparent reconnect; the phone owed-turn approval
+  fallthrough is closed with all four fallbacks wired; Find-in-chat uses the production O(1)
+  transcript revision + single-pass refresh; model picker uses `modal_wheel_outside(true)` and
+  focus return.
+- **Bot pages (§8.7):** Bots replace the sidebar with `/bots` auto-open, resizable/persisted panel,
+  bubble shrink caller/main-window tick, paired-Bot avatar/Markdown/find/attachments/tool-activity
+  parity, watch rows (source/status/Test/Model/Load saved/Refresh), shared Composio/OAuth connection
+  setup dialog, local-time spending months, resume/unlock/focus wake, onboarding Bots art, and Bot
+  runtime guards/migration/on-demand loader notes are implemented; honest Rune/OS limitations are in
+  §8.10.
+- **Performance & flakes:** opt-in `--profile manual` targets cover memory/run-ledger/transcript
+  budgets (`rust/PERFORMANCE.md`); the five known parallel e2e flakes were root-caused and fixed
+  (`background_jobs`, server lease, `design_app_status`, `voice_dictation`, `inline_visuals`).
+- **Golden refresh & cutover:** report-only golden baseline, exact reference-capture prerequisites
+  (updating `v01-hidden.mjs`/`run.mjs`/`run.sh` past v0.4/v0.3 and coupled golden hosts), and the
+  coupled CI-blocking change are documented in W10-5's report; actionable UI residuals
+  (`UI-03-shell-03/04/09`, `UI-01-onboarding-08`) are fixed; [docs/electron-cutover.md](../electron-cutover.md)
+  contains the staged cutover, data compatibility matrix, pre-cutover `ProcessSingleton` gate,
+  rollback and go/no-go checklist.
+
+Remaining v1.0 rollout/integration items (not worker-implementable offline; plan stays active):
+- Orchestrator React golden-reference refresh on macOS + Linux container (after updating the
+  hide-list/milestone and coupled golden hosts) and the coordinated CI blocking golden promotion
+  (`ci.yml` + `scripts/ci-required.mjs` + `scripts/check-ci-policy.test.mjs` + `docs/ci.md`).
+- Wire Chromium `ProcessSingleton` probe/activate/claim into `aiden-desktop` before Phase 2
+  dual-publish; real packaged-build acceptance/signing/notarization/Linux packaging/pkexec and
+  Linux-only test execution (Docker/CI container); existing upstream Rune/rune-kit and load-sensitive
+  golden/flake residuals listed in §8.10 (`GATE_MILESTONE` stays `v0.7`; ledger 2,025 entries unchanged).
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
@@ -453,12 +483,15 @@ place. Nothing is imported into a new database and nothing is deleted.
 
 1. **Paths.** `aiden-profile` resolves the same userData folder, `~/.aiden` config folder and
    runtime profile names as Electron on macOS and Linux, including every env/flag rule
-   (`runtime-profile-core`, `aiden-config-dir`). Windows is out of scope until v1.0 decides it.
+   (`runtime-profile-core`, `aiden-config-dir`). **v1.0 decision:** Windows is unsupported and out of
+   scope for v1.0 (macOS and Linux only; see [docs/electron-cutover.md](../electron-cutover.md)).
 2. **One app per profile.** The Rust apps take a `flock` lease on `<userData>/aiden-rust.lock`
-   and probe Electron's Chromium ProcessSingleton socket. If Electron owns the profile, the Rust
-   desktop app sends its activation (or exits with the existing "already running" behaviour);
-   `aiden-server` refuses to start with a clear message. Electron cannot see the Rust lease, so
-   two more guards close the gap:
+   and `aiden-profile::singleton` implements Electron's Chromium ProcessSingleton probe/claim/ACK
+   wire protocol (verified against Electron 43.8.4). Today `aiden-server` probes and watches
+   `SingletonLock`, whereas `aiden-desktop` takes `aiden-rust.lock` only; wiring `singleton`
+   probe/activate/claim into `aiden-desktop` (and running `singleton_electron` against real builds)
+   is a mandatory Phase 0 pre-cutover gate in [docs/electron-cutover.md](../electron-cutover.md).
+   Once wired:
    - The Rust desktop app claims the ProcessSingleton itself (SingletonLock, SingletonSocket,
      SingletonCookie) and answers a later Electron launch's START message with ACK, so that
      launch activates the Rust app instead of opening the profile. w1-storage records the
@@ -1287,6 +1320,72 @@ Known differences and remaining caveats from the v0.7 wave (worker/reviewer repo
   the `Aiden Agent Dev` profile during the wave; no window process remains and the incident is recorded in
   `.orch/reports/V7-4-opus-providers.md`.
 
+### 8.10 v1.0 implementation-wave deviations (wave V10, 2026-12-20)
+
+Wave V10 implemented the v1.0 workstreams; this section records the honest residuals and external
+prerequisites (worker/reviewer reports live under `.orch/reports/`):
+
+- **Signed packaging & updates (`rust/PACKAGING.md`):** offline `cargo xtask package macos|linux|audit`
+  covers bundle/helper layout, Developer ID identity/notarization credential gates, post-staple ZIP/DMG
+  ordering, `--norsrc --noextattr` ditto archives, ZIP symlink/duplicate/header validation, vendor
+  pins, inside-out CEF helper signing, Docker-less Linux AppImage/DEB/RPM staging and fail-closed
+  content audits. Real Developer ID signing/notarization, real `ditto`/CEF/`dpkg-deb`/`rpmbuild`/
+  `appimagetool`/`pkexec` runs and release-feed publication remain CI/owner steps (tests use injected
+  runners or loopback fixtures). Linux CEF sidecar bundling is not implemented in `packaging/linux.rs`;
+  `aiden-desktop`'s updater reads the fixed GitHub feed only when packaged, production-profile, with
+  `app-update.yml` and Linux AppImage/DEB/RPM eligibility (source/local default builds stay
+  zero-network). Update/restart first runs protected shutdown and drops the profile lease before
+  swapping/relaunching; `aiden-desktop` still lacks Chromium `ProcessSingleton` probe/activate/claim
+  (pre-cutover blocker in `docs/electron-cutover.md`).
+- **Runtime carry-overs:** quit cancels stalled provider HTTP/SSE streams without blocking the
+  runtime and preserves Resume/prompt state; interactive Stop still leaves a detached 30 s-connect-
+  capped `ureq` worker until the host responds (pinned ureq limitation, documented). Linux
+  GlobalShortcuts bind runs off-thread with a 120 s timeout, 4096-byte cap, immediate Toggle
+  cancellation and spawn-failure cleanup; Linux-only portal/Wayland/X11/paste/`script(1)` desktop
+  integration tests were not executed on this macOS host (no Docker/Linux target), and
+  `linux_package.rs` remains a read-only audit with W10-1's offline tests. Fork-summary entries now
+  persist explicit ids/`fromId:null`/`details`/`fromHook` in TS JSONL order and branch file lists are
+  collected in a TS first pass (non-hook `branch_summary` only, excluding `Compaction`). MCP idle
+  sweep uses a token-fenced slot; phone/desktop owed-turn approval/questions use the four TS fallbacks
+  with owner-only/scoping/expiry checks (Remote wire scopes narrow to `Once`/`Chat`/`Always`, no
+  `Workspace`). Find-in-chat now uses a production `App` revision + O(1) live digest/empty/fork
+  fingerprints (remote revision over-bumps on idle sync; coarse digest fields documented). Model
+  picker wires `modal_wheel_outside(true)`/focus return; pinned Rune still exposes only modal AccessKit
+  layers (open trigger/`aria-controls` non-modal parity awaits upstream). Linux golden twin audit found
+  110 stale `linux-*` variants across 6 shards awaiting container recapture.
+- **Bot pages (`W10-3`):** all 10 §8.7 items landed (sidebar replacement/auto-open, resizable saved
+  panel, overlay/main-window shrink guard, paired-Bot avatar/photo guards, Markdown/Find/attachments/
+  persistent drafts with 10-photo/20-file/16 MiB cumulative caps, tool-activity level + status wording,
+  watch rows/relative time/preview/Refresh/Model on Watches, shared Composio/OAuth PresetSetupDialog
+  mounted on all Settings routes, local-zone spending months, per-history `aidenBotList`, onboarding
+  art, `aiden.execution-binding` migration, on-demand loader transcript/notes, text-file send fix,
+  Google-key guards). Honest limits: Rune lacks offscreen `capturePage(rect)` (bubble shrink animates a
+  themed card without pixel snapshot); native OS suspend/unlock callbacks are unavailable, so peer
+  wake is **PARTIAL** (sleep-gap wall-vs-monotonic detection + 15 s Linux net fingerprint + focus
+  regain, documented); `harness_host` converts killed-run `pi.live` partials to aborted entries on
+  reopen (matching Rust's durable model, parity-tested); paired-computer chat uses the shared draft/
+  attachment store but Rune still lacks some Electron-only affordances noted in §8.7.
+- **Performance & flakes (`rust/PERFORMANCE.md`):** opt-in `--profile manual` targets cover
+  `aiden-memory` (TS 2 ms delete / 5 ms append ex-sync), `aiden-create-images` (TS 1 s ledger budgets)
+  and a headless transcript harness (50/500/2,000-message cold/warm opens, 400-delta stream, constant
+  element count, zero idle wakeups); `ci` excludes these manual targets while ledger-referenced perf
+  files stay green. Flaky parallel e2e fixes root-caused lock/order/port/click-stability/cleanup
+  issues (186/186 consecutive parallel runs). Under extreme multi-agent CPU load (load ~62) two
+  real-CEF snapshot tests can still hit the production 6 s CEF snapshot timeout and pass serially;
+  nextest serial grouping is the recommended CI follow-up (do not raise production timeouts).
+- **Goldens, UI & Windows/cutover:** report-only golden triage and limited refresh flow are documented
+  in `.orch/reports/W10-5-goldens-cutover-docs.md`; actionable residuals (`UI-03-shell-03/04/09`,
+  `UI-01-onboarding-08`) are fixed without touching references/thresholds/ledger. Golden references
+  were **not** recaptured in this wave; `rust-goldens-linux`/`rust-macos` stay report-only until the
+  orchestrator updates `v01-hidden.mjs`/`run.mjs`/`run.sh` + coupled Rust golden hosts, captures on
+  macOS/Linux container, and promotes them via `ci.yml` + `scripts/ci-required.mjs` +
+  `scripts/check-ci-policy.test.mjs` + `docs/ci.md`. Upstream `rune`/`rune-kit` limitations
+  (caret offset, ordered-list inline code wrap, markdown table roles/overscan, video controls, address
+  fade) remain tracked. Windows is unsupported/fail-closed; `Platform::Other` is never packaged.
+  `docs/electron-cutover.md` carries the cutover matrix, ProcessSingleton pre-cutover blocker,
+  rollback and go/no-go checklist; the plan stays active until capture/CI promotion and real packaged
+  cutover acceptance land.
+
 ## 9. Build plan for v0.1
 
 ### 9.0 Preflight (orchestrator, before the scaffold)
@@ -1406,13 +1505,21 @@ verify --junit` on both platforms; these are not package criteria.
 | v0.5 Bots and media (**done** 2026-12-17) | Bots and Bot computers (Linux VMs only, on Apple silicon Macs per `host-platform-capabilities.ts`), isolated Bot browser workspaces/credentials, Remote Bots routes, speech, Read Aloud, Live voice, simulators (3D software viewer & macOS VideoToolbox H.264), webhooks, Bot Bubbles overlay windows, Settings & Onboarding wiring. |
 | v0.6 design and serve (**done** 2026-12-18) | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
 | v0.7 remaining parity (**done** 2026-12-19) | Close the remaining `later` ledger rows and v0.6 deviations: Create Images / Images Studio (image generation providers/runtime, create-images workflows, renderer images UI, `create-images` e2e), workspace/follow-through/assistant/provider/settings/shell/transcript/storage/subagents/Ghostty terminal/unassigned core & UI tests, policy script rows classified per tests.md 4.3; full ledger (no `pending`/`partial` rows); `GATE_MILESTONE` v0.7. |
-| v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, performance budgets, cutover plan for retiring the Electron app. |
+| v1.0 implementation wave (**landed** 2026-12-20; rollout/capture pending) | Signed packaging and updates for macOS and Linux, explicit Windows decision (**unsupported / out of scope for v1.0**), performance budgets and flake stabilization, React golden-reference refresh analysis + UI residuals, remaining §8.4–8.9 carry-overs, and staged Electron cutover/retirement plan ([docs/electron-cutover.md](../electron-cutover.md)); residuals and orchestrator/CI prerequisites are in section 8.10. |
 
 The v0.7 row is done (2026-12-19, wave V7): every remaining `later` ledger entry is now `v0.7` ported or
 not-applicable (1,923 ported, 102 not-applicable, 0 pending/partial/later; 22,864/23,831 TS cases in
 ported entries), including Images Studio/Create Images end-to-end, all 96 deferred old-row cases, 3
 later-ported rows and the 41 policy script dispositions; `GATE_MILESTONE` and `rust-parity` enforce
 `--milestone v0.7` at `0 errors, 0 warnings`, and the deviations are in section 8.9.
+
+The v1.0 implementation wave (2026-12-20, wave V10) landed signed packaging/updater engines and
+wired them into the desktop, closed the §8.4–8.9 runtime/Bot carry-overs, added opt-in manual
+performance budgets and root-cause parallel-e2e flake fixes, fixed actionable UI residuals, and
+documented the Windows decision, golden refresh procedure, and Electron cutover plan. The ledger
+stays at 2,025 entries (`GATE_MILESTONE` `v0.7`); real packaged signing/notarization/Linux acceptance,
+orchestrator golden capture + CI blocking promotion, ProcessSingleton wiring, and section 8.10
+residuals remain rollout gates before Electron is retired.
 
 The v0.6 row is done (2026-12-18, wave I): design mode, Studios and `aiden serve` parity ship through the
 desktop/server paths, the 17 Design/Studio Playwright E2E specs (84 cases) are ported 1:1 at `v0.6` with
@@ -1490,7 +1597,7 @@ global shortcuts portal v0.3).
 3. Should the Rust app add a `runtime: "rust"` analytics super property? Default no (registry
    change needs owner approval).
 4. Software update row: default "Open releases" as in an unpackaged Electron build.
-5. Windows: default out of scope until v1.0.
+5. Windows: **decided — unsupported / out of scope for v1.0** (macOS and Linux only; see [docs/electron-cutover.md](../electron-cutover.md#1-explicit-v10-platform-decision-macos-and-linux-only-no-windows)).
 6. Owner approvals listed in risk 12 (git exclude line, cargo-nextest install, Electron lease
    check). Defaults: `git add -f`, `cargo test` fallback, server SingletonLock watch.
 

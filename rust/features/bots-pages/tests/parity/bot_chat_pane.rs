@@ -47,6 +47,7 @@ impl PaneHarness {
         let edits = BotChatPaneEdits {
             composer: TextEdit::new(pane.draft.clone()),
             question_custom: TextEdit::new(pane.question_custom.clone()),
+            ..BotChatPaneEdits::default()
         };
         Self {
             pane,
@@ -122,6 +123,7 @@ fn view(s: &PaneHarness, _: &mut Cx<PaneHarness>) -> El {
         Rc::new(|st: &mut PaneHarness, input: BotPaneText| match input {
             BotPaneText::Composer(text) => st.pane.draft = text,
             BotPaneText::QuestionCustom(text) => st.pane.question_custom = text,
+            BotPaneText::FindQuery(_) => {}
         }),
         &p,
         &t,

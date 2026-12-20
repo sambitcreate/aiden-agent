@@ -7,8 +7,8 @@
 //! extraction and response handling as compaction ([`crate::engine`]); a branch summary has no
 //! retry policy (pi's `retryAssistantCall` with `retry` undefined returns the first reply).
 //!
-//! Rust journals' `branch_summary` entries carry no `details`, so a summarized branch summary
-//! contributes its text but not its earlier file lists.
+//! `branch_summary` entries carrying `details: { readFiles, modifiedFiles }` contribute their
+//! earlier file lists to [`prepare_branch_entries`], matching pi's branch summarization.
 
 use std::sync::LazyLock;
 
@@ -82,7 +82,7 @@ fn branch_message(entry: &SessionEntry) -> Option<AgentMessage> {
     match &entry.kind {
         EntryKind::Message { message: AgentMessage::ToolResult(_) } => None,
         EntryKind::Message { message } => Some(message.clone()),
-        EntryKind::BranchSummary { summary, from_id } => Some(AgentMessage::BranchSummary(BranchSummaryMessage {
+        EntryKind::BranchSummary { summary, from_id, .. } => Some(AgentMessage::BranchSummary(BranchSummaryMessage {
             summary: summary.clone(),
             from_id: from_id.clone(),
             timestamp: entry.timestamp,
@@ -95,11 +95,29 @@ fn branch_message(entry: &SessionEntry) -> Option<AgentMessage> {
 }
 
 /// `prepareBranchEntries(entries, tokenBudget)`: the newest messages that fit `token_budget`
-/// (0 = no budget), with the file operations of every message kept.
+/// (0 = no budget), with the file operations of every non-hook branch summary in `entries`
+/// (collected in a first pass regardless of budget) plus every message kept in the budget loop.
 pub fn prepare_branch_entries(entries: &[SessionEntry], token_budget: f64) -> BranchPreparation {
     let mut messages = Vec::new();
     let mut file_ops = FileOps::default();
     let mut total_tokens = 0.0;
+    // First pass (`branch-summarization.ts`): collect structured file lists from all non-hook
+    // `branch_summary` entries across the entire branch, independent of the token budget and
+    // excluding `compaction` entries.
+    for entry in entries {
+        if let EntryKind::BranchSummary { details: Some(details), from_hook: false, .. } = &entry.kind {
+            if let Some(read) = details.get("readFiles").and_then(aiden_json::Value::as_array) {
+                for path in read.iter().filter_map(aiden_json::Value::as_str) {
+                    file_ops.read.insert(path.to_owned());
+                }
+            }
+            if let Some(modified) = details.get("modifiedFiles").and_then(aiden_json::Value::as_array) {
+                for path in modified.iter().filter_map(aiden_json::Value::as_str) {
+                    file_ops.edited.insert(path.to_owned());
+                }
+            }
+        }
+    }
     for entry in entries.iter().rev() {
         let Some(message) = branch_message(entry) else { continue };
         extract_file_ops(&message, &mut file_ops);
@@ -267,5 +285,75 @@ mod tests {
         // A section in the middle of the text is the model's own and stays.
         let middle = "A\n\n<read-files>\nx\n</read-files>\n\nB";
         assert_eq!(branch_summary_text(middle), middle);
+    }
+
+    #[test]
+    fn prepare_branch_entries_carries_file_lists_from_earlier_branch_summaries_across_budget_and_ignores_compaction_and_hooks()
+     {
+        let entries = vec![
+            SessionEntry {
+                id: "aiden-fork-summary-old".to_owned(),
+                parent_id: None,
+                timestamp: 1.0,
+                kind: EntryKind::BranchSummary {
+                    summary: "Older fork outside budget".to_owned(),
+                    from_id: String::new(),
+                    details: Some(aiden_json::json!({
+                        "readFiles": ["src/older_read.rs", ""],
+                        "modifiedFiles": ["src/older_mod.rs"],
+                    })),
+                    from_hook: false,
+                },
+            },
+            SessionEntry {
+                id: "hook-summary".to_owned(),
+                parent_id: Some("aiden-fork-summary-old".to_owned()),
+                timestamp: 2.0,
+                kind: EntryKind::BranchSummary {
+                    summary: "Hook summary".to_owned(),
+                    from_id: String::new(),
+                    details: Some(aiden_json::json!({
+                        "readFiles": ["src/hook_ignored.rs"],
+                        "modifiedFiles": ["src/hook_mod_ignored.rs"],
+                    })),
+                    from_hook: true,
+                },
+            },
+            SessionEntry {
+                id: "compaction-1".to_owned(),
+                parent_id: Some("hook-summary".to_owned()),
+                timestamp: 3.0,
+                kind: EntryKind::Compaction {
+                    summary: "Compacted".to_owned(),
+                    retained_tail: Vec::new(),
+                    tokens_before: 100.0,
+                    details: Some(aiden_json::json!({
+                        "readFiles": ["src/compaction_ignored.rs"],
+                        "modifiedFiles": ["src/compaction_mod_ignored.rs"],
+                    })),
+                    usage: None,
+                },
+            },
+            SessionEntry {
+                id: "msg-large".to_owned(),
+                parent_id: Some("compaction-1".to_owned()),
+                timestamp: 4.0,
+                kind: EntryKind::Message { message: AgentMessage::user_text("x".repeat(400), 4.0) },
+            },
+            SessionEntry {
+                id: "msg-newest".to_owned(),
+                parent_id: Some("msg-large".to_owned()),
+                timestamp: 5.0,
+                kind: EntryKind::Message { message: AgentMessage::user_text("hi", 5.0) },
+            },
+        ];
+        // Tight budget keeps only msg-newest (breaks on msg-large before reaching older summary).
+        let prep = prepare_branch_entries(&entries, 20.0);
+        assert_eq!(prep.messages.len(), 1, "budget should cut off before the older branch summary");
+        let (read, modified) = compute_file_lists(&prep.file_ops);
+        assert_eq!(read, vec![String::new(), "src/older_read.rs".to_owned()]);
+        assert_eq!(modified, vec!["src/older_mod.rs".to_owned()]);
+        assert!(!read.iter().any(|p| p.contains("compaction") || p.contains("hook")));
+        assert!(!modified.iter().any(|p| p.contains("compaction") || p.contains("hook")));
     }
 }

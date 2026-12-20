@@ -7,8 +7,9 @@ table in `aiden-remote-proto`; the library is `crates/aiden-remote-server`.
 ## Commands
 
 All commands accept `--profile-dir <dir>` (Electron's `--user-data-dir`). Without it the profile
-resolves as Aiden Agent does: the packaged profile in a release build, `Aiden Agent Dev` in a
-debug build, `AIDEN_PORTABLE` and `AIDEN_E2E_USER_DATA` included.
+resolves as Aiden Agent does: the packaged profile (`Aiden Agent` / `~/.aiden`) in a release build,
+`Aiden Agent Dev` (`~/.aiden-dev`) in a debug build, honouring `AIDEN_RUNTIME_PROFILE`,
+`AIDEN_CONFIG_DIR`, and `AIDEN_DEV_GLOBAL_SHORTCUTS` (`rust/crates/aiden-profile/src/runtime.rs`).
 
 ```sh
 cargo run -p aiden-server -- serve [--profile-dir <dir>] [--port <even port>]

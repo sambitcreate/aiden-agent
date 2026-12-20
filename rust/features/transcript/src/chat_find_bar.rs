@@ -62,6 +62,8 @@ pub struct ChatFindUi {
     pub last_fingerprint: Option<u64>,
     /// Number of scans completed while open (observability for tests).
     pub scan_count: usize,
+    /// Number of full message-walking fingerprints computed while open (observability for tests).
+    pub full_fingerprint_count: usize,
 }
 
 impl ChatFindUi {
@@ -92,6 +94,7 @@ impl ChatFindUi {
         self.last_refresh_ms = None;
         self.last_fingerprint = None;
         self.scan_count = 0;
+        self.full_fingerprint_count = 0;
         if let Some(target) = target {
             tx.return_focus(target, ring);
         }

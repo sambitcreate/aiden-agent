@@ -1302,6 +1302,41 @@ pub fn first_send_status(s: &App) -> Option<El> {
     Some(text(words).key(FIRST_SEND_STATUS_KEY).role("status").font(t.small).color(p.text2).px(16.0).pb(4.0))
 }
 
+/// Cheap O(1) fingerprint of the draft's worktree send view and hint for Find-in-chat empty-state
+/// invalidation without constructing any Rune `El`.
+pub fn empty_state_fingerprint(s: &App) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    if let Some(send) = active(s) {
+        1u8.hash(&mut h);
+        send.draft_id.hash(&mut h);
+        send.text.hash(&mut h);
+        send.attachments.len().hash(&mut h);
+        status_name(&send.view).hash(&mut h);
+        match &send.view {
+            WorktreeSendView::Running { progress, request } | WorktreeSendView::Checkout { progress, request } => {
+                progress.phase.hash(&mut h);
+                progress.branch.hash(&mut h);
+                progress.start_point.hash(&mut h);
+                request.base_ref.hash(&mut h);
+                request.from_origin.hash(&mut h);
+            }
+            WorktreeSendView::Failed { reason, detail, existing, .. } => {
+                reason.hash(&mut h);
+                detail.hash(&mut h);
+                existing.as_ref().map(|e| e.branch.as_str()).hash(&mut h);
+            }
+        }
+    } else {
+        0u8.hash(&mut h);
+        std::mem::discriminant(&draft_git_mode(s)).hash(&mut h);
+        draft_base_ref(s).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// The New worktree hint under the draft's headline (`[data-draft-worktree-hint]`).
 pub fn draft_hint(s: &App) -> Option<El> {
     if s.open_chat_id().is_some() || draft_git_mode(s) != ChatDraftGitMode::Worktree || active(s).is_some() {

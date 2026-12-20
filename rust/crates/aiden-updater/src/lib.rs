@@ -9,22 +9,34 @@
 
 #![forbid(unsafe_code)]
 
+pub mod backend;
 pub mod controller;
+pub mod detect;
 pub mod feed;
 #[cfg(unix)]
 pub mod linux;
 // NOTE(S-final3): DEB/RPM pkexec update engine (app-updater-linux-package.ts).
 #[cfg(unix)]
 pub mod linux_package;
+pub mod macos;
 pub mod service;
 
+pub use crate::backend::{
+    DefaultInstallExecutor, InstallExecutor, LoopbackHttpTransport, ReleaseUpdaterBackend,
+    ReleaseUpdaterBackendOptions, StagedUpdate, TransportDownloadOptions, UpdateTransport, UpdateTransportError,
+};
 pub use crate::controller::{
     AppUpdateCheckResult, AppUpdateController, AppUpdateDriver, AppUpdateDriverError, AppUpdateDriverResult, Pending,
     SnapshotListener, Unsubscribe,
 };
+pub use crate::detect::{
+    DesktopRuntimeProbe, DetectedDesktopUpdateRuntime, detect_desktop_environment, macos_app_bundle_for_executable,
+    resolve_bundle_layout,
+};
 pub use crate::service::{
-    AppUpdateService, AppUpdateServiceDeps, CancellationToken, DOWNLOAD_STALL_TIMEOUT_MS, LoopbackPortRelease,
-    ProgressListener, UpdaterBackend, UpdaterDialog, register_feed_proxy_port, run_protected_update_shutdown,
+    AppUpdateService, AppUpdateServiceDeps, CHECK_INTERVAL_MS, CancellationToken, DOWNLOAD_STALL_TIMEOUT_MS,
+    INITIAL_CHECK_DELAY_MS, LoopbackPortRelease, ProgressListener, UpdateDownloadedListener, UpdaterBackend,
+    UpdaterDialog, register_feed_proxy_port, run_protected_update_shutdown,
 };
 use aiden_core::Platform;
 use aiden_json::{Object, Value};
@@ -461,21 +473,18 @@ pub struct StagedLinuxPackage {
 
 /// Desktop updater service facade.
 ///
-/// In unpackaged/source builds (`is_packaged == false`), [`should_enable_app_updates`] is always
-/// `false`: zero update requests are made and every check returns `unavailable`. A packaged Linux
-/// DEB/RPM build would have [`Self::for_desktop`] probe [`linux_package::inspect_linux_package`]
-/// and [`Self::restart_to_update`] install a staged package through
-/// [`linux_package::install_linux_package_update`] (pkexec).
-///
-/// NOTE R-misc3: no packaged Rust build exists before v1.0 (plan §10: "Signed packaging and
-/// updates for macOS and Linux"), so the desktop builds this with `is_packaged: false`, nothing
-/// stages a package, and neither this pkexec branch nor [`AppUpdateService`] (the
-/// `app-updater.ts` engine, driven by an [`UpdaterBackend`]) is reached from the app yet; both
-/// are exercised by this crate's tests.
+/// In unpackaged/source builds (`is_packaged == false` or `Development` or missing `app-update.yml`),
+/// [`should_enable_app_updates`] is always `false`: zero update requests are made, no backend or
+/// background timer is created, and every check returns `unavailable`. In eligible packaged
+/// production builds, [`Self::with_app_service`] delegates checks, progress snapshots, background
+/// scheduling, restart handoff, and disposal to [`AppUpdateService`] backed by
+/// [`ReleaseUpdaterBackend`].
 #[derive(Debug, Clone)]
 pub struct UpdaterService {
     environment: AppUpdaterEnvironment,
     disposed: bool,
+    is_root: bool,
+    app_service: Option<AppUpdateService>,
     #[cfg(unix)]
     linux_runtime: Option<linux_package::LinuxPackageUpdateRuntime>,
     #[cfg(unix)]
@@ -495,6 +504,23 @@ impl UpdaterService {
                 linux_package_eligible: false,
             },
             disposed: false,
+            is_root: false,
+            app_service: None,
+            #[cfg(unix)]
+            linux_runtime: None,
+            #[cfg(unix)]
+            staged_linux_package: None,
+        }
+    }
+
+    /// Construct the desktop updater backed by a live [`AppUpdateService`] (packaged production
+    /// builds where [`should_enable_app_updates`] is true).
+    pub fn with_app_service(environment: AppUpdaterEnvironment, service: AppUpdateService, is_root: bool) -> Self {
+        Self {
+            environment,
+            disposed: false,
+            is_root,
+            app_service: Some(service),
             #[cfg(unix)]
             linux_runtime: None,
             #[cfg(unix)]
@@ -509,6 +535,7 @@ impl UpdaterService {
         mut environment: AppUpdaterEnvironment,
         linux_runtime: Option<linux_package::LinuxPackageUpdateRuntime>,
     ) -> Self {
+        let is_root = linux_runtime.as_ref().is_some_and(|rt| rt.uid == Some(0));
         if environment.platform == Platform::Linux
             && environment.is_packaged
             && environment.runtime_profile == RuntimeProfile::Production
@@ -518,7 +545,7 @@ impl UpdaterService {
         {
             environment.linux_package_eligible = linux_package::inspect_linux_package(runtime).is_some();
         }
-        Self { environment, disposed: false, linux_runtime, staged_linux_package: None }
+        Self { environment, disposed: false, is_root, app_service: None, linux_runtime, staged_linux_package: None }
     }
 
     /// Stage a verified Linux DEB/RPM download for installation on restart.
@@ -532,18 +559,29 @@ impl UpdaterService {
         &self.environment
     }
 
+    /// Underlying [`AppUpdateService`] when wired for a packaged build.
+    pub fn app_service(&self) -> Option<&AppUpdateService> {
+        self.app_service.as_ref()
+    }
+
     /// The capabilities this updater reports (`appUpdates`, `appUpdateNeedsPassword`).
     pub fn capabilities(&self) -> UpdateCapabilities {
+        if let Some(service) = &self.app_service {
+            return service.capabilities();
+        }
         let app_updates = should_enable_app_updates(&self.environment);
         UpdateCapabilities {
             platform: self.environment.platform,
             app_updates,
-            app_update_needs_password: app_updates && self.environment.linux_package_eligible,
+            app_update_needs_password: app_updates && self.environment.linux_package_eligible && !self.is_root,
         }
     }
 
-    /// The current snapshot (`Ready` when a Linux package is staged, otherwise `Idle`).
+    /// The current snapshot.
     pub fn snapshot(&self) -> AppUpdateSnapshot {
+        if let Some(service) = &self.app_service {
+            return service.snapshot();
+        }
         #[cfg(unix)]
         if let Some(staged) = &self.staged_linux_package {
             return AppUpdateSnapshot::Ready { version: staged.version.clone() };
@@ -551,8 +589,38 @@ impl UpdaterService {
         IDLE_APP_UPDATE_SNAPSHOT
     }
 
+    /// Observe live snapshot transitions when backed by [`AppUpdateService`].
+    pub fn subscribe(&self, listener: SnapshotListener) -> Option<Unsubscribe> {
+        self.app_service.as_ref().map(|service| service.subscribe(listener))
+    }
+
+    /// Start periodic background checks (no-op in source/dev builds or when disposed).
+    pub fn start(&self) {
+        if !self.disposed
+            && should_enable_app_updates(&self.environment)
+            && let Some(service) = &self.app_service
+        {
+            service.start();
+        }
+    }
+
+    /// Start an asynchronous update check when backed by [`AppUpdateService`], or `None` when
+    /// running in synchronous/unavailable mode. UI hosts should prefer this over [`Self::check_now`].
+    pub fn check_now_async(&self, manual: bool) -> Option<Pending<AppUpdateCheckResult>> {
+        if self.disposed || !should_enable_app_updates(&self.environment) {
+            return None;
+        }
+        self.app_service.as_ref().map(|service| service.check_now(manual))
+    }
+
+    /// Whether this eligible packaged build updates through a privileged Linux DEB/RPM package install.
+    pub fn is_linux_package_install(&self) -> bool {
+        self.environment.linux_package_eligible
+    }
+
     /// `checkNow(manual)`: in an unpackaged build always `unavailable`; a manual check also shows
-    /// the dialog.
+    /// the dialog. Note: when backed by a live [`AppUpdateService`], callers on the UI thread must
+    /// use [`Self::check_now_async`] instead to avoid blocking while waiting for the check to settle.
     pub fn check_now(&self, manual: bool) -> (AppUpdateCheckOutcome, Vec<UpdaterEffect>) {
         if !should_enable_app_updates(&self.environment) {
             let effects = if manual && !self.disposed {
@@ -562,6 +630,10 @@ impl UpdaterService {
             };
             return (AppUpdateCheckOutcome::Unavailable, effects);
         }
+        if let Some(service) = &self.app_service {
+            let outcome = service.check_now(manual).wait().outcome;
+            return (outcome, Vec::new());
+        }
         #[cfg(unix)]
         if self.staged_linux_package.is_some() {
             return (AppUpdateCheckOutcome::Ready, Vec::new());
@@ -569,9 +641,37 @@ impl UpdaterService {
         (AppUpdateCheckOutcome::UpToDate, Vec::new())
     }
 
-    /// `restartToUpdate`: installs a staged Linux DEB/RPM package via `pkexec` when present;
+    /// Whether a verified installer is ready for protected shutdown handoff.
+    pub fn can_install_downloaded_update(&self) -> bool {
+        if let Some(service) = &self.app_service {
+            return service.can_install_downloaded_update();
+        }
+        #[cfg(unix)]
+        {
+            should_enable_app_updates(&self.environment) && self.staged_linux_package.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    /// Quietly install a completed non-interactive update (macOS / AppImage) on ordinary quit
+    /// without relaunching. Must be invoked only after the profile lease has been released.
+    /// Linux DEB/RPM installs never run on ordinary quit (`autoInstallOnAppQuit = false`).
+    pub fn install_downloaded_update_on_quit(&self) -> bool {
+        if self.environment.linux_package_eligible {
+            return false;
+        }
+        self.app_service.as_ref().is_some_and(AppUpdateService::install_downloaded_update_without_relaunch)
+    }
+
+    /// `restartToUpdate`: installs a ready update via the live service or staged Linux package;
     /// otherwise refused as `Unavailable` (source build) or `NotReady`.
     pub fn restart_to_update(&mut self) -> AppUpdateRestartResult {
+        if let Some(service) = &self.app_service {
+            return service.restart_to_update();
+        }
         #[cfg(unix)]
         if self.environment.linux_package_eligible {
             let Some(staged) = self.staged_linux_package.clone() else {
@@ -622,9 +722,13 @@ impl UpdaterService {
         }
     }
 
-    /// Stop answering manual checks with a dialog (app quit).
+    /// Stop future checks, cancel any in-flight download, release loopback holds, and stop
+    /// answering manual checks with dialogs (app quit). Preserves any already-ready installer.
     pub fn dispose(&mut self) {
         self.disposed = true;
+        if let Some(service) = &self.app_service {
+            service.dispose();
+        }
     }
 }
 

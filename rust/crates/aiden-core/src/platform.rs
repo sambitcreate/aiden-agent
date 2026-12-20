@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Where Aiden runs. Windows is out of scope until v1.0 (master plan 4.1), so it is `Other`.
+/// Where Aiden runs. v1.0 ships on macOS and Linux only; Windows and other hosts are unsupported
+/// and map to `Other` (master plan §4.1, `docs/electron-cutover.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {

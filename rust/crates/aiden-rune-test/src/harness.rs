@@ -317,19 +317,44 @@ impl<S: 'static> Harness<S> {
         true
     }
 
-    /// Clicks a queried node.
+    /// Clicks a queried node, re-checking its key-resolved centre if `pointer_move` + `frame(0.0)`
+    /// shifts layout (for example when an async tick resizes a sibling frame mid-click).
     pub fn click_node(&mut self, node: &Node) {
-        let (x, y) = node.center();
-        self.click_at(x, y);
+        let (mut x, mut y) = node.center();
+        self.hover_at(x, y);
+        if let Some(key) = node.info.key.as_deref() {
+            for _ in 0..4 {
+                let Some(fresh) = self.by_key(key) else { break };
+                let (nx, ny) = fresh.center();
+                if (nx - x).abs() <= 0.5 && (ny - y).abs() <= 0.5 {
+                    break;
+                }
+                x = nx;
+                y = ny;
+                self.hover_at(x, y);
+            }
+        }
+        self.press_at(x, y);
+    }
+
+    /// Moves the pointer to `(x, y)` and runs one layout/hover frame without clicking.
+    pub fn hover_at(&mut self, x: f32, y: f32) {
+        self.rt.pointer_move(x, y);
+        self.rt.frame(0.0);
+    }
+
+    /// Dispatches a primary mouse down + up at `(x, y)` on the current laid-out frame without
+    /// running an intervening `frame(0.0)` before `pointer_down`.
+    pub fn press_at(&mut self, x: f32, y: f32) {
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.rt.frame(0.0);
     }
 
     /// A primary click at a point.
     pub fn click_at(&mut self, x: f32, y: f32) {
-        self.rt.pointer_move(x, y);
-        self.rt.frame(0.0);
-        self.rt.pointer_down(x, y);
-        self.rt.pointer_up(x, y);
-        self.rt.frame(0.0);
+        self.hover_at(x, y);
+        self.press_at(x, y);
     }
 
     /// A secondary (context) click on `key`.
@@ -634,5 +659,37 @@ mod tests {
         h.settle();
         let low = h.by_role("button", "Low").expect("Low button");
         assert!(!h.hittable(&low), "shrinking the window puts the node out of reach again");
+    }
+
+    #[test]
+    fn click_node_tracks_target_that_shifts_during_hover_frame() {
+        use std::cell::Cell;
+
+        #[derive(Default)]
+        struct S {
+            frames: Cell<u32>,
+            clicks: u32,
+        }
+        fn view(s: &S, _: &mut Cx<S>) -> El {
+            let f = s.frames.get();
+            s.frames.set(f + 1);
+            // Simulate an async sibling frame resizing during the `frame(0.0)` inside `hover_at`
+            // (e.g. an inline HTML visual reporting its height right before `pointer_down`).
+            let spacer_h = if f >= 1 { 120.0 } else { 10.0 };
+            rune::col().w_full().h_full().child(rune::el().size(200.0, spacer_h)).child(
+                rune::el()
+                    .key("moving-btn")
+                    .role("button")
+                    .label("Choose plan")
+                    .size(120.0, 32.0)
+                    .on_press(|s: &mut S| s.clicks += 1),
+            )
+        }
+
+        let mut h = Harness::mount(S::default(), view, (400.0, 300.0), false);
+        let btn = h.by_role("button", "Choose plan").expect("button before shift");
+        assert!(btn.info.rect[1] < 20.0, "starts near the top before the hover frame shifts it");
+        h.click_node(&btn);
+        assert_eq!(h.state().clicks, 1, "click_node must re-acquire shifted coordinates instead of missing");
     }
 }

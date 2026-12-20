@@ -73,6 +73,20 @@ impl Client {
         self.connector.connect(name, tcp).await.unwrap()
     }
 
+    /// Attempts a bounded TCP + pinned-CA TLS handshake to `self.addr`.
+    ///
+    /// Proves whether THIS server's listener is still answering, without flaking if another
+    /// parallel test immediately binds the freed ephemeral port after `stop()`.
+    pub async fn try_connect(&self, timeout: Duration) -> Result<TlsStream<TcpStream>, String> {
+        let name = ServerName::try_from(self.host.clone()).map_err(|e| e.to_string())?;
+        tokio::time::timeout(timeout, async {
+            let tcp = TcpStream::connect(self.addr).await.map_err(|e| e.to_string())?;
+            self.connector.connect(name, tcp).await.map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| "connect timed out".to_owned())?
+    }
+
     /// Sends one request on a fresh connection and reads the whole response.
     pub async fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Response {
         let mut stream = self.connect().await;

@@ -131,6 +131,7 @@ fn a_chat_starts_two_chats_one_finishes_and_wakes_it_one_waits_for_you_and_stop_
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
         app.h.advance(400.0);
         app.pump();
+        app.h.settle();
         std::fs::create_dir_all(&dir).unwrap();
         let _ = app.h.snap_to(std::path::Path::new(&dir).join("started-chats-chip.png"));
     }
@@ -151,6 +152,7 @@ fn a_chat_starts_two_chats_one_finishes_and_wakes_it_one_waits_for_you_and_stop_
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
         app.h.advance(400.0);
         app.pump();
+        app.h.settle();
         std::fs::create_dir_all(&dir).unwrap();
         let _ = app.h.snap_to(std::path::Path::new(&dir).join("started-chat-lineage.png"));
     }

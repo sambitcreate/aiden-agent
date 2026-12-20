@@ -38,12 +38,22 @@ fn create_bot_through_dialog(app: &mut AppHarness, name: &str) -> String {
     app.h.click_node(&submit);
     app.pump();
     let name = name.to_owned();
+    let composer_label = format!("Message {name}");
     app.wait_until("the new Bot's chat opens from its real intro turn", |a| {
+        let pane = &a.state().bots_ui.chat_pane;
+        let has_intro = pane.entries().iter().any(|entry| {
+            matches!(
+                entry,
+                aiden_feature_bots_pages::turns::BotTranscriptEntry::Assistant { text, .. }
+                    if text.contains(E2E_ASSISTANT_RESPONSE)
+            )
+        });
         a.role("dialog", "New bot").is_none()
-            && a.state().bots_ui.chat_pane.bot_found
-            && a.state().bots_ui.chat_pane.bot_name == name
-            && a.has_text(E2E_ASSISTANT_RESPONSE)
-            && !a.state().bots_ui.chat_pane.is_running()
+            && pane.bot_found
+            && pane.bot_name == name
+            && has_intro
+            && !pane.is_running()
+            && a.role("textbox", &composer_label).is_some()
     });
     app.state().bots_ui.active_bot_id.clone().expect("active Bot")
 }
@@ -97,7 +107,10 @@ fn onboardings_first_bot_greets_the_person_and_a_bot_made_with_new_bot_answers_t
     assert_eq!(first_bots[0].name, "Chief");
 
     // New bot takes only a name; the result is a second real Bot in the store.
-    app.click_role("button", "Bots");
+    // On a Bot route the Bots sidebar already replaces the main sidebar.
+    if app.role("navigation", "Bots").is_none() {
+        app.click_role("button", "Bots");
+    }
     app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
     let errand_id = create_bot_through_dialog(&mut app, "Errand Planner");
     assert!(app.role("textbox", "Message Errand Planner").is_some(), "Errand Planner's composer visible");

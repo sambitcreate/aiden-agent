@@ -920,16 +920,37 @@ fn hash_el_text(el: El, hasher: &mut DefaultHasher) {
     });
 }
 
-/// Feeds JSON straight into the hasher: no per-poll string allocation for a message's values.
-struct HashWriter<'a>(&'a mut DefaultHasher);
-
-impl std::io::Write for HashWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        std::hash::Hasher::write(self.0, buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+/// Directly hashes a JSON value without serializing it to formatted UTF-8 text.
+fn hash_json_value(value: &aiden_protocol::Value, hasher: &mut DefaultHasher) {
+    match value {
+        aiden_protocol::Value::Null => 0u8.hash(hasher),
+        aiden_protocol::Value::Bool(b) => {
+            1u8.hash(hasher);
+            b.hash(hasher);
+        }
+        aiden_protocol::Value::Number(n) => {
+            2u8.hash(hasher);
+            n.to_bits().hash(hasher);
+        }
+        aiden_protocol::Value::String(s) => {
+            3u8.hash(hasher);
+            s.hash(hasher);
+        }
+        aiden_protocol::Value::Array(items) => {
+            4u8.hash(hasher);
+            items.len().hash(hasher);
+            for item in items {
+                hash_json_value(item, hasher);
+            }
+        }
+        aiden_protocol::Value::Object(map) => {
+            5u8.hash(hasher);
+            map.len().hash(hasher);
+            for (k, v) in map {
+                k.hash(hasher);
+                hash_json_value(v, hasher);
+            }
+        }
     }
 }
 
@@ -937,9 +958,7 @@ fn hash_json(value: Option<&aiden_protocol::Value>, hasher: &mut DefaultHasher) 
     match value {
         Some(v) => {
             1u8.hash(hasher);
-            // The writer never fails; the flag only keeps the result in the hash.
-            let wrote = serde_json::to_writer(HashWriter(hasher), v).is_ok();
-            wrote.hash(hasher);
+            hash_json_value(v, hasher);
         }
         None => 0u8.hash(hasher),
     }
@@ -997,17 +1016,74 @@ fn hash_timeline(tl: &GenerationTimeline, hasher: &mut DefaultHasher) {
     }
 }
 
+/// Sentinel fingerprint when the find query is blank (matches are always empty).
+const EMPTY_FIND_FINGERPRINT: u64 = 0x454d_5054_595f_4650;
+
+fn hash_find_ui_state(ui: &TranscriptUi, hasher: &mut DefaultHasher) {
+    for (k, r) in &ui.reasoning {
+        k.hash(hasher);
+        std::mem::discriminant(&r.phase).hash(hasher);
+    }
+    ui.activity_choice.hash(hasher);
+    for (k, r) in &ui.reveal {
+        k.hash(hasher);
+        r.gate.text.len().hash(hasher);
+    }
+    ui.unfolded.hash(hasher);
+    ui.copied.as_ref().map(|(k, _)| k).hash(hasher);
+    for ((scope, src), entry) in &ui.images {
+        scope.hash(hasher);
+        src.hash(hasher);
+        (entry.consent.loading, entry.consent.loaded, &entry.consent.error).hash(hasher);
+        entry.image.as_ref().map(|i| (i.is_ready(), i.error().is_some())).hash(hasher);
+    }
+    ui.fork_summary_open.hash(hasher);
+    ui.fork_summary_busy.hash(hasher);
+    ui.code_previews.hash(hasher);
+}
+
 /// Cheap content fingerprint of everything that affects Find-in-chat matches, so [`sync_with_tx`]
 /// rescans only when the transcript or query actually changed (mirroring React's `MutationObserver`).
+///
+/// Returns `(fingerprint, ran_full_scan)`. Blank queries and hosts providing
+/// [`TranscriptSource::transcript_find_revision`] bypass the full message walk entirely; hosts
+/// providing [`TranscriptHost::fork_summary_fingerprint`] skip per-message `fork_summary_slot`
+/// element construction during the fallback walk.
 fn find_fingerprint<H: TranscriptHost + 'static>(
     host: &H,
     snap: &TranscriptSnapshot,
     live_tl: Option<&GenerationTimeline>,
     plan: &RowPlan,
-) -> u64 {
+) -> (u64, bool) {
     let ui = host.transcript_ui();
+    if ui.find.query.text.trim().is_empty() {
+        return (EMPTY_FIND_FINGERPRINT, false);
+    }
     let mut h = DefaultHasher::new();
     ui.find.query.text.hash(&mut h);
+    if let Some(rev) = host.transcript_find_revision() {
+        1u8.hash(&mut h);
+        rev.hash(&mut h);
+        snap.chat_id.hash(&mut h);
+        if let Some(fp) = host.fork_summary_fingerprint() {
+            1u8.hash(&mut h);
+            fp.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        hash_find_ui_state(ui, &mut h);
+        if plan.rows.is_empty() {
+            if let Some(empty_fp) = host.empty_state_fingerprint() {
+                2u8.hash(&mut h);
+                empty_fp.hash(&mut h);
+            } else if let Some(empty) = host.empty_state_slot() {
+                1u8.hash(&mut h);
+                hash_el_text(empty, &mut h);
+            }
+        }
+        return (h.finish(), false);
+    }
+    2u8.hash(&mut h);
     snap.chat_id.hash(&mut h);
     std::mem::discriminant(&snap.work_details).hash(&mut h);
     snap.retain_latest_work_details.hash(&mut h);
@@ -1044,6 +1120,13 @@ fn find_fingerprint<H: TranscriptHost + 'static>(
     } else {
         0u8.hash(&mut h);
     }
+    let fork_summary_fp = host.fork_summary_fingerprint();
+    if let Some(fp) = fork_summary_fp {
+        1u8.hash(&mut h);
+        fp.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
     snap.messages.len().hash(&mut h);
     for m in &snap.messages {
         m.id.hash(&mut h);
@@ -1067,7 +1150,9 @@ fn find_fingerprint<H: TranscriptHost + 'static>(
         }
         m.extra.get("inputSource").and_then(|v| v.as_str()).hash(&mut h);
         m.extra.get("fromLeadChat").and_then(|v| v.as_bool()).hash(&mut h);
-        if let Some(card) = host.fork_summary_slot(&m.id) {
+        if fork_summary_fp.is_none()
+            && let Some(card) = host.fork_summary_slot(&m.id)
+        {
             1u8.hash(&mut h);
             hash_el_text(card, &mut h);
         }
@@ -1078,33 +1163,17 @@ fn find_fingerprint<H: TranscriptHost + 'static>(
     } else {
         0u8.hash(&mut h);
     }
-    for (k, r) in &ui.reasoning {
-        k.hash(&mut h);
-        std::mem::discriminant(&r.phase).hash(&mut h);
+    hash_find_ui_state(ui, &mut h);
+    if plan.rows.is_empty() {
+        if let Some(empty_fp) = host.empty_state_fingerprint() {
+            2u8.hash(&mut h);
+            empty_fp.hash(&mut h);
+        } else if let Some(empty) = host.empty_state_slot() {
+            1u8.hash(&mut h);
+            hash_el_text(empty, &mut h);
+        }
     }
-    ui.activity_choice.hash(&mut h);
-    for (k, r) in &ui.reveal {
-        k.hash(&mut h);
-        r.gate.text.len().hash(&mut h);
-    }
-    ui.unfolded.hash(&mut h);
-    ui.copied.as_ref().map(|(k, _)| k).hash(&mut h);
-    for ((scope, src), entry) in &ui.images {
-        scope.hash(&mut h);
-        src.hash(&mut h);
-        (entry.consent.loading, entry.consent.loaded, &entry.consent.error).hash(&mut h);
-        entry.image.as_ref().map(|i| (i.is_ready(), i.error().is_some())).hash(&mut h);
-    }
-    ui.fork_summary_open.hash(&mut h);
-    ui.fork_summary_busy.hash(&mut h);
-    ui.code_previews.hash(&mut h);
-    if plan.rows.is_empty()
-        && let Some(empty) = host.empty_state_slot()
-    {
-        1u8.hash(&mut h);
-        hash_el_text(empty, &mut h);
-    }
-    h.finish()
+    (h.finish(), true)
 }
 
 /// Re-scans rendered transcript rows for Find-in-chat matches (`findChatMatches`).
@@ -1112,6 +1181,15 @@ fn find_fingerprint<H: TranscriptHost + 'static>(
 /// Each row is built with a painter, so only the text a reader can see is counted, exactly as
 /// it is painted in the frame.
 pub fn refresh_find_matches<H: TranscriptHost + 'static>(host: &mut H, reveal: bool, tx: Option<&mut rune::Tx>) {
+    refresh_find_matches_with_fp(host, reveal, tx, None);
+}
+
+fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
+    host: &mut H,
+    reveal: bool,
+    tx: Option<&mut rune::Tx>,
+    precomputed_fp: Option<u64>,
+) {
     if !host.transcript_ui().find.open {
         return;
     }
@@ -1119,7 +1197,17 @@ pub fn refresh_find_matches<H: TranscriptHost + 'static>(host: &mut H, reveal: b
     let snap = host.transcript().clone();
     let live_tl = resolved_live_timeline(host).cloned();
     let plan = plan_rows_with_timeline(&snap, live_tl.as_ref(), host.transcript_ui());
-    let fp = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
+    let fp = match precomputed_fp {
+        Some(fp) => fp,
+        None => {
+            let (fp, ran_full) = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
+            if ran_full {
+                let find = &mut host.transcript_ui_mut().find;
+                find.full_fingerprint_count = find.full_fingerprint_count.saturating_add(1);
+            }
+            fp
+        }
+    };
     let query = host.transcript_ui().find.query.text.clone();
     if query.trim().is_empty() {
         let find = &mut host.transcript_ui_mut().find;
@@ -1850,7 +1938,11 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
     // The bar's `MutationObserver`: rescan only when the transcript or query changed, at most
     // once per `REFRESH_DELAY_MS`; an idle open bar schedules no wakeup and runs no scan.
     if host.transcript_ui().find.open {
-        let fp = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
+        let (fp, ran_full) = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
+        if ran_full {
+            let find = &mut host.transcript_ui_mut().find;
+            find.full_fingerprint_count = find.full_fingerprint_count.saturating_add(1);
+        }
         if host.transcript_ui().find.last_fingerprint != Some(fp) {
             let delay = crate::chat_find_bar::CHAT_FIND_REFRESH_DELAY_MS;
             match host.transcript_ui().find.last_refresh_ms {
@@ -1859,7 +1951,7 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
                     next = Some(next.map_or(due, |n| n.min(due)));
                 }
                 _ => {
-                    refresh_find_matches(host, false, None);
+                    refresh_find_matches_with_fp(host, false, None, Some(fp));
                 }
             }
         }

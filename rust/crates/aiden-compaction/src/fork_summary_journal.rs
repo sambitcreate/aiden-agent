@@ -3,14 +3,17 @@
 //! ready summary contributes (`forkSummaryModelText`), and placing it once right after the fork's
 //! last copied message (`ensurePiForkSummary`).
 //!
-//! The Rust session port appends a branch summary under a generated id with no `details`, so
-//! "already placed" also recognizes a branch summary whose text is this summary's model text (a
-//! journal written by the TS app carries the `aiden-fork-summary-<id>` entry id instead).
+//! Entries are written under TS's deterministic `aiden-fork-summary-<afterMessageId>` entry id
+//! with `fromId: null` and `details: { readFiles, modifiedFiles }`. "Already placed" checks that
+//! id first and keeps text-equality fallback for older Rust-written journals and skills-off
+//! projections.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use aiden_agent_core::AgentMessage;
-use aiden_agent_runtime::session::{EntryKind, PI_TRANSACTION_MARKER, SessionEntry, SessionError, SessionPort};
+use aiden_agent_runtime::session::{
+    BranchSummaryAppend, EntryKind, PI_TRANSACTION_MARKER, SessionEntry, SessionError, SessionPort,
+};
 use aiden_generation_core::messages::PiModelRef;
 use aiden_json::Value;
 use aiden_protocol::ChatMessage;
@@ -165,7 +168,19 @@ pub async fn ensure_pi_fork_summary(
         &BTreeMap::new(),
     )
     .await?;
-    session.append_branch_summary("", &text).await?;
+    let details = aiden_json::json!({
+        "readFiles": summary.map(|s| paths(s, "read")).unwrap_or_default(),
+        "modifiedFiles": summary.map(|s| paths(s, "modified")).unwrap_or_default(),
+    });
+    session
+        .append_branch_summary_with(BranchSummaryAppend {
+            id: Some(id),
+            from_id: None,
+            summary: text,
+            details: Some(details),
+            from_hook: false,
+        })
+        .await?;
     Ok(true)
 }
 
@@ -232,5 +247,49 @@ mod tests {
         assert!(!ensure_pi_fork_summary(&projected, &messages, Some(&summary), &model).await.unwrap());
         let journal = aiden_agent_testkit::memory_session("plain");
         assert!(ensure_pi_fork_summary(journal.as_ref(), &messages, Some(&summary), &model).await.unwrap());
+        let branch = journal.branch().await.unwrap();
+        let entry = branch.last().expect("fork summary entry");
+        assert_eq!(entry.id, "aiden-fork-summary-a1");
+        assert_eq!(
+            entry.kind,
+            EntryKind::BranchSummary {
+                summary: fork_summary_model_text(&summary),
+                from_id: String::new(),
+                details: Some(aiden_json::json!({ "readFiles": [], "modifiedFiles": [] })),
+                from_hook: false,
+            }
+        );
+        // Second call is idempotent by entry id.
+        assert!(!ensure_pi_fork_summary(journal.as_ref(), &messages, Some(&summary), &model).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn ensure_pi_fork_summary_writes_read_and_modified_files_in_details() {
+        let chat = |id: &str, role: &str, content: &str| -> ChatMessage {
+            aiden_json::from_value(aiden_json::json!({ "id": id, "role": role, "content": content, "createdAt": 1 }))
+                .unwrap()
+        };
+        let messages = vec![chat("u1", "user", "hi"), chat("a1", "assistant", "hello")];
+        let summary = aiden_json::json!({
+            "state": "ready",
+            "afterMessageId": "a1",
+            "text": "Investigated.",
+            "files": { "read": ["src/a.rs"], "modified": ["src/b.rs"] },
+        });
+        let model = PiModelRef { id: "m".into(), api: "openai-completions".into(), provider: "p".into() };
+        let journal = aiden_agent_testkit::memory_session("files");
+        assert!(ensure_pi_fork_summary(journal.as_ref(), &messages, Some(&summary), &model).await.unwrap());
+        let branch = journal.branch().await.unwrap();
+        let entry = branch.last().expect("fork summary entry");
+        assert_eq!(entry.id, "aiden-fork-summary-a1");
+        assert_eq!(
+            entry.kind,
+            EntryKind::BranchSummary {
+                summary: fork_summary_model_text(&summary),
+                from_id: String::new(),
+                details: Some(aiden_json::json!({ "readFiles": ["src/a.rs"], "modifiedFiles": ["src/b.rs"] })),
+                from_hook: false,
+            }
+        );
     }
 }

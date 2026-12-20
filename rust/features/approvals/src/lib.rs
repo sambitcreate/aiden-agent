@@ -112,6 +112,10 @@ impl PendingApproval {
     }
 }
 
+/// How long an answered approval status line stays before leaving (`APPROVAL_STATUS_LINE_MS` in
+/// `renderer/lib/use-approval-status-line.ts`).
+pub const APPROVAL_STATUS_LINE_MS: i64 = 4_000;
+
 /// Per-card choices that a new approval resets ("starts with fresh choices").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardUi {
@@ -127,6 +131,8 @@ pub struct CardUi {
     pub menu_highlight: Option<usize>,
     /// "Go to approval" tint, until this host time (ms).
     pub arrival_until_ms: Option<i64>,
+    /// Answered status line expiry, until this host time (ms).
+    pub answered_until_ms: Option<i64>,
     /// The actions row is at least `@md` (448 px) wide, so the shortcut hints fit.
     pub actions_wide: bool,
     /// Classifier approval: State disclosure expanded.
@@ -214,6 +220,7 @@ impl ApprovalsState {
             self.reply.present(&pending.approval_id);
         }
         self.answered = None;
+        self.ui.answered_until_ms = None;
         self.pending_count = count.max(1);
         self.pending = Some(pending);
     }
@@ -226,6 +233,7 @@ impl ApprovalsState {
             self.pending_count = 0;
             self.ui.menu_open = false;
             self.answered = Some(status);
+            self.ui.answered_until_ms = None;
         }
     }
 
@@ -236,19 +244,48 @@ impl ApprovalsState {
             self.pending_count = 0;
             self.reply.present("");
             self.answered = Some(ApprovalStatus::Stale);
+            self.ui.answered_until_ms = None;
         }
     }
 
-    /// Clears an expired arrival tint; returns the ms left when one is still showing, for the
-    /// shell's poll to wake again.
+    /// Clears any answered status line immediately (e.g. when changing chats).
+    pub fn clear_answered(&mut self) {
+        self.answered = None;
+        self.ui.answered_until_ms = None;
+    }
+
+    /// Clears expired arrival tint and answered status lines; returns the soonest remaining ms
+    /// when either is still showing, for the shell's poll to wake again.
     pub fn tick(&mut self, now_ms: i64) -> Option<i64> {
-        match self.ui.arrival_until_ms {
+        let arrival_left = match self.ui.arrival_until_ms {
             Some(until) if until > now_ms => Some(until - now_ms),
             Some(_) => {
                 self.ui.arrival_until_ms = None;
                 None
             }
             None => None,
+        };
+        let answered_left = if self.answered.is_some() {
+            match self.ui.answered_until_ms {
+                Some(until) if until > now_ms => Some(until - now_ms),
+                Some(_) => {
+                    self.answered = None;
+                    self.ui.answered_until_ms = None;
+                    None
+                }
+                None => {
+                    self.ui.answered_until_ms = Some(now_ms.saturating_add(APPROVAL_STATUS_LINE_MS));
+                    Some(APPROVAL_STATUS_LINE_MS)
+                }
+            }
+        } else {
+            self.ui.answered_until_ms = None;
+            None
+        };
+        match (arrival_left, answered_left) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
         }
     }
 }
@@ -323,5 +360,64 @@ pub trait ApprovalsHost: AppEnv + AppFeedback + AppOverlays {
     /// (`@media (max-height: 560px)`) so the question and buttons keep the room.
     fn window_height(&self) -> Option<f32> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answered_status_line_expires_after_approval_status_line_ms() {
+        let mut state = ApprovalsState::default();
+        state.present(PendingApproval::new("a1", "write_file", "Write file"), 1);
+        assert!(state.reply.decide("a1", Decision::Allow, None).is_some());
+        state.settle("a1", Ok(()));
+        assert_eq!(state.answered, Some(ApprovalStatus::Allow { scope: None, workspace_always: false }));
+
+        // First tick arms the 4s window (renderer/lib/use-approval-status-line.ts).
+        assert_eq!(state.tick(10_000), Some(APPROVAL_STATUS_LINE_MS));
+        assert!(state.answered.is_some());
+
+        // Still visible just before expiry.
+        assert_eq!(state.tick(13_999), Some(1));
+        assert!(state.answered.is_some());
+
+        // Clears at expiry.
+        assert_eq!(state.tick(14_000), None);
+        assert_eq!(state.answered, None);
+        assert_eq!(state.ui.answered_until_ms, None);
+    }
+
+    #[test]
+    fn withdrawn_status_line_expires_and_returns_soonest_timer() {
+        let mut state = ApprovalsState::default();
+        state.present(PendingApproval::new("a2", "run_command", "Run tests"), 1);
+        state.ui.arrival_until_ms = Some(11_000);
+        state.withdraw("a2");
+        assert_eq!(state.answered, Some(ApprovalStatus::Stale));
+
+        // Arrival expires sooner (1000 ms) than the 4000 ms answered status line.
+        assert_eq!(state.tick(10_000), Some(1_000));
+        assert_eq!(state.tick(11_000), Some(3_000));
+        assert_eq!(state.ui.arrival_until_ms, None);
+        assert_eq!(state.answered, Some(ApprovalStatus::Stale));
+
+        assert_eq!(state.tick(14_000), None);
+        assert_eq!(state.answered, None);
+    }
+
+    #[test]
+    fn clear_answered_drops_status_line_and_timer() {
+        let mut state = ApprovalsState::default();
+        state.present(PendingApproval::new("a3", "write_file", "Write file"), 1);
+        assert!(state.reply.decide("a3", Decision::Allow, None).is_some());
+        state.settle("a3", Ok(()));
+        assert_eq!(state.tick(10_000), Some(APPROVAL_STATUS_LINE_MS));
+
+        state.clear_answered();
+        assert_eq!(state.answered, None);
+        assert_eq!(state.ui.answered_until_ms, None);
+        assert_eq!(state.tick(10_500), None);
     }
 }

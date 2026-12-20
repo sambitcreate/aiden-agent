@@ -157,3 +157,56 @@ async fn a_resumed_turn_never_repeats_an_unsafe_call_the_electron_app_started() 
     }
     harness.close().await.unwrap();
 }
+
+/// rust-only: task-scoped `aiden.execution-binding` documents migrate intact (including delta updates)
+/// and corrupt or orphaned bindings fail closed leaving the original session untouched.
+#[test]
+fn electron_session_migration_carries_over_task_execution_bindings_and_fails_closed_on_corrupt_ones() {
+    use aiden_bot_runtime::bot_execution::{BOT_EXECUTION_DOC_KIND, BotExecutionDoc};
+
+    let folder = tempfile::tempdir().unwrap();
+    // Add a live task-scoped `aiden.execution-binding` document for task 14 (conversation 1) with a delta revision,
+    // plus a retired older document for the same task that must be ignored.
+    let binding_sql = r#"
+INSERT INTO record_ids VALUES(19,'document');
+INSERT INTO record_ids VALUES(20,'document');
+INSERT INTO documents VALUES(19,'"aiden.execution-binding"',0,'""','task',14,10,11,'{"id":19,"kind":"aiden.execution-binding","scope":{"kind":"task","taskId":14},"history":"latest","fork":"initial","createdAt":10}');
+INSERT INTO document_revisions VALUES(19,15,'base',1,'{"claimId":"stale-retired"}');
+INSERT INTO documents VALUES(20,'"aiden.execution-binding"',0,'""','task',14,12,NULL,'{"id":20,"kind":"aiden.execution-binding","scope":{"kind":"task","taskId":14},"history":"latest","fork":"initial","createdAt":12}');
+INSERT INTO document_revisions VALUES(20,16,'base',1,'{"claimId":"claim-1","requestId":"desk-2","sourceInputs":[13],"dispatchGeneration":2,"dispatchIds":["disp-1"],"operations":[],"costConsent":{"version":1,"requestId":"desk-2","submissionId":"13","dispatchId":"disp-1","costReceiptId":"cost_0000000000000000000000000000000000000000000000000000000000000001","sourceClaimId":"claim-1","sourceRequestId":"desk-2","scopeId":"scope-1","approvalId":"appr-1","fromGeneration":1,"toGeneration":2}}');
+INSERT INTO document_revisions VALUES(20,17,'delta',1,'[["s",["blocked"],{"kind":"access_changed","message":"Review access"}]]');
+"#;
+    let path = killed_session(folder.path(), binding_sql);
+    let storage = SqliteDurableStorage::open_file_migrating(&path).unwrap();
+    let docs = storage.docs("root").unwrap();
+    let key = format!("{BOT_EXECUTION_DOC_KIND}:14");
+    let raw = docs.get(&key).expect("migrated aiden.execution-binding doc for task 14");
+    let parsed: BotExecutionDoc = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(parsed.claim_id.as_deref(), Some("claim-1"));
+    assert_eq!(parsed.request_id.as_deref(), Some("desk-2"));
+    assert_eq!(parsed.source_inputs, vec![13]);
+    assert_eq!(parsed.dispatch_generation, 2);
+    assert_eq!(parsed.dispatch_ids, vec!["disp-1"]);
+    assert_eq!(parsed.blocked.as_ref().map(|b| b.kind.as_str()), Some("access_changed"));
+    assert!(parsed.cost_consent.is_some());
+
+    // An orphaned execution-binding (referencing a task id that does not exist) or corrupt JSON must fail closed.
+    for broken in [
+        r#"
+INSERT INTO record_ids VALUES(19,'document');
+INSERT INTO documents VALUES(19,'"aiden.execution-binding"',0,'""','task',999,12,NULL,'{"id":19,"kind":"aiden.execution-binding","scope":{"kind":"task","taskId":999}}');
+INSERT INTO document_revisions VALUES(19,16,'base',1,'{"claimId":"orphan"}');
+"#,
+        r#"
+INSERT INTO record_ids VALUES(19,'document');
+INSERT INTO documents VALUES(19,'"aiden.execution-binding"',0,'""','task',14,12,NULL,'{"id":19,"kind":"aiden.execution-binding","scope":{"kind":"task","taskId":14}}');
+INSERT INTO document_revisions VALUES(19,16,'base',1,'["not-an-object"]');
+"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let bad_path = killed_session(dir.path(), broken);
+        assert!(migrate_electron_session_sqlite(&bad_path).is_err(), "{broken}");
+        assert!(is_electron_session_sqlite(&bad_path).unwrap());
+        assert!(!dir.path().join("session.sqlite.electron.bak").exists());
+    }
+}

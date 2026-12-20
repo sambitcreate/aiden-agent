@@ -24,11 +24,11 @@ use super::ui::BotDeleteConfirm;
 use crate::app::App;
 
 /// Something the list asked for that the app has to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Ask {
     Pause(String),
     Unpause(String),
-    Bubble(String),
+    Bubble { bot_id: String, source_rect: Option<[f32; 4]> },
     OpenBubble(String),
     BringBack(String),
     RemoteChat { host_id: String, bot_id: String, request_id: u64 },
@@ -109,8 +109,8 @@ impl BotSidebarHost for SidebarLink {
         self.bubbles_state()
     }
 
-    fn bubbles_bubble(&mut self, bot_id: &str, _source_rect: Option<[f32; 4]>) -> BotBubbleState {
-        self.ask(Ask::Bubble(bot_id.to_owned()));
+    fn bubbles_bubble(&mut self, bot_id: &str, source_rect: Option<[f32; 4]>) -> BotBubbleState {
+        self.ask(Ask::Bubble { bot_id: bot_id.to_owned(), source_rect });
         self.bubbles_state()
     }
 
@@ -118,6 +118,22 @@ impl BotSidebarHost for SidebarLink {
         self.ask(Ask::OpenBubble(bot_id.to_owned()));
         self.bubbles_state()
     }
+}
+
+/// Whether the sidebar slot shows the Bot list instead of the workspace sidebar
+/// (`sidebarShowsBotList` in `renderer/lib/bot-routes.ts`).
+pub(crate) fn shows_bot_sidebar(app: &App, pathname: &str) -> bool {
+    if !app.services.bots.capabilities.bots || super::ui::parse_bots_route(pathname).is_none() {
+        return false;
+    }
+    let inbox_view = app.shell.view == aiden_shell_core::sidebar::organize::SidebarView::Inbox;
+    !inbox_view || app.bot_list_requested()
+}
+
+/// The Bot list inside the app window's sidebar slot (`BotSidebar`).
+pub(crate) fn sidebar_view(s: &App, cx: &rune::Cx<App>) -> El {
+    let look = aiden_feature_bots::host::host_look(s, cx.system_dark());
+    view(s, &look)
 }
 
 /// The Bot list inside the app window.
@@ -128,6 +144,54 @@ pub(super) fn view(s: &App, look: &aiden_feature_bots::Look) -> El {
         &s.bots_ui.sidebar,
         look,
     ))
+}
+
+/// How long `/bots` waits for live chat-activity summaries before falling back to Bot `updatedAt`
+/// (`SUMMARIES_GRACE_MS` in `renderer/main/bots-view.tsx`).
+const SUMMARIES_GRACE_MS: i64 = 800;
+
+/// `/bots` with no Bot selected (`BotsIndex` in `renderer/main/bots-view.tsx`): opens the last
+/// viewed Bot on this computer, else the one with the newest activity.
+pub(crate) fn maybe_auto_open_latest_bot(app: &mut App, tx: Option<&mut Tx>) -> bool {
+    if super::ui::parse_bots_route(&app.route().path()) != Some(super::ui::DesktopBotsRoute::Home) {
+        return false;
+    }
+    let creating =
+        app.bots_ui.create_dialog_open || app.bots_ui.create.create_open || app.bots_ui.create.templates_open;
+    if creating {
+        return false;
+    }
+    let Some(bots) = app.bots_ui.sidebar.bots_data.as_ref() else {
+        return false;
+    };
+    if bots.is_empty() {
+        return false;
+    }
+    let live_ids: std::collections::HashSet<String> = bots.iter().map(|b| b.id.clone()).collect();
+    let target = if let Some(viewed) =
+        aiden_shared::bots::sidebar_preferences::last_viewed_bot_id(&app.bots_ui.sidebar.prefs_snapshot, &live_ids)
+    {
+        Some(viewed)
+    } else {
+        let summaries_settled = bots.iter().all(|b| app.bots_ui.sidebar.summaries.contains_key(&b.id));
+        let now = app.now();
+        let entered = *app.bots_ui.bots_home_entered_at_ms.get_or_insert(now);
+        let grace_over = now.saturating_sub(entered) >= SUMMARIES_GRACE_MS;
+        if summaries_settled || grace_over {
+            app.bots_ui.sidebar.rows().first().map(|r| r.bot.id.clone())
+        } else {
+            if let Some(tx) = tx {
+                let remaining = (SUMMARIES_GRACE_MS - now.saturating_sub(entered)).max(1) as u64;
+                tx.wake_after(std::time::Duration::from_millis(remaining));
+            }
+            None
+        }
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    app.replace_bot_route(&target);
+    true
 }
 
 /// The list's name for the page that is open.
@@ -200,6 +264,7 @@ pub(crate) fn refresh(app: &mut App, listed: Result<Vec<aiden_bots::types::BotDe
     }
     sidebar.tick(now);
     super::ui::save_remote_seen(app);
+    super::ui::drain_remote_photo_requests(app);
     super::ui::sync_remote_bot_route(app);
 }
 
@@ -216,14 +281,17 @@ pub(crate) fn refresh_remote(app: &mut App) {
     super::ui::load_remote_seen(app);
     app.bots_ui.sidebar.set_remote_data(remote);
     super::ui::save_remote_seen(app);
+    super::ui::drain_remote_photo_requests(app);
     super::ui::sync_remote_bot_route(app);
 }
 
 /// Changes a face that is due to change, drains settled remote Bot peer events, and wakes the window for the next tick.
 pub(super) fn tick_faces(app: &mut App, tx: &mut Tx) -> bool {
+    super::ui::drain_remote_photo_requests(app);
     let remote_changed = super::ui::poll_remote_bot(app, tx) | super::ui::take_remote_bot_changed(app);
-    if app.route().path() != "/bots" {
-        return remote_changed;
+    let auto_opened = maybe_auto_open_latest_bot(app, Some(tx));
+    if !shows_bot_sidebar(app, &app.route().path()) {
+        return remote_changed || auto_opened;
     }
     let now = app.now();
     let due = app.bots_ui.sidebar.next_face_change().is_some_and(|at| at <= now);
@@ -233,7 +301,7 @@ pub(super) fn tick_faces(app: &mut App, tx: &mut Tx) -> bool {
     if let Some(at) = app.bots_ui.sidebar.next_face_change() {
         tx.wake_after(std::time::Duration::from_millis(u64::try_from(at - now).unwrap_or(0).max(1)));
     }
-    due || remote_changed
+    due || remote_changed || auto_opened
 }
 
 /// Carries out what a press in the list asked for.
@@ -266,7 +334,7 @@ fn settle(app: &mut App, tx: &mut Tx) {
 
 fn carry_out(app: &mut App, ask: Ask) {
     let heads = &app.services.bots.bubbles.service;
-    let refused = match ask {
+    let refused: Option<String> = match ask {
         Ask::Pause(bot_id) => {
             app.services.bots.pause_bot_async(&bot_id);
             None
@@ -275,8 +343,9 @@ fn carry_out(app: &mut App, ask: Ask) {
             app.services.bots.unpause_bot_async(&bot_id);
             None
         }
-        Ask::Bubble(bot_id) => {
-            heads.bubble(&bot_id, aiden_feature_bot_bubbles::core::BubbleOptions::default()).err().map(|error| error.0)
+        Ask::Bubble { bot_id, source_rect } => {
+            super::bubbles::bubble_bot_with_shrink(app, &bot_id, source_rect);
+            return;
         }
         Ask::OpenBubble(bot_id) => {
             heads.open(Some(&bot_id), None);

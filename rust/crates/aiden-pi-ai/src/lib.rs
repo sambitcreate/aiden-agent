@@ -34,5 +34,5 @@ pub mod types;
 /// `PI_AI_VERSION`.
 pub const PI_AI_VERSION: &str = "1.6.0";
 
-pub use event::{AbortHandle, AssistantMessageEvent, EventStream};
+pub use event::{AbortHandle, AssistantMessageEvent, EventStream, WeakAbortHandle};
 pub use types::*;

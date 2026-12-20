@@ -302,12 +302,41 @@ impl StubSidecar {
     }
 }
 
+impl Drop for StubSidecar {
+    fn drop(&mut self) {
+        // Ensure no runaway stub worker outlives a panicked test.
+        for pid in self.pids() {
+            if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
+                drop(
+                    std::process::Command::new("/bin/kill")
+                        .args(["-KILL", &pid])
+                        .stderr(std::process::Stdio::null())
+                        .status(),
+                );
+            }
+        }
+    }
+}
+
 fn process_alive(pid: &str) -> bool {
-    std::process::Command::new("/bin/kill")
+    let alive = std::process::Command::new("/bin/kill")
         .args(["-0", pid])
         .stderr(std::process::Stdio::null())
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    if !alive {
+        return false;
+    }
+    // `/bin/kill -0` still succeeds on an unreaped zombie (`Z`), which is already dead.
+    let output = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", pid]).output();
+    match output {
+        Ok(out) => {
+            let stat = String::from_utf8_lossy(&out.stdout);
+            let trimmed = stat.trim();
+            !trimmed.is_empty() && !trimmed.starts_with('Z')
+        }
+        Err(_) => true,
+    }
 }
 
 fn snapshot_of_html(app: &AppHarness, title: &str) -> Option<Value> {
@@ -413,18 +442,44 @@ fn bundled_browser_engine() -> std::path::PathBuf {
     path
 }
 
+struct RecordingServer {
+    port: u16,
+    hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for RecordingServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        drop(std::net::TcpStream::connect(("127.0.0.1", self.port)));
+        if let Some(handle) = self.handle.take() {
+            drop(handle.join());
+        }
+    }
+}
+
 /// A loopback HTTP server that records every request path and answers `<p>leaked</p>`.
-fn spawn_recording_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+fn spawn_recording_server() -> RecordingServer {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = std::sync::Arc::clone(&hits);
-    std::thread::spawn(move || {
+    let stopping = std::sync::Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
         use std::io::{Read, Write};
         for stream in listener.incoming() {
+            if stopping.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
             let Ok(mut stream) = stream else { break };
+            drop(stream.set_read_timeout(Some(std::time::Duration::from_secs(2))));
             let mut buf = [0u8; 2048];
             let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
             let req = String::from_utf8_lossy(&buf[..n]).into_owned();
             let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_owned();
             seen.lock().expect("hits").push(path);
@@ -435,16 +490,20 @@ fn spawn_recording_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>
                         .as_bytes(),
                 ),
             );
+            drop(stream.flush());
+            drop(stream.shutdown(std::net::Shutdown::Write));
         }
     });
-    (port, hits)
+    RecordingServer { port, hits, stop, handle: Some(handle) }
 }
 
 /// ts: snapshots run guest HTML offline and keep everything down to its last margin
 #[cfg(target_os = "macos")]
 #[test]
 fn snapshots_run_guest_html_offline_and_keep_everything_down_to_its_last_margin() {
-    let (port, hits) = spawn_recording_server();
+    let server = spawn_recording_server();
+    let port = server.port;
+    let hits = std::sync::Arc::clone(&server.hits);
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
     let engine = std::sync::Arc::new(

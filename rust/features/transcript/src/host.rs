@@ -238,6 +238,17 @@ pub trait TranscriptSource {
     fn live_timeline(&self) -> Option<&GenerationTimeline> {
         None
     }
+    /// Optional monotonic revision for the transcript's content and host-provided slots
+    /// (messages, streaming state, live timeline, attachment decode states, fork summary, and
+    /// empty-state view).
+    ///
+    /// When `Some(rev)` is returned, Find in chat hashes `rev`, the query, and cheap
+    /// [`TranscriptUi`] state instead of re-hashing every message's content, JSON extras, and
+    /// timelines on every sync tick. Hosts returning `Some` must change `rev` whenever rendered
+    /// transcript content changes.
+    fn transcript_find_revision(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// What the transcript asks its host to do.
@@ -443,6 +454,12 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     fn fork_summary_slot(&self, _after_message_id: &str) -> Option<rune::El> {
         None
     }
+    /// Optional cheap fingerprint for the open chat's fork-summary state, so Find in chat does not
+    /// have to construct a `fork_summary_slot` element for every message on every sync tick when
+    /// [`TranscriptSource::transcript_find_revision`] is `None`.
+    fn fork_summary_fingerprint(&self) -> Option<u64> {
+        None
+    }
     /// Optional body replacement covering the transcript and footer (`ScrollArea::bodyReplacement`).
     fn body_replacement_slot(&self) -> Option<rune::El> {
         None
@@ -462,6 +479,11 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// or draft worktree send (`EmptyState` / load error in `chat-pane.tsx`). Find in chat
     /// searches it inside `[data-scroll-content]`.
     fn empty_state_slot(&self) -> Option<rune::El> {
+        None
+    }
+    /// Optional cheap fingerprint for the empty-chat view, avoiding building `empty_state_slot`
+    /// on every sync tick while Find in chat is open on an empty chat.
+    fn empty_state_fingerprint(&self) -> Option<u64> {
         None
     }
 }

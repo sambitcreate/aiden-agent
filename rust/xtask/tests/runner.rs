@@ -1,7 +1,7 @@
 //! Rust-only: `xtask test` binary selection and the JUnit report of the `cargo test` fallback.
 
 use aiden_xtask::junit::{self, Case, Outcome};
-use aiden_xtask::runner::{Package, selection, suite_name};
+use aiden_xtask::runner::{Package, libtest_args, selection, suite_name};
 
 fn package(lib: bool, tests: &[&str]) -> Package {
     Package { name: "aiden-x".to_owned(), lib, tests: tests.iter().map(|t| (*t).to_owned()).collect() }
@@ -26,6 +26,20 @@ fn dedicated_profiles_select_only_their_binary() {
     assert_eq!(args(selection("e2e", &p)), ["--test e2e"]);
     assert_eq!(args(selection("golden", &p)), ["--test golden"]);
     assert!(selection("manual", &p).is_empty());
+
+    let with_manual = package(true, &["parity", "manual"]);
+    assert_eq!(args(selection("manual", &with_manual)), ["--test manual"]);
+    assert_eq!(args(selection("ci", &with_manual)), ["--lib", "--test parity"]);
+    assert_eq!(args(selection("default", &with_manual)), ["--lib", "--test parity"]);
+}
+
+#[test]
+fn golden_and_manual_profiles_serialize_libtest_execution() {
+    assert_eq!(libtest_args("golden"), ["--test-threads=1"]);
+    assert_eq!(libtest_args("manual"), ["--test-threads=1"]);
+    for profile in ["default", "ci", "e2e"] {
+        assert!(libtest_args(profile).is_empty(), "{profile} should stay parallel");
+    }
 }
 
 #[test]

@@ -1497,9 +1497,15 @@ fn build_connection_requested(runtime: &Arc<DesktopBotRuntime>) -> ConnectionReq
             if connection_suggestion_for(&plugin_id).is_none() {
                 return Err(HostError::service(ErrorCode::NotFound, "Aiden can't connect that app.", 404));
             }
-            // Bring the Bot's chat forward on this Mac so the person completes connection setup or
-            // taps "Add to this Bot" directly inside Aiden (no OS banners or popups).
-            runtime.services.ask_for_chat(&bot_id);
+            // Already connected but left out of this Bot's access: open the Bot's chat, where the
+            // connect card offers "Add to this Bot" (`aiden-remote-service-main.ts`).
+            let status = runtime.connect_cards().status(&bot_id, &plugin_id, "", ConnectCardStatus::Pending);
+            if status == ConnectCardStatus::NeedsAccess {
+                runtime.services.ask_for_chat(&bot_id);
+                return Ok(());
+            }
+            // Otherwise open connection setup directly (`openConnectionSetup(pluginId)`).
+            runtime.services.ask_for_connection_setup(&plugin_id);
             Ok(())
         })
     })
@@ -1517,6 +1523,16 @@ fn build_state_changes(runtime: &Arc<DesktopBotRuntime>) -> StateChangesFn {
 pub fn build_remote_bots_extensions(
     runtime: &Arc<DesktopBotRuntime>,
     spending: Option<Arc<SpendingService>>,
+) -> RemoteBotsExtensions {
+    build_remote_bots_extensions_with_attachments(runtime, spending, None)
+}
+
+/// Build the full [`RemoteBotsExtensions`] bundle sharing `attachments` with the host's Remote
+/// Access layer (`AttachmentStore` shared across workspace chats and Bot sessions).
+pub fn build_remote_bots_extensions_with_attachments(
+    runtime: &Arc<DesktopBotRuntime>,
+    spending: Option<Arc<SpendingService>>,
+    attachments: Option<Arc<AttachmentStore>>,
 ) -> RemoteBotsExtensions {
     let (ledger, persist_idempotency) = open_bot_ledger(runtime);
     let mut options = BotServiceOptions::new(Arc::new(DesktopBotApplicationPort {
@@ -1663,10 +1679,12 @@ pub fn build_remote_bots_extensions(
     session_options.settings_changes =
         Some(Arc::new(DesktopRemoteSettingsChangesPort { service: Arc::clone(&runtime.services.settings_changes) }));
     session_options.suggestions = Some(Arc::new(DesktopRemoteSuggestionsPort { runtime: Arc::clone(runtime) }));
-    session_options.attachments = Some(Arc::new(AttachmentStore::new(AttachmentStoreOptions {
-        now: Some(Arc::clone(&now_fn)),
-        ..AttachmentStoreOptions::default()
-    })));
+    session_options.attachments = Some(attachments.unwrap_or_else(|| {
+        Arc::new(AttachmentStore::new(AttachmentStoreOptions {
+            now: Some(Arc::clone(&now_fn)),
+            ..AttachmentStoreOptions::default()
+        }))
+    }));
     session_options.state_changes = Some(build_state_changes(runtime));
     session_options.turn_intents = Some((*runtime.live_turn_intents).clone().into());
     session_options.run_starts = Some(runtime.live_run_starts.clone().into());
@@ -3085,5 +3103,62 @@ mod tests {
             assert_eq!(rows.handoffs[0].get("sessionState").and_then(Value::as_str), Some("paused"));
             assert_ne!(rows.legacy[0].get("sessionState").and_then(Value::as_str), Some("paused"));
         });
+    }
+
+    #[test]
+    fn paired_connection_request_opens_setup_for_unconnected_plugin_and_rejects_unknown() {
+        let (_tmp, mut app, runtime) = bot_app();
+        let rt = test_runtime();
+        rt.block_on(async {
+            let handler = build_connection_requested(&runtime);
+            // Unknown plugin fails closed with 404.
+            let err =
+                handler("bot-a".to_owned(), "not-a-real-plugin".to_owned(), "Unknown".to_owned()).await.unwrap_err();
+            assert!(err.to_string().contains("can't connect"), "unexpected error: {err}");
+
+            // Known unconnected MCP preset ("linear") requests ConnectionSetup navigation (not Chat).
+            handler("bot-a".to_owned(), "linear".to_owned(), "Linear".to_owned()).await.expect("known plugin accepted");
+            let nav = runtime.services.take_navigation();
+            assert_eq!(
+                nav,
+                vec![super::super::tools::BotNavigation::ConnectionSetup { plugin_id: "linear".to_owned() }]
+            );
+
+            // Composio app ("gmail") also requests ConnectionSetup and resolves to the shared
+            // PresetSetupDialog for the Composio preset.
+            handler("bot-a".to_owned(), "gmail".to_owned(), "Gmail".to_owned()).await.expect("gmail accepted");
+            let nav = runtime.services.take_navigation();
+            assert_eq!(
+                nav,
+                vec![super::super::tools::BotNavigation::ConnectionSetup { plugin_id: "gmail".to_owned() }]
+            );
+            assert!(super::super::ui::open_connection_setup(&mut app, "gmail"), "gmail opens Composio setup");
+            assert_eq!(app.settings_ui.mcp.setup.as_ref().map(|d| d.state.preset.id.as_str()), Some("composio"));
+        });
+    }
+
+    #[test]
+    fn remote_bots_extensions_shares_the_host_attachment_store() {
+        let (_tmp, app, runtime) = bot_app();
+        let store = app.services.remote.attachment_store();
+        let uploaded = store
+            .upload(
+                TEST_DEVICE_ID,
+                "bot:bot-a",
+                &aiden_json::json!({
+                    "kind": "text",
+                    "name": "notes.txt",
+                    "mimeType": "text/plain",
+                    "text": "hello",
+                }),
+            )
+            .expect("upload");
+        let id = uploaded.get("id").and_then(aiden_json::Value::as_str).expect("attachment id").to_owned();
+        let ext = build_remote_bots_extensions_with_attachments(&runtime, None, Some(Arc::clone(&store)));
+        assert!(ext.sessions.is_some());
+        // Revoking the paired device purges its staged attachments from the shared store.
+        store.revoke_device(TEST_DEVICE_ID);
+        let err = store.consume(TEST_DEVICE_ID, "bot:bot-a", Some(&aiden_json::json!([id]))).unwrap_err();
+        assert!(err.to_string().contains("no longer available"), "revoked attachment rejected: {err}");
     }
 }

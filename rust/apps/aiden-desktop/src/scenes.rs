@@ -75,6 +75,7 @@ fn with_chat(s: &mut App) {
     .into_iter()
     .flatten()
     .collect();
+    s.bump_transcript_find_rev();
     s.composer_snap.has_messages = true;
     s.composer_snap.ready = true;
 }
@@ -116,6 +117,7 @@ fn streaming(s: &mut App) {
         },
     );
     s.transcript.streaming_text = Some(SCENE_STREAMED_TEXT.to_owned());
+    s.bump_transcript_find_rev();
     s.composer_snap.is_generating = true;
 }
 
@@ -171,6 +173,7 @@ fn inline_visuals(s: &mut App) {
         }]
     })) {
         s.transcript.messages.push(reply);
+        s.bump_transcript_find_rev();
     }
     inline_visual_media(s);
 }
@@ -230,6 +233,7 @@ fn inline_visual_media(s: &mut App) {
         }]
     })) {
         s.transcript.messages.push(reply);
+        s.bump_transcript_find_rev();
     }
 }
 

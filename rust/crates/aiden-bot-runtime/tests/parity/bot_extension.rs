@@ -4799,3 +4799,74 @@ impl AgentTool for ErrorTool {
         })
     }
 }
+
+/// rust-only: `BotExtensionRuntime` holds back on-demand tools until `load_tools` runs and
+/// runs `load_tools` without tripping Bot policy/approval checks, then declares the loaded tool
+/// on the next step.
+#[tokio::test]
+async fn bot_extension_runtime_withholds_on_demand_tools_until_load_tools_runs() {
+    use aiden_chat_orchestration::prompt::{LOAD_TOOLS_TOOL_NAME, OnDemandLoadNote};
+
+    let everyday = Arc::new(CountingTool::new("web_search"));
+    let on_demand = Arc::new(CountingTool::new("routines"));
+    let note_body = "Routines run in the Bot's own timezone and never skip approvals.";
+    let (asked, mut config) = runtime_recording(
+        vec![
+            BotToolCandidate::new(
+                Arc::clone(&everyday) as Arc<dyn AgentTool>,
+                Some(aiden_bot_runtime::tools::BotToolReplay::Safe),
+            ),
+            BotToolCandidate::new(
+                Arc::clone(&on_demand) as Arc<dyn AgentTool>,
+                Some(aiden_bot_runtime::tools::BotToolReplay::Safe),
+            ),
+        ],
+        None,
+    );
+    config.on_demand_load_notes.insert(
+        "routines".to_owned(),
+        vec![OnDemandLoadNote {
+            key: "routines-note".to_owned(),
+            heading: Some("Routines note".to_owned()),
+            text: Arc::new(move || note_body.to_owned()),
+        }],
+    );
+    let policy_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let policy_calls_c = Arc::clone(&policy_calls);
+    config.check_policy = Arc::new(move |check| {
+        policy_calls_c.lock().unwrap().push(check.tool_name.clone());
+        Box::pin(async move { Ok(BotRuntimePolicyDecision::allow()) })
+    });
+    let (registry, _handle) = install_runtime(config).await;
+    let models = FauxModels::new(vec![
+        faux_tool_use(vec![faux_call("call-load", LOAD_TOOLS_TOOL_NAME, json!({ "names": ["routines"] }))]),
+        faux_tool_use(vec![faux_call("call-routines", "routines", json!({ "text": "list" }))]),
+        faux_tool_use(vec![faux_call("call-load-again", LOAD_TOOLS_TOOL_NAME, json!({ "names": ["routines"] }))]),
+        faux_text("done"),
+    ]);
+    let (harness, root) = open_runtime_harness(models.clone(), registry);
+    finish(&root, SubmitInput::input("check my routines")).await;
+    let offered = models.offered.lock().unwrap().clone();
+    assert_eq!(offered.len(), 4, "load_tools, routines, second load_tools, final reply: {offered:?}");
+    assert!(offered[0].iter().any(|name| name == LOAD_TOOLS_TOOL_NAME), "load_tools declared: {:?}", offered[0]);
+    assert!(offered[0].iter().any(|name| name == "web_search"), "everyday tool declared: {:?}", offered[0]);
+    assert!(!offered[0].iter().any(|name| name == "routines"), "on-demand tool held back: {:?}", offered[0]);
+    assert!(offered[1].iter().any(|name| name == "routines"), "declared after load_tools: {:?}", offered[1]);
+    assert!(offered[2].iter().any(|name| name == "routines"), "stays declared: {:?}", offered[2]);
+    assert_eq!(on_demand.executions.lock().unwrap().len(), 1);
+    assert!(asked.approvals.lock().unwrap().is_empty());
+    let checked = policy_calls.lock().unwrap().clone();
+    assert!(!checked.iter().any(|name| name == LOAD_TOOLS_TOOL_NAME), "load_tools bypasses policy: {checked:?}");
+    assert!(checked.iter().any(|name| name == "routines"), "loaded tool still checked by policy: {checked:?}");
+    // First load_tools call delivers the on-demand load note; second load_tools call suppresses
+    // the duplicate note because `OnDemandTools` transcript was seeded from the conversation.
+    let load_results: Vec<String> = tool_results_with_tool(&root)
+        .into_iter()
+        .filter(|result| result.get("toolName").and_then(Value::as_str) == Some(LOAD_TOOLS_TOOL_NAME))
+        .map(|result| result_text_of(&result))
+        .collect();
+    assert_eq!(load_results.len(), 2, "two load_tools results: {load_results:?}");
+    assert!(load_results[0].contains(note_body), "first load delivers note: {:?}", load_results[0]);
+    assert!(!load_results[1].contains(note_body), "second load suppresses duplicate note: {:?}", load_results[1]);
+    harness.close().await.unwrap();
+}

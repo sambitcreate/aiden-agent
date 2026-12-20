@@ -546,9 +546,26 @@ impl GoalReviewerDeps for ReviewDeps {
         };
         let streams = Arc::clone(&self.runtime.streams);
         let model = self.runtime.model.clone();
-        let stream = streams.stream_simple(&model, &context, &options)?;
+        let mut stream = streams.stream_simple(&model, &context, &options)?;
         let abort = stream.abort_handle();
-        let wait = tokio::task::spawn_blocking(move || stream.result());
+        let abort_bg = abort.clone();
+        let signal_bg = signal.clone();
+        let wait = tokio::task::spawn_blocking(move || {
+            let poll = std::time::Duration::from_millis(25);
+            loop {
+                if signal_bg.is_cancelled() {
+                    abort_bg.abort();
+                }
+                match stream.next_event_timeout(poll) {
+                    Ok(Some(aiden_pi_ai::AssistantMessageEvent::Done { message, .. })) => return Some(message),
+                    Ok(Some(aiden_pi_ai::AssistantMessageEvent::Error { error, .. })) => return Some(error),
+                    Ok(Some(_)) => {}
+                    Ok(None) => return None,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                }
+            }
+        });
         tokio::select! {
             joined = wait => joined.map_err(|e| e.to_string())?.ok_or_else(|| "The review ended without a reply.".to_owned()),
             () = signal.cancelled() => {

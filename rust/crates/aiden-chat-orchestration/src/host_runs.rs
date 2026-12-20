@@ -255,6 +255,18 @@ fn approval_payload(payload: &Object, id: &str) -> HostRunPendingPrompt {
     if let Some(tool_name) = bounded_text(payload.get("toolName"), 120) {
         journaled.insert("toolName", tool_name.into());
     }
+    // `knownScopes(payload.scopes)` (`host-run-registry.ts:190`): preserve allowlisted scopes.
+    if let Some(scopes) = payload.get("scopes").and_then(Value::as_array) {
+        let mut known = Vec::new();
+        for scope in scopes.iter().filter_map(Value::as_str) {
+            if matches!(scope, "once" | "chat" | "workspace" | "always") && !known.iter().any(|s| s == scope) {
+                known.push(scope.to_owned());
+            }
+        }
+        if !known.is_empty() {
+            journaled.insert("scopes", Value::Array(known.into_iter().map(Value::from).collect()));
+        }
+    }
     HostRunPendingPrompt { r#type: "approval_required".to_owned(), payload: journaled }
 }
 

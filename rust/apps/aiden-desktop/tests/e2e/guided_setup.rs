@@ -427,10 +427,14 @@ fn onboarding_host_wires_google_scope_visibility_repair_and_bots_progress() {
         assert_eq!(snap2.state.last_satisfied_step, SatisfiedStep::Bots);
     });
 
-    // Google transcription-only scope gates available_chat_model and opens the Gemini access dialog on connect.
-    app.h.update(|s, _| s.set_gemini_usage_scope("transcription_only").unwrap());
-    assert_eq!(app.state().onboarding_gemini_usage_scope().as_deref(), Some("transcription_only"));
-    assert!(app.state().google_model_visibility().is_some(), "google_model_visibility lent by desktop host");
+    // Setting Gemini scope before a Google API key is configured is refused; once Google has a key,
+    // transcription-only scope gates available_chat_model and opens the Gemini access dialog on connect.
+    app.h.update(|s, _| {
+        assert_eq!(
+            s.set_gemini_usage_scope("transcription_only").unwrap_err(),
+            "Add a Google API key in Providers before updating Gemini access."
+        );
+    });
 
     let google = aiden_provider_prefs::types::Provider {
         id: "google".to_owned(),
@@ -445,7 +449,13 @@ fn onboarding_host_wires_google_scope_visibility_repair_and_bots_progress() {
     app.h.update(|s, _| {
         s.providers.list.retain(|p| p.id != "google");
         s.providers.list.push(google.clone());
+        s.set_gemini_usage_scope("transcription_only").unwrap();
+        // Reloading providers replaces the in-memory fixture; restore it for visibility checks.
+        s.providers.list.retain(|p| p.id != "google");
+        s.providers.list.push(google.clone());
     });
+    assert_eq!(app.state().onboarding_gemini_usage_scope().as_deref(), Some("transcription_only"));
+    assert!(app.state().google_model_visibility().is_some(), "google_model_visibility lent by desktop host");
     assert!(app.state().available_chat_model(&google).is_none(), "transcription_only hides Google chat models");
 
     app.h.update(|s, _| aiden_feature_onboarding::machine::provider_connected(s, &google));

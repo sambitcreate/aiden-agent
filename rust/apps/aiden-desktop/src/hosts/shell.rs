@@ -85,7 +85,11 @@ impl SidebarHost for App {
         crate::command_palette::open(self, crate::command_palette::PaletteMode::Workspaces, tx);
     }
     fn navigate(&mut self, path: &str, _tx: &mut Tx) {
-        App::navigate(self, Route::parse(path));
+        if path == crate::bots::ui::BOTS_PATH {
+            self.navigate_to_bot_list();
+        } else {
+            App::navigate(self, Route::parse(path));
+        }
     }
     fn rename_chat(&mut self, id: &str, title: &str) -> Result<(), String> {
         // `chatApplicationService.rename(id, title, { rejectFeatureOwned: true })`.

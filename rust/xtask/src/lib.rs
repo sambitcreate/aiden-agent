@@ -16,6 +16,7 @@ pub mod junit;
 pub mod ledger;
 pub mod model_catalog_check;
 pub mod model_snapshot;
+pub mod packaging;
 pub mod parity;
 pub mod paths;
 pub mod runner;

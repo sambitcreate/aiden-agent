@@ -138,6 +138,10 @@ pub struct Unsubscribe {
 }
 
 impl Unsubscribe {
+    pub(crate) fn from_parts(id: u64, listeners: Arc<Mutex<Vec<(u64, SnapshotListener)>>>) -> Self {
+        Self { id, listeners }
+    }
+
     /// Stop calling the listener.
     pub fn unsubscribe(self) {
         lock(&self.listeners).retain(|(id, _)| *id != self.id);
@@ -224,6 +228,23 @@ impl AppUpdateController {
     /// Whether a downloaded installer is ready (the protected restart handoff keeps it).
     pub fn can_install_downloaded_update(&self) -> bool {
         matches!(self.snapshot(), AppUpdateSnapshot::Ready { .. })
+    }
+
+    /// Clear `Ready` back to `Idle` once an update has been installed/handed off so UI surfaces
+    /// do not keep displaying a stale "Update ready" state.
+    pub(crate) fn clear_ready_after_install(&self) {
+        let changed = {
+            let mut snap = lock(&self.inner.snapshot);
+            if matches!(*snap, AppUpdateSnapshot::Ready { .. }) {
+                *snap = IDLE_APP_UPDATE_SNAPSHOT;
+                true
+            } else {
+                false
+            }
+        };
+        if changed && !self.inner.disposed.load(Ordering::SeqCst) {
+            self.inner.announce_snapshot();
+        }
     }
 }
 

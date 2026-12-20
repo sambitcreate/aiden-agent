@@ -138,6 +138,8 @@ pub struct DesktopRemoteDeps {
     pub bot_feed: Option<Arc<crate::bots::remote_lists::RemoteBotFeed>>,
     /// Refuses deleting a chat Telegram still answers in.
     pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
+    /// Shared attachment store across workspace chats and Bot sessions (revoked on device unlink).
+    pub attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
 }
 
 /// The started generation service a phone turn registers with.
@@ -667,19 +669,32 @@ impl DesktopRemoteRuntime {
                             Some(ToolApprovalScope::Always) => Some(ApprovalScope::Always),
                             _ => None,
                         };
-                        // A phone-owned approval settles through the stream service; everything
-                        // else (an owed turn's, or the window's own run's) with host authority.
+                        // A phone-owned approval settles through the stream service; an owed turn's
+                        // approval MUST go exclusively through `decide_owed_turn_approval` so a
+                        // refusal (wrong chat, expired card, or `Allow` on `classify`/`generate_image`)
+                        // can never fall through to `approve_window_run_as_host` and bypass checks.
                         runtime.upgrade().is_some_and(|runtime| {
-                            runtime.respond_approval_from_host(chat_id, approval_id, decision, scope)
-                                || runtime.approve_window_run_as_host(approval_id, decision, scope)
+                            if runtime.is_owed_turn_approval(approval_id) {
+                                runtime.decide_owed_turn_approval(chat_id, approval_id, decision, scope)
+                            } else {
+                                runtime.respond_approval_from_host(chat_id, approval_id, decision, scope)
+                                    || runtime.approve_window_run_as_host(chat_id, approval_id, decision, scope)
+                            }
                         })
                     },
                 )
             };
             let answer = {
                 let runtime = Arc::downgrade(self);
-                Arc::new(move |run_id: &str, _chat_id: &str, prompt_id: &str, response: &Value| {
+                Arc::new(move |run_id: &str, chat_id: &str, prompt_id: &str, response: &Value| {
                     let Some(runtime) = runtime.upgrade() else { return AskOutcome::Rejected };
+                    if runtime.is_owed_turn_question(prompt_id) {
+                        return if runtime.answer_owed_turn_question(chat_id, prompt_id, response) {
+                            AskOutcome::Answered
+                        } else {
+                            AskOutcome::Rejected
+                        };
+                    }
                     let owner = runtime.run_owner_document(run_id);
                     if runtime.deps.extensions.respond_question_value(prompt_id, response, &owner) {
                         return AskOutcome::Answered;
@@ -903,6 +918,148 @@ impl DesktopRemoteRuntime {
         })
     }
 
+    /// `remote:getPendingApproval(chatId)`: live phone stream approval first, falling back to
+    /// `llmClient.pendingOwedTurnApproval(chatId)` (`aiden-remote-service-main.ts:1579`).
+    ///
+    /// Note on scopes: `PendingApproval` carries the Remote wire enum `ApprovalScope` (`Once`,
+    /// `Chat`, `Always`), which intentionally has no separate `Workspace` variant — Remote phone
+    /// decisions refuse `workspace` (`remote_api.rs` host-run approve) and represent workspace-wide
+    /// persistent grants as `Always` (`aiden-remote-proto/src/dto/common.rs`). `Once` is filtered
+    /// out to match TS `approvalForChat`. Today desktop UI receives owed-turn cards over
+    /// `GenerationEventBody::Approval`; this fallback keeps the host-side `remote:getPendingApproval`
+    /// parity surface complete and tested.
+    pub fn pending_approval_for_chat(&self, chat_id: &str) -> Option<aiden_remote_host::streams::PendingApproval> {
+        let served = lock(&self.served).clone();
+        if let Some(streams) = served.as_ref().and_then(|api| api.streams.clone())
+            && let Some(pending) = streams.pending_approval_for_chat(chat_id)
+        {
+            return Some(pending);
+        }
+        let now = self.deps.clock.now_ms() as f64;
+        let card = aiden_chat_orchestration::owed_turn_approvals::owed_turn_card_for_chat(
+            &self.deps.host_runs,
+            &self.deps.owed_runs,
+            now,
+            chat_id,
+            aiden_chat_orchestration::owed_turn_approvals::TurnPromptKind::Approval,
+        )?;
+        let field = |key: &str| card.payload.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let tool_name = field("toolName");
+        let raw_scopes: Vec<ToolApprovalScope> = card
+            .payload
+            .get("scopes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| match v.as_str() {
+                Some("once") => Some(ToolApprovalScope::Once),
+                Some("chat") => Some(ToolApprovalScope::Chat),
+                Some("workspace") => Some(ToolApprovalScope::Workspace),
+                Some("always") => Some(ToolApprovalScope::Always),
+                _ => None,
+            })
+            .collect();
+        let away_scopes: Vec<ApprovalScope> =
+            aiden_chat_orchestration::owed_turn_approvals::approval_scopes_away_from_owner(&tool_name, &raw_scopes)
+                .into_iter()
+                .filter_map(|scope| match scope {
+                    ToolApprovalScope::Chat => Some(ApprovalScope::Chat),
+                    ToolApprovalScope::Always => Some(ApprovalScope::Always),
+                    ToolApprovalScope::Once | ToolApprovalScope::Workspace => None,
+                })
+                .collect();
+        Some(aiden_remote_host::streams::PendingApproval {
+            approval_id: card.id,
+            stream_id: card.stream_id,
+            chat_id: chat_id.to_owned(),
+            summary: field("summary"),
+            tool_call_id: field("toolCallId"),
+            tool_name,
+            expires_at: aiden_remote_host::host_runs::iso(card.expires_at),
+            can_allow: card.can_allow,
+            scopes: (!away_scopes.is_empty()).then_some(away_scopes),
+            schedule: None,
+            card: None,
+            details: card.payload.get("details").cloned(),
+            reading: card.payload.get("reading").cloned(),
+        })
+    }
+
+    /// `remote:getPendingQuestion(chatId)`: live phone stream question first, falling back to
+    /// `llmClient.pendingOwedTurnQuestion(chatId)` (`aiden-remote-service-main.ts:1581`).
+    pub fn pending_question_for_chat(&self, chat_id: &str) -> Option<aiden_remote_host::streams::PendingQuestion> {
+        let served = lock(&self.served).clone();
+        if let Some(streams) = served.as_ref().and_then(|api| api.streams.clone())
+            && let Some(pending) = streams.pending_question_for_chat(chat_id)
+        {
+            return Some(pending);
+        }
+        let now = self.deps.clock.now_ms() as f64;
+        let card = aiden_chat_orchestration::owed_turn_approvals::owed_turn_card_for_chat(
+            &self.deps.host_runs,
+            &self.deps.owed_runs,
+            now,
+            chat_id,
+            aiden_chat_orchestration::owed_turn_approvals::TurnPromptKind::Question,
+        )?;
+        let questions = card
+            .payload
+            .get("questions")
+            .and_then(aiden_composer_core::ask_user_question::parse_ask_user_questions)
+            .unwrap_or_default();
+        Some(aiden_remote_host::streams::PendingQuestion {
+            prompt_id: card.id,
+            stream_id: card.stream_id,
+            chat_id: chat_id.to_owned(),
+            tool_call_id: card.payload.get("toolCallId").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            questions,
+            expires_at: aiden_remote_host::host_runs::iso(card.expires_at),
+        })
+    }
+
+    /// `remote:respondQuestionFromHost(chatId, promptId, response)`: live phone stream first,
+    /// falling back to `llmClient.answerOwedTurnQuestion` (`aiden-remote-service-main.ts:1583`).
+    pub fn respond_question_from_host(&self, chat_id: &str, prompt_id: &str, response: &Value) -> bool {
+        let served = lock(&self.served).clone();
+        if let Some(streams) = served.as_ref().and_then(|api| api.streams.clone())
+            && streams.respond_question_from_host(chat_id, prompt_id, response)
+        {
+            return true;
+        }
+        self.answer_owed_turn_question(chat_id, prompt_id, response)
+    }
+
+    /// Whether `approval_id` belongs to a run tracked in `owed_runs` (no owning window).
+    fn is_owed_turn_approval(&self, approval_id: &str) -> bool {
+        self.deps.host_runs.run_for_prompt(approval_id).is_some_and(|run_id| self.deps.owed_runs.contains(&run_id))
+    }
+
+    /// Whether `prompt_id` is a question belonging to a run tracked in `owed_runs` (no owning window).
+    fn is_owed_turn_question(&self, prompt_id: &str) -> bool {
+        self.deps.host_runs.run_for_prompt(prompt_id).is_some_and(|run_id| self.deps.owed_runs.contains(&run_id))
+    }
+
+    /// `llmClient.answerOwedTurnQuestion`: verifies `has_owed_turn_question` (matching chat and
+    /// unexpired) before answering the questionnaire with host authority.
+    fn answer_owed_turn_question(&self, chat_id: &str, prompt_id: &str, response: &Value) -> bool {
+        if !aiden_chat_orchestration::owed_turn_approvals::has_owed_turn_question(
+            &self.deps.host_runs,
+            &self.deps.owed_runs,
+            self.deps.clock.now_ms() as f64,
+            chat_id,
+            prompt_id,
+        ) {
+            return false;
+        }
+        let answered =
+            self.window_questions.get().is_some_and(|answer| answer(prompt_id, response) == AskOutcome::Answered);
+        if answered {
+            self.deps.run_records.question_resolved(prompt_id, "answered");
+            self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
+        }
+        answered
+    }
+
     /// `remote:respondApprovalFromHost(chatId, approvalId, decision, scope?)`: answers a
     /// paired-phone stream's pending approval through [`StreamService::respond_approval_from_host`],
     /// enforcing TS's chat-id match, expiry check, and scope narrowing. When the stream service has
@@ -933,10 +1090,20 @@ impl DesktopRemoteRuntime {
     /// `false` when the window, a phone or another controller already answered).
     fn approve_window_run_as_host(
         &self,
+        chat_id: &str,
         approval_id: &str,
         decision: ApprovalDecision,
         scope: Option<ApprovalScope>,
     ) -> bool {
+        // Defense in depth: owed-turn approvals must never bypass `decide_owed_turn_approval`.
+        if self.is_owed_turn_approval(approval_id) {
+            return false;
+        }
+        if let Some(run_id) = self.deps.host_runs.run_for_prompt(approval_id)
+            && self.deps.host_runs.summary(&run_id).is_some_and(|summary| summary.chat_id != chat_id)
+        {
+            return false;
+        }
         let Some(engine) = self.engine() else { return false };
         let resolution = if decision == ApprovalDecision::Allow { "allow" } else { "deny" };
         let decision = match decision {
@@ -1109,6 +1276,7 @@ impl DesktopRemoteRuntime {
             uuid,
         })
         .map_err(|error| error.to_string())?;
+        service = service.with_attachments((*self.deps.attachments).clone());
         service = service.with_summary_sources(SummarySources {
             // `chatTitleService.isFirstTurnPending`: the phone shows the title as still coming.
             title_pending: {
@@ -1956,5 +2124,101 @@ mod tests {
             after.get("reservedTokens")
         );
         assert!(field(&after, "inputBudgetTokens") < field(&before, "inputBudgetTokens"));
+    }
+
+    #[test]
+    fn owed_turn_approval_refusal_never_falls_through_to_window_run_approval_and_pending_fallbacks_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = test_profile(dir.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).expect("chats dir");
+        bootstrap(&paths).expect("bootstrap profile");
+        let clock = Arc::new(aiden_core::FakeClock::new(10_000));
+        let mut env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        env.clock = clock.clone();
+        let mut app = App::new(paths, env);
+        app.start(Arc::new(|| {}));
+        let remote_rt = app.services.remote.runtime_for_test().expect("attached remote runtime");
+
+        // Register an owed run on chat-1 with an owner-only tool (`classify`) approval card.
+        app.services.owed_runs.insert("owed-run-1");
+        app.services.host_runs.begin(
+            "owed-run-1",
+            "chat-1",
+            aiden_chat_orchestration::host_runs::HostRunOrigin::Headless,
+        );
+        app.services.host_runs.publish(
+            "owed-run-1",
+            "chat:approval",
+            &json!({
+                "approvalId": "apr-classify",
+                "toolName": "classify",
+                "toolCallId": "tc-1",
+                "summary": "Classify message",
+                "scopes": ["once", "chat"]
+            }),
+        );
+
+        // `pending_approval_for_chat` falls back to the owed card: can_allow = false, scopes = None.
+        let card = remote_rt.pending_approval_for_chat("chat-1").expect("owed pending approval");
+        assert_eq!(card.approval_id, "apr-classify");
+        assert!(!card.can_allow, "classify cannot be allowed away from owning window");
+        assert_eq!(card.scopes, None, "owner-only tool offers no scopes away from owner");
+        assert!(remote_rt.pending_approval_for_chat("chat-other").is_none());
+
+        // `approve_window_run_as_host` MUST refuse owed-turn approvals (no bypass!).
+        assert!(remote_rt.is_owed_turn_approval("apr-classify"));
+        assert!(!remote_rt.approve_window_run_as_host("chat-1", "apr-classify", ApprovalDecision::Allow, None));
+        assert!(!remote_rt.respond_approval_from_host("chat-1", "apr-classify", ApprovalDecision::Allow, None));
+        assert!(!remote_rt.respond_approval_from_host("chat-other", "apr-classify", ApprovalDecision::Deny, None));
+
+        // Register an allowable tool (`run_command`) owed approval card to verify scope stripping (`once` dropped).
+        app.services.host_runs.publish(
+            "owed-run-1",
+            "chat:approval",
+            &json!({
+                "approvalId": "apr-cmd",
+                "toolName": "run_command",
+                "toolCallId": "tc-2",
+                "summary": "Run tests",
+                "scopes": ["once", "chat", "always"]
+            }),
+        );
+        app.services.host_runs.resolve_attention("apr-classify", None);
+        let cmd_card = remote_rt.pending_approval_for_chat("chat-1").expect("allowable owed card");
+        assert_eq!(cmd_card.approval_id, "apr-cmd");
+        assert!(cmd_card.can_allow);
+        assert_eq!(cmd_card.scopes, Some(vec![ApprovalScope::Chat, ApprovalScope::Always]));
+
+        // Register an owed-turn question and verify `pending_question_for_chat` + chat scoping.
+        app.services.host_runs.publish(
+            "owed-run-1",
+            "chat:questionnaire",
+            &json!({
+                "promptId": "q-owed-1",
+                "toolCallId": "tc-q1",
+                "questions": [{
+                    "header": "Target",
+                    "question": "Which target?",
+                    "multiSelect": false,
+                    "options": [
+                        { "label": "Staging", "description": "Deploy to staging environment" },
+                        { "label": "Production", "description": "Deploy to production environment" }
+                    ]
+                }]
+            }),
+        );
+        let q = remote_rt.pending_question_for_chat("chat-1").expect("owed pending question");
+        assert_eq!(q.prompt_id, "q-owed-1");
+        assert!(remote_rt.pending_question_for_chat("chat-other").is_none());
+        assert!(remote_rt.is_owed_turn_question("q-owed-1"));
+        assert!(!remote_rt.respond_question_from_host("chat-other", "q-owed-1", &json!({ "answers": [] })));
+
+        // After the 5-minute owed-turn lifetime passes, both cards expire and are refused.
+        clock.advance(5 * 60 * 1_000);
+        assert!(remote_rt.pending_approval_for_chat("chat-1").is_none());
+        assert!(remote_rt.pending_question_for_chat("chat-1").is_none());
+        assert!(!remote_rt.respond_approval_from_host("chat-1", "apr-cmd", ApprovalDecision::Allow, None));
+        assert!(!remote_rt.approve_window_run_as_host("chat-1", "apr-cmd", ApprovalDecision::Allow, None));
+        assert!(!remote_rt.respond_question_from_host("chat-1", "q-owed-1", &json!({ "answers": [] })));
     }
 }

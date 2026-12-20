@@ -88,6 +88,17 @@ pub fn remove(s: &mut App, key: &str) {
     }
 }
 
+/// Forgets one value under `user_data` from code that does not hold the window's state.
+pub(crate) fn remove_from(user_data: &std::path::Path, key: &str) {
+    let mut state = load_from(user_data);
+    if state.remove(key).is_some() {
+        let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
+        if let Err(error) = write_json_atomic(&user_data.join(RUST_UI_STATE_FILE), &Value::Object(state), options) {
+            eprintln!("aiden: {key} could not be removed ({error})");
+        }
+    }
+}
+
 /// Saves the whole set after several changes at once; nothing is written when none differ.
 pub(crate) fn replace(s: &mut App, state: Object) {
     if load(s) != state {
