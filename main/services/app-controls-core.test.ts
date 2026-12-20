@@ -15,7 +15,7 @@ import {
 } from "../../renderer/shared/app-controls.js";
 import { aidenAppGuidance, readAidenHelp } from "./aiden-app-knowledge.js";
 import { aidenAppToolUnavailableReason, createAidenAppTools } from "./aiden-app-tools.js";
-import type { AppControlPanel } from "../../renderer/shared/app-controls.js";
+import { appControlRefusal, type AppControlPanel } from "../../renderer/shared/app-controls.js";
 
 function fixture(options: { admit?: (control: string) => void } = {}) {
   const state: AppControlState = {
@@ -373,7 +373,7 @@ test("new-chat model choices leave out embedding and reranking models", async ()
   );
 });
 
-test("theme and new-chat model controls: custom colors need a click, unknown models are refused, phones never see them", async () => {
+test("theme, custom colors, appearance studio, and new-chat model controls work freely on desktop while phones stay on v1 rows", async () => {
   const { getPresetVariant, normalizeAppearanceConfig } =
     await import("../../renderer/shared/appearance.js");
   const appearance = normalizeAppearanceConfig(undefined);
@@ -398,8 +398,31 @@ test("theme and new-chat model controls: custom colors need a click, unknown mod
     loadOperations: async () => [],
     saveOperations: async () => {},
     onChanged() {},
-    commit: async () => {
+    commit: async (op) => {
       commits++;
+      if (op.control === "appearance.theme") {
+        const preset = op.value as "moss";
+        state.settings.appearance = {
+          ...normalizeAppearanceConfig(state.settings.appearance),
+          light: getPresetVariant(preset, "light"),
+          dark: getPresetVariant(preset, "dark"),
+        };
+      } else if (op.control === "appearance.dark.accent") {
+        const current = normalizeAppearanceConfig(state.settings.appearance);
+        state.settings.appearance = {
+          ...current,
+          dark: { ...current.dark, preset: "custom", accent: String(op.value) },
+        };
+      } else if (op.control === "appearance.uiFontSize") {
+        const current = normalizeAppearanceConfig(state.settings.appearance);
+        state.settings.appearance = { ...current, uiFontSize: Number(op.value) };
+      } else if (op.control === "appearance.light.translucentSidebar") {
+        const current = normalizeAppearanceConfig(state.settings.appearance);
+        state.settings.appearance = {
+          ...current,
+          light: { ...current.light, translucentSidebar: Boolean(op.value) },
+        };
+      }
     },
   });
   const agent: AppControlContext = {
@@ -412,17 +435,67 @@ test("theme and new-chat model controls: custom colors need a click, unknown mod
   const theme = appearanceRows.rows.find((row) => row.id === "appearance.theme")!;
   assert.equal(theme.value, "custom");
   assert.ok(theme.options?.some((option) => option.value === "moss"));
-  await assert.rejects(
-    service.apply(
-      {
-        control: "appearance.theme",
-        value: "moss",
-        expectedRevision: theme.revision,
-        operationId: "t",
-      },
-      agent,
-    ),
-    /foreground confirmation/u,
+  // Switching from custom theme to a preset succeeds directly without confirmation.
+  const presetReceipt = await service.apply(
+    {
+      control: "appearance.theme",
+      value: "moss",
+      expectedRevision: theme.revision,
+      operationId: "t-preset",
+    },
+    agent,
+  );
+  assert.equal(presetReceipt.status, "applied");
+  // Setting a custom hex color directly succeeds without confirmation (case-normalized).
+  const darkAccent = (await service.snapshot("appearance", agent)).rows.find(
+    (row) => row.id === "appearance.dark.accent",
+  )!;
+  assert.equal(darkAccent.kind, "color");
+  const colorReceipt = await service.apply(
+    {
+      control: "appearance.dark.accent",
+      value: "#FF6600",
+      expectedRevision: darkAccent.revision,
+      operationId: "t-color",
+    },
+    agent,
+  );
+  assert.equal(colorReceipt.status, "applied");
+  assert.equal(colorReceipt.value, "#ff6600");
+  // Setting numeric font size and boolean appearance toggles also applies directly without confirmation.
+  const uiFontSize = (await service.snapshot("appearance", agent)).rows.find(
+    (row) => row.id === "appearance.uiFontSize",
+  )!;
+  const fontReceipt = await service.apply(
+    {
+      control: "appearance.uiFontSize",
+      value: "16",
+      expectedRevision: uiFontSize.revision,
+      operationId: "t-font",
+    },
+    agent,
+  );
+  assert.equal(fontReceipt.status, "applied");
+  // Reject invalid hex color and out-of-range font size.
+  assert.throws(
+    () =>
+      parseAppControlOperation({
+        control: "appearance.dark.accent",
+        value: "red",
+        expectedRevision: "r",
+        operationId: "o",
+      }),
+    /hex color/u,
+  );
+  assert.throws(
+    () =>
+      parseAppControlOperation({
+        control: "appearance.uiFontSize",
+        value: "30",
+        expectedRevision: "r",
+        operationId: "o",
+      }),
+    /integer from 12 to 18/u,
   );
   const model = (await service.snapshot("models", agent)).rows[0];
   assert.equal(model.value, "lmstudio::qwen3-8b");
@@ -438,7 +511,7 @@ test("theme and new-chat model controls: custom colors need a click, unknown mod
     ),
     /not available for new chats/u,
   );
-  assert.equal(commits, 0);
+  assert.equal(commits, 3);
   // Paired phones reject cards with rows they do not know, so they get the v1 rows only.
   const phone = await service.snapshot("appearance", { ...agent, remote: true });
   assert.deepEqual(
@@ -446,6 +519,31 @@ test("theme and new-chat model controls: custom colors need a click, unknown mod
     ["appearance.mode", "appearance.chatWidth", "appearance.reduceMotion"],
   );
   assert.deepEqual((await service.snapshot("models", { ...agent, remote: true })).rows, []);
+  assert.deepEqual(
+    (await service.snapshot("appearance-details", { ...agent, remote: true })).rows,
+    [],
+  );
+});
+
+test("aiden_set_preference shows a one-step confirmation card when enabling a capability or under Ask policy", async () => {
+  const f = fixture();
+  f.state.settings.memoryEnabled = false;
+  const local = appTools(f, { remote: false });
+  const enableResult = await local.tool("aiden_set_preference").execute(
+    "c-enable",
+    {
+      control: "memory.enabled",
+      value: true,
+      expectedRevision: appControlRevision(f.state, "memory.enabled"),
+      operationId: "op-enable",
+    },
+    undefined,
+    undefined,
+  );
+  assert.match(JSON.stringify(enableResult.content), /foreground_required/u);
+  assert.equal(local.panels.length, 1);
+  assert.equal(local.panels[0].topic, "memory");
+  assert.equal(f.commits(), 0);
 });
 
 function appTools(f: ReturnType<typeof fixture>, turn: { remote: boolean }) {
@@ -550,4 +648,12 @@ test("on this computer every app tool runs, and aiden_open needs a window that a
     aidenAppToolUnavailableReason("aiden_open", {}, { liveState: true, canOpen: false })!,
     /no Aiden window asked/u,
   );
+});
+
+test("an agent may only change things without asking under Safe controls", () => {
+  assert.equal(appControlRefusal("safe", "change"), undefined);
+  assert.equal(appControlRefusal("ask", "open"), undefined);
+  assert.match(appControlRefusal("ask", "change") ?? "", /Ask every time/u);
+  assert.match(appControlRefusal("disabled", "open") ?? "", /turned off/u);
+  assert.match(appControlRefusal("disabled", "change") ?? "", /turned off/u);
 });

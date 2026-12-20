@@ -469,6 +469,7 @@ export async function createMemoryExtension(options: {
   provenance?: MemoryProvenance;
   enabled?: () => Promise<boolean>;
   beforeRecall?: () => Promise<void>;
+  onChanged?: () => void;
 }): Promise<PiAgentRuntimeExtension> {
   const prompt = formatAlwaysOnMemory(options.scope, await options.store.alwaysOn(options.scope));
   const recall: AgentTool = declarePiRuntimeReplay(
@@ -549,6 +550,7 @@ export async function createMemoryExtension(options: {
               supersedesId: proposal.supersedesId,
               confidence: 1,
             });
+            options.onChanged?.();
             return {
               content: [{ type: "text", text: `Saved approved fact [memory:${fact.id}].` }],
               details: null,
@@ -578,6 +580,7 @@ export async function createMemoryExtension(options: {
             const factId = (parameters as { factId?: unknown }).factId;
             if (typeof factId !== "string") throw new Error("The memory fact ID is invalid.");
             const removed = await options.store.remove(options.scope, factId);
+            if (removed) options.onChanged?.();
             return {
               content: [
                 {
