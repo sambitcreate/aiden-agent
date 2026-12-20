@@ -84,10 +84,13 @@ test("manual Run now issues an atomic host input that the real Open work tool ca
     },
     ports: async () => ({
       send,
-      state: (id) => runtime.state(id),
-      submissionForRequest: (id, request) => runtime.submissionForRequest(id, request),
-      awaitReply: (id, submission, signal) => runtime.awaitReply(id, submission, signal),
-      markSilent: (id, submission) => runtime.markSilent(id, submission),
+      state: (id, routineId) =>
+        routineId ? runtime.routineState(id, routineId) : runtime.state(id),
+      submissionForRequest: (id, request, routineId) =>
+        runtime.submissionForRequest(id, request, routineId),
+      awaitReply: (id, submission, signal, routineId) =>
+        runtime.awaitReply(id, submission, signal, routineId),
+      markSilent: (id, submission, routineId) => runtime.markSilent(id, submission, routineId),
     }),
   });
   const trigger = { kind: "manual" as const, key: "accepted-manual" };
@@ -100,7 +103,9 @@ test("manual Run now issues an atomic host input that the real Open work tool ca
   if (snapshot.items[0]!.source.kind !== "routine") return;
   assert.equal(snapshot.items[0]!.source.routineId, task.id);
   assert.equal(snapshot.items[0]!.source.runId, requestId);
-  const entries = (await (await runtime.conversation(botId)).context(BACKGROUND_CONTEXT)).entries;
+  const entries = (
+    await (await runtime.routineConversation(botId, task.id)).context(BACKGROUND_CONTEXT)
+  ).entries;
   const input = entries.find((entry) => entry.kind === "aiden.routine-input")!;
   assert.deepEqual((input.data as { routineOrigin: unknown }).routineOrigin, {
     version: 1,
