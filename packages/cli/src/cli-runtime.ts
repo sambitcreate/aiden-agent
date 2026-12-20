@@ -3,8 +3,9 @@
  * a dynamic import so `aiden --version` and `aiden help` never evaluate pi,
  * the providers, or the Aiden cores.
  *
- * Aiden's CLI is a headless server and its administration commands. Pi's
- * interactive terminal UI, print mode and JSON/RPC modes are not reachable: a
+ * Aiden's CLI is a headless server, its administration commands and the
+ * one-task `aiden run`. Pi's interactive terminal UI, print mode and JSON/RPC
+ * modes are not reachable: a
  * flag, removed command or bare prompt gets one line saying so, and any other
  * unknown word gets an unknown-command line.
  */
