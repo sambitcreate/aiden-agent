@@ -499,11 +499,43 @@ accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "150
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
 
-# Dependencies build without debug info and with light optimisation, so tests and golden renders
-# stay fast; the hot rendering crates build fully optimised (copied from opencode-rune).
+# Workspace crates keep line tables only: backtraces and profilers still resolve file:line, with
+# far less debuginfo to write and link than full `debug = true`.
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies build without debug info at opt-level 2, so tests and golden renders stay fast; the
+# hot rendering crates below build fully optimised (copied from opencode-rune). Never opt-level 1:
+# rustc 1.99.1 miscompiles a safe `#[derive(PartialEq)]` comparison at -O1 on AArch64 (0 and 2
+# are correct; see docs/opencode-rune-learnings.md).
 [profile.dev.package."*"]
 debug = false
-opt-level = 1
+opt-level = 2
+codegen-units = 32
+
+# Build scripts and proc macros run once per build: compile them fast, not run them fast.
+[profile.dev.build-override]
+opt-level = 0
+debug = false
+
+# `package."*"` outranks `build-override`, so the proc-macro and build-script stacks are named
+# here to keep them at -O0.
+[profile.dev.package.syn]
+opt-level = 0
+[profile.dev.package.proc-macro2]
+opt-level = 0
+[profile.dev.package.quote]
+opt-level = 0
+[profile.dev.package.serde_derive]
+opt-level = 0
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+[profile.dev.package.async-trait]
+opt-level = 0
+[profile.dev.package.cc]
+opt-level = 0
+[profile.dev.package.pkg-config]
+opt-level = 0
 
 [profile.dev.package.rune]
 opt-level = 3
@@ -541,6 +573,19 @@ incremental = false
 inherits = "release"
 lto = false
 codegen-units = 16
+
+# Near-release speed with a much shorter link: thin LTO across 16 codegen units.
+[profile.release-thin]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = false
+
+# `release-quick` with line tables, for profilers (Instruments, perf, samply) to symbolicate.
+[profile.perf]
+inherits = "release-quick"
+debug = 1
+incremental = false
 
 # Fastest edit-compile-run loop for local dev.
 [profile.dev-fast]

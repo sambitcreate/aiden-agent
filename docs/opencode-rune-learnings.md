@@ -27,11 +27,14 @@ persistent blur/glass effects.
 
 ## Executive summary — what to copy, in order
 
-1. **Fix the dev-profile correctness hazard immediately.** Both projects pin `rustc 1.99.1`, but
-   Aiden still sets `[profile.dev.package."*"] opt-level = 1` (`rust/Cargo.toml:504-506`). OpenCode
-   documents that `rustc 1.99.1` miscompiles a safe `#[derive(PartialEq)]` on AArch64 at `-O1` and
-   uses `-O2`/CGU 32 for external dependencies, `-O0` for build scripts/proc-macros/cold crates, and
-   `-O3` only for a short hot-crate list (`packages/desktop/Cargo.toml:171-321`).
+1. **Fix the dev-profile correctness hazard immediately.** Both projects pin `rustc 1.99.1`, and
+   at the time of this audit Aiden set `[profile.dev.package."*"] opt-level = 1` (`rust/Cargo.toml:504-506`).
+   OpenCode documents that `rustc 1.99.1` miscompiles a safe `#[derive(PartialEq)]` on AArch64 at
+   `-O1` and uses `-O2`/CGU 32 for external dependencies, `-O0` for build scripts/proc-macros/cold
+   crates, and `-O3` only for a short hot-crate list (`packages/desktop/Cargo.toml:171-321`).
+   **Fixed in Wave 1 (W1-1):** dependencies now build at `-O2`/CGU 32 with `debug = false`,
+   workspace crates use `debug = "line-tables-only"`, build scripts/proc-macros build at `-O0`, and
+   `release-thin`/`perf` profiles were added (`rust/Cargo.toml`).
 2. **Stop paying the macOS Metal blur tax.** Any persistent `.backdrop_blur()` flips
    `CAMetalLayer` to `framebufferOnly = false` and can pin **42–135 MiB** of AGX blit slabs.
    OpenCode keeps persistent chrome opaque and uses blur only on transient overlays. Aiden has
