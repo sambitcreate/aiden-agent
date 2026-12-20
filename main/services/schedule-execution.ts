@@ -729,6 +729,7 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       const servers = selectedMcpServers(
         await configStore.listMcpServers(),
         toolPolicy.mcpServerIds,
+        { workspaceId: task.workspaceId },
       );
       if (toolPolicy.mcpServerBindings) {
         assertScheduledMcpServerBindings(servers, toolPolicy.mcpServerBindings);

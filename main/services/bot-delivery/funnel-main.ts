@@ -16,6 +16,7 @@ import {
   type BotDeliveryFunnel,
   type BotDeliveryInput,
 } from "./funnel.js";
+import type { BotDeliveryClass } from "./log.js";
 import { countedToday, createBotDeliveryGate } from "./gate.js";
 import { botStore } from "../bot-store.js";
 import { resolveBotInterruptions } from "../../../renderer/shared/bots.js";
@@ -33,6 +34,26 @@ function categoryForBotDelivery(input: BotDeliveryInput): NotificationEventCateg
 }
 
 let liveFunnel: BotDeliveryFunnel | undefined;
+export type BotDeliveryPushRow = {
+  id: string;
+  botId: string;
+  class: BotDeliveryClass;
+  title: string;
+  body: string;
+  status?: "succeeded" | "failed" | "info";
+  dedupeKey: string;
+  routineId?: string;
+  requestId?: string;
+  requiredCapability?: string;
+  quiet?: boolean;
+};
+let pushSink: ((row: BotDeliveryPushRow) => void) | undefined;
+
+export function setBotDeliveryPushSink(
+  sink: ((row: BotDeliveryPushRow) => void) | undefined,
+): void {
+  pushSink = sink;
+}
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 let flushInterval: ReturnType<typeof setInterval> | undefined;
 let flushStarted = false;
@@ -63,6 +84,25 @@ export function botDeliveryFunnel(): BotDeliveryFunnel {
     }),
     botName: async (botId) => (await botStore.get(botId))?.name,
     inFront: botChatInFront,
+    push: (input) => {
+      try {
+        pushSink?.({
+          id: input.requestId ?? input.dedupeKey,
+          botId: input.botId,
+          class: input.class,
+          title: input.title,
+          body: input.body,
+          ...(input.status ? { status: input.status } : {}),
+          dedupeKey: input.dedupeKey,
+          ...(input.routineTask?.id ? { routineId: input.routineTask.id } : {}),
+          ...(input.requestId ? { requestId: input.requestId } : {}),
+          ...(input.requiredCapability ? { requiredCapability: input.requiredCapability } : {}),
+          ...(input.quiet ? { quiet: true } : {}),
+        });
+      } catch {
+        // Push fan-out is best-effort and never blocks local delivery.
+      }
+    },
     mac: async (input) => {
       // An issue, a digest, or a held routine result sent from the log is the
       // funnel's own banner, following the hand-off notifier: only while no

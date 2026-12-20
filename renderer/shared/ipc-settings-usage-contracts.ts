@@ -72,6 +72,8 @@ export interface McpServer {
   exposure?: McpExposure;
   /** Raw remote tool names withheld from every model surface. */
   hiddenTools?: string[];
+  /** When set, restricts this MCP server to only these workspace IDs (never leaked to other workspaces, future worktrees, or Bots). */
+  allowedWorkspaceIds?: string[];
 }
 
 /** An Agent Skill — instructions exposed to the model as a callable tool. */
@@ -395,6 +397,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   chatCheckBacks?: boolean;
   /** Settings → Scheduled tasks → While you're away. Omitted means on; only `false` is stored. */
   keepAwakeWhileWorking?: boolean;
+  /** Hold awake on AC power within 60 minutes of an upcoming recurring Bot routine. */
+  keepAwakeForBotRoutines?: boolean;
   /** Aiden assistant window, hotkey, and proactivity settings. */
   assistant?: AssistantConfig;
   /** Device-local display name used by the private usage profile. */
