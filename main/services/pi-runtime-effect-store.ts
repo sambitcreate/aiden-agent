@@ -1437,37 +1437,66 @@ export class PiRuntimeEffectStore {
 
   /** Publish only after the Pi recovery boundary and its idempotency marker commit. */
   async markRecoveryRecorded(value: unknown): Promise<DurablePiRuntimeEffect> {
+    const [recovered] = await this.markRecoveryRecordedBatch([value]);
+    return recovered!;
+  }
+
+  /**
+   * Publish a batch of recovery-recorded markers inside a single SQLite WAL
+   * transaction so multi-effect recovery avoids per-effect commits and stays
+   * atomic on ownership or state mismatches.
+   */
+  async markRecoveryRecordedBatch(values: readonly unknown[]): Promise<DurablePiRuntimeEffect[]> {
     this.requireReady();
-    const owner = parseDurablePiRuntimeEffectOwner(value);
-    if (!owner) throw new Error("Invalid Pi runtime effect recovery owner.");
+    if (values.length === 0) return [];
+    const owners: DurablePiRuntimeEffectOwner[] = [];
+    for (const value of values) {
+      const owner = parseDurablePiRuntimeEffectOwner(value);
+      if (!owner) throw new Error("Invalid Pi runtime effect recovery owner.");
+      owners.push(owner);
+    }
     const recordedAt = this.currentTime();
-    const local = this.localUnknown.get(owner.effectId);
-    const recovered = this.transaction((sql) => {
-      const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
-      const durable = row ? rowToEffect(row) : undefined;
-      if (!durable || !ownerMatches(durable, owner) || (local && !ownerMatches(local, owner))) {
-        throw new Error("Pi runtime effect recovery ownership mismatch.");
+    const { recovered, clearedEffectIds } = this.transaction((sql) => {
+      const results: DurablePiRuntimeEffect[] = [];
+      const cleared: string[] = [];
+      let changed = false;
+      for (const owner of owners) {
+        const local = this.localUnknown.get(owner.effectId);
+        const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
+        const durable = row ? rowToEffect(row) : undefined;
+        if (!durable || !ownerMatches(durable, owner) || (local && !ownerMatches(local, owner))) {
+          throw new Error("Pi runtime effect recovery ownership mismatch.");
+        }
+        const effect = local ?? durable;
+        if (effect.recoveryRecordedAt !== undefined) {
+          results.push(structuredClone(effect));
+          cleared.push(owner.effectId);
+          continue;
+        }
+        if (!isPiRuntimeEffectTerminal(effect.state)) {
+          throw new Error("An active Pi runtime effect cannot be recovery-recorded.");
+        }
+        const next: DurablePiRuntimeEffect = {
+          ...effect,
+          recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
+        };
+        sql.markEffectRecoveryRecorded.run(
+          next.state,
+          next.updatedAt,
+          next.terminalDigest ?? TERMINAL_WRITE_UNKNOWN,
+          next.recoveryRecordedAt!,
+          owner.effectId,
+        );
+        changed = true;
+        results.push(structuredClone(next));
+        cleared.push(owner.effectId);
       }
-      const effect = local ?? durable;
-      if (effect.recoveryRecordedAt !== undefined) return structuredClone(effect);
-      if (!isPiRuntimeEffectTerminal(effect.state)) {
-        throw new Error("An active Pi runtime effect cannot be recovery-recorded.");
-      }
-      const next: DurablePiRuntimeEffect = {
-        ...effect,
-        recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
-      };
-      sql.markEffectRecoveryRecorded.run(
-        next.state,
-        next.updatedAt,
-        next.terminalDigest ?? TERMINAL_WRITE_UNKNOWN,
-        next.recoveryRecordedAt!,
-        owner.effectId,
-      );
-      sql.bumpRevision.run();
-      return structuredClone(next);
+      if (changed) sql.bumpRevision.run();
+      return { recovered: results, clearedEffectIds: cleared };
     });
-    this.localUnknown.delete(owner.effectId);
+    for (const effectId of clearedEffectIds) {
+      this.localUnknown.delete(effectId);
+    }
     return recovered;
   }
 

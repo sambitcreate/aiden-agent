@@ -9,6 +9,7 @@ import { localComputerNoun } from "../../renderer/shared/computer-noun.js";
 import { workspaceIntakeService } from "./workspace-intake-main.js";
 import { mcpLiveStatus } from "./mcp-status-events.js";
 import { remoteAppControls } from "./aiden-remote-app-controls.js";
+import { remoteAppProposals } from "./aiden-remote-app-proposals.js";
 import { publishAppControlsChanged } from "./app-controls-events-main.js";
 import { AidenRemoteProviderService } from "./aiden-remote-providers.js";
 import {
@@ -559,6 +560,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     git: AidenRemoteGitService;
     schedules: AidenRemoteScheduleService;
     appControls: typeof remoteAppControls;
+    appProposals: typeof remoteAppProposals;
     providers: AidenRemoteProviderService;
     memorySettings: AidenRemoteMemorySettingsService;
     approvalSettings: AidenRemoteApprovalSettingsService;
@@ -1725,6 +1727,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           git,
           schedules,
           appControls: remoteAppControls,
+          appProposals: remoteAppProposals,
           providers,
           memorySettings,
           approvalSettings,

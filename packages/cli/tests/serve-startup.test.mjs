@@ -709,3 +709,165 @@ test("linuxMdnsInstallHint gives distro-aware Arch/Omarchy, Fedora, Debian, and 
   assert.match(fallback, /apt install avahi-daemon avahi-utils/u);
   assert.match(fallback, /pacman -S avahi nss-mdns/u);
 });
+
+test("rotateServeLogIfNeeded bounds serve.log at startup and during live copytruncate rotation", async () => {
+  const { rotateServeLogIfNeeded } = await import("../dist/parity-test-api.js");
+  const {
+    closeSync,
+    existsSync,
+    linkSync,
+    openSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+    writeSync,
+  } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "aiden-serve-log-rotate-"));
+  try {
+    const log = join(dir, "serve.log");
+    const backup = join(dir, "serve.log.1");
+
+    // Below threshold: no-op.
+    writeFileSync(log, "a".repeat(200), { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), false);
+    assert.equal(existsSync(backup), false);
+
+    // Startup rotation (<= 2x maxBytes): renames to serve.log.1.
+    writeFileSync(log, "b".repeat(300), { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), true);
+    assert.equal(existsSync(log), false);
+    assert.equal(readFileSync(backup, "utf8"), "b".repeat(300));
+
+    // Startup rotation on oversized (> 2x maxBytes) log: preserves only trailing maxBytes.
+    writeFileSync(log, `${"x".repeat(700)}${"z".repeat(256)}`, { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), true);
+    assert.equal(existsSync(log), false);
+    assert.equal(readFileSync(backup, "utf8"), "z".repeat(256));
+
+    // Live copyTruncate without forceCopyTruncate is a no-op when stdio does not target serve.log.
+    writeFileSync(log, "u".repeat(400), { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256, copyTruncate: true }), false);
+    assert.equal(statSync(log).size, 400);
+    rmSync(log, { force: true });
+
+    // Live copytruncate rotation with an open O_APPEND descriptor keeps writes at offset 0.
+    const fd = openSync(log, "a", 0o600);
+    try {
+      writeSync(fd, `${"p".repeat(100)}${"q".repeat(256)}`);
+      assert.equal(
+        rotateServeLogIfNeeded(dir, {
+          maxBytes: 256,
+          copyTruncate: true,
+          forceCopyTruncate: true,
+        }),
+        true,
+      );
+      assert.equal(readFileSync(backup, "utf8"), "q".repeat(256));
+      assert.equal(statSync(log).size, 0);
+      writeSync(fd, "after-rotate\n");
+      assert.equal(readFileSync(log, "utf8"), "after-rotate\n");
+    } finally {
+      closeSync(fd);
+    }
+
+    // Hard-linked serve.log (nlink > 1) is refused in both startup and copyTruncate modes.
+    const hardTarget = join(dir, "hard-target.txt");
+    writeFileSync(hardTarget, "h".repeat(400), { mode: 0o600 });
+    rmSync(log, { force: true });
+    linkSync(hardTarget, log);
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), false);
+    assert.equal(
+      rotateServeLogIfNeeded(dir, { maxBytes: 256, copyTruncate: true, forceCopyTruncate: true }),
+      false,
+    );
+    assert.equal(readFileSync(hardTarget, "utf8"), "h".repeat(400));
+
+    // Symlink at serve.log is refused without touching the target.
+    const outside = join(dir, "outside.txt");
+    writeFileSync(outside, "o".repeat(400), { mode: 0o600 });
+    rmSync(log, { force: true });
+    symlinkSync(outside, log);
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), false);
+    assert.equal(
+      rotateServeLogIfNeeded(dir, { maxBytes: 256, copyTruncate: true, forceCopyTruncate: true }),
+      false,
+    );
+    assert.equal(readFileSync(outside, "utf8"), "o".repeat(400));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("JsonStore.update elides rewriting the file on byte-identical no-op mutations", async () => {
+  const { JsonStore } = await import("../dist/parity-test-api.js");
+  const { existsSync, statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "aiden-jsonstore-noop-"));
+  try {
+    const file = join(dir, "state.json");
+    const store = new JsonStore(file, { count: 0 });
+    // First update creates the file even when draft stays equal to fallback.
+    await store.update(() => {});
+    assert.equal(existsSync(file), true);
+    const before = statSync(file);
+
+    // Byte-identical no-op update must not replace the file inode.
+    await store.update((draft) => draft.count);
+    const afterNoop = statSync(file);
+    assert.equal(afterNoop.ino, before.ino, "no-op update did not rewrite/replace the file");
+
+    // Real mutation replaces the file atomically and persists the new value.
+    await store.update((draft) => {
+      draft.count = 42;
+    });
+    assert.deepEqual(await store.load(), { count: 42 });
+
+    // Permissive file permissions must be re-hardened to 0o600 instead of elided.
+    const { chmodSync, lstatSync, symlinkSync } = await import("node:fs");
+    chmodSync(file, 0o644);
+    await store.update(() => {});
+    assert.equal(statSync(file).mode & 0o777, 0o600, "permissive mode must be re-hardened");
+
+    // A symlink at the destination must never be elided over; atomic rename replaces it.
+    const target = join(dir, "target.json");
+    writeFileSync(target, `${JSON.stringify({ count: 42 }, null, 2)}\n`, { mode: 0o600 });
+    rmSync(file);
+    symlinkSync(target, file);
+    await store.update(() => {});
+    assert.equal(lstatSync(file).isSymbolicLink(), false, "symlink must be replaced atomically");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rotateServeLogIfNeeded refuses copyTruncate on non-append foreground stdout redirection", async () => {
+  const { openSync, closeSync, statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "aiden-serve-log-nonappend-"));
+  try {
+    const log = join(dir, "serve.log");
+    writeFileSync(log, "z".repeat(400), { mode: 0o600 });
+    // Open with O_WRONLY (without O_APPEND), matching foreground `aiden serve > serve.log`.
+    const fd = openSync(log, "r+");
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `import { rotateServeLogIfNeeded } from ${JSON.stringify(new URL("../dist/parity-test-api.js", import.meta.url).href)};
+           const rotated = rotateServeLogIfNeeded(${JSON.stringify(dir)}, { maxBytes: 128, copyTruncate: true });
+           process.exit(rotated ? 10 : 0);`,
+        ],
+        { stdio: ["ignore", fd, fd] },
+      );
+      assert.equal(
+        result.status,
+        0,
+        "copyTruncate must refuse untrusted non-append stdout redirection",
+      );
+    } finally {
+      closeSync(fd);
+    }
+    assert.equal(statSync(log).size, 400, "serve.log must remain un-truncated");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
