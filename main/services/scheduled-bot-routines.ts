@@ -9,6 +9,7 @@ import {
   type BotRoutineFailure,
 } from "../../renderer/shared/bot-routine-failure.js";
 import { formatBotRoutineLabel } from "../../renderer/shared/bot-routine-label.js";
+import { parseBotRoutineApprovedReadActions } from "../../renderer/shared/bot-routine-read-scope.js";
 import {
   parseBotRoutineSchedule,
   type BotRoutineSchedule,
@@ -19,6 +20,7 @@ import { BOT_LIMITS } from "../../renderer/shared/bots.js";
 import { redactCredentialTokens } from "../shared/redaction.js";
 import { botRoutineRetryRequestId } from "./schedule-store-core.js";
 import { BOT_ROUTINE_NOTES_HEADER } from "./bot-routine-notes.js";
+import { BOT_OPEN_WAITS_HEADER } from "./bot-waits/store.js";
 import type { BotDeliveryFunnel } from "./bot-delivery/funnel.js";
 import { botSurfaceHooks } from "./agent-surface-hooks.js";
 import type { HookDispatcher } from "./hooks/hook-types.js";
@@ -90,6 +92,13 @@ export function botRoutinePromptOf(text: string): string {
     const end = prompt.indexOf("\n\n");
     prompt = end < 0 ? "" : prompt.slice(end + 2);
   }
+  if (prompt.startsWith(`${BOT_OPEN_WAITS_HEADER}\n`)) {
+    const closeTag = "</open_waits>";
+    const end = prompt.indexOf(closeTag);
+    if (end >= 0) {
+      prompt = prompt.slice(end + closeTag.length).replace(/^\n+/u, "");
+    }
+  }
   const suffix = `\n\n${BOT_ROUTINE_SILENT_INSTRUCTION}`;
   if (prompt.endsWith(suffix)) return prompt.slice(0, -suffix.length);
   return prompt.endsWith(BOT_ROUTINE_SILENT_INSTRUCTION)
@@ -147,6 +156,8 @@ export interface BotRoutineExecutorPorts extends BotRoutinePorts {
   canRetryRoutineRequest?(botId: string, requestId: string): Promise<boolean>;
   /** The notes this routine kept from earlier runs, rendered; "" when none. */
   routineNotes?(botId: string, taskId: string): Promise<string>;
+  /** True once when the Bot explicitly called `routine_no_update` on this routine run. */
+  consumeNoUpdate?(botId: string, requestId: string): boolean | Promise<boolean>;
   /** True once when the stuck-run watchdog stopped this Bot's current run. */
   consumeStall?(botId: string, submissionId: string): boolean | Promise<boolean>;
   /** The Bot's behavior fingerprint now, recorded on the run. */
@@ -372,6 +383,7 @@ function routineOrigin(
             : trigger.kind === "retry"
               ? "retry"
               : "catch_up",
+    ...(task.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true as const } : {}),
   };
 }
 
@@ -534,6 +546,10 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
       if (replayable(trigger)) throw new RoutineOutcomeUnknown(message(error));
       throw error;
     }
+    // Always clear any stale quiet flag on non-completed exits so a later retry/catch-up isn't poisoned.
+    if (outcome.kind !== "completed") {
+      await ports.consumeNoUpdate?.(task.botId, requestId);
+    }
     // The watchdog stopped a run that made no progress: a retryable stall,
     // not the person's Stop.
     const stalled = (await ports.consumeStall?.(task.botId, submission.submissionId)) === true;
@@ -571,7 +587,11 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         return { result: "skipped", reason: "bot_paused", output: "", surface: false };
       throw new Error("The Bot was interrupted while working on this routine.");
     }
-    if (isSilentBotRoutineReply(outcome.text)) {
+    const markedNoUpdate = (await ports.consumeNoUpdate?.(task.botId, requestId)) === true;
+    const claim = ports.checkClaims
+      ? await ports.checkClaims(task.botId).catch(() => undefined)
+      : undefined;
+    if ((isSilentBotRoutineReply(outcome.text) || markedNoUpdate) && !claim?.toolNames.length) {
       try {
         await ports.markSilent(task.botId, submission.submissionId);
       } catch (error) {
@@ -582,9 +602,6 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     // A reply that says a failed step worked still reaches the person, with
     // one fixed line naming the step, and counts toward the failure streak.
-    const claim = ports.checkClaims
-      ? await ports.checkClaims(task.botId).catch(() => undefined)
-      : undefined;
     if (claim?.toolNames.length) {
       return {
         result: "success",
@@ -851,6 +868,8 @@ export interface BotRoutine {
   overdueSince?: number;
   /** The Bot set this one-time routine for itself (`wake_up`); the person can only cancel it. */
   wakeUp?: { setAt: number };
+  /** Person-approved strictly read-only connector action slugs allowed unattended on this routine. */
+  approvedReadActions?: string[];
   updatedAt: number;
 }
 
@@ -860,6 +879,8 @@ export interface BotRoutineCreateInput {
   schedule: BotRoutineSchedule;
   prompt: string;
   timezone?: string;
+  /** Optional person-approved read-only connector action slugs for unattended runs. */
+  approvedReadActions?: string[];
   /**
    * Main-only (never parsed from IPC or Remote): the Bot proposal being
    * accepted. Creating twice with the same id returns the first routine.
@@ -869,6 +890,8 @@ export interface BotRoutineCreateInput {
   wakeUp?: ScheduledTask["wakeUp"];
   /** Main-only (never parsed from IPC or Remote): false adds it paused (a Template's routine). */
   enabled?: boolean;
+  /** Main-only (never parsed from IPC or Remote): true when written directly by the Bot's `routines` tool without person review. */
+  modelAuthoredPrompt?: boolean;
 }
 
 export interface BotRoutineUpdateInput {
@@ -880,6 +903,8 @@ export interface BotRoutineUpdateInput {
   prompt?: string;
   timezone?: string;
   enabled?: boolean;
+  /** Optional person-approved read-only connector action slugs (`[]` clears existing). */
+  approvedReadActions?: string[];
 }
 
 export interface BotRoutineDeleteInput {
@@ -934,14 +959,24 @@ function timezone(value: unknown): string | undefined {
 }
 
 export function parseBotRoutineCreate(value: unknown): BotRoutineCreateInput {
-  const fields = record(value, ["botId", "name", "schedule", "prompt"], ["timezone"], "routine");
+  const fields = record(
+    value,
+    ["botId", "name", "schedule", "prompt"],
+    ["timezone", "approvedReadActions"],
+    "routine",
+  );
   const zone = timezone(fields.timezone);
+  const approvedReadActions =
+    fields.approvedReadActions !== undefined
+      ? (parseBotRoutineApprovedReadActions(fields.approvedReadActions) ?? [])
+      : undefined;
   return {
     botId: parseBotRoutineBotId(fields.botId),
     name: text(fields.name, "routine name", BOT_ROUTINE_NAME_LIMIT),
     schedule: parseBotRoutineSchedule(fields.schedule),
     prompt: text(fields.prompt, "routine message", BOT_ROUTINE_PROMPT_LIMIT),
     ...(zone ? { timezone: zone } : {}),
+    ...(approvedReadActions && approvedReadActions.length > 0 ? { approvedReadActions } : {}),
   };
 }
 
@@ -949,7 +984,7 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
   const fields = record(
     value,
     ["botId", "id", "expectedUpdatedAt"],
-    ["name", "schedule", "prompt", "timezone", "enabled"],
+    ["name", "schedule", "prompt", "timezone", "enabled", "approvedReadActions"],
     "routine update",
   );
   if (
@@ -962,6 +997,10 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
   if (fields.enabled !== undefined && typeof fields.enabled !== "boolean")
     invalid("routine update");
   const zone = timezone(fields.timezone);
+  const approvedReadActions =
+    fields.approvedReadActions !== undefined
+      ? (parseBotRoutineApprovedReadActions(fields.approvedReadActions) ?? [])
+      : undefined;
   return {
     botId: parseBotRoutineBotId(fields.botId),
     id: routineId(fields.id),
@@ -977,6 +1016,7 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
       : {}),
     ...(zone ? { timezone: zone } : {}),
     ...(fields.enabled !== undefined ? { enabled: fields.enabled } : {}),
+    ...(approvedReadActions !== undefined ? { approvedReadActions } : {}),
   };
 }
 
@@ -1088,6 +1128,9 @@ export function projectBotRoutine(
       ? { overdueSince: task.nextRunAt }
       : {}),
     ...(task.wakeUp ? { wakeUp: { setAt: task.wakeUp.setAt } } : {}),
+    ...(task.approvedReadActions?.length
+      ? { approvedReadActions: [...task.approvedReadActions] }
+      : {}),
     updatedAt: task.updatedAt,
   };
 }
@@ -1169,6 +1212,10 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           : {}),
         ...(input.wakeUp !== undefined ? { wakeUp: input.wakeUp } : {}),
         ...(input.enabled === false ? { enabled: false } : {}),
+        ...(input.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true } : {}),
+        ...(input.approvedReadActions !== undefined
+          ? { approvedReadActions: input.approvedReadActions }
+          : {}),
         notify: true,
       });
       dependencies.notifyChanged({ botId: input.botId, routineId: task.id });
@@ -1193,6 +1240,11 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           botId: existing.botId,
           routineSchedule: input.schedule ?? existing.routineSchedule,
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          // A person editing the prompt in UI/IPC/Remote takes ownership of the prompt text.
+          ...(input.prompt !== undefined ? { modelAuthoredPrompt: false } : {}),
+          ...(input.approvedReadActions !== undefined
+            ? { approvedReadActions: input.approvedReadActions }
+            : {}),
         },
         { expectedUpdatedAt: existing.updatedAt },
       );
@@ -1222,6 +1274,82 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
         },
         { expectedUpdatedAt: existing.updatedAt },
       );
+      dependencies.notifyChanged({ botId, routineId: task.id });
+      return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
+    },
+
+    /** Turn a paused routine on (optionally updating its name, prompt, or schedule). */
+    async enable(
+      botId: string,
+      id: string,
+      patch?: { name?: string; prompt?: string; schedule?: BotRoutineSchedule },
+    ): Promise<BotRoutine> {
+      await requireBot(botId);
+      const existing = await owned(botId, id);
+      if (existing.wakeUp !== undefined) {
+        throw new Error("Wake-ups cannot be enabled or edited as routines.");
+      }
+      const promptRewritten = patch?.prompt !== undefined && patch.prompt !== existing.prompt;
+      const task = await dependencies.service.save(
+        {
+          id: existing.id,
+          name: patch?.name ?? existing.name,
+          mode: "llm",
+          cron: existing.cron,
+          timezone: existing.timezone,
+          prompt: patch?.prompt ?? existing.prompt,
+          permission: "read-only",
+          botId: existing.botId,
+          routineSchedule: patch?.schedule ?? existing.routineSchedule,
+          enabled: true,
+          ...(promptRewritten ? { approvedReadActions: [], modelAuthoredPrompt: true } : {}),
+        },
+        { expectedUpdatedAt: existing.updatedAt },
+      );
+      if (!existing.enabled && task.enabled && dependencies.routineResumed) {
+        // Defer outside the calling Bot tool task so issue status appends never
+        // re-enter the active session runtime lock and deadlock the turn.
+        void Promise.resolve()
+          .then(() => dependencies.routineResumed?.(botId, task.id))
+          .catch(() => undefined);
+      }
+      dependencies.notifyChanged({ botId, routineId: task.id });
+      return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
+    },
+
+    /** Update an existing routine directly without requiring a separate client CAS token. */
+    async updateDirect(
+      botId: string,
+      id: string,
+      patch: { name?: string; prompt?: string; schedule?: BotRoutineSchedule; enabled?: boolean },
+    ): Promise<BotRoutine> {
+      await requireBot(botId);
+      const existing = await owned(botId, id);
+      if (existing.wakeUp !== undefined) {
+        throw new Error("Wake-ups cannot be enabled or edited as routines.");
+      }
+      const promptRewritten = patch.prompt !== undefined && patch.prompt !== existing.prompt;
+      const task = await dependencies.service.save(
+        {
+          id: existing.id,
+          name: patch.name ?? existing.name,
+          mode: "llm",
+          cron: existing.cron,
+          timezone: existing.timezone,
+          prompt: patch.prompt ?? existing.prompt,
+          permission: "read-only",
+          botId: existing.botId,
+          routineSchedule: patch.schedule ?? existing.routineSchedule,
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(promptRewritten ? { approvedReadActions: [], modelAuthoredPrompt: true } : {}),
+        },
+        { expectedUpdatedAt: existing.updatedAt },
+      );
+      if (!existing.enabled && task.enabled && dependencies.routineResumed) {
+        void Promise.resolve()
+          .then(() => dependencies.routineResumed?.(botId, task.id))
+          .catch(() => undefined);
+      }
       dependencies.notifyChanged({ botId, routineId: task.id });
       return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
     },

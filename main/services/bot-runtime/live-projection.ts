@@ -453,6 +453,8 @@ type ProjectedTurn = {
   silent: boolean;
   quietCapable: boolean;
   retryText: string | null;
+  entryId?: string;
+  isPerson?: boolean;
 };
 
 interface ChangedStatusKeys {
@@ -554,12 +556,34 @@ function resetCheckpointState(state: TranscriptCheckpointState): void {
 }
 
 function findActiveTurnBoundary(entries: readonly EntryRecord[]): number {
+  let boundary = 0;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const record = entries[i]!;
-    if (record.kind === BOT_PEER_INPUT_KIND) return i;
-    if (isBotInputEntryKind(record.kind) && firstMessage(record)?.role === "user") return i;
+    if (record.kind === BOT_PEER_INPUT_KIND) {
+      boundary = i;
+      break;
+    }
+    if (isBotInputEntryKind(record.kind) && firstMessage(record)?.role === "user") {
+      boundary = i;
+      break;
+    }
   }
-  return 0;
+  if (boundary === 0) return 0;
+  const tailEntryIds = new Set<string>();
+  for (let i = boundary; i < entries.length; i += 1) {
+    tailEntryIds.add(String(entries[i]!.id));
+  }
+  for (let i = boundary; i < entries.length; i += 1) {
+    const record = entries[i]!;
+    if (isNotice(record) && record.data.notice === "silent") {
+      // A silent notice after the latest turn boundary that targets an earlier turn
+      // (or has no entryId) needs the earlier turn inside the same projection pass.
+      if (!record.data.entryId || !tailEntryIds.has(record.data.entryId)) {
+        return 0;
+      }
+    }
+  }
+  return boundary;
 }
 
 function hasSameRawPrefix(
@@ -602,14 +626,25 @@ function tailReferencesPrefixCall(
   startIndex: number,
   cp: TranscriptCheckpointState,
 ): boolean {
-  if (cp.prefixCallKeys.size === 0) return false;
+  const hasPrefixEntries = cp.prefixEntries.length > 0;
+  if (cp.prefixCallKeys.size === 0 && !hasPrefixEntries) return false;
   let localIssued: Map<string, number> | undefined;
   const currentKey = (toolCallId: string): string => {
     const count = localIssued?.get(toolCallId) ?? cp.issued.get(toolCallId) ?? 0;
     return `${count}:${toolCallId}`;
   };
+  const tailEntryIds = new Set<string>();
+  for (let i = startIndex; i < entries.length; i += 1) {
+    tailEntryIds.add(String(entries[i]!.id));
+  }
   for (let i = startIndex; i < entries.length; i += 1) {
     const record = entries[i]!;
+    if (hasPrefixEntries && isNotice(record) && record.data.notice === "silent") {
+      // A silent notice in the tail may refer to a turn already settled in the prefix.
+      if (!record.data.entryId || !tailEntryIds.has(record.data.entryId)) {
+        return true;
+      }
+    }
     if (record.kind === BOT_HANDOFF_RESULT_ENTRY_KIND) {
       const result = botHandoffResultOf(record.data);
       if (
@@ -907,6 +942,8 @@ function projectRange(
     return `${count}:${toolCallId}`;
   };
   let turn: ProjectedTurn | null = null;
+  const turns: ProjectedTurn[] = [];
+  const turnsByEntryId = new Map<string, ProjectedTurn>();
 
   const ruleHandoffRow = (key: string, at: number | undefined): BotTranscriptEntry | undefined => {
     const found = getRuleHandoff(key);
@@ -928,11 +965,34 @@ function projectRange(
   for (let i = startIndex; i < endIndex; i += 1) {
     const record = entries[i]!;
     const id = String(record.id);
+    if (record.kind === "aiden.routine-no-update") continue;
     if (isNotice(record)) {
       const notice = record.data;
       if (notice.notice === "routine") pendingRoutine = notice.label;
       else if (notice.notice === "hidden_input") pendingHidden = true;
-      else if (notice.notice === "interrupted" || notice.notice === "session_reset") {
+      else if (notice.notice === "silent") {
+        if (typeof notice.entryId === "string" && notice.entryId) {
+          const target = turnsByEntryId.get(notice.entryId);
+          if (target) target.silent = true;
+        } else if (typeof notice.submissionId === "string" && notice.submissionId) {
+          const byId = turnsByEntryId.get(notice.submissionId);
+          if (byId) {
+            byId.silent = true;
+          } else {
+            // Legacy silent notices without entryId only silence non-person turns so a
+            // newly started person turn is never hidden by an earlier routine's silent mark.
+            for (let k = turns.length - 1; k >= 0; k -= 1) {
+              const candidate = turns[k]!;
+              if (!candidate.isPerson) {
+                candidate.silent = true;
+                break;
+              }
+            }
+          }
+        } else if (turn && !turn.isPerson) {
+          turn.silent = true;
+        }
+      } else if (notice.notice === "interrupted" || notice.notice === "session_reset") {
         mapped.push({ entry: { id, type: "notice", notice: notice.notice }, turn });
       } else if (
         notice.notice === "routines_skipped" &&
@@ -1112,7 +1172,16 @@ function projectRange(
     const message = firstMessage(record);
     if (record.kind === BOT_PEER_MESSAGE_ENTRY_KIND || record.kind === BOT_PEER_INPUT_KIND) {
       if (record.kind === BOT_PEER_INPUT_KIND) {
-        turn = { start: mapped.length, silent: false, quietCapable: true, retryText: null };
+        turn = {
+          start: mapped.length,
+          silent: false,
+          quietCapable: true,
+          retryText: null,
+          entryId: id,
+          isPerson: false,
+        };
+        turns.push(turn);
+        turnsByEntryId.set(id, turn);
         pendingHidden = false;
         pendingRoutine = undefined;
       }
@@ -1141,14 +1210,27 @@ function projectRange(
     if (isBotInputEntryKind(record.kind) && message?.role === "user") {
       const content = message.content as UserContent;
       const text = textOf(content);
-      const quietCapable =
-        pendingHidden || pendingRoutine !== undefined || record.kind === BOT_MESSAGE_INPUT_KIND;
+      const isPersonTurn =
+        !pendingHidden &&
+        pendingRoutine === undefined &&
+        record.kind !== BOT_MESSAGE_INPUT_KIND &&
+        record.kind !== BOT_ROUTINE_INPUT_KIND;
       turn = {
         start: mapped.length,
         silent: false,
-        quietCapable,
-        retryText: quietCapable || !text.trim() ? null : text,
+        quietCapable: !isPersonTurn,
+        entryId: id,
+        isPerson: isPersonTurn,
+        retryText:
+          pendingHidden ||
+          pendingRoutine !== undefined ||
+          record.kind === BOT_MESSAGE_INPUT_KIND ||
+          !text.trim()
+            ? null
+            : text,
       };
+      turns.push(turn);
+      turnsByEntryId.set(id, turn);
       if (record.kind === BOT_MESSAGE_INPUT_KIND) {
         const input = botMessageInputOf(record.data);
         pendingRoutine = undefined;
@@ -1367,7 +1449,10 @@ export function projectBotTranscript(
     resetCheckpointState(checkpoint);
   }
   const boundary = findActiveTurnBoundary(entries);
-  if (tailReferencesPrefixCall(entries, checkpoint.rawPrefix.length, checkpoint)) {
+  if (
+    boundary < checkpoint.rawPrefix.length ||
+    tailReferencesPrefixCall(entries, checkpoint.rawPrefix.length, checkpoint)
+  ) {
     resetCheckpointState(checkpoint);
   }
   if (boundary > checkpoint.rawPrefix.length) {
