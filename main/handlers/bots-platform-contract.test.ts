@@ -29,7 +29,7 @@ test("Bot IPC registration is narrowed by the main-owned host policy", () => {
     const scope = createIpcCaptureScope<IpcInvokeHandler>();
     registerBotSurfaceLazyGroups({
       capabilities,
-      registerGroup: (name, channels, loadRegistrar) =>
+      registerGroup: (descriptor, loadRegistrar) =>
         createLazyIpcGroup(
           {
             handle: (channel, listener) =>
@@ -38,8 +38,7 @@ test("Bot IPC registration is narrowed by the main-owned host policy", () => {
               }),
             capture: (run) => scope.capture(run),
           },
-          name,
-          channels,
+          descriptor,
           loadRegistrar,
         ),
       botRoutines: async () => () => undefined,
