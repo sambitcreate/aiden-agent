@@ -100,6 +100,8 @@ const CHAT_READ_CHANNELS = [
   "chats:triage",
   "chats:list",
   "chats:get",
+  "chats:getWindow",
+  "chats:search",
 ] as const;
 
 const CHAT_HISTORY_CHANNELS = [
@@ -132,6 +134,7 @@ const CHAT_HISTORY_CHANNELS = [
   "chats:dismissComputerUseContinue",
   "chats:remove",
   "chats:appendMessage",
+  "chats:takeBackUserMessage",
   "chats:htmlArtifactSrcdoc",
   "chats:rememberHtmlArtifactHeight",
   "chats:updateUiVisualState",
@@ -841,6 +844,17 @@ export function registerHandlers(
       const { registerAppControlHandlers } = await import("./app-controls.js");
       return () => registerAppControlHandlers();
     }),
+    registerLazyIpcGroup(
+      "app-proposals",
+      ["appProposals:get", "appProposals:respond"],
+      async () => {
+        const { registerAppProposalHandlers } = await import("./app-proposals.js");
+        return () =>
+          registerAppProposalHandlers({
+            owner: mainWindowOwner("App proposals require the active application window."),
+          });
+      },
+    ),
     registerLazyIpcGroup("acp-harnesses", ACP_HARNESS_CHANNELS, async () => {
       const { registerAcpHarnessHandlers } = await import("./acp-harnesses.js");
       return () => registerAcpHarnessHandlers();
@@ -1032,17 +1046,12 @@ export function registerHandlers(
         });
     }),
     registerLazyIpcGroup("hooks", HOOK_CHANNELS, async () => {
-      const [
-        { registerHookHandlers },
-        { getHookService },
-        { workspaceApplicationService },
-        { HOOKS_CHANGED_CHANNEL },
-      ] = await Promise.all([
-        import("./hooks.js"),
-        import("../services/hooks/hook-service-main.js"),
-        import("../services/workspace-application-service-main.js"),
-        import("../../renderer/shared/hooks-settings.js"),
-      ]);
+      const [{ registerHookHandlers }, { getHookService }, { workspaceApplicationService }] =
+        await Promise.all([
+          import("./hooks.js"),
+          import("../services/hooks/hook-service-main.js"),
+          import("../services/workspace-application-service-main.js"),
+        ]);
       return () =>
         registerHookHandlers({
           handle: handleIpc,
@@ -1058,7 +1067,8 @@ export function registerHandlers(
                   ]
                 : [],
             ),
-          broadcast: (change) => ipcMain.broadcast(HOOKS_CHANGED_CHANNEL, change),
+          // `initializeHookService` subscribes and broadcasts eagerly at startup so
+          // agent hook proposals reach the renderer even before Settings → Hooks opens.
           requireSender: (event) => {
             mainWindowOwner("Hooks settings need the active window.")(event as IpcMainInvokeEvent);
           },

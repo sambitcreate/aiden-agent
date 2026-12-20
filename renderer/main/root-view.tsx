@@ -60,7 +60,14 @@ import {
 } from "../lib/bot-routes";
 import { LIVE_LAUNCH_IDLE, liveLauncher } from "../lib/live-launcher";
 import { liveSessionBus } from "../lib/live-session-bus";
-import { queryKeys, upsertCreatedWorkspaceInCache, useSettings } from "../lib/queries";
+import {
+  isLocalChatActive,
+  queryKeys,
+  refreshLocalChatWindow,
+  upsertCreatedWorkspaceInCache,
+  useSettings,
+} from "../lib/queries";
+import { LOCAL_CHAT_MAX_WINDOW_MESSAGES, LOCAL_CHAT_WINDOW_PAGE_SIZE } from "../lib/chat-window";
 import { subscribeGitQuerySync } from "../lib/git-query-sync";
 import { subscribeWorkspaceFilesSync } from "../lib/workspace-files-sync";
 import {
@@ -181,12 +188,9 @@ function RootContent() {
           if (isChatCacheDeleted(chatId)) return;
           // Force the exact transcript read even if navigation made its query
           // inactive while the old renderer was draining. A later revisit must
-          // never observe the provisional cache entry.
-          await queryClient.fetchQuery({
-            queryKey: chatKey,
-            queryFn: () => chatsApi.get(chatId),
-            staleTime: 0,
-          });
+          // never observe the provisional cache entry, while an active paged
+          // window preserves its loaded history instead of collapsing to 50.
+          await refreshLocalChatWindow(queryClient, chatId);
         },
         refreshChatList: async () => {
           await queryClient.invalidateQueries({
@@ -667,7 +671,10 @@ function RootContent() {
             await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
             if (isChatCacheDeleted(settlement.chatId)) return true;
             const current = queryClient.getQueryData<Chat | null>(chatKey);
-            const merged = applyChatTurnSettlement(current, settlement);
+            const maxMessages = isLocalChatActive(settlement.chatId)
+              ? LOCAL_CHAT_MAX_WINDOW_MESSAGES
+              : LOCAL_CHAT_WINDOW_PAGE_SIZE;
+            const merged = applyChatTurnSettlement(current, settlement, { maxMessages });
             if (!merged.ok) return false;
             queryClient.setQueryData<Chat | null>(chatKey, (latest) =>
               isChatCacheDeleted(settlement.chatId)
@@ -703,11 +710,7 @@ function RootContent() {
             if (isChatCacheDeleted(chatId)) return;
             await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
             if (isChatCacheDeleted(chatId)) return;
-            await queryClient.fetchQuery({
-              queryKey: chatKey,
-              queryFn: () => chatsApi.get(chatId),
-              staleTime: 0,
-            });
+            await refreshLocalChatWindow(queryClient, chatId);
             await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
           },
         }).catch(() => {
@@ -762,6 +765,15 @@ function RootContent() {
       }),
     [queryClient],
   );
+
+  React.useEffect(() => {
+    return onNotification("skills:changed", () => {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
+        queryClient.invalidateQueries({ queryKey: ["skillCatalog"] }),
+      ]);
+    });
+  }, [queryClient]);
 
   React.useEffect(() => {
     // ~/.aiden/config.json was edited outside the app. Only what is sourced
