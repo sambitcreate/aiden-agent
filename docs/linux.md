@@ -559,7 +559,7 @@ session type, package format, and the exact error shown by Aiden.
 
 ### Headless server
 
-On a Linux box with no display, build and run the headless server (`aiden serve`) from a clone and pair your phone or Mac with it; see [the server guide](../packages/cli/README.md). It has no interactive terminal UI. `aiden service install` runs it as a systemd user service that starts at boot, reachable on the local network, over Tailscale, or both.
+On a Linux box with no display, build and run the headless server (`aiden serve`) from a clone and pair your phone or Mac with it; see [the server guide](../packages/cli/README.md). It has no interactive terminal UI. To do one task from a script instead, use [`aiden run`](../packages/cli/README.md#run-one-task). `aiden service install` runs it as a systemd user service that starts at boot, reachable on the local network, over Tailscale, or both.
 
 Server workspace chats and scheduled inference use Aiden's file tools, including workspace path checks and secret-read refusals. Full access also offers `run_command`, a bounded shell that starts in the workspace and retains the server user's OS filesystem access. These inference runs use a five-minute awake-time inactivity deadline refreshed by model and tool events (OS sleep does not count, and late timers still consume awake time), plus an independent six-hour absolute wall-clock limit. See [workspace tools and generation limits](../packages/cli/README.md#workspace-tools-and-generation-limits).
 
