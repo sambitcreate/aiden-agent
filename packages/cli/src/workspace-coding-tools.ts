@@ -15,7 +15,7 @@ const SEARCH_DURATION_MS = 5_000;
 export function cliWorkspaceCodingTools(
   cwd: string,
   readOnly = false,
-  options: { commandTimeoutMs?: number } = {},
+  options: { commandTimeoutMs?: number; killCommandsOnExit?: boolean } = {},
 ) {
   const cliEntry = process.env.AIDEN_CLI_ENTRY;
   const fileMutatorBinary = cliEntry
@@ -46,6 +46,7 @@ export function cliWorkspaceCodingTools(
     fileMutatorBinary,
     assertReadPath,
     commandTimeoutMs: options.commandTimeoutMs,
+    killCommandsOnExit: options.killCommandsOnExit,
   });
   for (const tool of tools) {
     if (!["read_file", "list_dir", "grep"].includes(tool.name)) continue;
