@@ -535,39 +535,48 @@ function skillSourceLabel(source: SkillSource): string {
   return source === "configured" ? "Configured" : source === "workspace" ? "Workspace" : "Global";
 }
 
+function mergeFailedSendItems<T>(
+  submitted: readonly T[],
+  current: readonly T[],
+  keyOf: (item: T) => string,
+  max: number,
+): T[] {
+  if (submitted.length === 0) return [...current];
+  if (current.length === 0) return [...submitted];
+  const merged: T[] = [];
+  const seen = new Set<string>();
+  for (const item of [...submitted, ...current]) {
+    const key = keyOf(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+    if (merged.length >= max) break;
+  }
+  return merged;
+}
+
 function mergeFailedSendGrabbedElements(
   submitted: readonly GrabbedElementContextV1[],
   current: readonly GrabbedElementContextV1[],
 ): GrabbedElementContextV1[] {
-  if (submitted.length === 0) return [...current];
-  if (current.length === 0) return [...submitted];
-  const merged: GrabbedElementContextV1[] = [];
-  const seen = new Set<string>();
-  for (const element of [...submitted, ...current]) {
-    const key = grabbedElementDedupKey(element);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(element);
-    if (merged.length >= MAX_GRABBED_ELEMENTS_PER_MESSAGE) break;
-  }
-  return merged;
+  return mergeFailedSendItems(
+    submitted,
+    current,
+    grabbedElementDedupKey,
+    MAX_GRABBED_ELEMENTS_PER_MESSAGE,
+  );
 }
 
 function mergeFailedSendReviewComments(
   submitted: readonly ReviewCommentContext[],
   current: readonly ReviewCommentContext[],
 ): ReviewCommentContext[] {
-  if (submitted.length === 0) return [...current];
-  if (current.length === 0) return [...submitted];
-  const merged: ReviewCommentContext[] = [];
-  const seen = new Set<string>();
-  for (const comment of [...submitted, ...current]) {
-    if (seen.has(comment.id)) continue;
-    seen.add(comment.id);
-    merged.push(comment);
-    if (merged.length >= MAX_REVIEW_COMMENTS_PER_MESSAGE) break;
-  }
-  return merged;
+  return mergeFailedSendItems(
+    submitted,
+    current,
+    (comment) => comment.id,
+    MAX_REVIEW_COMMENTS_PER_MESSAGE,
+  );
 }
 
 interface ComposerDraftState {

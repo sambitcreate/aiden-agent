@@ -40,28 +40,16 @@ export function materializeReviewCommentDraft(
   comment: ReviewCommentContext,
   existing: readonly ReviewCommentContext[],
 ): MaterializedReviewCommentDraft {
-  if (existing.length >= MAX_REVIEW_COMMENTS_PER_MESSAGE) {
-    return {
-      accepted: false,
-      reason: "limit",
-      comment,
-      comments: [...existing],
-    };
-  }
   const nextComments = [...existing, comment];
-  if (reviewCommentsRepresentationBytes(nextComments) > MAX_REVIEW_COMMENTS_TOTAL_BYTES) {
-    return {
-      accepted: false,
-      reason: "size",
-      comment,
-      comments: [...existing],
-    };
-  }
-  return {
-    accepted: true,
-    comment,
-    comments: nextComments,
-  };
+  const reason =
+    existing.length >= MAX_REVIEW_COMMENTS_PER_MESSAGE
+      ? "limit"
+      : reviewCommentsRepresentationBytes(nextComments) > MAX_REVIEW_COMMENTS_TOTAL_BYTES
+        ? "size"
+        : undefined;
+  return reason
+    ? { accepted: false, reason, comment, comments: [...existing] }
+    : { accepted: true, comment, comments: nextComments };
 }
 
 export const reviewCommentDelivery = new ComposerDeliveryRegistry<ReviewCommentContext>();
