@@ -24,8 +24,11 @@ async function configuredMcpTools(ctx: ToolContext): Promise<AgentTool[]> {
       ? withoutWorkspaceDisabledMcpServers(
           selectedMcpServers(await configStore.listMcpServers(), undefined),
           ctx.disabledMcpServerIds,
+          ctx.workspaceId,
         )
-      : selectedMcpServers(await configStore.listMcpServers(), ctx.mcpServerIds);
+      : selectedMcpServers(await configStore.listMcpServers(), ctx.mcpServerIds, {
+          workspaceId: ctx.workspaceId,
+        });
   if (ctx.mcpServerBindings) assertScheduledMcpServerBindings(servers, ctx.mcpServerBindings);
   return collectMcpAgentTools(servers, {
     strict: ctx.mcpServerIds !== undefined,

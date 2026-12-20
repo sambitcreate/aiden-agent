@@ -1,20 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BotHealthReport } from "../../renderer/shared/bot-health.js";
-import { registerBotHealthHandlers } from "./bot-health.js";
+import { createBotHealthHandlers } from "./bot-health.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 function register() {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const checked: string[] = [];
   const report: BotHealthReport = { botId: "bot-1", checkedAt: 1, trigger: "manual", results: [] };
-  registerBotHealthHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    report: (botId) => (botId === "bot-1" ? report : undefined),
-    check: async (botId) => {
-      checked.push(botId);
-      return { ...report, botId };
-    },
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotHealthHandlers({
+      report: (botId) => (botId === "bot-1" ? report : undefined),
+      check: async (botId) => {
+        checked.push(botId);
+        return { ...report, botId };
+      },
+    }),
+  );
   const invoke = (channel: string, input: unknown) => handlers.get(channel)!({}, input);
   return { invoke, checked };
 }

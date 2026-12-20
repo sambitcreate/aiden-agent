@@ -16,6 +16,7 @@ import {
   type GenerationCancellationOrigin,
   type GenerationTimeline,
   type GenerationTimelineStatus,
+  type GenerationTimelineStepDelta,
 } from "../../renderer/shared/generation-timeline.js";
 
 import { isImageAspectRatio } from "../../renderer/shared/image-generation/aspect-ratio.js";
@@ -472,11 +473,13 @@ export class GenerationTimelineProjector {
   private toolLabel: (toolName: string) => string | undefined = () => undefined;
   private lastToolDetailEmitAt = -Infinity;
   private toolDetailTimer: ReturnType<typeof setTimeout> | null = null;
+  private revision = 0;
 
   constructor(
     generationId: string,
-    private readonly publish: (timeline: GenerationTimeline) => void,
+    private readonly publish: (timeline: GenerationTimeline, revision: number) => void,
     private readonly now: () => number = Date.now,
+    private readonly publishStepDelta?: (delta: GenerationTimelineStepDelta) => void,
   ) {
     this.timeline = {
       version: GENERATION_TIMELINE_VERSION,
@@ -891,6 +894,10 @@ export class GenerationTimelineProjector {
     return this.snapshot();
   }
 
+  currentRevision(): number {
+    return this.revision;
+  }
+
   /**
    * The projector keeps every step; what it publishes stays within the step
    * limit every reader accepts, so a long run keeps its trail once saved.
@@ -974,7 +981,24 @@ export class GenerationTimelineProjector {
         if (status === "cancelled" && stoppedByUser) step.stoppedByUser = true;
       }
     }
-    this.emit();
+    this.emitStepDelta(step);
+  }
+
+  private emitStepDelta(step: AgentToolStep): void {
+    if (!this.publishStepDelta || this.folds.dropped.size > 0 || this.folds.mergedInto.size > 0) {
+      this.emit();
+      return;
+    }
+    if (this.toolDetailTimer) {
+      clearTimeout(this.toolDetailTimer);
+      this.toolDetailTimer = null;
+    }
+    this.revision += 1;
+    this.publishStepDelta({
+      generationId: this.timeline.generationId,
+      revision: this.revision,
+      step: { ...step },
+    });
   }
 
   private emit(): void {
@@ -982,6 +1006,7 @@ export class GenerationTimelineProjector {
       clearTimeout(this.toolDetailTimer);
       this.toolDetailTimer = null;
     }
-    this.publish(this.snapshot());
+    this.revision += 1;
+    this.publish(this.snapshot(), this.revision);
   }
 }
