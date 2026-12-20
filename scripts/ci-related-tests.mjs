@@ -11,7 +11,7 @@ const E2E_AGGREGATOR_IMPORT_LIMIT = 40;
 const E2E_HIGH_FANOUT_IMPORTERS = 8;
 const E2E_HIGH_FANOUT_SPECS = 25;
 
-const SOURCE_ROOTS = Object.freeze(["main", "renderer", "scripts", "packages/cli"]);
+const SOURCE_ROOTS = Object.freeze(["main", "renderer", "scripts", "packages/cli", "services"]);
 const SOURCE_FILE = /\.(?:cjs|mjs|js|ts|tsx|json|css)$/u;
 const TEST_FILE = /\.test\.(?:cjs|mjs|js|ts|tsx)$/u;
 const IMPORT_SPEC =

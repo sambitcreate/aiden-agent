@@ -293,6 +293,7 @@
 		D5C23C000000000000000002 /* AidenAddComputerLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C23C000000000000000001 /* AidenAddComputerLayoutTests.swift */; };
 		A0D000000000000000000004 /* AidenRemoteContractV1.json in Resources */ = {isa = PBXBuildFile; fileRef = A0D000000000000000000014 /* AidenRemoteContractV1.json */; };
 		A0D000000000000000000005 /* AidenManualPairingVectorV1.json in Resources */ = {isa = PBXBuildFile; fileRef = A0D000000000000000000015 /* AidenManualPairingVectorV1.json */; };
+		A0D000000000000000000076 /* AidenPushSealV1.json in Resources */ = {isa = PBXBuildFile; fileRef = A0D000000000000000000075 /* AidenPushSealV1.json */; };
 		1A2B3C4D5E6F700000000001 /* AidenOnTheGoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C4D5E6F700000000011 /* AidenOnTheGoApp.swift */; };
 		1A2B3C4D5E6F700000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C4D5E6F700000000012 /* ContentView.swift */; };
 		1A2B3C4D5E6F700000000338 /* AidenAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C4D5E6F700000000337 /* AidenAppIntents.swift */; };
@@ -636,6 +637,7 @@
 		A0D000000000000000000013 /* AidenRemotePhase0Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRemotePhase0Tests.swift; sourceTree = "<group>"; };
 		A0D000000000000000000014 /* AidenRemoteContractV1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = AidenRemoteContractV1.json; path = ../protocol/aiden-remote/v1/fixtures/contract.json; sourceTree = SOURCE_ROOT; };
 		A0D000000000000000000015 /* AidenManualPairingVectorV1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = AidenManualPairingVectorV1.json; path = ../protocol/aiden-remote/v1/fixtures/manual-pairing-vector.json; sourceTree = SOURCE_ROOT; };
+		A0D000000000000000000075 /* AidenPushSealV1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = AidenPushSealV1.json; path = ../protocol/aiden-remote/v1/fixtures/push-seal.json; sourceTree = SOURCE_ROOT; };
 		A0D600000000000000000011 /* AidenRemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRemoteClient.swift; sourceTree = "<group>"; };
 		A0D600000000000000000012 /* AidenInstallation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenInstallation.swift; sourceTree = "<group>"; };
 		A0D600000000000000000013 /* AidenRemoteClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRemoteClientTests.swift; sourceTree = "<group>"; };
@@ -1126,6 +1128,7 @@
 				E0A100000000000000000107 /* bot-routine-models.json */,
 				D0A100000000000000000018 /* bot-open-work.json */,
 				A0D000000000000000000015 /* AidenManualPairingVectorV1.json */,
+				A0D000000000000000000075 /* AidenPushSealV1.json */,
 			);
 			path = AidenOnTheGoTests;
 			sourceTree = "<group>";
@@ -1779,6 +1782,7 @@
 				E0A100000000000000000007 /* bot-routine-models.json in Resources */,
 				D0A100000000000000000008 /* bot-open-work.json in Resources */,
 				A0D000000000000000000005 /* AidenManualPairingVectorV1.json in Resources */,
+				A0D000000000000000000076 /* AidenPushSealV1.json in Resources */,
 				A0D800000000000000000002 /* AidenAppearanceV1.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
