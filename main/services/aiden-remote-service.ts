@@ -27,6 +27,7 @@ import {
   type AidenPairingRequestTrust,
 } from "./aiden-remote-pairing-requests.js";
 import {
+  createAidenRemotePushCoordination,
   createAidenRemoteRequestHandler,
   createAidenRemoteUpgradeHandler,
   progressCapabilitySupported,
@@ -130,6 +131,7 @@ export type AidenRemoteWorkspaceApi = Omit<
   | "pairingRequests"
   | "botRoutineWebhook"
   | "taskTriggerWebhook"
+  | "pushCoordination"
   | "simulators"
   | "platform"
   | "hostKind"
@@ -746,7 +748,11 @@ export class AidenRemoteService {
         let lanServer: HttpsServer | null = null;
         let tailscaleServer: HttpServer | null = null;
         try {
-          const lanHandler = createAidenRemoteRequestHandler(routerDependencies);
+          const sharedRouterDependencies: AidenRemoteRouterDependencies = {
+            ...routerDependencies,
+            pushCoordination: createAidenRemotePushCoordination(),
+          };
+          const lanHandler = createAidenRemoteRequestHandler(sharedRouterDependencies);
           lanServer = createHttpsServer(
             { key: tlsIdentity.privateKey, cert: tlsIdentity.certificateChain },
             (request, response) => {
@@ -792,7 +798,7 @@ export class AidenRemoteService {
           await this.options.afterListenerBound?.({ transport: "lan", port: candidate });
 
           const tailscaleHandler = createAidenRemoteRequestHandler({
-            ...routerDependencies,
+            ...sharedRouterDependencies,
             acceptStrippedBasePath: true,
           });
           tailscaleServer = createHttpServer((request, response) => {
