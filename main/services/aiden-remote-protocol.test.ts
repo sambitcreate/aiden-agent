@@ -682,6 +682,9 @@ test("OpenAPI freezes every planned route under authenticated Aiden v1 semantics
     "/server",
     "/device/identity",
     "/device/capabilities",
+    "/device/push",
+    "/device/push/test",
+    "/device/push/live-activities/{runId}",
     "/workspaces",
     "/workspaces/{workspaceId}",
     "/workspace-browser/roots",
@@ -1892,6 +1895,11 @@ test("mutation contracts require idempotency or revision preconditions", async (
     ["/bots/{botId}/issues/{issueId}/act", "post"],
     ["/bots/{botId}/pause", "post"],
     ["/bots/{botId}/pause", "delete"],
+    ["/device/push", "put"],
+    ["/device/push", "delete"],
+    ["/device/push/test", "post"],
+    ["/device/push/live-activities/{runId}", "put"],
+    ["/device/push/live-activities/{runId}", "delete"],
   ] as const) {
     assert(parameterRefs(route, method).includes("#/components/parameters/IdempotencyKey"));
   }
@@ -5293,7 +5301,7 @@ test("revision 56 plans decode strictly, preserve absent versus null, and exclud
   const section = protocol.parseAidenRemoteContractFixture(raw).botPlans!;
   assert.deepEqual(section, raw.botPlans);
   assert.equal(protocol.AIDEN_REMOTE_BOT_PLANS_CONTRACT_REVISION, 56);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.equal(section.pending.status, "pending");
   assert.equal(section.active.steps[0].status, "done");
   const parse = protocol.parseAidenRemoteBotPlan;
@@ -5499,7 +5507,7 @@ test("revision 57 allowed fixture is strict and exposes only bounded public list
   const section = protocol.parseAidenRemoteContractFixture(raw).botAllowed!;
   assert.deepEqual(section, raw.botAllowed);
   assert.equal(protocol.AIDEN_REMOTE_BOT_ALLOWED_CONTRACT_REVISION, 57);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   const all = [...section.paginated.firstPage.entries, ...section.paginated.nextPage.entries];
   assert.equal(all.length, 53);
   assert.equal(all.filter((e) => e.kind === "rule").length, 50);
@@ -5750,7 +5758,7 @@ test("revision 62 reads only the steps Stop cancelled as stopped, and every othe
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_STOPPED_BY_USER_CONTRACT_REVISION, 62);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   const fixture = protocol.parseAidenRemoteContractFixture(raw).stoppedSteps;
   assert.ok(fixture);
   assert.deepEqual(fixture.stoppedStepIds, ["tool-3"]);
@@ -6000,7 +6008,7 @@ test("revision 65 distinguishes gap recovery snapshots from provider resets and 
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION, 65);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   const parsedFixture = protocol.parseAidenRemoteContractFixture(raw);
   const section = parsedFixture.streamRecovery;
   assert.ok(section);
@@ -6156,7 +6164,7 @@ test("revision 66 host feed Bot rows carry a one-line preview and refuse anythin
 test("revision 67 session pages and queued withdraw receipts decode strictly and match the OpenAPI contract", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_BOT_SESSION_PAGES_CONTRACT_REVISION, 67);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const entries = (raw.botSession.entries as unknown[]).slice(0, 2);
   const page = {
@@ -6218,7 +6226,7 @@ test("revision 70 carries the Agent Slider on /models and the chat's own level, 
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION, 70);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   const section = protocol.parseAidenRemoteContractFixture(raw).agentSlider;
   assert.ok(section);
   assert.equal(section.capability, "chat:agent-slider");
@@ -6711,7 +6719,7 @@ test("revision 72 carries Live voice for phones behind the negotiable live:voice
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION, 72);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES as readonly string[]).includes("live:voice"),
   );
@@ -6805,7 +6813,7 @@ test("revision 72 carries Live voice for phones behind the negotiable live:voice
 test("revision 68 Bot summaries carry needsYou only as true, and the opt-in is negotiable", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION, 68);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES as readonly string[]).includes("bot:needs-you"),
   );
@@ -6847,7 +6855,7 @@ test("revision 68 Bot summaries carry needsYou only as true, and the opt-in is n
 test("revision 73 agents:worktrees decodes shared fixture, validates OpenAPI, and rejects unsafe fields", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_AGENT_WORKTREES_CONTRACT_REVISION, 73);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes("agents:worktrees"),
   );
@@ -6938,7 +6946,7 @@ test("revision 73 agents:worktrees decodes shared fixture, validates OpenAPI, an
 test("revision 73 agents:background-v1 decodes shared fixture, validates OpenAPI, and rejects invalid execution", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION, 73);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes(
       "agents:background-v1",
@@ -7048,7 +7056,7 @@ test("revision 73 agents:control-v1 decodes shared fixture, validates OpenAPI, a
 test("revision 73 agents:questions-v1 decodes shared fixture, validates OpenAPI, and enforces strict request & pendingQuestion guards", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_AGENT_QUESTIONS_CONTRACT_REVISION, 73);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes(
       "agents:questions-v1",
@@ -7136,7 +7144,7 @@ test("revision 73 agents:questions-v1 decodes shared fixture, validates OpenAPI,
 test("revision 73 agents:acceptance-v1 decodes shared fixture, validates OpenAPI, and enforces closed-enum acceptanceStatus and verifying milestone", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_AGENT_ACCEPTANCE_CONTRACT_REVISION, 73);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes(
       "agents:acceptance-v1",
@@ -7265,7 +7273,7 @@ test("revision 73 agents:custom-v1 decodes shared fixture, validates OpenAPI, an
 test("revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and enforces strict numeric usage & forbidden wire keys", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_AGENT_USAGE_CONTRACT_REVISION, 73);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes("agents:usage-v1"),
   );
@@ -7344,7 +7352,7 @@ test("revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, 
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION, 73);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes("agents:watchdog-v1"),
   );
@@ -7419,9 +7427,9 @@ test("revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, 
 test("revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI, and enforces closed workflow & forbidden wire keys", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
-  assert.equal(raw.contractRevision, 76);
+  assert.equal(raw.contractRevision, 77);
   assert.equal(protocol.AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION, 73);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_CAPABILITIES as readonly string[]).includes("agents:workflows-v1"),
   );
@@ -7501,8 +7509,8 @@ test("revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI,
 test("revision 73 agents:workflow-resume-v1 decodes shared fixture, enforces forbidden wire keys, and validates OpenAPI", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
-  assert.equal(raw.contractRevision, 76);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(raw.contractRevision, 77);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   assert.ok(
     (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes(
       "agents:workflow-resume-v1",
@@ -7583,7 +7591,7 @@ test("revision 74 adds inbox:events and runs:prompt-snapshot opt-ins, strict par
   const protocol = await import("./aiden-remote-protocol.js");
   const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION, 74);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   for (const capability of ["inbox:events", "runs:prompt-snapshot"] as const) {
     assert.ok(
       (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes(capability),
@@ -7714,10 +7722,100 @@ test("revision 74 adds inbox:events and runs:prompt-snapshot opt-ins, strict par
   );
 });
 
-test("revision 76 adds GET /workspaces/{workspaceId}/files/by-path without adding a server feature token", async () => {
+test("revision 76 adds push:alerts opt-in, strict push registration and live activity parsers, and OpenAPI routes", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  assert.equal(protocol.AIDEN_REMOTE_WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION, 76);
-  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_PUSH_CONTRACT_REVISION, 76);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
+  assert.ok(
+    (protocol.AIDEN_REMOTE_OPT_IN_CAPABILITIES as readonly string[]).includes("push:alerts"),
+  );
+  assert.ok(
+    (protocol.AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES as readonly string[]).includes("push:alerts"),
+  );
+  assert.equal(
+    (protocol.AIDEN_REMOTE_HOST_CAPABILITIES as readonly string[]).includes("push:alerts"),
+    false,
+  );
+
+  const key32 = Buffer.alloc(32, 7).toString("base64");
+  const validIos = protocol.parseAidenRemotePushRegistration({
+    platform: "ios",
+    apnsEnvironment: "production",
+    token: "a".repeat(64),
+    previewKey: key32,
+    preferences: {
+      needsAnswer: true,
+      responseReady: true,
+      runFailed: true,
+      botNeedsMe: true,
+      scheduledTasks: true,
+      showMessageText: true,
+    },
+  });
+  assert.equal(validIos.platform, "ios");
+  assert.equal(validIos.apnsEnvironment, "production");
+
+  assert.throws(() =>
+    protocol.parseAidenRemotePushRegistration({
+      platform: "ios",
+      environment: "production",
+      token: "a".repeat(64),
+      previewKey: key32,
+      preferences: validIos.preferences,
+    }),
+  );
+  assert.throws(() =>
+    protocol.parseAidenRemotePushRegistration({
+      platform: "ios",
+      token: "a".repeat(64),
+      previewKey: key32,
+      preferences: validIos.preferences,
+    }),
+  );
+  assert.throws(() =>
+    protocol.parseAidenRemotePushRegistration({
+      platform: "android",
+      token: "short",
+      previewKey: key32,
+      preferences: validIos.preferences,
+    }),
+  );
+  assert.throws(() =>
+    protocol.parseAidenRemotePushRegistration({
+      platform: "android",
+      token: "fcm-token-1234567890",
+      previewKey: Buffer.alloc(16, 1).toString("base64"),
+      preferences: validIos.preferences,
+    }),
+  );
+  assert.throws(() =>
+    protocol.parseAidenRemotePushRegistration({
+      ...validIos,
+      extra: true,
+    }),
+  );
+  assert.equal(
+    protocol.parseAidenRemoteLiveActivityToken({ token: "b".repeat(64) }).token,
+    "b".repeat(64),
+  );
+  assert.throws(() => protocol.parseAidenRemoteLiveActivityToken({ token: "not-hex!" }));
+
+  const spec = (await json("openapi.json")) as {
+    paths: Record<string, Record<string, Record<string, unknown>>>;
+  };
+  assert.equal(spec.paths["/device/push"]?.put?.["x-aiden-capability"], "push:alerts");
+  assert.equal(spec.paths["/device/push"]?.delete?.["x-aiden-capability"], "push:alerts");
+  assert.equal(spec.paths["/device/push/test"]?.post?.["x-aiden-capability"], "push:alerts");
+  assert.equal(
+    spec.paths["/device/push/live-activities/{runId}"]?.put?.["x-aiden-capability"],
+    "push:alerts",
+  );
+});
+
+test("revision 77 adds GET /workspaces/{workspaceId}/files/by-path without adding a server feature token", async () => {
+  const protocol = await import("./aiden-remote-protocol.js");
+  assert.equal(protocol.AIDEN_REMOTE_WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION, 77);
+  assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 77);
   const spec = (await json("openapi.json")) as {
     paths: Record<
       string,

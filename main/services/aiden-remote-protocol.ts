@@ -611,7 +611,14 @@ export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
  */
 export const AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION = 75 as const;
 /**
- * Contract revision 76: direct workspace file read by relative path
+ * Contract revision 76: mobile push notifications and Live Activity push
+ * updates (`push:alerts`, phone-only opt-in capability). Adds device push
+ * registration (`PUT`/`DELETE /device/push`), test send (`POST /device/push/test`),
+ * and Live Activity push token routes (`PUT`/`DELETE /device/push/live-activities/{runId}`).
+ */
+export const AIDEN_REMOTE_PUSH_CONTRACT_REVISION = 76 as const;
+/**
+ * Contract revision 77: direct workspace file read by relative path
  * (`GET /workspaces/{workspaceId}/files/by-path?path={relativePath}`) under
  * `files:read`. Returns an `AidenRemoteFileDocument` with a live opaque `file_`
  * handle ready for editing, eliminating multi-page directory walks when opening
@@ -621,7 +628,7 @@ export const AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION = 75 as const;
  * missing, excluded, non-regular, binary, or oversized paths answer HTTP 409
  * (`workspace_unavailable`).
  */
-export const AIDEN_REMOTE_WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION = 76 as const;
+export const AIDEN_REMOTE_WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION = 77 as const;
 /**
  * The current wire contract revision and single source of truth for this
  * build. Per-revision constants are exported only while production code,
@@ -1119,6 +1126,12 @@ export const AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES = ["runs:prompt-snaps
  * receiving plain-text `fallback` lines instead of silently dropping `appProposals`.
  */
 export const AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES = ["app-proposals:read"] as const;
+/**
+ * Revision 76: phone-only opt-in for encrypted mobile push alerts and iOS Live
+ * Activity push updates (`PUT`/`DELETE /device/push`, `POST /device/push/test`,
+ * `PUT`/`DELETE /device/push/live-activities/{runId}`). Never granted to desktops.
+ */
+export const AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES = ["push:alerts"] as const;
 
 /**
  * Every opt-in a paired device may persist. Each changes what a device is
@@ -1156,6 +1169,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
+  ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -1207,6 +1221,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
+  ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability = (typeof AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES)[number];
@@ -1517,6 +1532,7 @@ export const AIDEN_REMOTE_ERROR_CODES = [
   "bot_paused",
   "handoff_expired",
   "access_request_expired",
+  "push_not_enabled",
   "plan_expired",
 ] as const;
 
@@ -13698,4 +13714,107 @@ export function parseAidenRemoteSeamlessSyncFixture(
     inboxEvents,
     currentRunPrompt: { waiting, idle },
   };
+}
+
+export interface AidenRemotePushPreferences {
+  needsAnswer: boolean;
+  responseReady: boolean;
+  runFailed: boolean;
+  botNeedsMe: boolean;
+  scheduledTasks: boolean;
+  showMessageText: boolean;
+}
+
+export interface AidenRemotePushRegistration {
+  platform: "ios" | "android";
+  token: string;
+  apnsEnvironment?: "production" | "development";
+  previewKey: string;
+  preferences: AidenRemotePushPreferences;
+}
+
+export interface AidenRemoteLiveActivityToken {
+  token: string;
+}
+
+const PUSH_IOS_HEX_TOKEN = /^[0-9a-fA-F]{32,512}$/u;
+const PUSH_PREVIEW_KEY_BASE64 = /^[A-Za-z0-9+/]{43}=$/u;
+const PUSH_PREFERENCE_KEYS = [
+  "needsAnswer",
+  "responseReady",
+  "runFailed",
+  "botNeedsMe",
+  "scheduledTasks",
+  "showMessageText",
+] as const;
+
+export function parseAidenRemotePushRegistration(value: unknown): AidenRemotePushRegistration {
+  const record = isRecord(value) ? value : null;
+  if (!record) throw new Error("Push registration must be a JSON object.");
+  const platform = record.platform;
+  if (platform !== "ios" && platform !== "android") {
+    throw new Error("Push registration platform must be ios or android.");
+  }
+  const required =
+    platform === "ios"
+      ? (["platform", "token", "apnsEnvironment", "previewKey", "preferences"] as const)
+      : (["platform", "token", "previewKey", "preferences"] as const);
+  if (!hasExactKeys(record, required)) {
+    throw new Error("Push registration has missing or unexpected fields.");
+  }
+  const token = record.token;
+  if (typeof token !== "string" || token.length < 16 || token.length > 4096) {
+    throw new Error("Push token must be a string between 16 and 4096 characters.");
+  }
+  if (platform === "ios" && !PUSH_IOS_HEX_TOKEN.test(token)) {
+    throw new Error("iOS push token must be a hexadecimal string.");
+  }
+  let apnsEnvironment: "production" | "development" | undefined;
+  if (platform === "ios") {
+    if (record.apnsEnvironment !== "production" && record.apnsEnvironment !== "development") {
+      throw new Error("iOS push registration requires apnsEnvironment production or development.");
+    }
+    apnsEnvironment = record.apnsEnvironment;
+  }
+  const previewKey = record.previewKey;
+  if (typeof previewKey !== "string" || !PUSH_PREVIEW_KEY_BASE64.test(previewKey)) {
+    throw new Error("Push previewKey must be base64 encoding of 32 bytes.");
+  }
+  if (Buffer.from(previewKey, "base64").byteLength !== 32) {
+    throw new Error("Push previewKey must decode to exactly 32 bytes.");
+  }
+  const prefsRecord = isRecord(record.preferences) ? record.preferences : null;
+  if (!prefsRecord || !hasExactKeys(prefsRecord, PUSH_PREFERENCE_KEYS)) {
+    throw new Error("Push preferences must contain the exact boolean flags.");
+  }
+  for (const key of PUSH_PREFERENCE_KEYS) {
+    if (typeof prefsRecord[key] !== "boolean") {
+      throw new Error(`Push preference ${key} must be a boolean.`);
+    }
+  }
+  return {
+    platform,
+    token,
+    ...(apnsEnvironment !== undefined ? { apnsEnvironment } : {}),
+    previewKey,
+    preferences: {
+      needsAnswer: prefsRecord.needsAnswer as boolean,
+      responseReady: prefsRecord.responseReady as boolean,
+      runFailed: prefsRecord.runFailed as boolean,
+      botNeedsMe: prefsRecord.botNeedsMe as boolean,
+      scheduledTasks: prefsRecord.scheduledTasks as boolean,
+      showMessageText: prefsRecord.showMessageText as boolean,
+    },
+  };
+}
+
+export function parseAidenRemoteLiveActivityToken(value: unknown): AidenRemoteLiveActivityToken {
+  const record = isRecord(value) ? value : null;
+  if (!record || !hasExactKeys(record, ["token"])) {
+    throw new Error("Live Activity token payload must contain only token.");
+  }
+  if (typeof record.token !== "string" || !PUSH_IOS_HEX_TOKEN.test(record.token)) {
+    throw new Error("Live Activity token must be a hexadecimal string.");
+  }
+  return { token: record.token };
 }

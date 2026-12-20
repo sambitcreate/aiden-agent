@@ -376,6 +376,206 @@
         }
       }
     },
+    "/device/push": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "put": {
+        "operationId": "registerDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Register or update encrypted mobile push alerts for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["platform", "token", "previewKey", "preferences"],
+                "properties": {
+                  "platform": { "type": "string", "enum": ["ios", "android"] },
+                  "apnsEnvironment": { "type": "string", "enum": ["production", "development"] },
+                  "token": { "type": "string", "minLength": 16, "maxLength": 4096 },
+                  "previewKey": { "type": "string", "minLength": 44, "maxLength": 44 },
+                  "preferences": {
+                    "type": "object",
+                    "required": [
+                      "needsAnswer",
+                      "responseReady",
+                      "runFailed",
+                      "botNeedsMe",
+                      "scheduledTasks",
+                      "showMessageText"
+                    ],
+                    "properties": {
+                      "needsAnswer": { "type": "boolean" },
+                      "responseReady": { "type": "boolean" },
+                      "runFailed": { "type": "boolean" },
+                      "botNeedsMe": { "type": "boolean" },
+                      "scheduledTasks": { "type": "boolean" },
+                      "showMessageText": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Push registration saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["enabled", "pairing", "updatedAt"],
+                  "properties": {
+                    "enabled": { "type": "boolean" },
+                    "pairing": { "type": "string" },
+                    "updatedAt": { "type": "string", "format": "date-time" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unregisterDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Remove push registration for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Push registration removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["enabled"],
+                  "properties": {
+                    "enabled": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/test": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "sendDeviceTestPush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Queue a test push notification to this paired phone. Requires push:alerts and Idempotency-Key; returns 409 push_not_enabled when no registration exists.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Test push queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["queued"],
+                  "properties": {
+                    "queued": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/live-activities/{runId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "name": "runId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      ],
+      "put": {
+        "operationId": "registerLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Register an iOS Live Activity push token for an active run. Requires push:alerts, an active iOS push registration (409 push_not_enabled if unregistered; 400 invalid_request if non-iOS), chat:read, runs:observe, authorized access to the run's chat, and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["token"],
+                "properties": {
+                  "token": { "type": "string", "minLength": 32, "maxLength": 512 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Live Activity token recorded" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "operationId": "removeLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Remove an iOS Live Activity push token for a run. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": { "description": "Live Activity token removed" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/workspaces": {
       "parameters": [
         {
@@ -5128,7 +5328,7 @@
       "get": {
         "operationId": "readWorkspaceFileByPath",
         "x-aiden-capability": "files:read",
-        "description": "Contract revision 76. Direct workspace file read by workspace-relative path under files:read. Returns a bounded UTF-8 FileDocument with a live opaque file_ handle ready for editing. Rejects missing, repeated, or extra query keys with HTTP 400 (invalid_request) and rejects missing, excluded (.git or SKIP_DIRECTORIES), traversal, non-regular, binary, or oversized paths with HTTP 409 (workspace_unavailable).",
+        "description": "Contract revision 77. Direct workspace file read by workspace-relative path under files:read. Returns a bounded UTF-8 FileDocument with a live opaque file_ handle ready for editing. Rejects missing, repeated, or extra query keys with HTTP 400 (invalid_request) and rejects missing, excluded (.git or SKIP_DIRECTORIES), traversal, non-regular, binary, or oversized paths with HTTP 409 (workspace_unavailable).",
         "parameters": [
           {
             "name": "path",
@@ -11239,7 +11439,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11319,7 +11520,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11505,7 +11707,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11594,7 +11797,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -18769,6 +18973,7 @@
           "bot_paused",
           "handoff_expired",
           "access_request_expired",
+          "push_not_enabled",
           "plan_expired"
         ]
       },
