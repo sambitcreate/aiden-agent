@@ -47,6 +47,7 @@
 
 - [Aiden On The Go remote access](aiden-on-the-go-remote-access.md)
 - [Headless server (`aiden serve`)](../packages/cli/README.md)
+- [One task from a script (`aiden run`)](../packages/cli/README.md#run-one-task)
 - [CLI durable Bots](cli-durable-bots.md)
 - [Aiden MCP server (Apps using Aiden)](aiden-mcp-server.md)
 - [MCP Apps (interactive tool results)](mcp/mcp-apps.md)
