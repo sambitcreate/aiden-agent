@@ -14,7 +14,7 @@ import { formatContextTokenCount, type ChatContextPressureV1 } from "../shared/c
 
 import * as React from "react";
 import { flushSync } from "react-dom";
-import { Button, Input, Text, Textarea } from "./ui-core";
+import { Button, Text, Textarea } from "./ui-core";
 import { AlertDialog, Dialog } from "./ui-overlays";
 import { toast } from "./ui-toast";
 import { ProviderIcon } from "./provider-icon";
@@ -83,6 +83,16 @@ const LazySessionDetailsDialogBody = React.lazy(() =>
     default: m.SessionDetailsDialogBody,
   })),
 );
+const LazyRecordedRetryConsentDialog = React.lazy(() =>
+  import("./composer-session-dialog-bodies").then((m) => ({
+    default: m.RecordedRetryConsentDialog,
+  })),
+);
+const LazyRenameChatDialogBody = React.lazy(() =>
+  import("./composer-session-dialog-bodies").then((m) => ({
+    default: m.RenameChatDialogBody,
+  })),
+);
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { ChatTaskChip } from "./chat-task-chips";
 import { GitBranchPicker, type GitBranchPickerDraft } from "./git-branch-picker";
@@ -91,10 +101,6 @@ import { WorkspacePicker, type WorkspaceMenuRequest } from "./workspace-picker";
 import { workspaceChangeBusyReason } from "../lib/workspace-busy";
 import { useVoiceRecorder } from "../lib/use-voice-recorder";
 import { dictationInsertion } from "../lib/dictation-insertion";
-import {
-  GEMINI_RECORDED_RETRY_DESCRIPTION,
-  GEMINI_RECORDED_RETRY_TITLE,
-} from "../lib/gemini-recorded-retry";
 import { attachmentsApi, browserApi, chatsApi } from "../lib/ipc";
 import {
   browserAnnotationAttachments,
@@ -4669,17 +4675,15 @@ export const Composer = React.memo(function Composer({
           </div>
         </div>
       </div>
-      <AlertDialog
-        open={voice.awaitingRecordedRetryConsent}
-        onOpenChange={(open) => {
-          if (!open) voice.resolveRecordedRetryConsent(false);
-        }}
-        title={GEMINI_RECORDED_RETRY_TITLE}
-        description={GEMINI_RECORDED_RETRY_DESCRIPTION}
-        confirmLabel="Retry with recording"
-        returnFocus={() => inputRef?.current ?? null}
-        onConfirm={() => voice.resolveRecordedRetryConsent(true)}
-      />
+      {voice.awaitingRecordedRetryConsent ? (
+        <React.Suspense fallback={null}>
+          <LazyRecordedRetryConsentDialog
+            open={voice.awaitingRecordedRetryConsent}
+            returnFocus={() => inputRef?.current ?? null}
+            onResolve={(approved) => voice.resolveRecordedRetryConsent(approved)}
+          />
+        </React.Suspense>
+      ) : null}
       <Dialog
         open={renameDialogOpen}
         onOpenChange={setRenameDialogOpen}
@@ -4691,19 +4695,15 @@ export const Composer = React.memo(function Composer({
         returnFocus={() => inputRef?.current ?? null}
         onConfirm={saveRename}
       >
-        <Input
-          value={renameTitle}
-          onChange={(event) => setRenameTitle(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void saveRename();
-            }
-          }}
-          maxLength={120}
-          autoFocus
-          aria-label="Chat title"
-        />
+        {renameDialogOpen ? (
+          <React.Suspense fallback={null}>
+            <LazyRenameChatDialogBody
+              renameTitle={renameTitle}
+              onRenameTitleChange={setRenameTitle}
+              onSaveRename={() => void saveRename()}
+            />
+          </React.Suspense>
+        ) : null}
       </Dialog>
       <Dialog
         open={forkDialogVisible}

@@ -1,4 +1,9 @@
 import { Button, Input, Text } from "./ui-core";
+import { AlertDialog } from "./ui-overlays";
+import {
+  GEMINI_RECORDED_RETRY_DESCRIPTION,
+  GEMINI_RECORDED_RETRY_TITLE,
+} from "../lib/gemini-recorded-retry";
 import type { Chat, Workspace } from "../lib/types";
 
 export interface CompletedForkTurnItem {
@@ -137,5 +142,55 @@ export function SessionDetailsDialogBody({
       <dt className="text-tertiary">Last updated</dt>
       <dd className="text-primary">{new Date(sessionChat.updatedAt).toLocaleString()}</dd>
     </dl>
+  );
+}
+
+export function RecordedRetryConsentDialog({
+  open,
+  onResolve,
+  returnFocus,
+}: {
+  open: boolean;
+  onResolve: (approved: boolean) => void;
+  returnFocus: () => HTMLElement | null;
+}) {
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onResolve(false);
+      }}
+      title={GEMINI_RECORDED_RETRY_TITLE}
+      description={GEMINI_RECORDED_RETRY_DESCRIPTION}
+      confirmLabel="Retry with recording"
+      returnFocus={returnFocus}
+      onConfirm={() => onResolve(true)}
+    />
+  );
+}
+
+export function RenameChatDialogBody({
+  renameTitle,
+  onRenameTitleChange,
+  onSaveRename,
+}: {
+  renameTitle: string;
+  onRenameTitleChange: (nextTitle: string) => void;
+  onSaveRename: () => void;
+}) {
+  return (
+    <Input
+      value={renameTitle}
+      onChange={(event) => onRenameTitleChange(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          onSaveRename();
+        }
+      }}
+      maxLength={120}
+      autoFocus
+      aria-label="Chat title"
+    />
   );
 }
