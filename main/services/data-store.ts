@@ -4,6 +4,7 @@
 // their own root (see aiden-config-dir.ts). Every store keeps a rescue copy of
 // an unreadable file before replacing it unless it opts out as a pure cache.
 
+import { constants as fsConstants } from "node:fs";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { createHash, randomUUID } from "node:crypto";
@@ -65,6 +66,12 @@ export interface DataStoreOptions<T> {
    * `false`, since for them a rescue copy would only litter.
    */
   preserveCorruptFile?: boolean;
+  /**
+   * Flush the staged file and parent directory with `fsync`. Defaults to true.
+   * Turn it off only for regenerable caches or ephemeral UI state where a
+   * stale-but-whole file after power loss is acceptable.
+   */
+  fsync?: boolean;
   /** Normalize valid JSON whose runtime shape does not match the typed store. */
   normalize?: (value: unknown) => T;
   /** Report whether valid JSON is safe to persist after normalization. */
@@ -102,6 +109,8 @@ export interface DataStoreOptions<T> {
   afterProtectedPublish?: () => Promise<void>;
   /** Test seam for holding a disk read before it becomes the active snapshot. */
   beforeLoadCommit?: () => Promise<void>;
+  /** Test seam for racing an external pathname replacement after reading the elision descriptor. */
+  beforeElisionRecheck?: () => Promise<void>;
   /** Test seam replacing the directory fsync that follows every publication. */
   syncDirectory?: (directory: string) => Promise<void>;
   /**
@@ -157,6 +166,8 @@ export class DataStore<T> {
   private corrupt = false;
   /** True when valid JSON was normalized for reads but must not be overwritten. */
   private unsafe = false;
+  /** True after rename published a durable write whose parent directory fsync failed. */
+  private pendingDirectorySync = false;
   /** True when the primary file holds a newer schema version and writes are isolated to `.v{N}`. */
   private fallbackIsolated = false;
   private externalReloadPrevious: T | null | undefined;
@@ -271,6 +282,32 @@ export class DataStore<T> {
       await this.syncDirectory(path.dirname(backup)).catch(() => undefined);
     } finally {
       await fs.rm(staged, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Re-check the primary file for a newer schema version even when `this.cache`
+   * is warm, so a warm older-version process never overwrites a primary file
+   * upgraded by a newer process in the meantime.
+   */
+  private async checkPrimaryFutureSchema(primaryPath: string): Promise<void> {
+    if (this.options.schemaVersion === undefined || this.fallbackIsolated) return;
+    try {
+      const bytes = await readRegularFile(primaryPath, this.options.maxBytes);
+      const parsed = JSON.parse(decodeUtf8(bytes)) as unknown;
+      const futureVersion = this.detectFutureVersion(parsed);
+      if (futureVersion !== null) {
+        this.fallbackIsolated = true;
+        this.diskSnapshot = undefined;
+        this.options.onFallbackIsolated?.({
+          primaryPath,
+          isolatedPath: this.activePath(primaryPath),
+          detectedVersion: futureVersion,
+          supportedVersion: this.options.schemaVersion,
+        });
+      }
+    } catch {
+      // Missing or unreadable primary is handled by normal load/write guards.
     }
   }
 
@@ -664,6 +701,52 @@ export class DataStore<T> {
     }
   }
 
+  private async diskFileMatchesForElision(
+    destination: string,
+    expectedBytes: Buffer,
+  ): Promise<boolean> {
+    let handle: fs.FileHandle | undefined;
+    try {
+      handle = await fs.open(
+        destination,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0),
+      );
+      const info = await handle.stat();
+      if (!info.isFile()) return false;
+      if (process.platform !== "win32") {
+        if (info.nlink !== 1) return false;
+        if (
+          this.options.fileMode !== undefined &&
+          (info.mode & 0o7777) !== (this.options.fileMode & 0o7777)
+        ) {
+          return false;
+        }
+      }
+      if (info.size !== expectedBytes.length) return false;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const limit = expectedBytes.length;
+      while (total <= limit) {
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, limit + 1 - total));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, total);
+        if (bytesRead === 0) break;
+        chunks.push(chunk.subarray(0, bytesRead));
+        total += bytesRead;
+      }
+      if (total !== limit) return false;
+      if (!Buffer.concat(chunks, total).equals(expectedBytes)) return false;
+      await this.options.beforeElisionRecheck?.();
+      const post = await fs.lstat(destination);
+      if (post.isSymbolicLink() || !post.isFile()) return false;
+      if (post.dev !== info.dev || post.ino !== info.ino) return false;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+  }
+
   /**
    * Replace the file atomically: stage a sibling temp file, then rename over the
    * destination. An in-place write can leave the file truncated if the process
@@ -680,12 +763,12 @@ export class DataStore<T> {
       throw new DataStoreUnsafeWriteError();
     }
     const serialized = `${this.options.compact ? JSON.stringify(data) : JSON.stringify(data, null, 2)}\n`;
-    if (
-      this.options.maxBytes !== undefined &&
-      Buffer.byteLength(serialized, "utf8") > this.options.maxBytes
-    ) {
+    const serializedBytes = Buffer.from(serialized, "utf-8");
+    if (this.options.maxBytes !== undefined && serializedBytes.length > this.options.maxBytes) {
       throw new DataStoreUnsafeWriteError();
     }
+    const hasPublishHooks =
+      this.options.beforeWritePublish !== undefined || this.options.afterWritePublish !== undefined;
     await this.options.beforeAccess?.(this.ownedPublicationPaths);
     if (
       this.cache === null &&
@@ -701,10 +784,34 @@ export class DataStore<T> {
       throw new DataStoreUnsafeWriteError();
     }
     const primaryDestination = await this.getFilePath();
+    await this.checkPrimaryFutureSchema(primaryDestination);
     const destination = this.activePath(primaryDestination);
+    // Skip staging, fsync, and rename when the on-disk file is already an
+    // unshared regular file with the required mode and identical bytes, and no
+    // external-change check, publish hook, pending directory sync, or missing
+    // `.last-good` backup remains.
+    if (
+      !this.corrupt &&
+      !this.unsafe &&
+      !this.options.rejectExternalChanges &&
+      !hasPublishHooks &&
+      !this.pendingDirectorySync &&
+      this.diskSnapshot !== null &&
+      this.diskSnapshot !== undefined &&
+      serializedBytes.equals(this.diskSnapshot) &&
+      (await this.diskFileMatchesForElision(destination, serializedBytes)) &&
+      (!this.options.lastGoodBackup ||
+        (await this.diskFileMatchesForElision(this.lastGoodPath(destination), serializedBytes)))
+    ) {
+      if (!isCurrent()) throw new Error("The renderer document is no longer active.");
+      this.cache = data;
+      if (receipt) receipt.state = "published";
+      return;
+    }
     if (this.options.preserveCorruptFile !== false && this.corrupt) {
       await this.preserveCorrupt(destination);
     }
+    const durable = this.options.fsync !== false || this.options.rejectExternalChanges === true;
     const staged = path.join(
       path.dirname(destination),
       `.${path.basename(destination)}.${randomUUID()}.tmp`,
@@ -717,20 +824,17 @@ export class DataStore<T> {
         this.options.fileMode === undefined ? 0o666 : this.options.fileMode,
       );
       try {
-        await stagedHandle.writeFile(serialized, "utf-8");
+        await stagedHandle.writeFile(serializedBytes);
         if (this.options.fileMode !== undefined) {
           await stagedHandle.chmod(this.options.fileMode);
         }
-        await stagedHandle.sync();
+        if (durable) await stagedHandle.sync();
       } finally {
         await stagedHandle.close();
       }
       if (!isCurrent()) throw new Error("The renderer document is no longer active.");
       // Only the publish hooks read the predecessor, so stores without hooks
       // skip a deep clone of the whole document on every write.
-      const hasPublishHooks =
-        this.options.beforeWritePublish !== undefined ||
-        this.options.afterWritePublish !== undefined;
       const previous = !hasPublishHooks || this.cache === null ? null : structuredClone(this.cache);
       this.options.beforeWritePublish?.(previous, data);
       // Publish the in-memory view in the same synchronous turn as the durable
@@ -742,7 +846,7 @@ export class DataStore<T> {
       // revert the published file (or fail every later protected write).
       const commitPublished = () => {
         this.cache = data;
-        this.diskSnapshot = Buffer.from(serialized, "utf-8");
+        this.diskSnapshot = serializedBytes;
         this.corrupt = false;
         this.unsafe = false;
       };
@@ -754,9 +858,25 @@ export class DataStore<T> {
         await fs.rename(staged, destination);
         if (receipt) receipt.state = "published";
         commitPublished();
-        await this.syncDirectory(path.dirname(destination));
+        if (durable) {
+          this.pendingDirectorySync = true;
+          await this.syncDirectory(path.dirname(destination));
+          this.pendingDirectorySync = false;
+        }
       }
-      await this.writeLastGoodBackup(destination, serialized).catch(() => undefined);
+      if (this.options.lastGoodBackup) {
+        try {
+          await this.writeLastGoodBackup(destination, serialized);
+        } catch (backupError) {
+          // Never leave a stale `.last-good` snapshot behind after publishing a
+          // newer primary; remove it so recovery cannot silently roll back.
+          try {
+            await fs.rm(this.lastGoodPath(destination), { force: true });
+          } catch {
+            throw backupError;
+          }
+        }
+      }
       this.options.afterWritePublish?.(previous, data);
     } finally {
       await fs.rm(staged, { force: true }).catch(() => undefined);

@@ -216,12 +216,14 @@ test("visible composer context bar uses the opaque sidebar-canvas surface withou
   const fullView = await mount({ chat: DRAFT, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "full");
   assert.equal(bar().querySelector(".backdrop-blur-md"), null);
+  assert.ok(bar().querySelector("[data-composer-eyebrow]") !== null);
   assert.ok(bar().querySelector(surfaceClass) !== null);
   fullView.unmount();
 
   await mount({ chat: STARTED, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "summary");
   assert.equal(bar().querySelector(".backdrop-blur-md"), null);
+  assert.ok(bar().querySelector("[data-composer-eyebrow]") !== null);
   assert.ok(bar().querySelector(surfaceClass) !== null);
 });
 

@@ -129,9 +129,15 @@ export async function runScheduledInference(
     if (pinnedWorkspaceRoot) await assertCanonicalDirectoryIdentity(pinnedWorkspaceRoot);
     const servers = await pool.listServers();
     const selected = (task.mcpServerIds ?? []).map((id) => {
-      // A server switched off for the model fails the run instead of running without it.
+      // A server switched off for the model or restricted to another workspace fails closed.
       const server = servers.find(
-        (item) => item.enabled && mcpServerOffersTools(item) && item.id === id,
+        (item) =>
+          item.enabled &&
+          mcpServerOffersTools(item) &&
+          item.id === id &&
+          (!item.allowedWorkspaceIds?.length ||
+            (task.workspaceId !== undefined &&
+              item.allowedWorkspaceIds.includes(task.workspaceId))),
       );
       if (!server) throw new Error("An approved scheduled MCP connection is unavailable.");
       return server;

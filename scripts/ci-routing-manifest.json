@@ -11,6 +11,7 @@
     "renderer/shared/aiden-ui/visual.ts",
     "renderer/shared/anthropic-thinking.ts",
     "renderer/shared/app-controls.ts",
+    "renderer/shared/app-proposals.ts",
     "renderer/shared/appearance.ts",
     "renderer/shared/approval-card-model.ts",
     "renderer/shared/approval-mode.ts",
@@ -139,6 +140,7 @@
     "renderer/shared/worktree-on-send.ts"
   ],
   "remoteServerModules": [
+    "main/services/app-proposals/web-search-remote-policy.ts",
     "main/services/ask-user-question-coordinator.ts",
     "main/services/attachment-contract.ts",
     "main/services/bot-connection-setup.ts",
@@ -188,6 +190,8 @@
     "main/services/app-controls-events-main.ts",
     "main/services/app-controls-main.ts",
     "main/services/app-navigation.ts",
+    "main/services/app-proposals/service-main.ts",
+    "main/services/app-proposals/service.ts",
     "main/services/approval-gate/approval-analytics.ts",
     "main/services/approval-gate/run-taint.ts",
     "main/services/approval-rules/rules-page-main.ts",
@@ -348,6 +352,7 @@
     "main/services/usage-store-core.ts",
     "main/services/usage-store.ts",
     "main/services/visual-viewer-main.ts",
+    "main/services/web-search-provider-registry-core.ts",
     "main/services/workspace-application-service-main.ts",
     "main/services/workspace-application-service.ts",
     "main/services/workspace-artifacts/main.ts",

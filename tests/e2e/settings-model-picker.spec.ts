@@ -17,6 +17,7 @@ const SETTINGS_SECTIONS = [
   ...(process.platform === "darwin" ? (["Devices & Bots"] as const) : (["Bots"] as const)),
   "Connections",
   "Preferences",
+  "Experiments",
   "Storage & About",
 ] as const;
 
@@ -143,6 +144,12 @@ async function assertRenderedSettingsDestination(
         page.getByRole("heading", { level: 1, name: "Preferences", exact: true }),
       ).toBeVisible();
       await page.getByRole("tab", { name: "Appearance", exact: true }).click();
+      return;
+    case "Experiments":
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Experiments", exact: true }),
+      ).toBeVisible();
+      await expect(page.getByRole("switch", { name: "Chat bubbles" })).toBeVisible();
       return;
     case "Storage & About":
       await expect(

@@ -168,6 +168,59 @@ export function installBotTestIpc(
         calls.push({ channel, args });
         const handler = handlers[channel] ?? BOT_TEST_IPC_DEFAULTS[channel];
         if (!handler) {
+          if (channel === "chats:getWindow" && handlers["chats:get"]) {
+            const raw = (await handlers["chats:get"](args[0])) as {
+              chat?: {
+                messages?: Array<{ id: string }>;
+                updatedAt?: number;
+                [key: string]: unknown;
+              } | null;
+              imageArtifactRecoveryPending?: boolean;
+              imageArtifactRecoveryUnavailable?: boolean;
+              reconciliation?: unknown;
+            } | null;
+            if (!raw || typeof raw !== "object") return raw;
+            const chat = raw.chat ?? null;
+            const allMessages = Array.isArray(chat?.messages) ? chat.messages : [];
+            const req = (args[1] ?? {}) as {
+              before?: string;
+              after?: string;
+              around?: string;
+              edge?: "oldest" | "newest";
+              limit?: number;
+            };
+            const limit = Math.max(1, Math.min(200, req.limit ?? 50));
+            let start = Math.max(0, allMessages.length - limit);
+            let end = allMessages.length;
+            if (req.before) {
+              const idx = allMessages.findIndex((m) => m.id === req.before);
+              end = idx > 0 ? idx : 0;
+              start = Math.max(0, end - limit);
+            } else if (req.after) {
+              const idx = allMessages.findIndex((m) => m.id === req.after);
+              start = idx >= 0 && idx < allMessages.length - 1 ? idx + 1 : allMessages.length;
+              end = Math.min(allMessages.length, start + limit);
+            } else if (req.around) {
+              const idx = allMessages.findIndex((m) => m.id === req.around);
+              if (idx >= 0) {
+                start = Math.max(0, idx - Math.floor(limit / 2));
+                end = Math.min(allMessages.length, start + limit);
+                if (end - start < limit) start = Math.max(0, end - limit);
+              }
+            } else if (req.edge === "oldest") {
+              start = 0;
+              end = Math.min(allMessages.length, limit);
+            }
+            return {
+              ...raw,
+              chat: chat ? { ...chat, messages: allMessages.slice(start, end) } : null,
+              hasOlder: start > 0,
+              hasNewer: end < allMessages.length,
+              totalMessageCount: allMessages.length,
+              windowStartIndex: start,
+              revision: `${chat?.updatedAt ?? 0}:${allMessages.length}`,
+            };
+          }
           throw new Error(
             `Error invoking remote method '${channel}': Error: No handler registered for '${channel}'`,
           );
