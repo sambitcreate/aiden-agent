@@ -12,7 +12,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use aiden_core::{Clock, SystemClock};
 use aiden_fs::durable::{WriteAtomic, sync_directory, write_file_atomic};
 use aiden_fs::sha256::sha256_hex;
-use aiden_fs::sqlite::{initialize_sqlite_reclamation, reclaim_sqlite_pages};
+use aiden_fs::sqlite::{
+    apply_sqlite_memory_caps, initialize_sqlite_reclamation, reclaim_sqlite_pages, shrink_sqlite_memory,
+};
 use aiden_fs::time::iso_string;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -761,6 +763,15 @@ impl StudioAssetStore {
         }
     }
 
+    /// Release cached SQLite pager memory (`PRAGMA shrink_memory`) if the store is currently open.
+    pub fn shrink_memory(&self) {
+        let db = self.lock_lifecycle().db.clone();
+        if let Some(db) = db {
+            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+            shrink_sqlite_memory(&conn);
+        }
+    }
+
     /// Close the store. New operations fail with `unavailable` immediately; any in-flight
     /// blob write drains before the SQLite handle is closed.
     pub fn close(&self) {
@@ -1354,6 +1365,7 @@ fn open_database(file: &Path) -> Result<(Connection, bool), StudioAssetStoreErro
     let db = Connection::open(file)?;
     let init_result = (|| -> Result<bool, StudioAssetStoreError> {
         db.execute_batch("PRAGMA busy_timeout=100;")?;
+        apply_sqlite_memory_caps(&db)?;
         initialize_sqlite_reclamation(&db)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -1898,5 +1910,29 @@ mod tests {
             handle.join().unwrap();
         }
         assert_eq!(*order.lock().unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn studio_store_applies_memory_caps_and_shrinks_safely() {
+        let dir = tempfile::Builder::new().prefix("aiden-studio-memcaps-").tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let store = StudioAssetStore::new(StudioAssetStoreOptions::new(
+            move || root.clone(),
+            Arc::new(NativeStudioThumbnailer),
+        ));
+        store.shrink_memory();
+        store.initialize().unwrap();
+        {
+            let db = store.lock_lifecycle().db.clone().unwrap();
+            let conn = db.lock().unwrap();
+            let mmap: i64 = conn.query_row("PRAGMA mmap_size", [], |r| r.get(0)).unwrap();
+            let cache: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+            assert_eq!(mmap, 0);
+            assert_eq!(cache, aiden_fs::sqlite::SQLITE_CACHE_SIZE_KIB);
+        }
+        store.shrink_memory();
+        assert_eq!(store.usage().unwrap().assets, 0);
+        store.close();
+        store.shrink_memory();
     }
 }

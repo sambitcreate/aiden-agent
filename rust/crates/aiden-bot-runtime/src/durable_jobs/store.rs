@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use aiden_core::Clock;
-use aiden_fs::sqlite::{initialize_sqlite_reclamation, reclaim_sqlite_pages};
+use aiden_fs::sqlite::{
+    apply_sqlite_memory_caps, initialize_sqlite_reclamation, reclaim_sqlite_pages, shrink_sqlite_memory,
+};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use rustix::fs::{Mode, OFlags};
 
@@ -206,6 +208,7 @@ impl DurableJobStore {
 
     fn prepare(&self, db: &Connection) -> Result<(), JobError> {
         db.busy_timeout(Duration::from_millis(100))?;
+        apply_sqlite_memory_caps(db)?;
         initialize_sqlite_reclamation(db)?;
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -711,6 +714,13 @@ impl DurableJobStore {
         })
     }
 
+    /// Release cached SQLite pager memory (`PRAGMA shrink_memory`) while the store is open.
+    pub fn shrink_memory(&self) {
+        if let Some(db) = self.lock().as_ref() {
+            shrink_sqlite_memory(db);
+        }
+    }
+
     /// Closes the ledger; every later call is refused.
     pub fn close(&self) {
         if let Some(db) = self.lock().take() {
@@ -805,4 +815,35 @@ fn owned_identity(metadata: &fs::Metadata, directory: bool) -> Result<FileIdenti
     let kind = if directory { metadata.is_dir() } else { metadata.is_file() && metadata.nlink() == 1 };
     ensure(kind && metadata.uid() == rustix::process::getuid().as_raw(), JobErrorCode::Unsafe)?;
     Ok(FileIdentity { dev: metadata.dev(), ino: metadata.ino() })
+}
+
+#[cfg(test)]
+mod sqlite_memory_tests {
+    use std::sync::Arc;
+
+    use aiden_core::FakeClock;
+
+    use super::{DurableJobStore, DurableJobStoreOptions};
+
+    #[test]
+    fn durable_job_store_applies_memory_caps_and_shrinks_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DurableJobStore::open(DurableJobStoreOptions::new(
+            dir.path().to_path_buf(),
+            "profile-test",
+            Arc::new(FakeClock::new(1_000)),
+        ))
+        .unwrap();
+        {
+            let guard = store.lock();
+            let db = guard.as_ref().unwrap();
+            let mmap: i64 = db.query_row("PRAGMA mmap_size", [], |r| r.get(0)).unwrap();
+            let cache: i64 = db.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+            assert_eq!(mmap, 0);
+            assert_eq!(cache, aiden_fs::sqlite::SQLITE_CACHE_SIZE_KIB);
+        }
+        store.shrink_memory();
+        store.close();
+        store.shrink_memory();
+    }
 }

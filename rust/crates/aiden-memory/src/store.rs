@@ -284,6 +284,7 @@ impl MemoryReader {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         connection.busy_timeout(self.busy_timeout)?;
+        aiden_fs::sqlite::apply_sqlite_memory_caps(&connection)?;
         Ok(Some(connection))
     }
 

@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_core::{Clock, SystemClock, utf16_prefix};
-use aiden_fs::sqlite::{initialize_sqlite_reclamation, reclaim_sqlite_pages};
+use aiden_fs::sqlite::{
+    apply_sqlite_memory_caps, initialize_sqlite_reclamation, reclaim_sqlite_pages, shrink_sqlite_memory,
+};
 use aiden_json::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _, Row, params};
 
@@ -563,6 +565,7 @@ impl ImageRunLedger {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(&file, flags)?;
         db.busy_timeout(std::time::Duration::from_millis(100))?;
+        apply_sqlite_memory_caps(&db)?;
         initialize_sqlite_reclamation(&db)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -599,6 +602,13 @@ impl ImageRunLedger {
             clock: Arc::clone(&options.clock),
             live_node_ids: options.live_node_ids.clone(),
         })
+    }
+
+    /// Release cached SQLite pager memory (`PRAGMA shrink_memory`) while the ledger is open.
+    pub fn shrink_memory(&self) {
+        if let Some(db) = self.slot().as_ref() {
+            shrink_sqlite_memory(db);
+        }
     }
 
     fn slot(&self) -> MutexGuard<'_, Option<Connection>> {
@@ -1020,5 +1030,34 @@ impl RunHistory for ImageRunLedger {
             reclaim_sqlite_pages(&db);
             drop(db);
         }
+    }
+}
+
+#[cfg(test)]
+mod sqlite_memory_tests {
+    use std::sync::Arc;
+
+    use aiden_core::FakeClock;
+    use aiden_testkit::TempRoot;
+
+    use super::{ImageRunLedger, ImageRunLedgerOptions, RunHistory as _};
+
+    #[test]
+    fn image_run_ledger_applies_memory_caps_and_shrinks_safely() {
+        let dir = TempRoot::new();
+        let mut options = ImageRunLedgerOptions::new(dir.path().to_path_buf());
+        options.clock = Arc::new(FakeClock::new(1_000));
+        let ledger = ImageRunLedger::open(&options).unwrap();
+        {
+            let slot = ledger.slot();
+            let db = slot.as_ref().unwrap();
+            let mmap: i64 = db.query_row("PRAGMA mmap_size", [], |r| r.get(0)).unwrap();
+            let cache: i64 = db.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+            assert_eq!(mmap, 0);
+            assert_eq!(cache, aiden_fs::sqlite::SQLITE_CACHE_SIZE_KIB);
+        }
+        ledger.shrink_memory();
+        ledger.close();
+        ledger.shrink_memory();
     }
 }
