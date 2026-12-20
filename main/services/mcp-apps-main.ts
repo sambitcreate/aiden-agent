@@ -152,7 +152,14 @@ async function admittedServers(chatId: string): Promise<Set<string>> {
   const off = new Set(workspace?.disabledMcpServerIds ?? []);
   return new Set(
     (await configStore.listMcpServers())
-      .filter((server) => server.enabled && server.exposure !== "hidden" && !off.has(server.id))
+      .filter(
+        (server) =>
+          server.enabled &&
+          server.exposure !== "hidden" &&
+          !off.has(server.id) &&
+          (!server.allowedWorkspaceIds?.length ||
+            (workspace !== undefined && server.allowedWorkspaceIds.includes(workspace.id))),
+      )
       .map((server) => server.id),
   );
 }
@@ -165,6 +172,13 @@ async function chatScope(chatId: string, serverId: string) {
   const workspace = meta.workspaceId ? await configStore.getWorkspace(meta.workspaceId) : undefined;
   if (workspace?.disabledMcpServerIds?.includes(serverId))
     throw new Error("This connector is turned off in this workspace.");
+  const targetServer = (await configStore.listMcpServers()).find((s) => s.id === serverId);
+  if (
+    targetServer?.allowedWorkspaceIds?.length &&
+    (!workspace || !targetServer.allowedWorkspaceIds.includes(workspace.id))
+  ) {
+    throw new Error("This connector is restricted to another workspace.");
+  }
   return { meta, workspace };
 }
 

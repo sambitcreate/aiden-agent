@@ -16,6 +16,7 @@ import {
 } from "../../../renderer/shared/bot-memory.js";
 import { escapePromptText } from "../bot-system-prompt.js";
 import { memoryLimit, prefixWithin, serializeEntries, usedChars } from "./files.js";
+import { botMemoryClaimsNoReachOut } from "./reach-out-claims.js";
 import { BOT_MEMORY_NOTES_ROUTE, BOT_MEMORY_USER_ROUTE } from "./routing.js";
 import type { LoadedBotMemory } from "./store.js";
 
@@ -44,12 +45,15 @@ function usageLabel(texts: readonly string[], target: BotMemoryTarget): string {
 
 export function renderBotMemorySection(
   loaded: LoadedBotMemory,
-  offer: { memoryOffered: boolean },
+  offer: { memoryOffered: boolean; canSchedule?: boolean },
 ): string {
   const blocks: string[] = [];
   if (loaded.readable) {
     for (const [target, tag] of TAGS) {
-      const texts = loaded.stores[target].texts;
+      const rawTexts = loaded.stores[target].texts;
+      const texts = offer.canSchedule
+        ? rawTexts.filter((text) => !botMemoryClaimsNoReachOut(text, target))
+        : rawTexts;
       if (texts.length === 0) continue;
       const shown = prefixWithin(texts, memoryLimit(target));
       blocks.push(
