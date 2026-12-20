@@ -30,19 +30,24 @@ export interface BotRoutineInputOrigin {
   routineId: string;
   runId: string;
   kind: "scheduled" | "manual" | "event" | "retry" | "catch_up";
+  /** True when the routine's prompt was written or rewritten directly by the Bot without person review. */
+  modelAuthoredPrompt?: true;
 }
 const issuedRoutineOrigins = new WeakSet<object>();
 /** Strict stored facts; callers must additionally verify actual host routine ownership. */
 export function parseBotRoutineInputOrigin(value: unknown): BotRoutineInputOrigin | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
+  const keys = Object.keys(raw);
   if (
-    Object.keys(raw).length !== 5 ||
-    Object.keys(raw).some(
-      (key) => !["version", "botId", "routineId", "runId", "kind"].includes(key),
+    (keys.length !== 5 && keys.length !== 6) ||
+    keys.some(
+      (key) =>
+        !["version", "botId", "routineId", "runId", "kind", "modelAuthoredPrompt"].includes(key),
     ) ||
     raw.version !== 1 ||
-    !["scheduled", "manual", "event", "retry", "catch_up"].includes(String(raw.kind))
+    !["scheduled", "manual", "event", "retry", "catch_up"].includes(String(raw.kind)) ||
+    ("modelAuthoredPrompt" in raw && raw.modelAuthoredPrompt !== true)
   )
     return undefined;
   if (
@@ -61,6 +66,7 @@ export function parseBotRoutineInputOrigin(value: unknown): BotRoutineInputOrigi
     routineId: raw.routineId as string,
     runId: raw.runId as string,
     kind: raw.kind as BotRoutineInputOrigin["kind"],
+    ...(raw.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true as const } : {}),
   };
 }
 /** Called only by the host routine adapter after accepted-task ownership checks. */
