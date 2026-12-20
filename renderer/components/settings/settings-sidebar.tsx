@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   Bot,
   ChevronLeft,
+  FlaskConical,
   Globe,
   Hash,
   Info,
@@ -50,6 +51,7 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   devicesBots: <MonitorSmartphone />,
   connections: <Link2 />,
   preferences: <Settings />,
+  experiments: <FlaskConical />,
   storageAbout: <Info />,
 };
 
