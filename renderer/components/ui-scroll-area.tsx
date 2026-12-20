@@ -32,10 +32,7 @@ function nestedScrollerConsumesWheel(
 ): boolean {
   let node = target instanceof Element ? target : null;
   while (node && node !== viewport) {
-    if (
-      node instanceof HTMLElement &&
-      node.scrollHeight > node.clientHeight + 1
-    ) {
+    if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight + 1) {
       const overflowY = getComputedStyle(node).overflowY;
       if (overflowY === "auto" || overflowY === "scroll") {
         if (
@@ -67,30 +64,17 @@ function nestedScrollerConsumesKey(
 ): boolean {
   let node = target instanceof Element ? target : null;
   while (node && node !== viewport) {
-    if (
-      node instanceof HTMLElement &&
-      node.scrollHeight > node.clientHeight + 1
-    ) {
+    if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight + 1) {
       const overflowY = getComputedStyle(node).overflowY;
       if (overflowY === "auto" || overflowY === "scroll") {
         // Determine if the key scrolls up (negative direction) or down (positive direction).
         // Shift+Space scrolls up; Space scrolls down. Other keys follow their semantic direction.
         const scrollsUp =
-          key === "ArrowUp" ||
-          key === "PageUp" ||
-          key === "Home" ||
-          (key === " " && shiftKey);
+          key === "ArrowUp" || key === "PageUp" || key === "Home" || (key === " " && shiftKey);
         const scrollsDown =
-          key === "ArrowDown" ||
-          key === "PageDown" ||
-          key === "End" ||
-          (key === " " && !shiftKey);
+          key === "ArrowDown" || key === "PageDown" || key === "End" || (key === " " && !shiftKey);
         if (scrollsUp && node.scrollTop > 0) return true;
-        if (
-          scrollsDown &&
-          node.scrollTop + node.clientHeight < node.scrollHeight - 1
-        )
-          return true;
+        if (scrollsDown && node.scrollTop + node.clientHeight < node.scrollHeight - 1) return true;
       }
     }
     node = node.parentElement;
@@ -104,9 +88,7 @@ function nestedScrollerConsumesKey(
  */
 let lastPressedFollowViewport: HTMLElement | null = null;
 
-const ScrollAreaContentGrowthContext = React.createContext<(() => void) | null>(
-  null,
-);
+const ScrollAreaContentGrowthContext = React.createContext<(() => void) | null>(null);
 
 /** Subscribe to synchronous bottom-follow pinning when streamed content grows inside a ScrollArea. */
 export function useScrollAreaContentGrowth(): (() => void) | null {
@@ -199,9 +181,7 @@ export function ScrollArea({
   className?: string;
 }>) {
   const replaced =
-    bodyReplacement !== undefined &&
-    bodyReplacement !== null &&
-    bodyReplacement !== false;
+    bodyReplacement !== undefined && bodyReplacement !== null && bodyReplacement !== false;
   const bodyHidden = bodyHiddenProp || replaced;
   const viewport = React.useRef<HTMLDivElement>(null);
   const content = React.useRef<HTMLDivElement>(null);
@@ -249,9 +229,7 @@ export function ScrollArea({
     if (offerJumpTimerRef.current) return;
     offerJumpTimerRef.current = window.setTimeout(() => {
       offerJumpTimerRef.current = 0;
-      setOfferJump(
-        shouldOfferJumpToBottom(followRef.current, streamingRef.current),
-      );
+      setOfferJump(shouldOfferJumpToBottom(followRef.current, streamingRef.current));
     }, JUMP_BUTTON_SHOW_DELAY_MS);
   }, []);
 
@@ -291,19 +269,12 @@ export function ScrollArea({
     (element: HTMLElement) => {
       const state = followRef.current;
       const shouldSnap =
-        autoScrollRef.current &&
-        state.following &&
-        !state.jumpPending &&
-        !state.scrollbarHeld;
+        autoScrollRef.current && state.following && !state.jumpPending && !state.scrollbarHeld;
       if (shouldSnap) {
         const height = element.scrollHeight;
         const viewportHeight = element.clientHeight;
         const top = element.scrollTop;
-        const currentDistance = distanceFromScrollBottom(
-          height,
-          viewportHeight,
-          top,
-        );
+        const currentDistance = distanceFromScrollBottom(height, viewportHeight, top);
         const previous = scrollSampleRef.current;
         if (
           previous &&
@@ -375,8 +346,7 @@ export function ScrollArea({
       // own removal can all move the bottom after this frame.
       requestAnimationFrame(() => {
         const current = viewport.current;
-        if (current && followNeedsSnap(followRef.current))
-          snapIfFollowing(current);
+        if (current && followNeedsSnap(followRef.current)) snapIfFollowing(current);
       });
     },
     [dispatchFollow, measureDistance, snapIfFollowing],
@@ -400,8 +370,7 @@ export function ScrollArea({
       if (event.ctrlKey || event.deltaY >= 0) return;
       // A sideways trackpad pan over a wide code block or table is not reading back.
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      if (nestedScrollerConsumesWheel(event.target, element, event.deltaY))
-        return;
+      if (nestedScrollerConsumesWheel(event.target, element, event.deltaY)) return;
       const at = event.timeStamp;
       if (followIgnoresWheel(followRef.current, at)) {
         // Momentum from a gesture that began before the jump: it must neither
@@ -471,34 +440,15 @@ export function ScrollArea({
       // still move the pane that was pressed last, and only that one.
       if (!element.contains(target)) {
         if (target !== document.body) return;
-        if (lastPressedFollowViewport && lastPressedFollowViewport !== element)
-          return;
+        if (lastPressedFollowViewport && lastPressedFollowViewport !== element) return;
       }
-      if (
-        event.defaultPrevented ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey
-      )
-        return;
-      if (
-        target.isContentEditable ||
-        /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)
-      )
-        return;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
       if (!isUserScrollKey(event.key)) return;
       // Space on a focused control presses it rather than scrolling.
       if (event.key === " " && target.closest(SPACE_ACTIVATED_CONTROLS)) return;
       // A nested scrollable element in the direction this key moves leaves follow alone.
-      if (
-        nestedScrollerConsumesKey(
-          event.target,
-          element,
-          event.key,
-          event.shiftKey,
-        )
-      )
-        return;
+      if (nestedScrollerConsumesKey(event.target, element, event.key, event.shiftKey)) return;
       dispatchFollow({
         type: "userIntent",
         intent: "key",
@@ -523,8 +473,7 @@ export function ScrollArea({
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
       document.removeEventListener("keydown", onKeyDown);
-      if (lastPressedFollowViewport === element)
-        lastPressedFollowViewport = null;
+      if (lastPressedFollowViewport === element) lastPressedFollowViewport = null;
     };
   }, [autoScrollToBottom, dispatchFollow, measureDistance, snapIfFollowing]);
 
@@ -546,22 +495,15 @@ export function ScrollArea({
   const hasFooter = Boolean(footer);
   React.useLayoutEffect(() => {
     const measure = () => {
-      const nextToolbarHeight =
-        toolbarRef.current?.getBoundingClientRect().height ?? 0;
-      setToolbarHeight((current) =>
-        current === nextToolbarHeight ? current : nextToolbarHeight,
-      );
-      const nextFooterHeight =
-        footerRef.current?.getBoundingClientRect().height ?? 0;
+      const nextToolbarHeight = toolbarRef.current?.getBoundingClientRect().height ?? 0;
+      setToolbarHeight((current) => (current === nextToolbarHeight ? current : nextToolbarHeight));
+      const nextFooterHeight = footerRef.current?.getBoundingClientRect().height ?? 0;
       if (alignFooterToScrollContent) {
         const scrollViewport = viewport.current;
         const nextScrollbarGutter =
           lockViewport || !scrollViewport
             ? 0
-            : Math.max(
-                0,
-                scrollViewport.offsetWidth - scrollViewport.clientWidth,
-              );
+            : Math.max(0, scrollViewport.offsetWidth - scrollViewport.clientWidth);
         setScrollbarGutter((current) =>
           current === nextScrollbarGutter ? current : nextScrollbarGutter,
         );
@@ -577,22 +519,14 @@ export function ScrollArea({
     if (alignFooterToScrollContent && !lockViewport && viewport.current) {
       unsubscribes.push(observeResize(viewport.current, measure));
     }
-    if (toolbarRef.current)
-      unsubscribes.push(observeResize(toolbarRef.current, measure));
-    if (footerRef.current)
-      unsubscribes.push(observeResize(footerRef.current, measure));
+    if (toolbarRef.current) unsubscribes.push(observeResize(toolbarRef.current, measure));
+    if (footerRef.current) unsubscribes.push(observeResize(footerRef.current, measure));
     return () => {
       for (const unsubscribe of unsubscribes) unsubscribe();
     };
     // Content changes inside the toolbar/footer surface through the observer;
     // only their presence decides which elements are observed.
-  }, [
-    alignFooterToScrollContent,
-    hasToolbar,
-    hasFooter,
-    lockViewport,
-    scheduleFollowBottom,
-  ]);
+  }, [alignFooterToScrollContent, hasToolbar, hasFooter, lockViewport, scheduleFollowBottom]);
 
   React.useLayoutEffect(() => {
     if (lockViewport) return;
@@ -604,13 +538,7 @@ export function ScrollArea({
     upwardDriftRef.current = 0;
     dispatchFollow({ type: "reset" });
     if (autoScrollToBottom && !lockViewport) scheduleFollowBottom();
-  }, [
-    autoScrollResetKey,
-    autoScrollToBottom,
-    dispatchFollow,
-    lockViewport,
-    scheduleFollowBottom,
-  ]);
+  }, [autoScrollResetKey, autoScrollToBottom, dispatchFollow, lockViewport, scheduleFollowBottom]);
 
   React.useLayoutEffect(() => {
     if (lockViewport) return;
@@ -623,8 +551,7 @@ export function ScrollArea({
     snapIfFollowing(element);
     const frame = requestAnimationFrame(update);
     const unsubscribes = [observeResize(element, update)];
-    if (contentElement)
-      unsubscribes.push(observeResize(contentElement, update));
+    if (contentElement) unsubscribes.push(observeResize(contentElement, update));
     return () => {
       cancelAnimationFrame(frame);
       if (followFrameRef.current) cancelAnimationFrame(followFrameRef.current);
@@ -664,9 +591,7 @@ export function ScrollArea({
           </h1>
           {titleAccessory}
         </div>
-        <div className="no-drag flex shrink-0 items-center gap-2">
-          {actions}
-        </div>
+        <div className="no-drag flex shrink-0 items-center gap-2">{actions}</div>
       </header>
     ) : null);
 
@@ -683,10 +608,7 @@ export function ScrollArea({
     <div
       data-scroll-area
       data-scroll-at-top={effectiveAtTop}
-      className={cn(
-        "relative isolate h-full min-h-0 overflow-hidden bg-background",
-        className,
-      )}
+      className={cn("relative isolate h-full min-h-0 overflow-hidden bg-background", className)}
       // Sticky descendants (transcript section headers) rest just below the
       // overlaid toolbar instead of sliding underneath it.
       style={
@@ -729,21 +651,17 @@ export function ScrollArea({
                 : {})}
               className={cn(
                 "relative z-0 h-full w-full overscroll-contain",
-                lockViewport
-                  ? "overflow-hidden"
-                  : "scroll-edge-mask overflow-y-auto",
+                lockViewport ? "overflow-hidden" : "scroll-edge-mask overflow-y-auto",
                 focusRegion && "conversation-scrollport",
               )}
               style={{
                 paddingTop: toolbarHeight,
-                paddingBottom:
-                  footerHeight + Math.max(0, scrollContentBottomOffset),
+                paddingBottom: footerHeight + Math.max(0, scrollContentBottomOffset),
                 // While following, the latch owns the bottom edge; browser scroll
                 // anchoring would fight it by holding a mid-transcript node still.
                 // A reader who has scrolled away keeps anchoring, so content changing
                 // above their place does not shift what they are reading.
-                overflowAnchor:
-                  autoScrollToBottom && following ? "none" : undefined,
+                overflowAnchor: autoScrollToBottom && following ? "none" : undefined,
               }}
               onScroll={
                 lockViewport
@@ -758,8 +676,7 @@ export function ScrollArea({
                       const previous = scrollSampleRef.current;
                       const clamped =
                         previous !== null &&
-                        (sample.height < previous.height ||
-                          sample.viewport !== previous.viewport);
+                        (sample.height < previous.height || sample.viewport !== previous.viewport);
                       // Sandboxed frame input cannot reach our wheel/touch listeners. Its
                       // chained host scroll can still reveal the reader moving upward.
                       // Fractional upward movement adds up across events, including across
@@ -834,11 +751,7 @@ export function ScrollArea({
             // classic scrollbar takes a gutter.
             <div
               className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
-              style={
-                alignFooterToScrollContent
-                  ? { insetInlineEnd: scrollbarGutter }
-                  : undefined
-              }
+              style={alignFooterToScrollContent ? { insetInlineEnd: scrollbarGutter } : undefined}
             >
               <div className="aiden-dock-inset chat-content-column relative">
                 <Button
@@ -857,10 +770,7 @@ export function ScrollArea({
                   aria-label="Scroll to bottom"
                   className="pointer-events-auto absolute left-1/2 -translate-x-1/2 bg-popover/95 shadow-popover hover:bg-popover"
                   style={{
-                    bottom:
-                      footerHeight +
-                      12 +
-                      Math.max(0, scrollToBottomButtonOffset),
+                    bottom: footerHeight + 12 + Math.max(0, scrollToBottomButtonOffset),
                   }}
                 >
                   <ArrowDownToLine />
@@ -879,9 +789,7 @@ export function ScrollArea({
               className="absolute inset-x-0 bottom-0 z-10 flex flex-col justify-end"
               style={{
                 maxHeight: `calc(100% - ${toolbarHeight}px)`,
-                ...(alignFooterToScrollContent
-                  ? { insetInlineEnd: scrollbarGutter }
-                  : undefined),
+                ...(alignFooterToScrollContent ? { insetInlineEnd: scrollbarGutter } : undefined),
               }}
             >
               {footer}

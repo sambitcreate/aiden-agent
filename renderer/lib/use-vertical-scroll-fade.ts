@@ -56,11 +56,8 @@ export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
     }
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
     maxScrollRef.current = maxScroll;
-    const top =
-      maxScroll > EDGE_TOLERANCE_PX && el.scrollTop > EDGE_TOLERANCE_PX;
-    const bottom =
-      maxScroll > EDGE_TOLERANCE_PX &&
-      el.scrollTop < maxScroll - EDGE_TOLERANCE_PX;
+    const top = maxScroll > EDGE_TOLERANCE_PX && el.scrollTop > EDGE_TOLERANCE_PX;
+    const bottom = maxScroll > EDGE_TOLERANCE_PX && el.scrollTop < maxScroll - EDGE_TOLERANCE_PX;
     commitFade(top, bottom);
   }, [commitFade, enabled]);
 
@@ -72,21 +69,15 @@ export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
     const el = scrollRef.current;
     if (!el || !enabled) return;
     const maxScroll = maxScrollRef.current;
-    const top =
-      maxScroll > EDGE_TOLERANCE_PX && el.scrollTop > EDGE_TOLERANCE_PX;
-    const bottom =
-      maxScroll > EDGE_TOLERANCE_PX &&
-      el.scrollTop < maxScroll - EDGE_TOLERANCE_PX;
+    const top = maxScroll > EDGE_TOLERANCE_PX && el.scrollTop > EDGE_TOLERANCE_PX;
+    const bottom = maxScroll > EDGE_TOLERANCE_PX && el.scrollTop < maxScroll - EDGE_TOLERANCE_PX;
     commitFade(top, bottom);
   }, [commitFade, enabled, measureFull]);
 
   const scheduleMeasure = React.useCallback(
     (full: boolean) => {
       if (full) pendingFullRef.current = true;
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         if (full) dirtyWhileHiddenRef.current = true;
         return;
       }
@@ -113,17 +104,11 @@ export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
     measureFull();
     if (!enabled) return;
     const handleResize = () => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         dirtyWhileHiddenRef.current = true;
         return;
       }
-      if (
-        rafRef.current !== null &&
-        typeof cancelAnimationFrame !== "undefined"
-      ) {
+      if (rafRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
@@ -154,10 +139,7 @@ export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
       );
     }
     const handleVisibility = () => {
-      if (
-        document.visibilityState === "visible" &&
-        dirtyWhileHiddenRef.current
-      ) {
+      if (document.visibilityState === "visible" && dirtyWhileHiddenRef.current) {
         dirtyWhileHiddenRef.current = false;
         scheduleMeasure(true);
       }

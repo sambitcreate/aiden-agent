@@ -57,10 +57,7 @@ export function useHorizontalScrollFade(
   const stopResizeRef = React.useRef<(() => void) | null>(null);
 
   const handleResize = React.useCallback(() => {
-    if (
-      rafIdRef.current !== null &&
-      typeof cancelAnimationFrame !== "undefined"
-    ) {
+    if (rafIdRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
@@ -82,10 +79,7 @@ export function useHorizontalScrollFade(
       stopResizeRef.current?.();
       stopResizeRef.current = null;
       observedNodeRef.current = null;
-      if (
-        rafIdRef.current !== null &&
-        typeof cancelAnimationFrame !== "undefined"
-      ) {
+      if (rafIdRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
