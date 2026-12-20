@@ -150,23 +150,23 @@ export function createPushRelayHandler(deps: PushRelayHandlerDeps = {}) {
       if (request.method !== "POST" || url.pathname !== "/v1/send") {
         return jsonResponse(404, { status: "not_found" });
       }
-      if (!env.RELAY_AUTH_TOKEN || !env.RELAY_AUTH_TOKEN.trim()) {
+      const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+      if (env.PER_IP) {
+        const ipLimit = await env.PER_IP.limit({ key: ip });
+        if (!ipLimit.success) return jsonResponse(429, { status: "slow_down" });
+      }
+      const expectedToken = env.RELAY_AUTH_TOKEN?.trim() ?? "";
+      if (!expectedToken) {
         return jsonResponse(503, { status: "unconfigured" });
       }
       const auth = request.headers.get("authorization") ?? "";
-      const expected = `Bearer ${env.RELAY_AUTH_TOKEN}`;
+      const expected = `Bearer ${expectedToken}`;
       if (!timingSafeStringEqual(auth, expected)) {
         return jsonResponse(401, { status: "unauthorized" });
       }
       const contentType = request.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().startsWith("application/json")) {
         return jsonResponse(400, { status: "invalid" });
-      }
-
-      const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-      if (env.PER_IP) {
-        const ipLimit = await env.PER_IP.limit({ key: ip });
-        if (!ipLimit.success) return jsonResponse(429, { status: "slow_down" });
       }
 
       const rawText = await readBoundedBody(request, PUSH_RELAY_MAX_BODY_BYTES);

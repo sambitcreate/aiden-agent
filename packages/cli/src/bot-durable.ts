@@ -46,6 +46,7 @@ import {
   botIngressAllowsTool,
   botIngressRefusal,
   botTurnAttended,
+  botTurnOf,
 } from "../../../main/services/bot-runtime/bot-tool-policy.js";
 import {
   composioServiceCallRequiresForeground,
@@ -574,14 +575,18 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
           if (descriptor) {
             if (!botTurnAttended(call?.requestIds ?? [])) {
               const requestIds = call?.requestIds ?? [];
-              const taskIds = new Set(
-                requestIds
-                  .map((requestId) => botRoutineTaskIdOf(requestId))
-                  .filter((id): id is string => Boolean(id)),
-              );
+              const taskIds = requestIds.map((requestId) => botRoutineTaskIdOf(requestId));
+              const uniqueTaskIds = new Set(taskIds);
               const singleTaskId =
-                requestIds.length > 0 && taskIds.size === 1 ? [...taskIds][0] : undefined;
-              if (singleTaskId && ports.routineApprovedReadActions) {
+                requestIds.length > 0 && uniqueTaskIds.size === 1 && taskIds[0] !== undefined
+                  ? taskIds[0]
+                  : undefined;
+              if (
+                singleTaskId &&
+                ports.routineApprovedReadActions &&
+                (await call?.hasRoutineInputs?.()) === true &&
+                requestIds.every((id) => botTurnOf(id).routine && !botTurnOf(id).peer)
+              ) {
                 const identity = mcpAgentToolIdentity(tool);
                 const approved = await ports
                   .routineApprovedReadActions(botId, singleTaskId)

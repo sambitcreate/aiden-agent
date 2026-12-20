@@ -12271,6 +12271,7 @@ test("revision 75 push registration routes require push:alerts, Idempotency-Key,
     clientVersion: "1.0",
   });
   const liveTokens: string[] = [];
+  let run99Active = true;
   let testSendCount = 0;
   let testSentTo: string | undefined;
   const router = createAidenRemoteRequestHandler({
@@ -12296,7 +12297,7 @@ test("revision 75 push registration routes require push:alerts, Idempotency-Key,
         if (runId === "run-hidden") return "chat-hidden";
         throw new AidenRemoteServiceError("not_found", "Run not found.", 404);
       },
-      isRunActive: (runId: string) => runId === "run-99",
+      isRunActive: (runId: string) => runId === "run-99" && run99Active,
       currentRunId: () => undefined,
       openRunEvents: () => undefined,
       cancel: async () => ({ runId: "", state: "cancelled" }),
@@ -12527,6 +12528,15 @@ test("revision 75 push registration routes require push:alerts, Idempotency-Key,
     assert.equal(laPut.status, 204);
     assert.equal(laPut.headers.get("aiden-protocol-version"), "1");
     assert.equal(laPut.headers.get("cache-control"), "no-store");
+    // Retrying the same Idempotency-Key after the run completes still replays 204 from cache.
+    run99Active = false;
+    const laReplayAfterEnd = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000005" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(laReplayAfterEnd.status, 204);
+    run99Active = true;
     const laDel = await fetch(`${base}/device/push/live-activities/run-99`, {
       method: "DELETE",
       headers: { ...authHeaders, "idempotency-key": "push-key-00000006" },

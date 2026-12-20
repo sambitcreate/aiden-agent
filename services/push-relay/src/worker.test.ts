@@ -172,6 +172,20 @@ test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, an
   const wrongAuthRes = await handler.fetch(sendReq({}, "Bearer wrong-token"), baseEnv());
   assert.equal(wrongAuthRes.status, 401);
 
+  // PER_IP runs before auth so unauthenticated floods cannot bypass rate limiting
+  const ipLimitedUnauth = await handler.fetch(
+    sendReq({}, null),
+    baseEnv({ PER_IP: { limit: async () => ({ success: false }) } }),
+  );
+  assert.equal(ipLimitedUnauth.status, 429);
+
+  // Leading/trailing whitespace in RELAY_AUTH_TOKEN is trimmed consistently with the host sender
+  const paddedAuthRes = await handler.fetch(
+    sendReq({ bad: true }, `Bearer ${TEST_RELAY_TOKEN}`),
+    baseEnv({ RELAY_AUTH_TOKEN: `  ${TEST_RELAY_TOKEN}\n` }),
+  );
+  assert.equal(paddedAuthRes.status, 400);
+
   // Invalid UTF-8 bytes -> 400 invalid (not 500)
   const badUtf8 = new Request("https://push.example.test/v1/send", {
     method: "POST",

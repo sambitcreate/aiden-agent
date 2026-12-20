@@ -850,6 +850,11 @@ export interface AidenRemoteRouterDependencies {
   > &
     Partial<Pick<PushService, "isConfigured">>;
   /**
+   * Optional shared push mutation lock + idempotency cache so LAN and Tailscale
+   * listeners serving the same host coordinate push writes and replays together.
+   */
+  pushCoordination?: AidenRemotePushCoordination;
+  /**
    * Host-wide run streams (`runs:observe`) and controls (`runs:control`).
    * Absent: `/runs/*` is `not_found` and neither grant is advertised.
    */
@@ -3822,6 +3827,23 @@ function botConversationsQuery(query: string): AidenRemoteBotConversationQuery {
   }
 }
 
+export interface AidenRemotePushCoordination {
+  readonly devicePushLocks: Map<string, Promise<void>>;
+  readonly pushIdempotency: Map<string, { fingerprint: string; status: number; body?: unknown }>;
+  readonly pushIdempotencyInFlight: Map<
+    string,
+    { fingerprint: string; promise: Promise<{ status: number; body?: unknown }> }
+  >;
+}
+
+export function createAidenRemotePushCoordination(): AidenRemotePushCoordination {
+  return {
+    devicePushLocks: new Map(),
+    pushIdempotency: new Map(),
+    pushIdempotencyInFlight: new Map(),
+  };
+}
+
 export function createAidenRemoteRequestHandler(
   dependencies: AidenRemoteRouterDependencies,
 ): (request: IncomingMessage, response: ServerResponse) => void {
@@ -3834,7 +3856,8 @@ export function createAidenRemoteRequestHandler(
   const admitDevice = (deviceId: string) => () => {
     dependencies.devices.acquireDeviceAuthorization(deviceId, false)();
   };
-  const devicePushLocks = new Map<string, Promise<void>>();
+  const pushCoordination = dependencies.pushCoordination ?? createAidenRemotePushCoordination();
+  const { devicePushLocks, pushIdempotency, pushIdempotencyInFlight } = pushCoordination;
   const withDevicePushLock = async <T>(deviceId: string, fn: () => Promise<T>): Promise<T> => {
     const previous = devicePushLocks.get(deviceId) ?? Promise.resolve();
     let release: (() => void) | undefined;
@@ -3854,14 +3877,6 @@ export function createAidenRemoteRequestHandler(
     }
   };
   const MAX_PUSH_IDEMPOTENCY_ENTRIES = 512;
-  const pushIdempotency = new Map<
-    string,
-    { fingerprint: string; status: number; body?: unknown }
-  >();
-  const pushIdempotencyInFlight = new Map<
-    string,
-    { fingerprint: string; promise: Promise<{ status: number; body?: unknown }> }
-  >();
   const runPushIdempotent = async (
     deviceId: string,
     scope: string,
@@ -4405,13 +4420,6 @@ export function createAidenRemoteRequestHandler(
           if (!dependencies.hostRuns || !dependencies.chats) throw hostRunsUnavailable();
           const chatId = dependencies.hostRuns.chatIdForRun(runId);
           await requireChatAccess(dependencies.chats, device, chatId, "read", "stream");
-          if (dependencies.hostRuns.isRunActive && !dependencies.hostRuns.isRunActive(runId)) {
-            throw new AidenRemoteServiceError(
-              "run_gone",
-              "This run is no longer active on this computer.",
-              404,
-            );
-          }
           const body = await readJsonBody(request, 2_048);
           let parsed: ReturnType<typeof parseAidenRemoteLiveActivityToken>;
           try {

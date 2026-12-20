@@ -101,6 +101,20 @@ test("routineApprovedReadCallAllowed verifies the Composio gateway envelope and 
     ),
     false,
   );
+  // Verified Composio gateway envelope passes even though the gateway descriptor sets destructiveHint: true.
+  assert.equal(
+    routineApprovedReadCallAllowed(
+      approved,
+      {
+        action: "call",
+        tool: "COMPOSIO_MULTI_EXECUTE_TOOL",
+        arguments: { tools: [{ tool_slug: "gmail_fetch_emails" }] },
+      },
+      { isComposioService: true, destructive: true },
+    ),
+    true,
+  );
+  // Non-Composio MCP read marked destructive is still rejected.
   assert.equal(
     routineApprovedReadCallAllowed(
       approved,

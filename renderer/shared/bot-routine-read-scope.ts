@@ -210,7 +210,6 @@ export function routineApprovedReadCallAllowed(
   context: RoutineApprovedReadContext,
 ): boolean {
   if (!approvedReadActions || approvedReadActions.length === 0) return false;
-  if (context.destructive === true) return false;
   const allowed = new Set(
     approvedReadActions.filter(isSafeReadOnlyActionSlug).map((entry) => entry.trim().toLowerCase()),
   );
@@ -244,7 +243,8 @@ export function routineApprovedReadCallAllowed(
     return true;
   }
 
-  // Non-Composio MCP tool: require verified serverId + remoteName; never trust args.
+  // Non-Composio MCP tool: require verified serverId + remoteName and non-destructive; never trust args.
+  if (context.destructive === true) return false;
   if (!context.serverId || !context.remoteName) return false;
   if (!isSafeReadOnlyActionSlug(context.remoteName)) return false;
   const server = context.serverId.trim().toLowerCase();
