@@ -1,4 +1,5 @@
 import { configStore } from "./config-store.js";
+import { ipcMain } from "../platform.js";
 import {
   discoverSkillCandidates,
   discoverSkillCandidatesWithCachedGlobals,
@@ -33,6 +34,11 @@ export const skillRegistry = new SkillRegistry({
     discoverSkillCandidatesWithCachedGlobals(workspaceRoot),
   onInvalidate: invalidateSkillDiscoveryCache,
 });
+
+/** Broadcast explicit skill mutations to renderer windows (never called on disabled read paths). */
+export function publishSkillsChanged(): void {
+  ipcMain.broadcast("skills:changed", {});
+}
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
 registerLoadedSubsystem("skillRegistry", skillRegistry);

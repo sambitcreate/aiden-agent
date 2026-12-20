@@ -938,6 +938,31 @@ final class AidenChatTests: XCTestCase {
         XCTAssertFalse(try JSONDecoder().decode(AidenAppControlOperation.self, from: Data(forged.utf8)).isWireSafe)
     }
 
+    func testAppProposalsSharedFixtureAndMalformedAdditiveFallback() throws {
+        struct Proposals: Decodable {
+            let ref: AidenAppProposalRef
+            let view: AidenAppProposalView
+            let settledView: AidenAppProposalView
+            let hostOnlyView: AidenAppProposalView
+        }
+        struct Fixture: Decodable { let appProposals: Proposals }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).appProposals
+        XCTAssertTrue(fixture.ref.isWireSafe)
+        XCTAssertTrue(fixture.view.isWireSafe)
+        XCTAssertEqual(fixture.view.remoteSupported, true)
+        XCTAssertTrue(fixture.settledView.isWireSafe)
+        XCTAssertEqual(fixture.settledView.status, "approved")
+        XCTAssertTrue(fixture.hostOnlyView.isWireSafe)
+        XCTAssertEqual(fixture.hostOnlyView.remoteSupported, false)
+        let badMessage = #"{"id":"m","role":"assistant","text":"Readable answer","createdAt":"2026-10-03T00:00:00Z","appProposals":[{"version":999,"id":"bad","kind":"unknown.kind","title":"x","summary":"y","fallback":"z"}]}"#
+        let decoded = try JSONDecoder.aidenRemote().decode(AidenChatMessage.self, from: Data(badMessage.utf8))
+        XCTAssertEqual(decoded.text, "Readable answer")
+        XCTAssertNil(decoded.appProposals)
+        let forgedDecision = AidenAppProposalDecision(decision: "approve", digest: "short", scopeId: nil, secrets: nil)
+        XCTAssertFalse(forgedDecision.isWireSafe)
+    }
+
     func testReadAloudEligibilityRejectsProjectedFailuresAndCancellation() {
         for status in [AidenMessageOutcomeStatus.failed, .cancelled] {
             let message = AidenChatMessage(id: "a", role: .assistant, text: "partial answer",
@@ -18720,8 +18745,8 @@ final class AidenBrowserRecordingOwnershipTests: XCTestCase {
 
     private func save() throws -> URL { try AidenBrowserRecordingFile.write(video, for: recording, in: root) }
 
-    private func waitUntil(_ message: String, _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+    private func waitUntil(_ message: String, timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), message)
     }
@@ -18784,7 +18809,8 @@ final class AidenBrowserRecordingOwnershipTests: XCTestCase {
         try await waitUntil("card appeared") { presentation.appeared }
         let file = try save()
         await presentation.state.play(recording, using: { _ in .ready(file) })
-        try await waitUntil("full-screen player appeared") {
+        // A cold AVKit presentation can outlast the short waits used for state changes.
+        try await waitUntil("full-screen player appeared", timeout: .seconds(30)) {
             host.presentedViewController != nil && host.presentedViewController?.isBeingPresented == false
         }
         XCTAssertEqual(try Data(contentsOf: file), video, "the player still owns its video")

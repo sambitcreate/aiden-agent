@@ -215,7 +215,7 @@ async function ambientContextOptions(
       .listMcpServers()
       .then((servers) =>
         mcpManager.peekBuiltTools(
-          withoutWorkspaceDisabledMcpServers(servers, workspace?.disabledMcpServerIds)
+          withoutWorkspaceDisabledMcpServers(servers, workspace?.disabledMcpServerIds, workspaceId)
             .filter((server) => server.enabled && mcpServerOffersTools(server))
             .map((server) => server.id),
         ),

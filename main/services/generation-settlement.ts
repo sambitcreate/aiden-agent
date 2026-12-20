@@ -166,6 +166,7 @@ export interface VisibleAssistantOutputInput {
   htmlArtifactCount: number;
   uiVisualCount: number;
   appPanelCount: number;
+  appProposalCount?: number;
 }
 
 /**
@@ -182,7 +183,8 @@ export function hasVisibleAssistantOutput(input: VisibleAssistantOutputInput): b
     input.attachmentCount > 0 ||
     input.htmlArtifactCount > 0 ||
     input.uiVisualCount > 0 ||
-    input.appPanelCount > 0
+    input.appPanelCount > 0 ||
+    (input.appProposalCount ?? 0) > 0
   );
 }
 
