@@ -245,6 +245,7 @@ import { MAX_FORK_QUERY_CODE_UNITS, type ChatForkPosition } from "../shared/chat
 import {
   attachmentInlineBytesRemaining,
   attachmentSlotsRemaining,
+  formatAttachmentSize,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "../shared/attachment-contract";
 import { MAX_CHAT_MESSAGE_CONTENT_BYTES } from "../shared/chat-message-contract";
@@ -3890,14 +3891,6 @@ export const Composer = React.memo(function Composer({
               <div className="mb-1.5 flex flex-wrap gap-2 px-1.5">
                 {visibleAttachments.map((a) => {
                   const isPdf = a.kind === "document";
-                  const sizeLabel =
-                    a.size < 1024
-                      ? `${a.size} B`
-                      : a.size < 1024 * 1024
-                        ? `${Math.round(a.size / 1024)} KB`
-                        : `${(a.size / 1024 / 1024).toFixed(1)} MB`;
-                  const pdfModeLabel =
-                    pdfSupported === undefined ? "PDF" : pdfSupported ? "Native PDF" : "Text only";
                   return (
                     <div
                       key={a.id}
@@ -3926,7 +3919,12 @@ export const Composer = React.memo(function Composer({
                             {a.name}
                           </div>
                           <div className="text-mini leading-tight text-tertiary">
-                            {sizeLabel} · {pdfModeLabel}
+                            {formatAttachmentSize(a.size)} ·{" "}
+                            {pdfSupported === undefined
+                              ? "PDF"
+                              : pdfSupported
+                                ? "Native PDF"
+                                : "Text only"}
                           </div>
                         </div>
                       ) : (

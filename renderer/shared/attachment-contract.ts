@@ -28,11 +28,9 @@ export const CANONICAL_DOCUMENT_MIME_TYPES = ["application/pdf"] as const;
 
 export type CanonicalDocumentMimeType = (typeof CANONICAL_DOCUMENT_MIME_TYPES)[number];
 
-const CANONICAL_DOCUMENT_MIME_TYPE_SET = new Set<string>(CANONICAL_DOCUMENT_MIME_TYPES);
-
 /** Closed document allowlist shared by main ingestion and renderer presentation. */
 export function isCanonicalDocumentMimeType(value: unknown): value is CanonicalDocumentMimeType {
-  return typeof value === "string" && CANONICAL_DOCUMENT_MIME_TYPE_SET.has(value);
+  return value === "application/pdf";
 }
 
 export function attachmentSlotsRemaining(currentCount: number): number {
@@ -68,6 +66,13 @@ interface TextAttachmentLike {
   kind: "image" | "text" | "document";
   name: string;
   text?: string;
+}
+
+/** Format a byte length for compact attachment chips and cards. */
+export function formatAttachmentSize(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /** Format text attachments appended to a Bot message body. */
