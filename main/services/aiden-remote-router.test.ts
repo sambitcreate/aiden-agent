@@ -178,6 +178,10 @@ async function fixture(
     liveVoice?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["liveVoice"];
     /** Contract revision 73: phone-only invalidation hint stream. */
     inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
+    /** Contract revision 75: phone-only host-owned App Proposal cards. */
+    appProposals?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["appProposals"];
+    /** Custom messages for chat-1 in tests. */
+    chatMessages?: import("./aiden-remote-chats.js").AidenRemoteMessageProjection[];
   } = {},
 ) {
   const logs: unknown[] = [];
@@ -215,7 +219,9 @@ async function fixture(
             text: `Step ${index}: review the workspace changes and summarize them.`,
             createdAt: new Date(1_100 + index).toISOString(),
           }))
-        : [],
+        : options.chatMessages
+          ? options.chatMessages
+          : [],
     createdAt: new Date(1_000).toISOString(),
     updatedAt: new Date(2_000).toISOString(),
     revision: `rev_${"c".repeat(43)}`,
@@ -292,6 +298,7 @@ async function fixture(
   const dependencies: Parameters<typeof createAidenRemoteRequestHandler>[0] = {
     readAloud: options.readAloud,
     appControls: options.appControls,
+    appProposals: options.appProposals,
     peerRoutes: options.peerRoutes,
     instanceId: "instance-1",
     displayName: () => "Studio Mac",
@@ -12090,7 +12097,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const hostHealth = await (
       await fetch(`${withAcceptance.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withAcceptance.close();
   }
@@ -12112,7 +12119,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const hostHealth = await (
       await fetch(`${withCustom.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withCustom.close();
   }
@@ -12134,7 +12141,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const hostHealth = await (
       await fetch(`${withUsage.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withUsage.close();
   }
@@ -12156,7 +12163,7 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const hostHealth = await (
       await fetch(`${withWatchdog.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWatchdog.close();
   }
@@ -12178,7 +12185,7 @@ test("revision 79: agents:workflows-v1 advertises on /server and negotiates via 
     const hostHealth = await (
       await fetch(`${withWorkflows.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWorkflows.close();
   }
@@ -12225,7 +12232,7 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     const hostHealth = await (
       await fetch(`${withResume.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
 
     const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
       method: "POST",
@@ -12239,6 +12246,138 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     );
   } finally {
     await withResume.close();
+  }
+});
+
+test("revision 75: /chats/{chatId}/proposals/{proposalId} gates app-proposals:read and preserves rev 32–74 plain-text fallback", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const proposalRef = {
+    version: 1 as const,
+    id: "prop_router_01",
+    kind: "system.spending" as const,
+    title: "Update Spending Limits",
+    summary: "Save limits.",
+    fallback: "Update Spending Limits — review on computer.",
+  };
+  const proposalView = {
+    version: 1 as const,
+    id: "prop_router_01",
+    chatId: "chat-1",
+    workspaceId: "workspace-1",
+    kind: "system.spending" as const,
+    status: "pending" as const,
+    title: "Update Spending Limits",
+    summary: "Save limits.",
+    details: [{ label: "Cap", value: "$10" }],
+    digest: "0".repeat(64),
+    createdAt: 1755543720000,
+    remoteSupported: true,
+  };
+  const chatWithProposal = {
+    id: "chat-1",
+    title: "Proposal chat",
+    workspaceId: "workspace-1",
+    createdAt: 1000,
+    updatedAt: 2000,
+    messages: [
+      {
+        id: "m1",
+        role: "assistant" as const,
+        text: "Review below.",
+        createdAt: new Date(1500).toISOString(),
+        appProposals: [proposalRef],
+      },
+    ],
+  };
+
+  // Rev 32–74 client (has app-controls:read ONLY, no app-proposals:read):
+  // - GET /chats/chat-1 receives plain-text fallback appended and appProposals stripped!
+  // - GET /chats/chat-1/proposals/prop_router_01 is refused with 403!
+  const legacyClient = await fixture({
+    capabilities: ["server:read", "chat:read", "app-controls:read", "app-controls:respond"],
+    acceptsProgressCapabilities: true,
+    chatMessages: structuredClone(chatWithProposal.messages),
+    appProposals: {
+      get: async () => proposalView,
+      respond: async () => ({ ...proposalView, status: "approved" as const }),
+    },
+  });
+  try {
+    const chatRes = await (await fetch(`${legacyClient.base}/chats/chat-1`, { headers })).json();
+    assert.equal(chatRes.messages[0].appProposals, undefined);
+    assert.match(chatRes.messages[0].text, /Update Spending Limits — review on computer\./u);
+
+    const deniedProposal = await fetch(
+      `${legacyClient.base}/chats/chat-1/proposals/prop_router_01`,
+      { headers },
+    );
+    assert.equal(deniedProposal.status, 403);
+  } finally {
+    await legacyClient.close();
+  }
+
+  // Rev 75+ phone with app-proposals:read receives structured appProposals and can GET/POST the route.
+  const modernPhone = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "workspace:manage",
+      "app-controls:read",
+      "app-proposals:read",
+      "app-controls:respond",
+    ],
+    acceptsProgressCapabilities: true,
+    chatMessages: structuredClone(chatWithProposal.messages),
+    appProposals: {
+      get: async () => proposalView,
+      respond: async () => ({ ...proposalView, status: "approved" as const }),
+    },
+  });
+  try {
+    const chatRes = await (await fetch(`${modernPhone.base}/chats/chat-1`, { headers })).json();
+    assert.equal(chatRes.messages[0].appProposals?.length, 1);
+    assert.equal(chatRes.messages[0].text, "Review below.");
+
+    const got = await fetch(`${modernPhone.base}/chats/chat-1/proposals/prop_router_01`, {
+      headers,
+    });
+    assert.equal(got.status, 200);
+
+    const settled = await fetch(`${modernPhone.base}/chats/chat-1/proposals/prop_router_01`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ decision: "approve", digest: "0".repeat(64) }),
+    });
+    assert.equal(settled.status, 200);
+    assert.equal((await settled.json()).status, "approved");
+  } finally {
+    await modernPhone.close();
+  }
+
+  // Paired desktop cannot negotiate phone-only app-proposals:read.
+  const desktopHost = await fixture({
+    deviceType: "mac",
+    capabilities: ["server:read", "chat:read", "app-controls:read"],
+    acceptsProgressCapabilities: true,
+    appProposals: {
+      get: async () => proposalView,
+      respond: async () => proposalView,
+    },
+  });
+  try {
+    const refused = await fetch(`${desktopHost.base}/device/capabilities`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ accepts: ["app-proposals:read"] }),
+    });
+    assert.equal(refused.status, 403);
+  } finally {
+    await desktopHost.close();
   }
 });
 

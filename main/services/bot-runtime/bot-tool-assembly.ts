@@ -132,6 +132,8 @@ const BOT_NON_TAINTING_TOOL_NAMES: ReadonlySet<string> = new Set([
   "propose_plan",
   "request_access",
   "update_bot",
+  "aiden_usage",
+  "bot_list_rules",
   ...BOT_FILE_TOOL_NAMES,
 ]);
 
@@ -730,6 +732,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
             retiredIngress: turns.some((t) => t.retiredIngress),
             routine: turns.some((t) => t.routine),
             peer: turns.some((t) => t.peer),
+            chatBridge: turns.some((t) => t.chatBridge),
           },
           call.args,
         )
@@ -791,6 +794,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
           retiredIngress: turns.some((t) => t.retiredIngress),
           routine: turns.some((t) => t.routine),
           peer: turns.some((t) => t.peer),
+          chatBridge: turns.some((t) => t.chatBridge),
         },
         call.args,
       );
@@ -1031,6 +1035,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
           retiredIngress: turns.some((turn) => turn.retiredIngress),
           routine: turns.some((turn) => turn.routine),
           peer: turns.some((turn) => turn.peer),
+          chatBridge: turns.some((turn) => turn.chatBridge),
         },
         call?.args,
       );

@@ -9,6 +9,17 @@ import { APPROVAL_TOOL_NAMES, DISCLOSURE_APPROVAL_TOOL_NAMES } from "../coding-t
 import { BROWSER_MUTATION_TOOL_NAMES } from "../browser-tools.js";
 import { deviceToolRequiresApproval } from "../devices/device-tools.js";
 import { backgroundJobRequiresApproval } from "../follow-through/background-job-tool.js";
+import { terminalPanelRequiresApproval } from "../terminal-panel-tool.js";
+import { createImagesStudioRequiresApproval } from "../aiden-utility-tools.js";
+import { AIDEN_GIT_TOOL_NAME, gitManageRequiresApproval } from "../git-manage-tool.js";
+import {
+  PULL_REQUEST_TOOL_NAME,
+  pullRequestToolRequiresApproval,
+} from "../github/pull-request-tool.js";
+import { AIDEN_BOTS_TOOL_NAME, botBridgeRequiresApproval } from "../bot-bridge-tool.js";
+import { chatManageRequiresApproval } from "../chat-manage-tool.js";
+import { mcpManageRequiresApproval } from "../mcp-manage-tool.js";
+import { voiceControlRequiresApproval } from "../voice-control-tool.js";
 import { FORGET_MEMORY_TOOL_NAME, REMEMBER_MEMORY_TOOL_NAME } from "../memory-context.js";
 import {
   EDIT_AUTOMATION_TOOL_NAME,
@@ -167,6 +178,13 @@ export function workspaceMacClass(toolName: string, args: unknown): MacGrantClas
   if (APPROVAL_TOOL_NAMES.has(toolName)) return MAC_TOOL_CLASSES.get(toolName);
   // A background job runs a shell command the model chose.
   if (backgroundJobRequiresApproval(toolName, args)) return "shell";
+  // Sending input to the interactive terminal panel executes shell input; closing
+  // a session ends whatever runs in it.
+  if (terminalPanelRequiresApproval(toolName, args)) return "shell";
+  // Mutating git operations (commit, checkout, create_branch, push) can execute repository hooks
+  // (pre-commit, prepare-commit-msg, commit-msg, post-checkout, pre-push) or gpg signing helpers,
+  // so they must require shell approval rather than files-only approval.
+  if (toolName === AIDEN_GIT_TOOL_NAME && gitManageRequiresApproval(args) !== false) return "shell";
   // A device screenshot with `saveTo` writes a file into the workspace.
   if (toolName === DEVICE_SCREENSHOT_TOOL && deviceToolRequiresApproval(toolName, args))
     return "files";
@@ -183,6 +201,12 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
   // In Never ask the gate runs the Mac's parts (commands, file changes)
   // without a grant. File tools still check the workspace boundary and
   // protected paths when they resolve each file.
+  const gitApproval = toolName === AIDEN_GIT_TOOL_NAME ? gitManageRequiresApproval(args) : false;
+  const prApproval =
+    toolName === PULL_REQUEST_TOOL_NAME ? pullRequestToolRequiresApproval(args) : false;
+  const chatManageApproval = chatManageRequiresApproval(toolName, args);
+  const mcpManageApproval = mcpManageRequiresApproval(toolName, args);
+  const voiceApproval = voiceControlRequiresApproval(toolName, args);
   const macClass = workspaceMacClass(toolName, args);
   // Legacy Full access already allowed shell and files.
   const macGranted =
@@ -195,12 +219,25 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
     BROWSER_MUTATION_TOOL_NAMES.has(toolName) ||
     deviceToolRequiresApproval(toolName, args) ||
     backgroundJobRequiresApproval(toolName, args) ||
+    terminalPanelRequiresApproval(toolName, args) ||
+    gitApproval !== false ||
+    prApproval !== false ||
+    chatManageApproval !== false ||
+    mcpManageApproval ||
+    voiceApproval ||
+    (toolName === AIDEN_BOTS_TOOL_NAME && botBridgeRequiresApproval(args) !== false) ||
     // Starting chats is Consequential; the rest of child_chats acts on the lead's own chats.
     childChatsRequiresApproval(toolName, args);
   const explicitOnly =
     toolName === WORKSPACE_FORM_FILL_TOOL ||
     (toolName === SCHEDULE_TOOL_NAME && scheduleToolRequiresApproval(args)) ||
     toolName === EDIT_AUTOMATION_TOOL_NAME ||
+    createImagesStudioRequiresApproval(toolName, args) ||
+    gitApproval === "explicit" ||
+    prApproval === "explicit" ||
+    chatManageApproval === "explicit" ||
+    mcpManageApproval ||
+    (toolName === AIDEN_BOTS_TOOL_NAME && botBridgeRequiresApproval(args) === "explicit") ||
     DISCLOSURE_APPROVAL_TOOL_NAMES.has(toolName) ||
     input.botMutating === true ||
     input.artifactRequired === true ||
