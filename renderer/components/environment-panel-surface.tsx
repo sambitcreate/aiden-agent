@@ -398,9 +398,12 @@ export function EnvironmentPanelSurface({
   const markSubagentsLoaded = React.useCallback(() => setSubagentsLoaded(true), []);
   const activeFileRequest =
     surface.fileRequest?.workspaceId === active?.id ? surface.fileRequest : null;
+  const activeReviewRequest =
+    surface.reviewRequest?.workspaceId === active?.id ? surface.reviewRequest : null;
   const mountedLazyTabsRef = React.useRef<Set<EnvironmentPanelTab>>(new Set());
   if (fullOpen) mountedLazyTabsRef.current.add(surface.tab);
   if (activeFileRequest) mountedLazyTabsRef.current.add("files");
+  if (activeReviewRequest) mountedLazyTabsRef.current.add("review");
   if (artifactsContext.selectedArtifactId) mountedLazyTabsRef.current.add("artifacts");
   const availableTabs = availableEnvironmentPanelTabs(
     surface.subagentsEnabled,
@@ -669,6 +672,7 @@ export function EnvironmentPanelSurface({
             mode={surface.reviewMode}
             selectedTurnId={surface.selectedReviewTurnId}
             onSelectTurnId={actions.selectReviewTurn}
+            reviewRequest={activeReviewRequest}
             onModeChange={actions.openReview}
             onOpenFile={actions.openFile}
           />

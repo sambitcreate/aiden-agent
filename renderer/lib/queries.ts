@@ -428,39 +428,6 @@ export function useGitComparison(
   });
 }
 
-export function useGitTurnCheckpoints(
-  workspaceId: string | undefined,
-  chatId: string | undefined,
-  enabled = true,
-) {
-  return useQuery({
-    queryKey: queryKeys.gitTurnCheckpoints(workspaceId, chatId),
-    queryFn: () => gitApi.turnCheckpoints(workspaceId as string, chatId as string),
-    enabled: Boolean(workspaceId) && Boolean(chatId) && enabled,
-    staleTime: GIT_STALE_MS,
-  });
-}
-
-export function useGitTurnDiff(
-  workspaceId: string | undefined,
-  chatId: string | undefined,
-  turnId: string | undefined,
-  path: string | undefined,
-  enabled = true,
-) {
-  return useQuery({
-    queryKey: queryKeys.gitTurnDiff(workspaceId, chatId, turnId, path ?? null),
-    queryFn: () =>
-      gitApi.turnDiff(workspaceId as string, {
-        chatId: chatId as string,
-        turnId: turnId as string,
-        ...(path ? { path } : {}),
-      }),
-    enabled: Boolean(workspaceId) && Boolean(chatId) && Boolean(turnId) && enabled,
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-}
-
 export function useGitWorktrees(workspaceId: string | undefined, enabled = true) {
   return useQuery({
     queryKey: queryKeys.gitWorktrees(workspaceId),

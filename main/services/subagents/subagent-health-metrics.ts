@@ -13,6 +13,12 @@ export type { SubagentHealthMetricsSink } from "./subagent-health-metrics-core.j
 const persistence = new DataStore<SubagentHealthMetricsDatabase>(
   "subagent-health-metrics.json",
   createEmptySubagentHealthMetrics(),
+  undefined,
+  {
+    compact: true,
+    fsync: false,
+    preserveCorruptFile: false,
+  },
 );
 const recorder = createSubagentHealthMetricsRecorder({
   load: () => persistence.load(),
