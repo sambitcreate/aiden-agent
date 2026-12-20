@@ -188,6 +188,9 @@ export async function dispatchCommand(
     case "serve":
       await (await import("./serve-command.ts")).serveCommand(agentDir, rest);
       return true;
+    case "run":
+      await (await import("./run-command.ts")).runCommand(agentDir, cwd, rest);
+      return true;
     case "service":
       await (await import("./service.ts")).serviceCommand(agentDir, rest);
       return true;

@@ -32,7 +32,7 @@ A fully local session can run with a local model (Ollama or LM Studio), on-devic
 
 Release builds of the desktop app send anonymous usage data to PostHog (`https://us.i.posthog.com`): app launches, daily use, setup, updates, feature usage, and sanitized crash reports, keyed by a random install ID — never chats, files, user paths, or keys (crash stack traces retain only app-bundle-relative `app:///…` paths).
 
-It is on by default and can be turned off in **Settings → About → Usage data**, with `DO_NOT_TRACK=1`, or with `AIDEN_ANALYTICS=0` (on the headless server, setting `CI` also disables sending). You can inspect every event and field Aiden can send under **What's sent** in Settings and in [Usage data and crash reports](analytics.md). Development builds and headless servers built from a clone never send; distributed server builds have their own switch (`aiden telemetry off`).
+It is on by default and can be turned off in **Settings → About → Usage data**, with `DO_NOT_TRACK=1`, or with `AIDEN_ANALYTICS=0` (on the headless server, setting `CI` also disables sending). You can inspect every event and field Aiden can send under **What's sent** in Settings and in [Usage data and crash reports](analytics.md). Development builds and headless servers built from a clone never send; distributed server builds have their own switch (`aiden telemetry off`), and `aiden run` never sends any.
 
 ## macOS Computer Use
 
