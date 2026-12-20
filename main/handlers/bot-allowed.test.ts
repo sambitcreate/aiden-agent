@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBotApprovals } from "../services/bot-runtime/bot-approvals.js";
-import { registerBotApprovalDecisionHandler } from "./bot-approvals.js";
+import { createBotApprovalDecisionHandlers } from "./bot-approvals.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 test("desktop Always answers retain the offered scope and provenance; unoffered scopes cannot widen a one-time request", async () => {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const approvals = createBotApprovals({ publish() {} });
-  registerBotApprovalDecisionHandler({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    approvals,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotApprovalDecisionHandlers({ approvals }),
+  );
   const invoke = (input: unknown) =>
     Promise.resolve().then(() => handlers.get("bots:approve")!({}, input));
   const base = {

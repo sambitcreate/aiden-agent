@@ -947,6 +947,45 @@ async function seedPaletteChats({ app, page }: AidenE2e): Promise<void> {
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = chats.find((chat) => chat.id === id) ?? null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        hasNewer: false,
+        totalMessageCount: matched ? matched.messages.length : 0,
+        windowStartIndex: 0,
+        revision: matched ? `${matched.updatedAt}:${matched.messages.length}` : "0:0",
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
+    ipcMain.removeHandler("chats:search");
+    ipcMain.handle("chats:search", (_event, id, rawQuery: string) => {
+      const matched = chats.find((chat) => chat.id === id) ?? null;
+      const needle = rawQuery.toLowerCase();
+      if (!matched || !needle) {
+        return { totalMatches: 0, truncated: false, matches: [] };
+      }
+      const matches: Array<{
+        messageId: string;
+        messageIndex: number;
+        matchIndexInMessage: number;
+      }> = [];
+      matched.messages.forEach((message, messageIndex) => {
+        const haystack = message.content.toLowerCase();
+        let offset = 0;
+        let matchIndexInMessage = 0;
+        while ((offset = haystack.indexOf(needle, offset)) !== -1) {
+          matches.push({ messageId: message.id, messageIndex, matchIndexInMessage });
+          matchIndexInMessage += 1;
+          offset += needle.length;
+        }
+      });
+      return { totalMatches: matches.length, truncated: false, matches };
+    });
   }, workspaceId);
   await page.reload();
   await expect(page.locator("textarea")).toBeVisible();
@@ -1272,6 +1311,21 @@ test("the chat list searches by typing, selects a run with Shift+arrows and dele
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = chats.find((chat) => chat.id === id) ?? null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        hasNewer: false,
+        totalMessageCount: matched ? matched.messages.length : 0,
+        windowStartIndex: 0,
+        revision: matched ? `${matched.updatedAt}:${matched.messages.length}` : "0:0",
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
     ipcMain.removeHandler("chats:remove");
     ipcMain.handle("chats:remove", (_event, id) => {
       const index = chats.findIndex((chat) => chat.id === id);
@@ -1444,6 +1498,41 @@ test("Find in chat brings each match into view, even far apart in one tall code 
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", () => ({
+      chat,
+      hasOlder: false,
+      hasNewer: false,
+      totalMessageCount: chat.messages.length,
+      windowStartIndex: 0,
+      revision: `${chat.updatedAt}:${chat.messages.length}`,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }));
+    ipcMain.removeHandler("chats:search");
+    ipcMain.handle("chats:search", (_event, _id, rawQuery: string) => {
+      const needle = String(rawQuery ?? "").toLowerCase();
+      if (!needle.trim()) return { totalMatches: 0, truncated: false, matches: [] };
+      const matches: Array<{
+        messageId: string;
+        messageIndex: number;
+        matchIndexInMessage: number;
+      }> = [];
+      chat.messages.forEach((message, messageIndex) => {
+        const hay = message.content.toLowerCase();
+        let matchIndexInMessage = 0;
+        let offset = 0;
+        while (offset <= hay.length - needle.length) {
+          const found = hay.indexOf(needle, offset);
+          if (found < 0) break;
+          matches.push({ messageId: message.id, messageIndex, matchIndexInMessage });
+          matchIndexInMessage += 1;
+          offset = found + needle.length;
+        }
+      });
+      return { totalMatches: matches.length, truncated: false, matches };
+    });
   }, workspaceId);
   await page.reload();
   await page.keyboard.press(`${PRIMARY_MODIFIER}+1`);
@@ -2277,6 +2366,21 @@ test("↑ in an empty composer shows message history with each previous reply an
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = id === seededChat.id ? seededChat : null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        hasNewer: false,
+        totalMessageCount: matched ? matched.messages.length : 0,
+        windowStartIndex: 0,
+        revision: matched ? `${matched.updatedAt}:${matched.messages.length}` : "0:0",
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
   }, workspaceId);
   await page.reload();
   const composer = page.locator("textarea");
