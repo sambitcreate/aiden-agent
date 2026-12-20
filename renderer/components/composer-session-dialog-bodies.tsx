@@ -147,10 +147,12 @@ export function SessionDetailsDialogBody({
 
 export function RecordedRetryConsentDialog({
   open,
+  confirmLabel,
   onResolve,
   returnFocus,
 }: {
   open: boolean;
+  confirmLabel: string;
   onResolve: (approved: boolean) => void;
   returnFocus: () => HTMLElement | null;
 }) {
@@ -162,7 +164,7 @@ export function RecordedRetryConsentDialog({
       }}
       title={GEMINI_RECORDED_RETRY_TITLE}
       description={GEMINI_RECORDED_RETRY_DESCRIPTION}
-      confirmLabel="Retry with recording"
+      confirmLabel={confirmLabel}
       returnFocus={returnFocus}
       onConfirm={() => onResolve(true)}
     />

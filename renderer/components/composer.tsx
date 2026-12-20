@@ -4679,6 +4679,7 @@ export const Composer = React.memo(function Composer({
         <React.Suspense fallback={null}>
           <LazyRecordedRetryConsentDialog
             open={voice.awaitingRecordedRetryConsent}
+            confirmLabel="Retry with recording"
             returnFocus={() => inputRef?.current ?? null}
             onResolve={(approved) => voice.resolveRecordedRetryConsent(approved)}
           />
