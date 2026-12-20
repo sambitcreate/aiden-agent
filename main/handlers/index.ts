@@ -27,6 +27,7 @@ import {
   AIDEN_REMOTE_IPC_GROUP,
   APP_BOOTSTRAP_IPC_GROUP,
   APP_CONTROL_IPC_GROUP,
+  APP_PROPOSAL_IPC_GROUP,
   ATTACHMENT_IPC_GROUP,
   BTW_IPC_GROUP,
   CHAT_GENERATION_IPC_GROUP,
@@ -216,6 +217,13 @@ export function registerHandlers(
     registerLazyIpcGroup(APP_CONTROL_IPC_GROUP, async () => {
       const { registerAppControlHandlers } = await import("./app-controls.js");
       return () => registerAppControlHandlers();
+    }),
+    registerLazyIpcGroup(APP_PROPOSAL_IPC_GROUP, async () => {
+      const { registerAppProposalHandlers } = await import("./app-proposals.js");
+      return () =>
+        registerAppProposalHandlers({
+          owner: mainWindowOwner("App proposals require the active application window."),
+        });
     }),
     registerLazyIpcGroup(ACP_HARNESS_IPC_GROUP, async () => {
       const { registerAcpHarnessHandlers } = await import("./acp-harnesses.js");
@@ -429,17 +437,12 @@ export function registerHandlers(
         );
     }),
     registerLazyIpcGroup(HOOK_IPC_GROUP, async () => {
-      const [
-        { registerHookHandlers },
-        { getHookService },
-        { workspaceApplicationService },
-        { HOOKS_CHANGED_CHANNEL },
-      ] = await Promise.all([
-        import("./hooks.js"),
-        import("../services/hooks/hook-service-main.js"),
-        import("../services/workspace-application-service-main.js"),
-        import("../../renderer/shared/hooks-settings.js"),
-      ]);
+      const [{ registerHookHandlers }, { getHookService }, { workspaceApplicationService }] =
+        await Promise.all([
+          import("./hooks.js"),
+          import("../services/hooks/hook-service-main.js"),
+          import("../services/workspace-application-service-main.js"),
+        ]);
       return () =>
         bindTrustedIpcGroup(
           HOOK_IPC_GROUP,
@@ -459,7 +462,8 @@ export function registerHandlers(
                       ]
                     : [],
                 ),
-              broadcast: (change) => ipcMain.broadcast(HOOKS_CHANGED_CHANNEL, change),
+              // `initializeHookService` subscribes and broadcasts eagerly at startup so
+              // agent hook proposals reach the renderer even before Settings → Hooks opens.
               requireSender: (event) => {
                 mainWindowOwner("Hooks settings need the active window.")(
                   event as IpcMainInvokeEvent,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs/promises";
@@ -161,7 +162,11 @@ test("unreadable staging is quarantined without blocking unrelated chats", async
     pixels: 1,
   });
   assert.equal(await store.hasPending("chat-1"), true);
-  assert.doesNotMatch(await fs.readFile(file, "utf8"), /^\{$/u);
+  await assert.rejects(fs.stat(file), { code: "ENOENT" });
+  assert.doesNotMatch(
+    await fs.readFile(path.join(root, "display-image-artifacts-v2.json"), "utf8"),
+    /^\{$/u,
+  );
 });
 
 test("unsupported staging is quarantined before a clean store is opened", async () => {
@@ -401,4 +406,186 @@ test("generated images use the existing staged-artifact recovery and dedup lifec
   assert.equal(recovered[0]!.attachments[0]!.data, image.data);
   assert.equal(recovered[0]!.attachments[0]!.name, "Generated image.png");
   assert.deepEqual(await restarted.pending(), []);
+});
+
+test("staged image payloads live in external blobs, clean up on remove, and remain compatible with legacy inline records", async () => {
+  const root = await storageRoot();
+  const legacyArt = artifact("image-legacy");
+  await fs.writeFile(
+    path.join(root, "display-image-artifacts.json"),
+    JSON.stringify({
+      version: 1,
+      revision: 1,
+      records: [
+        {
+          version: 1,
+          chatId: "chat-legacy",
+          generationId: "gen-legacy",
+          artifact: legacyArt,
+          pixels: 1,
+          stagedAt: 1,
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const store = new DisplayImageArtifactStore({ root: () => root });
+  await store.initialize();
+  assert.equal((await store.pending())[0]?.artifact.attachment.data, legacyArt.attachment.data);
+
+  const freshArt = artifact("image-external");
+  await store.stage({
+    chatId: "chat-fresh",
+    generationId: "gen-fresh",
+    artifact: freshArt,
+    pixels: 1,
+  });
+  // New externalized records live in the v2 sidecar index so legacy display-image-artifacts.json
+  // stays strictly valid v1 for downgrade compatibility.
+  const legacyRaw = await fs.readFile(path.join(root, "display-image-artifacts.json"), "utf8");
+  const legacyParsed = JSON.parse(legacyRaw) as {
+    version: number;
+    records: Array<{ dataHash?: string; artifact: { attachment: { data?: string } } }>;
+  };
+  assert.equal(legacyParsed.version, 1);
+  assert.equal(legacyParsed.records.length, 1);
+  assert.equal(legacyParsed.records[0]?.dataHash, undefined);
+  assert.equal(legacyParsed.records[0]?.artifact.attachment.data, legacyArt.attachment.data);
+
+  const indexRaw = await fs.readFile(path.join(root, "display-image-artifacts-v2.json"), "utf8");
+  const parsed = JSON.parse(indexRaw) as {
+    version: number;
+    records: Array<{ dataHash?: string; artifact: { attachment: { data?: string } } }>;
+  };
+  assert.equal(parsed.version, 2);
+  const externalRow = parsed.records.find((r) => r.dataHash !== undefined);
+  assert.ok(externalRow, "new record must store dataHash");
+  assert.equal(externalRow.artifact.attachment.data, undefined, "new record omits inline base64");
+
+  const blobsDir = path.join(root, "display-image-artifacts-blobs");
+  assert.equal((await fs.readdir(blobsDir)).length, 1);
+
+  // Reopen and verify full hydration across restart.
+  const reopened = new DisplayImageArtifactStore({ root: () => root });
+  await reopened.initialize();
+  const pending = await reopened.pending();
+  const hydrated = pending.find((r) => r.artifact.attachment.id === "image-external");
+  assert.equal(hydrated?.artifact.attachment.data, freshArt.attachment.data);
+
+  await reopened.remove("chat-fresh", ["image-external"]);
+  assert.equal((await fs.readdir(blobsDir)).length, 0, "removed staged blob must be swept");
+});
+
+test("concurrent remove and same-hash stage, 512-char names, and already-persisted missing-blob deduplication work cleanly", async () => {
+  const root = await storageRoot();
+  const store = new DisplayImageArtifactStore({ root: () => root });
+  await store.initialize();
+
+  // Attachment names up to 512 chars remain valid after externalization.
+  const longName = `${"a".repeat(508)}.png`;
+  const longArt = {
+    ...artifact("image-long"),
+    attachment: { ...artifact("image-long").attachment, name: longName },
+  };
+  await store.stage({ chatId: "chat-1", generationId: "gen-1", artifact: longArt, pixels: 1 });
+  const blobsDir = path.join(root, "display-image-artifacts-blobs");
+  const [blobName] = await fs.readdir(blobsDir);
+  assert.ok(blobName);
+  assert.equal((await fs.stat(path.join(blobsDir, blobName))).mode & 0o777, 0o600);
+
+  // Interleave removing image-long with staging identical bytes for chat-2.
+  await Promise.all([
+    store.remove("chat-1", ["image-long"]),
+    store.stage({
+      chatId: "chat-2",
+      generationId: "gen-2",
+      artifact: artifact("image-2"),
+      pixels: 1,
+    }),
+  ]);
+  const hydrated = (await store.pending()).find((r) => r.artifact.attachment.id === "image-2");
+  assert.equal(hydrated?.artifact.attachment.data, ONE_PIXEL_PNG.toString("base64"));
+
+  // If a staged image was already persisted to chat history before its temp blob vanished,
+  // recover() still deduplicates and removes it instead of wedging the chat.
+  await fs.rm(path.join(blobsDir, blobName), { force: true });
+  assert.deepEqual(await store.pendingChatIds(), ["chat-2"]);
+  let appended = 0;
+  await store.recover(
+    [
+      {
+        id: "chat-2",
+        messages: [{ role: "assistant", attachments: [artifact("image-2").attachment] }],
+      },
+    ],
+    async () => {
+      appended += 1;
+    },
+  );
+  assert.equal(appended, 0);
+  assert.equal(await store.hasPending("chat-2"), false);
+});
+
+test("initialize migrates intermediate mixed v1 image index rows into v2 without quarantining", async () => {
+  const root = await storageRoot();
+  const blobsDir = path.join(root, "display-image-artifacts-blobs");
+  await fs.mkdir(blobsDir, { recursive: true, mode: 0o700 });
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await fs.writeFile(path.join(blobsDir, `${hash}.bin`), ONE_PIXEL_PNG, { mode: 0o600 });
+
+  const inlineArt = artifact("image-inline-v1");
+  const externalArt = artifact("image-external-v1");
+  await fs.writeFile(
+    path.join(root, "display-image-artifacts.json"),
+    JSON.stringify({
+      version: 1,
+      revision: 2,
+      records: [
+        {
+          version: 1,
+          chatId: "chat-inline",
+          generationId: "gen-inline",
+          artifact: inlineArt,
+          pixels: 1,
+          stagedAt: 10,
+        },
+        {
+          version: 1,
+          chatId: "chat-external",
+          generationId: "gen-external",
+          artifact: {
+            version: 1,
+            kind: "image",
+            attachment: {
+              id: externalArt.attachment.id,
+              name: externalArt.attachment.name,
+              mimeType: externalArt.attachment.mimeType,
+              kind: "image",
+              size: ONE_PIXEL_PNG.length,
+            },
+          },
+          dataHash: hash,
+          pixels: 1,
+          stagedAt: 20,
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const store = new DisplayImageArtifactStore({ root: () => root });
+  await store.initialize();
+  assert.deepEqual(store.availability(), { available: true });
+  assert.equal(store.quarantinedPath(), null);
+  const pending = await store.pending();
+  assert.deepEqual(pending.map((item) => item.artifact.attachment.id).sort(), [
+    "image-external-v1",
+    "image-inline-v1",
+  ]);
+  assert.equal(
+    pending.find((item) => item.artifact.attachment.id === "image-external-v1")?.artifact.attachment
+      .data,
+    ONE_PIXEL_PNG.toString("base64"),
+  );
 });

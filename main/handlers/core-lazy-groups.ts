@@ -741,6 +741,25 @@ export const APP_CONTROL_IPC_GROUP = defineIpcGroup<AppControlEndpoints, "app-co
   },
 );
 
+export type AppProposalEndpoints = {
+  "appProposals:get": {
+    readonly args: readonly [chatId: unknown, proposalId: unknown];
+    readonly result: unknown;
+  };
+  "appProposals:respond": {
+    readonly args: readonly [chatId: unknown, input: unknown];
+    readonly result: unknown;
+  };
+};
+
+export const APP_PROPOSAL_IPC_GROUP = defineIpcGroup<AppProposalEndpoints, "app-proposals">(
+  "app-proposals",
+  {
+    "appProposals:get": "main-window",
+    "appProposals:respond": "main-window",
+  },
+);
+
 export type TranscriptImageEndpoints = {
   "chat:loadTranscriptImage": {
     readonly args: readonly [value: unknown];

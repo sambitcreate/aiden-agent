@@ -829,6 +829,7 @@ test-without-building` printed nothing for about 35 minutes, until the
   (`No New chat button after opening Workspaces twice`, Workspaces tab selected
   at its root). Unit tests passed, as did the Xcode 27 job. It failed again on
   `3d394f0` and is explained below.
+- Linux E2E shard 3 on #1129 (run 48830500415) read the title request when it arrived after the chat request. The browser-grab spec now finds the user message carrying the browser element before checking its context, redaction and thumbnail.
 
 The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
 were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported

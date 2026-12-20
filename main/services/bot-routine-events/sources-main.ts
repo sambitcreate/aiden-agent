@@ -487,6 +487,9 @@ export async function stopBotEventRoutines(options: { forSleep?: boolean } = {})
   dispatcher.dispose();
   runner.abortAll();
   await Promise.allSettled([dispatcher.idle(), folders.idle()]);
+  await botEventRoutines
+    .flush()
+    .catch((error: unknown) => logger.warn("bots", "Could not flush Bot watch timestamps.", error));
 }
 
 /** `POST /hooks/bot-routines/{token}`; only while Bots are open. */

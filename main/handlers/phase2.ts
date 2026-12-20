@@ -66,7 +66,7 @@ import {
   presetSecretId,
   presetServerId,
 } from "../services/mcp-presets.js";
-import { skillRegistry } from "../services/skill-registry-main.js";
+import { publishSkillsChanged, skillRegistry } from "../services/skill-registry-main.js";
 import { workspaceSkillChoices } from "../services/skill-registry.js";
 import { transcribeCloud } from "../services/transcription.js";
 import { asString } from "../shared/guards.js";
@@ -611,6 +611,7 @@ export function registerPhase2Handlers(): void {
           return await mutatePortableConfigAndSync(() => configStore.saveSkill(parseSkill(skill)));
         } finally {
           skillRegistry.invalidate();
+          publishSkillsChanged();
         }
       },
     },
@@ -732,7 +733,7 @@ export function registerPhase2Handlers(): void {
         const approveLaunch = flags.approveLaunch === true;
         // Editor saves (sign-in and provider consent included) may carry kept
         // values to an address the person changed there; other saves cannot.
-        const fromEditor = flags.fromEditor === true;
+        const fromEditor = approveLaunch || flags.fromEditor === true;
         const saved = await saveConfiguredMcpServer(parsed, isCurrent, {
           approveLaunch,
           fromEditor,
