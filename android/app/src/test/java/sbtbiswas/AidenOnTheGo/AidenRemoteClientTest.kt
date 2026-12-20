@@ -1761,7 +1761,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(75, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(76, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 
@@ -2042,7 +2042,7 @@ class AidenRemoteClientTest {
     @Test
     fun seamlessSyncSharedFixtureDecodesAndEnforcesStrictContract() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(75, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(76, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("seamlessSync").jsonObject
 
         val capabilities = section.getValue("capabilities").jsonArray.map {
@@ -2238,7 +2238,7 @@ class AidenRemoteClientTest {
     }
 
     @Test
-    fun workspaceLinkedFileUsesSingleByPathRequestOnRevision75Host(): Unit = runBlocking {
+    fun workspaceLinkedFileUsesSingleByPathRequestOnRevision76Host(): Unit = runBlocking {
         val fileId = "file_" + "a".repeat(43)
         val version = "b".repeat(64)
         server.enqueue(

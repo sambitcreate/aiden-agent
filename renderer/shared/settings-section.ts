@@ -29,6 +29,7 @@ export const SETTINGS_SECTIONS = [
   "shortcut",
   "appearance",
   "storage",
+  "experiments",
   "about",
 ] as const;
 
@@ -509,6 +510,22 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     ],
   },
   {
+    id: "experiments",
+    title: "Experiments",
+    keywords: [
+      "experimental",
+      "beta",
+      "preview",
+      "labs",
+      "chat bubbles",
+      "turn cards",
+      "bubbles",
+      "cards",
+      "magnetic",
+      "outcome shelf",
+    ],
+  },
+  {
     id: "about",
     title: "About",
     keywords: [
@@ -547,6 +564,7 @@ export type SettingsPageId =
   | "devicesBots"
   | "connections"
   | "preferences"
+  | "experiments"
   | "storageAbout";
 
 export type SettingsPageEntry = {
@@ -620,6 +638,12 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     group: "App",
     tabs: ["appearance", "shortcut"],
     anchors: ["links"],
+  },
+  {
+    id: "experiments",
+    title: "Experiments",
+    group: "App",
+    tabs: ["experiments"],
   },
   {
     id: "storageAbout",

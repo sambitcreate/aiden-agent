@@ -5128,7 +5128,7 @@
       "get": {
         "operationId": "readWorkspaceFileByPath",
         "x-aiden-capability": "files:read",
-        "description": "Contract revision 75. Direct workspace file read by workspace-relative path under files:read. Returns a bounded UTF-8 FileDocument with a live opaque file_ handle ready for editing. Rejects missing, repeated, or extra query keys with HTTP 400 (invalid_request) and rejects missing, excluded (.git or SKIP_DIRECTORIES), traversal, non-regular, binary, or oversized paths with HTTP 409 (workspace_unavailable).",
+        "description": "Contract revision 76. Direct workspace file read by workspace-relative path under files:read. Returns a bounded UTF-8 FileDocument with a live opaque file_ handle ready for editing. Rejects missing, repeated, or extra query keys with HTTP 400 (invalid_request) and rejects missing, excluded (.git or SKIP_DIRECTORIES), traversal, non-regular, binary, or oversized paths with HTTP 409 (workspace_unavailable).",
         "parameters": [
           {
             "name": "path",
@@ -7649,6 +7649,7 @@
             }
           },
           "default": {
+            "description": "Error response",
             "$ref": "#/components/responses/Error"
           }
         }
@@ -7684,6 +7685,88 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AppControlOperation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/proposals/{proposalId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/ChatId"
+        },
+        {
+          "name": "proposalId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getAppProposal",
+        "description": "Contract revision 75: read a sanitized host-owned 1-click App Proposal card bound to this chat and workspace. Requires desktop paired-device chat controls enabled, appControlPolicy !== disabled, app-controls:read, app-proposals:read, and canonical chat access. Raw host paths, commands, file contents, and secret fields on host-only cards are redacted.",
+        "x-aiden-capability": "app-proposals:read",
+        "x-aiden-capabilities": [
+          "chat:read",
+          "app-controls:read",
+          "app-proposals:read"
+        ],
+        "x-aiden-archived-access": "readable",
+        "responses": {
+          "200": {
+            "description": "Current sanitized host proposal view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppProposalView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "respondAppProposal",
+        "description": "Contract revision 75: approve or decline a host-owned 1-click App Proposal pinned by SHA-256 digest. Approving is restricted server-side to low-risk allowlisted remote proposal kinds (provider.settings, system.spending, system.web_search without custom endpoint) and additionally requires chat:write and workspace:manage; high-privilege/local proposals (workspaces, MCPs, custom providers, hooks, skills, custom agents, bots, shortcuts, updates) can only be approved on the desktop computer.",
+        "x-aiden-capability": "app-controls:respond",
+        "x-aiden-capabilities": [
+          "chat:read",
+          "app-controls:read",
+          "app-proposals:read",
+          "app-controls:respond"
+        ],
+        "x-aiden-archived-access": "denied",
+        "responses": {
+          "200": {
+            "description": "Updated proposal view after settlement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppProposalView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppProposalDecision"
               }
             }
           }
@@ -11155,7 +11238,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "uniqueItems": true
@@ -11234,7 +11318,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "uniqueItems": true
@@ -11419,7 +11504,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "uniqueItems": true
@@ -11507,7 +11593,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "uniqueItems": true
@@ -13545,6 +13632,13 @@
             "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/AppControlPanel"
+            }
+          },
+          "appProposals": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalRef"
             }
           },
           "outcome": {
@@ -22767,6 +22861,294 @@
           "warning": {
             "type": "string",
             "maxLength": 500
+          }
+        }
+      },
+      "AppProposalRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "id",
+          "kind",
+          "title",
+          "summary",
+          "fallback"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "kind": {
+            "enum": [
+              "mcp.save",
+              "mcp.remove",
+              "mcp.enable",
+              "provider.save",
+              "provider.remove",
+              "provider.settings",
+              "workspace.add",
+              "workspace.remove",
+              "workspace.worktree_create",
+              "workspace.worktree_remove",
+              "workspace.toggle_mcp",
+              "bot.create",
+              "bot.mcp_grant",
+              "skill.propose",
+              "agent.propose",
+              "hook.propose",
+              "system.spending",
+              "system.shortcut",
+              "system.web_search",
+              "system.update_restart"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "fallback": {
+            "type": "string",
+            "maxLength": 600
+          }
+        }
+      },
+      "AppProposalDetailRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 36000
+          },
+          "monospace": {
+            "type": "boolean"
+          },
+          "multiline": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppProposalScopeOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "digest"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "AppProposalSecretField": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "label"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "placeholder": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      },
+      "AppProposalView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "id",
+          "chatId",
+          "kind",
+          "status",
+          "title",
+          "summary",
+          "details",
+          "digest",
+          "createdAt"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "chatId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "workspaceId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AppProposalRef/properties/kind"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "cancelled",
+              "failed"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "details": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalDetailRow"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "scopeOptions": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalScopeOption"
+            }
+          },
+          "defaultScopeId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "secretFields": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalSecretField"
+            }
+          },
+          "oauthServerId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "approveLabel": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settledAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "outcomeMessage": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "remoteSupported": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppProposalDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "decision",
+          "digest"
+        ],
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "decline"
+            ]
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "scopeId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "secrets": {
+            "type": "object",
+            "maxProperties": 8,
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 16384
+            }
           }
         }
       },
