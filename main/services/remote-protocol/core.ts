@@ -532,6 +532,14 @@ export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
 export const AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION = 75 as const;
 
 /**
+ * Contract revision 76: mobile push notifications and Live Activity push
+ * updates (`push:alerts`, phone-only opt-in capability). Adds device push
+ * registration (`PUT`/`DELETE /device/push`), test send (`POST /device/push/test`),
+ * and Live Activity push token routes (`PUT`/`DELETE /device/push/live-activities/{runId}`).
+ */
+export const AIDEN_REMOTE_PUSH_CONTRACT_REVISION = 76 as const;
+
+/**
  * The current wire contract revision and single source of truth for this
  * build. Per-revision constants are exported only while production code,
  * fixtures, or clients read them; revisions whose named constants were removed
@@ -541,7 +549,7 @@ export const AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION = 75 as const;
  * (image placement), 48 (workspace clone), 51 (no-workspace chats), 52 (inbox
  * signals), and 69 (plain-words command approvals).
  */
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_PUSH_CONTRACT_REVISION;
 
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 
@@ -1042,6 +1050,13 @@ export const AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES = ["runs:prompt-snaps
 export const AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES = ["app-proposals:read"] as const;
 
 /**
+ * Revision 76: phone-only opt-in for encrypted mobile push alerts and iOS Live
+ * Activity push updates (`PUT`/`DELETE /device/push`, `POST /device/push/test`,
+ * `PUT`/`DELETE /device/push/live-activities/{runId}`). Never granted to desktops.
+ */
+export const AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES = ["push:alerts"] as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -1077,6 +1092,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
+  ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -1128,6 +1144,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
+  ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability = (typeof AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES)[number];
@@ -1408,6 +1425,7 @@ export const AIDEN_REMOTE_ERROR_CODES = [
   "bot_paused",
   "handoff_expired",
   "access_request_expired",
+  "push_not_enabled",
   "plan_expired",
 ] as const;
 
