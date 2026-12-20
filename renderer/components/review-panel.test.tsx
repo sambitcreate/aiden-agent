@@ -166,3 +166,67 @@ test("ReviewPanel caches file diffs in React Query across file switches and inac
   await screen.findByText("a.ts content");
   assert.equal(diffCalls, 2);
 });
+
+test("reviewRequest focuses the requested file and filters to the reply until Show all is clicked", async () => {
+  const review: GitReview = {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 2,
+      additions: 2,
+      deletions: 0,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 2,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot: "snap-reply",
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [
+      { path: "a.ts", status: "modified", staged: false, unstaged: true, binary: false },
+      { path: "b.ts", status: "modified", staged: false, unstaged: true, binary: false },
+    ],
+  };
+
+  installBotTestIpc({
+    "git:diff": (_workspaceId, args) => {
+      const path = (args as { path: string }).path;
+      return {
+        path,
+        binary: false,
+        truncated: false,
+        patch: `@@ -1 +1 @@\n+${path} diff`,
+      } satisfies GitFileDiff;
+    },
+  });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+  render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          reviewRequest={{ id: 1, focusPath: "b.ts", highlightPaths: ["a.ts", "b.ts"] }}
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  // Focusing a non-first file in the highlighted set must not be clobbered to files[0].
+  await screen.findByText("b.ts diff");
+  assert.ok(screen.getByText("From this reply (2)"));
+  assert.ok(screen.getByRole("button", { name: /^a\.ts,/u }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+  assert.equal(screen.queryByText("From this reply (2)"), null);
+});
