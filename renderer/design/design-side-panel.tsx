@@ -41,7 +41,7 @@ import {
   SelectValue,
 } from "../components/ui";
 import { Segmented } from "../components/ui-primitives";
-import { useHighlightCode } from "../lib/syntax-highlight";
+import { useHighlightCode } from "../lib/syntax-highlight-hooks";
 import { cn } from "../lib/ui-utils";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
 import { useAppCapabilities } from "../lib/app-capabilities";

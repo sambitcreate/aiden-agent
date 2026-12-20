@@ -48,11 +48,14 @@ export function ContextMeter({
   pressure,
   compacting = false,
   recentlyCompacted = false,
+  quietWhenHealthy = false,
   onViewDetails,
 }: {
   pressure: ContextMeterPressure | null | undefined;
   compacting?: boolean;
   recentlyCompacted?: boolean;
+  /** Progressive disclosure: stay hidden while pressure is healthy (<80%) and closed. */
+  quietWhenHealthy?: boolean;
   onViewDetails?: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -60,6 +63,7 @@ export function ContextMeter({
   if (!pressure) return null;
   const percent = contextPressurePercent(pressure);
   const phase = contextMeterPhase(pressure, compacting, recentlyCompacted);
+  if (quietWhenHealthy && phase === "normal" && !open) return null;
   const emphasized = phase === "compaction-pending" || phase === "compacting";
   const stateText =
     phase !== "compacting" && contextWindowTooSmall(pressure)

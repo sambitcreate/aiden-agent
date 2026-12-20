@@ -12,7 +12,7 @@ import { Code, Eye } from "lucide-react";
 import { CopyButton, inlineActionButtonClassName } from "./copy-button";
 import { cn } from "../lib/ui-utils";
 import { svgPreviewSource } from "../lib/svg-fence-preview";
-import { useHighlightCode, useIncrementalHighlight } from "../lib/syntax-highlight";
+import { useHighlightCode, useIncrementalHighlight } from "../lib/syntax-highlight-hooks";
 
 interface CodeBlockProps {
   /** Raw code text (without the enclosing fence). */

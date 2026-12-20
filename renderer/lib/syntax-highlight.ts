@@ -25,11 +25,14 @@ export {
   computeHighlightWorkerPoolSize,
   getHighlightWorkerPool,
   setHighlightWorkerPoolForTests,
-  useHighlightCode,
-  useHighlightLines,
-  useIncrementalHighlight,
   type HighlightWorkerFactory,
   type HighlightWorkerLike,
   type HighlightWorkerPoolOptions,
-  type IncrementalHighlightResult,
 } from "./highlight-worker-pool";
+
+export {
+  useHighlightCode,
+  useHighlightLines,
+  useIncrementalHighlight,
+  type IncrementalHighlightResult,
+} from "./syntax-highlight-hooks";
