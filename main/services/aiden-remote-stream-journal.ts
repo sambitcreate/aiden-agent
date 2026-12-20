@@ -24,6 +24,9 @@ export class AidenRemoteStreamJournal {
       ? `${fileName.slice(0, -".json".length)}-live.json`
       : `${fileName}-live`;
     this.archive = new DataStore(fileName, EMPTY, baseDir, aidenRemoteStreamStoreOptions());
+    // Live journal holds historical turnIndex, waiting_for_approval state, and
+    // revocation scrubs, so it keeps full fsync durability; delta coalescing
+    // in AidenRemoteStreamService bounds write frequency instead.
     this.live = new DataStore(liveName, EMPTY, baseDir, aidenRemoteStreamStoreOptions());
   }
 

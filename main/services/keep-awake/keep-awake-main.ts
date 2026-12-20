@@ -43,6 +43,7 @@ export function keepAwakeStatus(): KeepAwakeStatus {
  */
 export function applyKeepAwakeEnabled(enabled: boolean): void {
   controller?.setEnabled(enabled);
+  refreshWakeUps();
 }
 
 /**
@@ -62,12 +63,23 @@ function refreshWakeUps(): void {
   wakeUpRead = (async () => {
     try {
       // Loaded lazily, like the Bot wake-up wiring: the scheduler must not load early.
-      const { scheduleStore } = await import("../schedule-store.js");
-      pendingWakeUps = (await scheduleStore.list()).flatMap((task) =>
-        task.wakeUp !== undefined && task.enabled && task.nextRunAt !== undefined
-          ? [{ id: task.id, fireAt: task.nextRunAt }]
-          : [],
-      );
+      const [{ scheduleStore }, settings] = await Promise.all([
+        import("../schedule-store.js"),
+        configStore.getSettings().catch(() => undefined),
+      ]);
+      if (settings?.scheduledTasksEnabled === false) {
+        pendingWakeUps = [];
+      } else {
+        const includeBotRoutines = settings?.keepAwakeForBotRoutines === true;
+        pendingWakeUps = (await scheduleStore.list()).flatMap((task) =>
+          task.enabled &&
+          task.nextRunAt !== undefined &&
+          task.trigger === undefined &&
+          (task.wakeUp !== undefined || (includeBotRoutines && task.botId !== undefined))
+            ? [{ id: task.id, fireAt: task.nextRunAt }]
+            : [],
+        );
+      }
     } catch (error) {
       logger.warn("keep-awake", "Could not read pending Bot wake-ups.", error);
     }
