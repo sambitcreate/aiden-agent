@@ -23,6 +23,7 @@ import type {
 } from "../shared/app-controls";
 
 import { useAppCapabilities } from "../lib/app-capabilities";
+import { useStableCallback } from "../lib/use-stable-callback";
 import { localComputerNoun } from "../shared/computer-noun";
 const catalog = defineCatalog(schema, {
   components: {
@@ -36,13 +37,57 @@ const catalog = defineCatalog(schema, {
 });
 interface ControlContext {
   snapshot: AppControlSnapshot;
+  rowsById: ReadonlyMap<string, AppControlRow>;
   pending?: string;
   change(row: AppControlRow, value: string | boolean): void;
 }
 const Context = React.createContext<ControlContext | null>(null);
+function ColorControl({
+  id,
+  row,
+  disabled,
+  onCommit,
+}: {
+  id: string;
+  row: AppControlRow;
+  disabled: boolean;
+  onCommit: (value: string) => void;
+}) {
+  const rowValue = String(row.value);
+  const [draft, setDraft] = React.useState<{ base: string; value: string } | null>(null);
+  const currentValue = draft && draft.base === rowValue ? draft.value : rowValue;
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const stableCommit = useStableCallback(onCommit);
+  // Commit on the native DOM `change` event (when the user finishes picking) rather than
+  // every `input` tick mid-drag, avoiding IPC/ledger floods and mid-drag picker disruption.
+  React.useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const handleCommit = () => {
+      stableCommit(el.value);
+    };
+    el.addEventListener("change", handleCommit);
+    return () => el.removeEventListener("change", handleCommit);
+  }, [stableCommit]);
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <span className="font-mono text-mini text-secondary">{currentValue}</span>
+      <input
+        ref={inputRef}
+        id={id}
+        type="color"
+        value={currentValue}
+        disabled={disabled}
+        aria-label={`${row.label} — ${row.scope}`}
+        onChange={(event) => setDraft({ base: rowValue, value: event.target.value })}
+        className="h-7 w-9 cursor-pointer rounded border border-separator bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50"
+      />
+    </div>
+  );
+}
 function SettingControl({ controlRef }: { controlRef: string }) {
   const context = React.useContext(Context)!;
-  const row = context.snapshot.rows.find((row) => row.id === controlRef);
+  const row = context.rowsById.get(controlRef);
   const id = React.useId();
   if (!row) return null;
   const busy = context.pending === row.id;
@@ -58,7 +103,14 @@ function SettingControl({ controlRef }: { controlRef: string }) {
           <p className="text-mini text-secondary">{row.disabledReason}</p>
         ) : null}
       </div>
-      {row.options ? (
+      {row.kind === "color" ? (
+        <ColorControl
+          id={id}
+          row={row}
+          disabled={Boolean(context.pending) || Boolean(row.disabledReason)}
+          onCommit={(value) => context.change(row, value)}
+        />
+      ) : row.options ? (
         <Select
           value={String(row.value)}
           disabled={Boolean(context.pending) || Boolean(row.disabledReason)}
@@ -101,12 +153,20 @@ const { registry } = defineRegistry(catalog, {
     SettingControl: ({ props }) => <SettingControl controlRef={props.controlRef} />,
   },
 });
-export function AppControlsView({ snapshot, pending, change }: ControlContext) {
-  const value = React.useMemo(() => ({ snapshot, pending, change }), [snapshot, pending, change]);
+export function AppControlsView({ snapshot, pending, change }: Omit<ControlContext, "rowsById">) {
+  const rowsById = React.useMemo(
+    () => new Map(snapshot.rows.map((row) => [row.id, row])),
+    [snapshot.rows],
+  );
+  const spec = React.useMemo(() => appControlsSpec(snapshot), [snapshot]);
+  const value = React.useMemo(
+    () => ({ snapshot, rowsById, pending, change }),
+    [snapshot, rowsById, pending, change],
+  );
   return (
     <Context.Provider value={value}>
       <JSONUIProvider registry={registry}>
-        <Renderer spec={appControlsSpec(snapshot)} registry={registry} />
+        <Renderer spec={spec} registry={registry} />
       </JSONUIProvider>
     </Context.Provider>
   );
@@ -128,7 +188,7 @@ export function appControlsSpec(snapshot: AppControlSnapshot): Spec {
 export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; chatId: string }) {
   const { platform } = useAppCapabilities();
   const ref = React.useRef<HTMLElement>(null);
-  const [visible, setVisible] = React.useState(false);
+  const [visible, setVisible] = React.useState(() => typeof IntersectionObserver === "undefined");
   const [snapshot, setSnapshot] = React.useState<AppControlSnapshot>();
   const [pending, setPending] = React.useState<string>();
   const [message, setMessage] = React.useState("");
@@ -151,7 +211,6 @@ export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; ch
   React.useEffect(() => {
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
       return;
     }
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
@@ -161,16 +220,18 @@ export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; ch
     return () => observer.disconnect();
   }, []);
   React.useEffect(() => {
-    owner.current += 1;
+    // A save belongs to the card even when scrolling takes it out of view.
+    return () => {
+      owner.current += 1;
+    };
+  }, [chatId, panel.id]);
+  React.useEffect(() => {
     if (!visible) return;
     void refresh();
     const unsubscribe = appControlsApi.onChanged(() => {
       void refresh();
     });
-    return () => {
-      owner.current += 1;
-      unsubscribe();
-    };
+    return unsubscribe;
   }, [refresh, visible]);
   const apply = React.useCallback(
     async (operation: AppControlOperation) => {
@@ -214,7 +275,8 @@ export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; ch
         expectedRevision: row.revision,
         operationId: crypto.randomUUID(),
       };
-      if (snapshot?.policy === "ask" || value === true) setConfirmation(operation);
+      if (snapshot?.policy === "ask" || (!row.id.startsWith("appearance.") && value === true))
+        setConfirmation(operation);
       else void apply(operation);
     },
     [apply, pending, snapshot],

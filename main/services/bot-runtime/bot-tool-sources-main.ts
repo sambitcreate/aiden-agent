@@ -115,6 +115,8 @@ import { botAccessPrivateRoots, resolveBotAccessTarget } from "./bot-access-targ
 import { aidenConfigDir } from "../aiden-config-dir.js";
 import os from "node:os";
 import { proposePlanCandidate, planStepCandidate, type BotPlanToolDeps } from "./bot-plan-tools.js";
+import { createAidenUsageTool } from "../aiden-utility-tools.js";
+import { createBotListRulesTool } from "./bot-rules-tool.js";
 
 export const botRunAccess = createBotRunAccess({ now: Date.now });
 
@@ -218,6 +220,8 @@ const botRoutineToolDependencies: Parameters<typeof routinesCandidate>[1] = {
       ? { ok: true, proposalId: outcome.proposal.proposalId, replaced: outcome.replaced }
       : outcome;
   },
+  withdraw: async (botId, proposalId, append, entries) =>
+    (await proposalServices()).botRoutineProposals.withdraw(botId, proposalId, append, entries),
   pending: async (botId) => (await proposalServices()).botRoutineProposals.pending(botId),
   eventRoutines: eventRoutinesToolSource(async () => {
     const services = await eventRoutineServices();
@@ -685,6 +689,56 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           peerOrigin: peers.botPeerOpenWorkOrigin,
         }),
       );
+      tools.push({
+        tool: createAidenUsageTool({
+          // Bots only read their own spending status/limit — never host-wide usage or global limits.
+          summary: async () => ({ scope: "bot", botId }),
+          spending: async () => {
+            const { spending } = await import("../spending-main.js");
+            const [botStatus, ownLimit] = await Promise.all([
+              spending.status("bot", botId),
+              spending.ownBotLimit(botId),
+            ]);
+            return {
+              bot: botStatus ?? null,
+              ownBotLimit: ownLimit ?? null,
+            };
+          },
+        }),
+        replay: "safe",
+      });
+      tools.push({
+        tool: createBotListRulesTool(async () => {
+          const [rules, settings, mcpMap, skillSet] = await Promise.all([
+            import("../bot-rules/store-main.js").then(({ botRules }) => botRules.rules(botId)),
+            configStore.getSettings(),
+            facts.mcpTools(),
+            facts.skillToolNames(),
+          ]);
+          return {
+            accessMode: authority.accessMode,
+            approvalMode: effectiveApprovalMode(settings, true),
+            capabilities: {
+              web: has("web"),
+              shell: authority.shell.enabled,
+              browser: has("browser"),
+              computer: has("computer") && facts.hasComputer,
+              computerUse: has("computer_use"),
+              schedules: has("schedules"),
+              subagents: has("subagents"),
+              tasks: has("tasks"),
+            },
+            fileScope: {
+              mode: authority.files.mode,
+              locationCount: facts.fileLocations,
+            },
+            mcpToolCount: mcpMap.size,
+            skillCount: skillSet.size,
+            rules,
+          };
+        }),
+        replay: "safe",
+      });
       // This turn's own authority: Custom access (and any chat reduction) that leaves the app out.
       const turnLacksConnection = (sourceId: string) =>
         authority.accessMode === "custom" &&

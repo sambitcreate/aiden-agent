@@ -1048,6 +1048,88 @@ test("onNotification multiplexes concurrent subscribers per channel onto a singl
   }
 });
 
+test("chat:done forwards cancelled, cancellationOrigin, and emptyOutput to StreamCallbacks.onDone", async () => {
+  const { bridge, restore } = installFakeBridge();
+  const received: Array<{ content: string; meta: unknown }> = [];
+  try {
+    const generation = startGeneration(
+      {
+        chatId: "chat-early-stop",
+        workspaceId: "workspace-1",
+        providerId: "openai",
+        model: "gpt-5",
+      },
+      {
+        onDelta: () => {},
+        onDone: (content, _timeline, _chat, _reasoning, _settlement, meta) => {
+          received.push({ content, meta });
+        },
+        onError: (message) => {
+          assert.fail(`unexpected error: ${message}`);
+        },
+      },
+      "turn-early-stop",
+    );
+    await generation.started;
+    for (const handler of bridge.listeners.get("chat:done") ?? []) {
+      handler({
+        streamId: generation.streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(received, [
+      {
+        content: "",
+        meta: {
+          cancelled: true,
+          cancellationOrigin: "user_stop",
+          emptyOutput: true,
+        },
+      },
+    ]);
+  } finally {
+    restore();
+  }
+});
+
+test("GenerationHandle.cancel forwards takeBackOnEmpty only when opted in on user_stop", async () => {
+  const { bridge, restore } = installFakeBridge();
+  try {
+    const callbacks = {
+      onDelta: () => {},
+      onDone: () => {},
+      onError: () => {},
+    };
+    const optedIn = startGeneration(
+      { chatId: "chat-opt-in", workspaceId: "ws-1", providerId: "openai", model: "gpt-5" },
+      callbacks,
+      "turn-opt-in",
+    );
+    await optedIn.started;
+    optedIn.cancel("user_stop", { takeBackOnEmpty: true });
+
+    const plainStop = startGeneration(
+      { chatId: "chat-plain", workspaceId: "ws-1", providerId: "openai", model: "gpt-5" },
+      callbacks,
+      "turn-plain",
+    );
+    await plainStop.started;
+    plainStop.cancel("user_stop");
+
+    const cancelCalls = bridge.invokes.filter((call) => call.channel === "chat:cancel");
+    assert.deepEqual(cancelCalls, [
+      { channel: "chat:cancel", args: ["turn-opt-in", "user_stop", { takeBackOnEmpty: true }] },
+      { channel: "chat:cancel", args: ["turn-plain", "user_stop"] },
+    ]);
+  } finally {
+    restore();
+  }
+});
+
 test("chat:timeline-step patches projected timeline in place and falls back to snapshot on revision gap", async () => {
   const { bridge, restore } = installFakeBridge();
   const baseTimeline = {

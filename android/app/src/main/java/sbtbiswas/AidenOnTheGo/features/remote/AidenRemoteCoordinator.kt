@@ -164,7 +164,8 @@ private val AIDEN_NEGOTIABLE_OPT_IN_GROUPS: List<List<AidenRemoteCapability>> = 
     AidenRemoteCapability.PHONE_AGENTS_CUSTOM_V1,
     AidenRemoteCapability.PHONE_AGENTS_USAGE_V1,
     AidenRemoteCapability.PHONE_AGENTS_WATCHDOG_V1,
-    AidenRemoteCapability.PHONE_AGENTS_WORKFLOWS_V1
+    AidenRemoteCapability.PHONE_AGENTS_WORKFLOWS_V1,
+    AidenRemoteCapability.PHONE_APP_PROPOSALS
 )
 
 /**

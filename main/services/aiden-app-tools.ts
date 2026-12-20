@@ -10,6 +10,7 @@ import {
   REMOTE_APP_CONTROL_TOPICS,
   parseAppControlOperation,
   isAppControlTopic,
+  topicForAppControl,
   type AppControlPanel,
   type AppControlTopic,
 } from "../../renderer/shared/app-controls.js";
@@ -185,6 +186,7 @@ export function createAidenAppTools(options: {
           refuseUnavailable("aiden_set_preference", p);
           if (signal?.aborted) throw new Error("Change cancelled.");
           const operation = parseAppControlOperation(p);
+          const topic = topicForAppControl(operation.control);
           // Workspace mutations settle every generation. The generation awaiting
           // this tool cannot settle itself; redirect before any durable intent.
           if (operation.control === "memory.workspace") {
@@ -205,6 +207,42 @@ export function createAidenAppTools(options: {
               panelShown: true,
               reason:
                 "Change Workspace memory through the foreground control so the active agent can settle before saving.",
+            });
+          }
+          // 1-Step Feature Enable / Ask-Policy Card: when a preference requires a
+          // human foreground click (and controls are not disabled), show the inline
+          // control card immediately in one step instead of forcing a second tool call.
+          const currentSnapshot = await options.service.snapshot(topic, options.context);
+          if (signal?.aborted || !options.context.isCurrent()) throw new Error("Change cancelled.");
+          const row = currentSnapshot.rows.find((candidate) => candidate.id === operation.control);
+          const requiresForegroundClick =
+            currentSnapshot.policy === "ask" ||
+            (!operation.control.startsWith("appearance.") && operation.value === true);
+          if (
+            currentSnapshot.policy !== "disabled" &&
+            requiresForegroundClick &&
+            row &&
+            !row.disabledReason &&
+            row.value !== operation.value &&
+            (operation.control !== "models.newChat" ||
+              row.options?.some((opt) => opt.value === String(operation.value)))
+          ) {
+            options.present({
+              version: 1,
+              id: randomUUID(),
+              topic,
+              ...(options.context.workspaceId ? { workspaceId: options.context.workspaceId } : {}),
+              fallback: `${currentSnapshot.title} — ${currentSnapshot.target}. Click the control to confirm this change.`,
+            });
+            return result({
+              status: "foreground_required",
+              panelShown: true,
+              control: operation.control,
+              requestedValue: operation.value,
+              reason:
+                currentSnapshot.policy === "ask"
+                  ? "App controls are set to Ask every time. Shown the control card for one-click confirmation."
+                  : "Enabling this capability requires a foreground click. Shown the control card for one-click confirmation.",
             });
           }
           return result(

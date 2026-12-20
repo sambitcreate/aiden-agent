@@ -147,7 +147,8 @@ const DRAFT_EVENT_ALLOWED_KEYS = new Set([
 const DRAFT_END_EVENT_KEYS = new Set(["version", "operation", "toolCallId"]);
 const MAX_PLACEMENTS = 40;
 const MAX_ID_CHARS = 256;
-const MAX_NAME_CHARS = 512;
+export const MAX_CHAT_ARTIFACT_NAME_CHARS = 512;
+const MAX_NAME_CHARS = MAX_CHAT_ARTIFACT_NAME_CHARS;
 const MAX_BASE64_CHARS = Math.ceil(MAX_INLINE_IMAGE_BYTES / 3) * 4;
 
 function decodedBase64Bytes(value: string): number | undefined {

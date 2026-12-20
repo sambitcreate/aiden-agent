@@ -88,7 +88,7 @@ function nonTextAssistantPreview(message: ChatMessage): string | undefined {
   if ((message.attachments?.length ?? 0) > 0) {
     return "Attachment reply";
   }
-  if ((message.appPanels?.length ?? 0) > 0) {
+  if ((message.appPanels?.length ?? 0) > 0 || (message.appProposals?.length ?? 0) > 0) {
     return "Interactive reply";
   }
   return undefined;

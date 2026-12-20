@@ -581,3 +581,54 @@ test("reconciliation lease does not authorize input admission or execution", (t)
   assert.throws(() => f.store.admitted(reconciliation.lease, checkpoint), code("unsafe"));
   assert.throws(() => f.store.beginExecution(reconciliation.lease, "start"), code("unsafe"));
 });
+
+test("read-only queries avoid SQLite writes until a lease crosses expiry", (t) => {
+  const f = fixture(t);
+  const job = f.store.enqueue(input, "actor", "key");
+  const { lease } = f.store.claim("one")!;
+
+  // Advance clock while the lease is still valid (1_000 + 5_000 < 1_000 + LEASE_MS).
+  f.clock(6_000);
+  const raw = new DatabaseSync(path.join(f.root, "jobs-v1.sqlite"));
+  t.after(() => raw.close());
+  const clockBefore = (
+    raw.prepare("SELECT clock FROM metadata WHERE id=1").get() as { clock: number }
+  ).clock;
+  const versionBefore = (raw.prepare("PRAGMA data_version").get() as { data_version: number })
+    .data_version;
+
+  // Fail writes to prove read-only paths never enter a write transaction while no lease expires.
+  f.failWrites(true);
+  assert.equal(f.store.get(job.id).id, job.id);
+  assert.ok(f.store.events(job.id).length >= 1);
+  assert.deepEqual(f.store.attempts(job.id), []);
+  assert.equal(f.store.nextWakeState().wakeAt, 1_000 + LEASE_MS);
+  assert.doesNotThrow(() => f.store.assertLease(lease));
+  assert.equal(
+    (raw.prepare("SELECT clock FROM metadata WHERE id=1").get() as { clock: number }).clock,
+    clockBefore,
+    "steady-state reads do not rewrite metadata.clock",
+  );
+  assert.equal(
+    (raw.prepare("PRAGMA data_version").get() as { data_version: number }).data_version,
+    versionBefore,
+    "steady-state reads perform zero SQLite write transactions",
+  );
+
+  // Once the clock crosses lease expiry, even a read durably advances metadata.clock.
+  f.failWrites(false);
+  f.clock(1_000 + LEASE_MS + 10);
+  f.store.get(job.id);
+  assert.equal(
+    (raw.prepare("SELECT clock FROM metadata WHERE id=1").get() as { clock: number }).clock,
+    1_000 + LEASE_MS + 10,
+  );
+  // Subsequent reads after the expiry is already persisted perform zero writes again.
+  f.failWrites(true);
+  f.clock(1_000 + LEASE_MS + 500);
+  assert.equal(f.store.get(job.id).id, job.id);
+  assert.equal(
+    (raw.prepare("SELECT clock FROM metadata WHERE id=1").get() as { clock: number }).clock,
+    1_000 + LEASE_MS + 10,
+  );
+});

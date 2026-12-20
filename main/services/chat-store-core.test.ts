@@ -2644,6 +2644,471 @@ test("listSummaryMetadata returns defensive copies across cached reads and refre
   assert.equal(third[0]?.title, "Updated summary");
 });
 
+test("removeTrailingUserMessage rolls back a matching trailing user prompt and preserves workspace and model", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const created = await store.create({
+    title: "New chat",
+    workspaceId: "ws-keep",
+    providerId: "openai",
+    model: "gpt-5",
+  });
+  const afterAppend = await store.appendMessage(
+    created.id,
+    { role: "user", content: "First prompt to take back" },
+    { providerId: "openai", model: "gpt-5" },
+  );
+  const userMessageId = afterAppend.messages[0]!.id;
+
+  // Mismatched message ID leaves the chat unchanged.
+  assert.equal(await store.removeTrailingUserMessage(created.id, "wrong-id"), null);
+  assert.equal((await store.get(created.id))?.messages.length, 1);
+
+  // Matching trailing user message is popped and written durably.
+  const rolledBack = await store.removeTrailingUserMessage(created.id, userMessageId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.workspaceId, "ws-keep");
+  assert.equal(rolledBack.providerId, "openai");
+  assert.equal(rolledBack.model, "gpt-5");
+  assert.ok(rolledBack.updatedAt >= afterAppend.updatedAt);
+
+  // Fresh store instance sees the durable rollback.
+  const reloaded = await createChatStore(async () => directory).get(created.id);
+  assert.equal(reloaded?.messages.length, 0);
+  assert.equal(reloaded?.workspaceId, "ws-keep");
+  assert.equal(reloaded?.model, "gpt-5");
+});
+
+test("removeTrailingUserMessage retains partial assistant replies and refuses feature-owned chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-guard-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const regular = await store.create({ title: "Partial reply" });
+  const afterUser = await store.appendMessage(regular.id, { role: "user", content: "Prompt" });
+  const userMessageId = afterUser.messages[0]!.id;
+  await store.appendMessage(regular.id, { role: "assistant", content: "Partial answer" });
+
+  // Once an assistant reply exists, rollback returns null and retains both messages.
+  assert.equal(await store.removeTrailingUserMessage(regular.id, userMessageId), null);
+  const retained = await store.get(regular.id);
+  assert.equal(retained?.messages.length, 2);
+  assert.equal(retained?.messages[1]?.content, "Partial answer");
+
+  // Feature-owned chats reject renderer take-back.
+  const owned = await store.create({
+    title: "Design chat",
+    owner: { kind: "design-project", projectId: "proj-1" },
+  });
+  const ownedWithUser = await store.appendMessage(owned.id, {
+    role: "user",
+    content: "Design prompt",
+  });
+  await assert.rejects(
+    store.removeTrailingUserMessage(owned.id, ownedWithUser.messages[0]!.id, {
+      rejectFeatureOwned: true,
+    }),
+    /belongs to another Aiden feature/u,
+  );
+  assert.equal((await store.get(owned.id))?.messages.length, 1);
+});
+
+test("removeTrailingUserMessage rolls back auto-seeded and auto-generated titles while preserving manual renames", async (t) => {
+  const store = await testStore(t);
+
+  // 1. Auto-seeded first message via appendMessage resets title and restores first-turn eligibility.
+  const chat = await store.create({ workspaceId: "ws-title" });
+  const titleChanges: string[] = [];
+  store.onTitleChanged((chatId) => titleChanges.push(chatId));
+
+  const seeded = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Draft first prompt to abort" },
+    { autoTitle: true },
+  );
+  assert.equal(seeded.title, "Draft first prompt to abort");
+  const firstId = seeded.messages[0]!.id;
+
+  const rolledBack = await store.removeTrailingUserMessage(chat.id, firstId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.title, "New agent");
+  assert.equal(titleChanges.filter((id) => id === chat.id).length, 2);
+
+  // Late in-flight background auto-title for the taken-back message is rejected.
+  assert.equal(
+    await store.replaceAutoTitle(chat.id, seeded.title, "Stale Generated Title", firstId),
+    null,
+  );
+  assert.equal((await store.get(chat.id))?.title, "New agent");
+
+  // Next real first prompt still satisfies default title and seeds cleanly.
+  const secondFirst = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Real first prompt" },
+    { autoTitle: true },
+  );
+  assert.equal(secondFirst.title, "Real first prompt");
+
+  // 2. Background replaceAutoTitle completed before take-back also rolls back to default title.
+  const autoReplaced = await store.replaceAutoTitle(
+    chat.id,
+    secondFirst.title,
+    "Generated First Title",
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(autoReplaced?.title, "Generated First Title");
+  const rolledBackAfterAuto = await store.removeTrailingUserMessage(
+    chat.id,
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(rolledBackAfterAuto?.title, "New agent");
+
+  // 3. First message created via createWithFirstMessage also rolls back its seeded title.
+  const createdWithFirst = await store.createWithFirstMessage({
+    id: "chat-first-takeback",
+    workspaceId: "ws-title",
+    turnId: "turn-first",
+    fingerprint: "fp-first",
+    message: { id: "msg-first", content: "Created draft prompt" },
+    assertCurrent: () => {},
+  });
+  assert.equal(createdWithFirst.title, "Created draft prompt");
+  const rolledBackCreated = await store.removeTrailingUserMessage(createdWithFirst.id, "msg-first");
+  assert.equal(rolledBackCreated?.title, "New agent");
+  assert.equal(rolledBackCreated?.messages.length, 0);
+
+  // 4. Manual rename before take-back is preserved.
+  const manualChat = await store.create({ workspaceId: "ws-title" });
+  const manualPrompt = await store.appendMessage(
+    manualChat.id,
+    { role: "user", content: "Prompt before manual rename" },
+    { autoTitle: true },
+  );
+  await store.rename(manualChat.id, "Custom Kept Title");
+  const manualRolledBack = await store.removeTrailingUserMessage(
+    manualChat.id,
+    manualPrompt.messages[0]!.id,
+  );
+  assert.equal(manualRolledBack?.title, "Custom Kept Title");
+  assert.equal(manualRolledBack?.messages.length, 0);
+
+  // 5. Removing a later user message leaves the chat's title intact.
+  const multiChat = await store.create({ workspaceId: "ws-title" });
+  await store.appendMessage(
+    multiChat.id,
+    { role: "user", content: "Original question" },
+    { autoTitle: true },
+  );
+  await store.appendMessage(multiChat.id, { role: "assistant", content: "Original answer" });
+  const followUp = await store.appendMessage(multiChat.id, {
+    role: "user",
+    content: "Follow-up to take back",
+  });
+  const multiRolledBack = await store.removeTrailingUserMessage(
+    multiChat.id,
+    followUp.messages[2]!.id,
+  );
+  assert.equal(multiRolledBack?.title, "Original question");
+  assert.equal(multiRolledBack?.messages.length, 2);
+});
+
+test("chatCache enforces configured byte budget across 10 long chats and readWithImageReferencesReadOnly avoids cloning cached chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-cache-bytes-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const maxBytes = 60_000;
+  const store = createChatStore(async () => directory, undefined, {
+    chatReadCacheMaxBytes: maxBytes,
+  });
+
+  const payloadText = "x".repeat(6_000);
+  const ids: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const created = await store.create({ title: `Long chat ${i}` });
+    await store.appendMessage(created.id, {
+      id: `m-${i}`,
+      role: "user",
+      content: payloadText,
+      createdAt: 1000 + i,
+    });
+    ids.push(created.id);
+  }
+
+  for (const id of ids) {
+    assert.ok(await store.getWithImageReferences(id));
+    const stats = store.getCacheStats();
+    assert.ok(
+      stats.bytes <= maxBytes,
+      `chatCache retained ${stats.bytes} bytes which exceeds maxBytes=${maxBytes}`,
+    );
+  }
+  assert.ok(
+    store.getCacheStats().entries < 10,
+    "byte budget evicted earlier chats well below the 32-entry count limit",
+  );
+
+  // Verify readWithImageReferencesReadOnly reuses the exact cached object without structuredClone.
+  const hotId = ids[ids.length - 1]!;
+  let ref1: unknown = null;
+  let ref2: unknown = null;
+  await store.readWithImageReferencesReadOnly(hotId, (chat) => {
+    ref1 = chat;
+  });
+  await store.readWithImageReferencesReadOnly(hotId, (chat) => {
+    ref2 = chat;
+  });
+  assert.ok(ref1 !== null);
+  assert.equal(ref1, ref2, "readWithImageReferencesReadOnly avoids structuredClone on cache hits");
+});
+
+test("readChatWindowForRenderer and searchChatForRenderer slice and search a 1,000-message chat without mapping the full transcript", async (t) => {
+  const { readChatWindowForRenderer, searchChatForRenderer } = await import("./chat-read.js");
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-window-1000-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const created = await store.create({ title: "1000-turn chat" });
+  const chatPath = path.join(directory, `${created.id}.json`);
+  const raw = JSON.parse(await fs.readFile(chatPath, "utf8")) as Record<string, unknown>;
+  const messages = Array.from({ length: 1_000 }, (_, i) => ({
+    id: `msg-${i}`,
+    role: i % 2 === 0 ? "user" : "assistant",
+    content: i === 12 ? "Early turn contains NEEDLE_ALPHA token" : `Turn ${i} body`,
+    createdAt: 10_000 + i,
+  }));
+  await fs.writeFile(chatPath, JSON.stringify({ ...raw, updatedAt: 20_000, messages }));
+
+  const deps = {
+    chatStore: store,
+    llmClient: {
+      isChatOwnedByInactiveRenderer: () => false,
+      isChatBusy: () => false,
+      waitForChatIdle: async () => true,
+      drainPostTurnSettlement: async () => undefined,
+    },
+    displayImageArtifactStore: {
+      availability: () => ({ available: true as const }),
+      hasPending: async () => false,
+    },
+    generativeUiArtifactStore: {
+      availability: () => ({ available: true as const }),
+      hasPending: async () => false,
+    },
+  };
+
+  // Initial newest window returns at most 50 messages (950..999).
+  const newest = await readChatWindowForRenderer(deps, created.id);
+  assert.equal(newest.chat?.messages.length, 50);
+  assert.equal(newest.chat?.messages[0]?.id, "msg-950");
+  assert.equal(newest.chat?.messages[49]?.id, "msg-999");
+  assert.equal(newest.hasOlder, true);
+  assert.equal(newest.hasNewer, false);
+  assert.equal(newest.totalMessageCount, 1_000);
+
+  // Page older with before cursor -> 900..949.
+  const older = await readChatWindowForRenderer(deps, created.id, {
+    before: "msg-950",
+    limit: 50,
+  });
+  assert.equal(older.chat?.messages.length, 50);
+  assert.equal(older.chat?.messages[0]?.id, "msg-900");
+  assert.equal(older.chat?.messages[49]?.id, "msg-949");
+  assert.equal(older.hasOlder, true);
+  assert.equal(older.hasNewer, true);
+
+  // Page newer with after cursor -> 950..999.
+  const newer = await readChatWindowForRenderer(deps, created.id, {
+    after: "msg-949",
+    limit: 50,
+  });
+  assert.equal(newer.chat?.messages.length, 50);
+  assert.equal(newer.chat?.messages[0]?.id, "msg-950");
+  assert.equal(newer.hasNewer, false);
+
+  // Edge oldest (Home jump) -> 0..49.
+  const oldest = await readChatWindowForRenderer(deps, created.id, { edge: "oldest", limit: 50 });
+  assert.equal(oldest.chat?.messages.length, 50);
+  assert.equal(oldest.chat?.messages[0]?.id, "msg-0");
+  assert.equal(oldest.hasOlder, false);
+  assert.equal(oldest.hasNewer, true);
+
+  // Search finds unloaded match in msg-12, then around cursor loads window containing msg-12.
+  const search = await searchChatForRenderer({ chatStore: store }, created.id, "needle_alpha");
+  assert.equal(search.totalMatches, 1);
+  assert.equal(search.truncated, false);
+  assert.deepEqual(search.matches, [
+    { messageId: "msg-12", messageIndex: 12, matchIndexInMessage: 0 },
+  ]);
+
+  const jumped = await readChatWindowForRenderer(deps, created.id, {
+    around: "msg-12",
+    limit: 50,
+  });
+  assert.equal(jumped.chat?.messages.length, 50);
+  assert.ok(jumped.chat?.messages.some((m) => m.id === "msg-12"));
+  assert.equal(jumped.cursorFound, true);
+
+  // Unknown cursors must report cursorFound=false without falsely claiming end-of-history.
+  const unknownBefore = await readChatWindowForRenderer(deps, created.id, {
+    before: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownBefore.cursorFound, false);
+  assert.equal(unknownBefore.hasOlder, true);
+  assert.equal(unknownBefore.chat?.messages.length, 0);
+
+  const unknownAfter = await readChatWindowForRenderer(deps, created.id, {
+    after: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownAfter.cursorFound, false);
+  assert.equal(unknownAfter.hasNewer, true);
+  assert.equal(unknownAfter.chat?.messages.length, 0);
+
+  const unknownAround = await readChatWindowForRenderer(deps, created.id, {
+    around: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownAround.cursorFound, false);
+  assert.equal(unknownAround.chat?.messages.length, 50);
+
+  // Actual boundary cursors report cursorFound=true and honest edge flags.
+  const atOldest = await readChatWindowForRenderer(deps, created.id, {
+    before: "msg-0",
+    limit: 50,
+  });
+  assert.equal(atOldest.cursorFound, true);
+  assert.equal(atOldest.hasOlder, false);
+
+  const atNewest = await readChatWindowForRenderer(deps, created.id, {
+    after: "msg-999",
+    limit: 50,
+  });
+  assert.equal(atNewest.cursorFound, true);
+  assert.equal(atNewest.hasNewer, false);
+});
+
+test("estimateChatBytes accounts for pi payloads and chatCache retains a single hot oversized chat until evicted", async (t) => {
+  const { estimateChatBytes } = await import("./chat-store-core.js");
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-cache-oversized-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const maxBytes = 40_000;
+  const store = createChatStore(async () => directory, undefined, {
+    chatReadCacheMaxBytes: maxBytes,
+  });
+
+  // Large `pi` payload must be counted accurately rather than as a flat 512 bytes.
+  const heavyChat = await store.create({ title: "Oversized pi chat" });
+  await store.appendMessage(heavyChat.id, {
+    id: "m-pi",
+    role: "assistant",
+    content: "Short reply",
+    createdAt: 1000,
+    pi: {
+      role: "assistant",
+      content: [{ type: "text", text: "z".repeat(30_000) }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-test",
+      usage: {
+        input: 8,
+        output: 4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 12,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 1000,
+    },
+  });
+
+  const loadedHeavy = await store.getWithImageReferences(heavyChat.id);
+  assert.ok(loadedHeavy);
+  const estimated = estimateChatBytes(loadedHeavy);
+  assert.ok(
+    estimated > 60_000,
+    `estimateChatBytes should include 30k-char pi payload (got ${estimated})`,
+  );
+
+  // Single hot oversized chat (> maxBytes, <= 4x maxBytes) stays cached across read-only reads.
+  let ref1: unknown = null;
+  let ref2: unknown = null;
+  await store.readWithImageReferencesReadOnly(heavyChat.id, (chat) => {
+    ref1 = chat;
+  });
+  await store.readWithImageReferencesReadOnly(heavyChat.id, (chat) => {
+    ref2 = chat;
+  });
+  assert.ok(ref1 !== null);
+  assert.equal(ref1, ref2, "oversized hot chat is cached across repeated read-only slices");
+  assert.equal(store.getCacheStats().entries, 1);
+
+  // Loading another normal chat immediately evicts the oversized chat and restores <= maxBytes.
+  const smallChat = await store.create({ title: "Small chat" });
+  await store.appendMessage(smallChat.id, {
+    id: "m-small",
+    role: "user",
+    content: "hello",
+    createdAt: 2000,
+  });
+  assert.ok(await store.getWithImageReferences(smallChat.id));
+  const stats = store.getCacheStats();
+  assert.ok(
+    stats.bytes <= maxBytes,
+    `normal chat load should evict oversized entry (bytes=${stats.bytes}, maxBytes=${maxBytes})`,
+  );
+  assert.equal(stats.entries, 1);
+});
+
+test("searchChatMessages aligns with visible rendered text and enforces query/scan bounds", async () => {
+  const { MAX_CHAT_SEARCH_QUERY_CHARS, searchChatMessages } =
+    await import("./visible-chat-projection.js");
+  const chat = {
+    id: "search-vis",
+    title: "Search",
+    createdAt: 1,
+    updatedAt: 2,
+    messages: [
+      {
+        id: "m-1",
+        role: "assistant" as const,
+        content:
+          "Read [docs](https://example.com/secret-needle) and **visible needle** and `code needle`.",
+        reasoning: "Hidden collapsed reasoning mentions secret-needle and visible needle.",
+        createdAt: 1,
+      },
+      {
+        id: "m-2",
+        role: "user" as const,
+        content: "User text with https://example.com/secret-needle verbatim",
+        createdAt: 2,
+      },
+    ],
+  };
+
+  // Hidden reasoning and assistant Markdown link URLs are not counted.
+  const secretResult = searchChatMessages(chat, "secret-needle");
+  assert.equal(secretResult.totalMatches, 1);
+  assert.equal(secretResult.matches[0]?.messageId, "m-2");
+
+  // Visible assistant prose + inline code both match without counting collapsed reasoning.
+  const visibleResult = searchChatMessages(chat, "needle");
+  assert.equal(visibleResult.totalMatches, 3, "2 visible in assistant + 1 in user");
+
+  // Query exceeding MAX_CHAT_SEARCH_QUERY_CHARS returns empty without scanning.
+  const oversizedQuery = "a".repeat(MAX_CHAT_SEARCH_QUERY_CHARS + 1);
+  assert.equal(searchChatMessages(chat, oversizedQuery).totalMatches, 0);
+
+  // Small scan budget stops early and sets truncated=true.
+  const bounded = searchChatMessages(chat, "needle", 100, 10);
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.totalMatches, 0);
+});
+
 test("coalesced index.json writes batch rapid appendMessage calls, retain pending markers until flush, and recover on crash", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-coalesced-index-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

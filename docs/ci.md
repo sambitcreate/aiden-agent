@@ -76,14 +76,19 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   for `linux-managed-payload` on Linux plus `computer-use-broker` on macOS from
   each crate's directory so `rust-toolchain.toml` and `.cargo/config.toml`
   apply), lint (enforcing `@typescript-eslint` `flat/recommended`
-  across `.ts`, `.tsx`, `.mts`, and `.cts`, React 19 ref checks, and the MCP client
+  across `.ts`, `.tsx`, `.mts`, and `.cts`, `eslint-plugin-react-hooks` on
+  `renderer/**/*.{ts,tsx}` with `react-hooks/rules-of-hooks` at `"error"` and
+  `react-hooks/exhaustive-deps` at `"warn"`—advisory in `npm run lint` while
+  pre-existing renderer warnings are retired—React 19 ref checks, and the MCP client
   and PostHog import bans; Node globals apply to Node `.js`/`.mjs`/`.cjs` scripts
   but not browser worklets or design-board Next shims; standalone
   `npm --prefix packages/cli run lint` lints `packages/cli` from the repository
   root with the root ESLint install and `eslint.config.js`, so the package import
   ban and `dist/**` ignore apply, and gates `test:cli`, `server-bundle.yml`, and
   `packages/cli/Dockerfile`), and
-  Aiden design rules (`npm run check:aiden-rules`) run on Ubuntu in `static`.
+  Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
+  gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
+  `no-hookless-use-function` with upper-bound per-file `max` budgets) run on Ubuntu in `static`.
   Local incremental split typechecks (`npm run type-check:main` and
   `npm run type-check:renderer`, backed by `tsconfig.main.json` and
   `tsconfig.renderer.json`) are developer shortcuts; CI runs the root
@@ -824,6 +829,7 @@ test-without-building` printed nothing for about 35 minutes, until the
   (`No New chat button after opening Workspaces twice`, Workspaces tab selected
   at its root). Unit tests passed, as did the Xcode 27 job. It failed again on
   `3d394f0` and is explained below.
+- Linux E2E shard 3 on #1129 (run 48830500415) read the title request when it arrived after the chat request. The browser-grab spec now finds the user message carrying the browser element before checking its context, redaction and thumbnail.
 
 The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
 were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported
