@@ -36,7 +36,11 @@ import type {
 /** Resume options: the person's cost acknowledgement, plus an in-process flag for quiet retries. Never parsed from IPC. */
 export type BotResumeOptions = BotResumeAcknowledgement & { automatic?: true };
 import { reportChatMessageSent } from "../analytics/analytics-feature-reports.js";
-import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
+import {
+  BOT_CHAT_BRIDGE_REQUEST_PREFIX,
+  botMessageTurnOf,
+  isBotMessageRequestId,
+} from "../../../renderer/shared/bot-messages.js";
 import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
 // The Bot turn path: every ingress (desktop, Remote, routines)
 // reaches a Bot's one durable conversation through this service.
@@ -102,7 +106,9 @@ import {
   createBotHarnessHost,
   isBotHarnessHostUnavailable,
   type BotHarnessHost,
+  type BotHarnessHostOptions,
 } from "./harness-host.js";
+import type { SqlitePreflightOptions } from "./sqlite-preflight-client.js";
 
 import {
   inspectLinkedBotWork,
@@ -448,6 +454,8 @@ export interface BotSessionServiceDeps {
   onSessionOpen?(botId: string): void;
   settings?: HarnessSettings;
   idleCloseMs?: number;
+  /** Opt-in idle `session.sqlite` compaction policy forwarded to `BotHarnessHost`. */
+  idleCompaction?: BotHarnessHostOptions["idleCompaction"];
   now?: () => number;
   onStateChange?(botId: string, state: BotSessionState): void;
   /** `resume` restarted an interrupted turn (not called for replays, blocked or no-op resumes). */
@@ -474,6 +482,8 @@ export interface BotSessionServiceDeps {
   suspendTimeoutMs?: number;
   /** Why a new message may not start: the Bot's month is over its spending limit. */
   spendingRefusal?(botId: string): Promise<string | undefined>;
+  /** Off-thread SQLite startup preflight worker configuration. */
+  sqlitePreflight?: SqlitePreflightOptions;
 }
 
 const ctx = BACKGROUND_CONTEXT;
@@ -586,6 +596,8 @@ export async function createBotSessionService(
     },
     ...(deps.settings === undefined ? {} : { settings: deps.settings }),
     ...(deps.idleCloseMs === undefined ? {} : { idleCloseMs: deps.idleCloseMs }),
+    ...(deps.sqlitePreflight === undefined ? {} : { sqlitePreflight: deps.sqlitePreflight }),
+    ...(deps.idleCompaction === undefined ? {} : { idleCompaction: deps.idleCompaction }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
     ...(deps.onReport === undefined ? {} : { onReport: deps.onReport }),
   });
@@ -664,6 +676,7 @@ export async function createBotSessionService(
     return (
       requestId.startsWith("peer:") ||
       isBotMessageRequestId(requestId) ||
+      requestId.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX) ||
       requestId.startsWith("routine:") ||
       requestId.startsWith(BOT_INTRO_REQUEST_PREFIX) ||
       hiddenSubmissions.has(String(record.id))
@@ -1109,10 +1122,16 @@ export async function createBotSessionService(
       }
       const removedOrphans = await host.sweepOrphans(await deps.knownBotIds());
       const interrupted = await host.interruptedBots();
+      const publishedInterrupted: string[] = [];
       for (const { botId } of interrupted) {
-        publish(botId, await currentState(botId));
+        try {
+          publish(botId, await currentState(botId));
+          publishedInterrupted.push(botId);
+        } catch (error) {
+          deps.onReport?.(botId, error);
+        }
       }
-      return { removedOrphans, interrupted: interrupted.map(({ botId }) => botId) };
+      return { removedOrphans, interrupted: publishedInterrupted };
     },
 
     async peerReceipt(botId, requestId, publication) {

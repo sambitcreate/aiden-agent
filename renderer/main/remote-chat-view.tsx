@@ -113,7 +113,7 @@ import {
 } from "../shared/provider-failure";
 import type { SkillInvocationV1 } from "../shared/slash-commands";
 import { isToolStep } from "../shared/generation-timeline";
-import { useChatFind } from "../components/chat-find-bar";
+import { useChatFind } from "../components/use-chat-find";
 import { useRemoteChatImages } from "../lib/hosts/remote-images";
 
 /**
@@ -355,11 +355,18 @@ function ControlNotice({
   );
 }
 
+export interface RemoteChatLiveRunSource {
+  subscribeRun(listener: () => void): () => void;
+  getRunSnapshot(): RemoteChatSnapshot["run"];
+}
+
 export interface RemoteChatPaneProps {
   title: string;
   host: SidebarHost;
   /** `null` until the session for this chat exists. */
   snapshot: RemoteChatSnapshot | null;
+  /** Live run channel so streaming text deltas update only the leaf transcript. */
+  liveRunSource?: RemoteChatLiveRunSource | null;
   /** Control for this chat on its host; `null` until the host's adapter exists. */
   chat: ChatSession | null;
   onLoadOlder(): void;
@@ -393,11 +400,71 @@ export interface RemoteChatLineage {
   sourceTitle?: string;
 }
 
+const RemoteChatMessageList = React.memo(function RemoteChatMessageList({
+  liveRunSource,
+  fallbackRun,
+  chatId,
+  messages,
+  snapshotError,
+  failureActions,
+  onFork,
+  forkDisabledReason,
+  onForkWithSummary,
+  forkBeforeFirstPrompt,
+  forkSummary,
+}: {
+  liveRunSource: RemoteChatLiveRunSource | null | undefined;
+  fallbackRun: RemoteChatSnapshot["run"];
+  chatId: string;
+  messages: ChatMessage[];
+  snapshotError: string | null;
+  failureActions: (ProviderFailureActions & { messageId: string }) | undefined;
+  onFork: ((messageId: string, position: ChatForkPosition) => void) | undefined;
+  forkDisabledReason: string | null;
+  onForkWithSummary: ((messageId: string, position: ChatForkPosition) => void) | undefined;
+  forkBeforeFirstPrompt: boolean;
+  forkSummary: { afterMessageId: string; node: React.ReactNode } | undefined;
+}) {
+  const getFallbackRun = React.useCallback(() => fallbackRun, [fallbackRun]);
+  const run = React.useSyncExternalStore(
+    liveRunSource?.subscribeRun ?? subscribeNothing,
+    liveRunSource?.getRunSnapshot ?? getFallbackRun,
+    liveRunSource?.getRunSnapshot ?? getFallbackRun,
+  );
+  const row = remoteRunTranscript(run, messages);
+  return (
+    <MessageList
+      chatId={chatId}
+      messages={messages}
+      // Save and Copy read this Mac's stored chats; this chat is stored on its host.
+      storedImageActions={false}
+      streamingText={row.streamingText}
+      replayedTextLength={run.replayedTextLength}
+      streamingReasoning={row.streamingReasoning}
+      streamComplete={row.streamComplete}
+      persistedHandoffMessageId={row.persistedHandoffMessageId}
+      timeline={row.timeline}
+      liveSubagents={NO_SUBAGENTS}
+      subagentsEnabled={false}
+      onOpenSubagent={noop}
+      agentActivity={row.agentActivity}
+      error={row.error ?? snapshotError}
+      failureActions={failureActions}
+      onFork={onFork}
+      forkDisabledReason={forkDisabledReason}
+      onForkWithSummary={onForkWithSummary}
+      forkBeforeFirstPrompt={forkBeforeFirstPrompt}
+      forkSummary={forkSummary}
+    />
+  );
+});
+
 /** The remote chat's presentation; all state arrives in `snapshot` and `chat`. */
 export function RemoteChatPane({
   title,
   host,
   snapshot,
+  liveRunSource,
   chat,
   onLoadOlder,
   onReconnect,
@@ -1243,22 +1310,12 @@ export function RemoteChatPane({
                 </Button>
               </div>
             ) : null}
-            <MessageList
+            <RemoteChatMessageList
+              liveRunSource={liveRunSource}
+              fallbackRun={snapshot.run}
               chatId={snapshot.chatId}
               messages={messages}
-              // Save and Copy read this Mac's stored chats; this chat is stored on its host.
-              storedImageActions={false}
-              streamingText={row!.streamingText}
-              replayedTextLength={run?.replayedTextLength}
-              streamingReasoning={row!.streamingReasoning}
-              streamComplete={row!.streamComplete}
-              persistedHandoffMessageId={row!.persistedHandoffMessageId}
-              timeline={row!.timeline}
-              liveSubagents={NO_SUBAGENTS}
-              subagentsEnabled={false}
-              onOpenSubagent={noop}
-              agentActivity={row!.agentActivity}
-              error={row!.error ?? snapshot.error}
+              snapshotError={snapshot.error}
               failureActions={failureActions}
               onFork={forkOffered ? forkFromTranscript : undefined}
               forkDisabledReason={forkDisabledReason}
@@ -1591,9 +1648,9 @@ export function RemoteChatRoute({
   const binding = useRemoteChatSession(view, chatId);
   const session = binding?.session ?? null;
   const snapshot = React.useSyncExternalStore(
-    session?.subscribe ?? subscribeNothing,
-    session?.getSnapshot ?? nothing,
-    session?.getSnapshot ?? nothing,
+    session?.subscribeCommitted ?? subscribeNothing,
+    session?.getCommittedSnapshot ?? nothing,
+    session?.getCommittedSnapshot ?? nothing,
   );
 
   const reconnect = React.useCallback(async (id: string) => {
@@ -1668,6 +1725,7 @@ export function RemoteChatRoute({
     title,
     host,
     snapshot,
+    liveRunSource: session,
     onLoadOlder: loadOlder,
     onReconnect: reconnect,
     onManage,

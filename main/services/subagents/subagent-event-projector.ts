@@ -432,10 +432,18 @@ export class SubagentEventProjector {
     // where the complete bounded value can be sanitized in one pass.
     void delta;
     if (current.activity === "Writing its report") return;
-    this.update(runId, {
-      activity: "Writing its report",
-      milestones: appendMilestone(current.milestones, "composing"),
-    });
+    const milestones = this.durableLiveMilestones.get(runId) ?? 0;
+    const durable = milestones < MAX_DURABLE_LIVE_MILESTONES;
+    if (durable) this.durableLiveMilestones.set(runId, milestones + 1);
+    this.update(
+      runId,
+      {
+        activity: "Writing its report",
+        milestones: appendMilestone(current.milestones, "composing"),
+      },
+      undefined,
+      durable,
+    );
   }
 
   usageForRun(runId: string): SubagentRunUsageSummaryV2 | undefined {

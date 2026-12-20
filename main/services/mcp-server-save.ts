@@ -4,6 +4,7 @@
 // (stdio) launch approval follows the save.
 
 import { reportConnectorAdded } from "./analytics/analytics-feature-reports.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { confirmMcpLaunch } from "./mcp-launch-review.js";
 import { configStore } from "./config-store.js";
 import { logger } from "../platform.js";
@@ -40,8 +41,8 @@ export interface SaveConfiguredMcpServerOptions {
   /**
    * The save comes from the Settings editor (including its sign-in and
    * provider-consent steps), where the person sees the address or command, so
-   * kept values may follow an address or command change. Implied by
-   * `approveLaunch`.
+   * kept values may follow an address or command change. Defaults to
+   * `approveLaunch`; pass false to approve a launch without moving values.
    */
   fromEditor?: boolean;
 }
@@ -76,7 +77,7 @@ async function stageForSave(
   // Additive only: nothing the configured record resolves changes until
   // the new record is published.
   const staged = await stageStoredMcpFieldSecrets(serverId, plan, isCurrent, {
-    fromEditor: options.approveLaunch === true || options.fromEditor === true,
+    fromEditor: options.fromEditor ?? options.approveLaunch === true,
     current,
   });
   const baseline = mcpFieldSecretCleanupBaseline(current, plan);
@@ -204,6 +205,7 @@ async function saveWithFieldSecrets(
       );
       // Committed: values the published record no longer resolves can go.
       await pruneStoredMcpFieldSecrets(serverId, saved).catch(() => undefined);
+      void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
       return saved;
     },
     isCurrent,

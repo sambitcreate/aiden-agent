@@ -23,6 +23,9 @@ export const SHUTDOWN_BUDGET_MS = {
   // llmClient.shutdown() bounds both of its waits by the one 6 s generation
   // grace; the extra second covers aborting and settling around them.
   parentGenerations: 7_000,
+  // Best-effort flush of deferred post-turn artifact cleanup, canvas placement,
+  // and helper transcript saves after parent generations settle.
+  postTurnSettlement: 1_000,
   backgroundJobs: 6_000,
   // backgroundSubagentMain.shutdown(2_000) bounds its own drain + coordinator shutdown at 2 s.
   backgroundSubagents: 3_000,
@@ -44,7 +47,9 @@ export const SHUTDOWN_BUDGET_MS = {
   // Drains in-flight lazy Bot application startup before parallel teardown.
   botStartupDrain: 2_000,
   subagentRunStore: 3_000,
+  scheduledTaskTriggers: 1_500,
   terminalHistory: 2_000,
+  terminalDaemon: 5_000,
   // ImageRunCoordinator.shutdown(): 1.5 s for in-flight requests to settle, then up to
   // 3 s for background auto-saves to finish before the run ledger closes.
   imageRuns: 5_000,
@@ -96,6 +101,7 @@ export const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.storageCleanup +
     b.geminiLive +
     b.parentGenerations +
+    b.postTurnSettlement +
     b.backgroundJobs +
     b.backgroundSubagents +
     b.designViews +
@@ -111,7 +117,8 @@ export const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.computerUseStatus,
     b.botIngress + b.botRuntime + b.subagentConversations,
     b.subagentRunStore,
-    b.terminalHistory,
+    b.scheduledTaskTriggers,
+    b.terminalHistory + b.terminalDaemon,
     b.imageRuns + b.studioAssets,
     b.piRuntimeEffects,
     b.browser,

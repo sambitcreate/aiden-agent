@@ -29,6 +29,7 @@ export const SETTINGS_SECTIONS = [
   "shortcut",
   "appearance",
   "storage",
+  "experiments",
   "about",
 ] as const;
 
@@ -509,6 +510,22 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     ],
   },
   {
+    id: "experiments",
+    title: "Experiments",
+    keywords: [
+      "experimental",
+      "beta",
+      "preview",
+      "labs",
+      "chat bubbles",
+      "turn cards",
+      "bubbles",
+      "cards",
+      "magnetic",
+      "outcome shelf",
+    ],
+  },
+  {
     id: "about",
     title: "About",
     keywords: [
@@ -547,6 +564,7 @@ export type SettingsPageId =
   | "devicesBots"
   | "connections"
   | "preferences"
+  | "experiments"
   | "storageAbout";
 
 export type SettingsPageEntry = {
@@ -620,6 +638,12 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     group: "App",
     tabs: ["appearance", "shortcut"],
     anchors: ["links"],
+  },
+  {
+    id: "experiments",
+    title: "Experiments",
+    group: "App",
+    tabs: ["experiments"],
   },
   {
     id: "storageAbout",
@@ -750,6 +774,35 @@ export function resolveSettingsSection(
 }
 
 /**
+ * All sections on a page that match a search, in priority order: sections whose own tab
+ * or anchor label matches come first, then sections matching via their own keywords or
+ * description, then sections matching only via the parent page title.
+ */
+export function matchingSettingsSections(
+  page: SettingsPageEntry,
+  search: string,
+  describe: (section: SettingsSection) => string = () => "",
+): SettingsSection[] {
+  const sections = [...page.tabs, ...(page.anchors ?? [])];
+  if (!search.trim()) return page.tabs.length > 0 ? [page.tabs[0]!] : [];
+  const matches = (section: SettingsSection, context: string) =>
+    matchesSettingsSearch(
+      destinationFor(section),
+      search,
+      `${settingsTabLabel(section)} ${describe(section)} ${context}`,
+    );
+  const named = sections.filter((section) =>
+    matchesSettingsSearch({ title: settingsTabLabel(section), keywords: [] }, search),
+  );
+  const direct = sections.filter((section) => !named.includes(section) && matches(section, ""));
+  const viaPage = sections.filter(
+    (section) =>
+      !named.includes(section) && !direct.includes(section) && matches(section, page.title),
+  );
+  return [...named, ...direct, ...viaPage];
+}
+
+/**
  * The section a sidebar row opens for a search, or undefined when the page doesn't match.
  * A tab that matches on its own wins, so "controls in chat" opens that tab and not the
  * first tab of Approvals. The page title counts only after that.
@@ -759,19 +812,7 @@ export function firstMatchingSettingsSection(
   search: string,
   describe: (section: SettingsSection) => string = () => "",
 ): SettingsSection | undefined {
-  const sections = [...page.tabs, ...(page.anchors ?? [])];
-  const matching = (context: string) =>
-    sections.find((section) =>
-      matchesSettingsSearch(
-        destinationFor(section),
-        search,
-        `${settingsTabLabel(section)} ${describe(section)} ${context}`,
-      ),
-    );
-  const named = sections.find((section) =>
-    matchesSettingsSearch({ title: settingsTabLabel(section), keywords: [] }, search),
-  );
-  return named ?? matching("") ?? matching(page.title);
+  return matchingSettingsSections(page, search, describe)[0];
 }
 
 /**

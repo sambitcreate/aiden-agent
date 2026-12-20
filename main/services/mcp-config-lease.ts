@@ -30,6 +30,14 @@ function validServerId(serverId: string): boolean {
  */
 export class McpConfigurationLeaseRegistry {
   private readonly entries = new Map<string, { epoch: number; controller: AbortController }>();
+  private readonly invalidationListeners = new Set<(serverId: string) => void>();
+
+  onInvalidate(listener: (serverId: string) => void): () => void {
+    this.invalidationListeners.add(listener);
+    return () => {
+      this.invalidationListeners.delete(listener);
+    };
+  }
 
   private entry(serverId: string) {
     if (!validServerId(serverId)) {
@@ -75,6 +83,13 @@ export class McpConfigurationLeaseRegistry {
       controller: new AbortController(),
     });
     entry.controller.abort(new Error(INVALIDATED));
+    for (const listener of this.invalidationListeners) {
+      try {
+        listener(serverId);
+      } catch {
+        // Listeners must not disrupt lease invalidation.
+      }
+    }
   }
 }
 
