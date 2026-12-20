@@ -2273,3 +2273,24 @@ export interface AidenRemoteSeamlessSyncFixture {
     idle: AidenRemoteCurrentRunPromptProjection;
   };
 }
+
+export interface AidenRemotePushPreferences {
+  needsAnswer: boolean;
+  responseReady: boolean;
+  runFailed: boolean;
+  botNeedsMe: boolean;
+  scheduledTasks: boolean;
+  showMessageText: boolean;
+}
+
+export interface AidenRemotePushRegistration {
+  platform: "ios" | "android";
+  token: string;
+  apnsEnvironment?: "production" | "development";
+  previewKey: string;
+  preferences: AidenRemotePushPreferences;
+}
+
+export interface AidenRemoteLiveActivityToken {
+  token: string;
+}

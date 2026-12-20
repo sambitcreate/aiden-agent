@@ -51,6 +51,7 @@ export {
   AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION,
   AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION,
   AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION,
+  AIDEN_REMOTE_PUSH_CONTRACT_REVISION,
   AIDEN_REMOTE_CONTRACT_REVISION,
   AIDEN_REMOTE_BASE_PATH,
   AIDEN_REMOTE_MAX_SSE_FRAME_BYTES,
@@ -135,6 +136,7 @@ export {
   AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
+  AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
   AIDEN_REMOTE_OPT_IN_CAPABILITIES,
   AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES,
   AIDEN_REMOTE_PHONE_NEGOTIABLE_CAPABILITIES,
@@ -497,6 +499,9 @@ export type {
   AidenRemoteInboxHintEvent,
   AidenRemoteCurrentRunPromptProjection,
   AidenRemoteSeamlessSyncFixture,
+  AidenRemotePushPreferences,
+  AidenRemotePushRegistration,
+  AidenRemoteLiveActivityToken,
 } from "./remote-protocol/types.js";
 
 export {
@@ -512,6 +517,8 @@ export {
   aidenRemoteServerHost,
   parseAidenRemoteServerHost,
   parseAidenRemoteKeepAwakeStatus,
+  parseAidenRemotePushRegistration,
+  parseAidenRemoteLiveActivityToken,
 } from "./remote-protocol/server-pairing.js";
 
 export {

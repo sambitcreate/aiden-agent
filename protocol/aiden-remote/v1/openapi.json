@@ -376,6 +376,280 @@
         }
       }
     },
+    "/device/push": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "put": {
+        "operationId": "registerDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Register or update encrypted mobile push alerts for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "platform",
+                  "token",
+                  "previewKey",
+                  "preferences"
+                ],
+                "properties": {
+                  "platform": {
+                    "type": "string",
+                    "enum": [
+                      "ios",
+                      "android"
+                    ]
+                  },
+                  "apnsEnvironment": {
+                    "type": "string",
+                    "enum": [
+                      "production",
+                      "development"
+                    ]
+                  },
+                  "token": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 4096
+                  },
+                  "previewKey": {
+                    "type": "string",
+                    "minLength": 44,
+                    "maxLength": 44
+                  },
+                  "preferences": {
+                    "type": "object",
+                    "required": [
+                      "needsAnswer",
+                      "responseReady",
+                      "runFailed",
+                      "botNeedsMe",
+                      "scheduledTasks",
+                      "showMessageText"
+                    ],
+                    "properties": {
+                      "needsAnswer": {
+                        "type": "boolean"
+                      },
+                      "responseReady": {
+                        "type": "boolean"
+                      },
+                      "runFailed": {
+                        "type": "boolean"
+                      },
+                      "botNeedsMe": {
+                        "type": "boolean"
+                      },
+                      "scheduledTasks": {
+                        "type": "boolean"
+                      },
+                      "showMessageText": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Push registration saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "pairing",
+                    "updatedAt"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "pairing": {
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unregisterDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Remove push registration for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Push registration removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "enabled"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/test": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "sendDeviceTestPush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Queue a test push notification to this paired phone. Requires push:alerts and Idempotency-Key; returns 409 push_not_enabled when no registration exists.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Test push queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "queued"
+                  ],
+                  "properties": {
+                    "queued": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/live-activities/{runId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "name": "runId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      ],
+      "put": {
+        "operationId": "registerLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Register an iOS Live Activity push token for an active run. Requires push:alerts, an active iOS push registration (409 push_not_enabled if unregistered; 400 invalid_request if non-iOS), chat:read, runs:observe, authorized access to the run's chat, and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "minLength": 32,
+                    "maxLength": 512
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Live Activity token recorded"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Remove an iOS Live Activity push token for a run. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Live Activity token removed"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/workspaces": {
       "parameters": [
         {
@@ -11205,7 +11479,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "description": "Exact capabilities granted to the authenticated device.",
@@ -11285,7 +11560,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "description": "Server-supported inventory. Present only for devices that explicitly negotiated the Bot or progress capability vocabulary; it never grants authority.",
@@ -11469,7 +11745,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "description": "Negotiable capability vocabulary the device accepts: the progress grants tasks:read and agents:read, and the desktop-only simulators:control. Only additive grants are negotiable after pairing; legacy and Bot grants are never modified by this route. simulators:control is refused with capability_denied unless the paired device type is mac or linux, and with not_found when the serving Mac has no simulator feature. Contract revision 19 adds the desktop-only host:events, runs:observe and runs:control grants under the same mac-or-linux rule; a host without the host feed or run registry answers not_found. Contract revision 24 lets iphone and ipad devices negotiate the phone-scoped runs:observe and runs:control subset while the server advertises phone-run-control-v1 (android devices since contract revision 31); host:events stays desktop-only. Contract revision 26 lets iphone and ipad devices negotiate simulators:mobile, the phone simulator viewer grant, while the server advertises mobile-simulators-v1; mac and linux devices are refused it with capability_denied, and a Mac without the simulator feature answers not_found. Contract revision 27 adds bot:cards, which any device type may negotiate while the server advertises bot-durable-session-v1: it grants no authority and only opts the device into the memory_update and routine_proposal Bot session entries. Contract revision 30 adds bot:activity, which any device type may negotiate while the server advertises bot-activity-v1: it grants no authority and only opts the device into the activity and queued Bot session frames and Bot detail chatActivity. Contract revision 37 adds bot:handoffs, which any device type may negotiate while the server lists it in serverCapabilities (a host without the hand-off routes answers not_found): it opts the device into the Bot session handoff field and frame, the paused session state, Bot paused flags and the bot_paused error code, and lets it call the hand-off answer, open-on-mac and pause routes, which still need bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back to the hand-off group alone if a host refuses the batch. Contract revision 39 adds schedule:cards, which any device type may negotiate while the server lists it in serverCapabilities (a host without streams or the run registry answers not_found): it grants no authority and, together with schedule:read, opts the device into the schedule field on scheduled-task approvals. Phones include it in their batched POST /device/capabilities, falling back per-group if a host refuses the batch so an older host that rejects the name leaves every other grant in place. Contract revision 42 adds bot:issues, which any device type may negotiate while the server lists it in serverCapabilities (a host without the issue act route answers not_found): it grants no authority and opts the device into the Bot session issues list and frame, the summary issueCount, issue items in the routine notification feed, and the issue act route, which still needs bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back per-group on refusal. Contract revision 43 adds bot:handoff-on-mac, negotiated like bot:handoff-notes beside bot:handoffs: it grants no authority and opts the device into onMac on hand-off cards whose step is on the Bot's own screen.",
@@ -11560,7 +11837,8 @@
                 "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot",
-                "app-proposals:read"
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "description": "Complete updated capability grants for the authenticated device.",
@@ -18783,6 +19061,7 @@
           "bot_paused",
           "handoff_expired",
           "access_request_expired",
+          "push_not_enabled",
           "plan_expired"
         ]
       },

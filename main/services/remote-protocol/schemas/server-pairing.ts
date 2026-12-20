@@ -448,6 +448,7 @@ export const ServerSchema = ExactObject(
           "inbox:events",
           "runs:prompt-snapshot",
           "app-proposals:read",
+          "push:alerts",
         ],
       }),
       {
@@ -530,6 +531,7 @@ export const ServerSchema = ExactObject(
             "inbox:events",
             "runs:prompt-snapshot",
             "app-proposals:read",
+            "push:alerts",
           ],
         }),
         {
@@ -695,6 +697,7 @@ export const DeviceCapabilitiesUpdateRequestSchema = ExactObject({
         "inbox:events",
         "runs:prompt-snapshot",
         "app-proposals:read",
+        "push:alerts",
       ],
     }),
     {
@@ -782,6 +785,7 @@ export const DeviceCapabilitiesUpdateResponseSchema = ExactObject({
         "inbox:events",
         "runs:prompt-snapshot",
         "app-proposals:read",
+        "push:alerts",
       ],
     }),
     {
@@ -1169,6 +1173,7 @@ export const ErrorCodeSchema = RawSchema({
     "bot_paused",
     "handoff_expired",
     "access_request_expired",
+    "push_not_enabled",
     "plan_expired",
   ],
 });
