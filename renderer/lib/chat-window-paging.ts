@@ -395,10 +395,15 @@ export async function jumpToOldestLocalWindow(ctx: LocalWindowPagingContext): Pr
 export async function jumpToLocalWindowMessage(
   ctx: LocalWindowPagingContext,
   messageId: string,
-): Promise<void> {
+): Promise<boolean> {
   const activeChatId = ctx.chatIdRef.current;
   const cached = ctx.qc.getQueryData<Chat | null>(queryKeys.chat(activeChatId));
-  if (cached?.messages.some((message) => message.id === messageId)) return;
+  if (cached?.messages.some((message) => message.id === messageId)) {
+    // Supersede any in-flight async window jump so a late response cannot overwrite this selection.
+    ctx.windowEpochRef.current += 1;
+    ctx.windowRequestSeqRef.current += 1;
+    return true;
+  }
   const epoch = ++ctx.windowEpochRef.current;
   const seq = ++ctx.windowRequestSeqRef.current;
   const token = `around:${activeChatId}:${messageId}:${seq}`;
@@ -414,12 +419,13 @@ export async function jumpToLocalWindowMessage(
       ctx.windowEpochRef.current !== epoch ||
       ctx.windowRequestSeqRef.current !== seq
     ) {
-      return;
+      return false;
     }
     ctx.qc.setQueryData<Chat | null>(
       queryKeys.chat(activeChatId),
       replaceLocalWindow(toLocalChatWindowPage(page)),
     );
+    return true;
   } finally {
     if (ctx.windowLoadInFlightRef.current === token) {
       ctx.windowLoadInFlightRef.current = null;
