@@ -1,6 +1,6 @@
 {
   "name": "aiden-cli",
-  "version": "0.74.0",
+  "version": "0.74.1",
   "description": "Aiden Agent CLI — a pi-based headless server for paired Aiden clients",
   "type": "module",
   "private": true,

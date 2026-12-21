@@ -26,7 +26,7 @@ npm ci --ignore-scripts   # root install; the bundle compiles shared code from m
 npm run cli:install       # installs packages/cli's own lockfile
 npm run cli:build         # bundles packages/cli/dist/app/
 cd packages/cli && npm link
-aiden --version           # matches root package.json (e.g. 0.74.0)
+aiden --version           # matches root package.json (e.g. 0.74.1)
 ```
 
 The root install is required: without it the build fails with `Could not resolve "@earendil-works/pi-ai"` and similar errors. In a clone you also use for desktop development, run the usual `npm ci` (with install scripts) instead: `--ignore-scripts` reinstalls the root `node_modules` without the desktop's postinstall patches and Electron download.
