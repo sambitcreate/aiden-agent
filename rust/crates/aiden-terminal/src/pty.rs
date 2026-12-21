@@ -23,6 +23,7 @@ use crate::history::{
     HistoryLog, MAX_HISTORY_CHARS, MAX_HISTORY_LINES, incomplete_utf8_tail, read_history,
     sanitize_terminal_history_chunk,
 };
+use crate::publish::WakePacer;
 use crate::sessions::{ShellExit, WorkspaceSessions};
 use crate::vt::VtScreen;
 
@@ -105,6 +106,7 @@ pub struct LocalPty {
     shared: Arc<Mutex<SharedSession>>,
     /// What starting the shell needs, until it starts.
     pending: Option<PendingStart>,
+    wake: Arc<WakePacer>,
     exit: Arc<ShellExit>,
     sessions: Option<WorkspaceSessions>,
     /// A successful start nobody has been told about yet.
@@ -118,7 +120,6 @@ struct PendingStart {
     candidates: Vec<String>,
     history_path: PathBuf,
     clock: Arc<dyn Clock>,
-    on_wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl std::fmt::Debug for LocalPty {
@@ -196,9 +197,9 @@ fn lock(shared: &Mutex<SharedSession>) -> std::sync::MutexGuard<'_, SharedSessio
 
 impl LocalPty {
     /// Spawns a real interactive PTY shell in `spec.cwd` at `spec.cols` x `spec.rows`,
-    /// persisting output to `spec.history_path`. `on_wake` is called whenever output arrives, the
-    /// foreground program changes, or the shell exits. Only an explicit user action should call
-    /// this.
+    /// persisting output to `spec.history_path`. `on_wake` is called when output arrives (once
+    /// until [`Self::take_revision`]), the foreground program changes, or the shell exits. Only an
+    /// explicit user action should call this.
     pub fn spawn(spec: PtySpec<'_>, clock: Arc<dyn Clock>, on_wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let mut pty = Self::spawn_deferred(spec, clock, on_wake);
         pty.ensure_started();
@@ -255,9 +256,9 @@ impl LocalPty {
                 original_shell,
                 candidates,
                 history_path,
-                clock,
-                on_wake,
+                clock: Arc::clone(&clock),
             }),
+            wake: Arc::new(WakePacer::new(clock, on_wake)),
             exit: Arc::default(),
             sessions: None,
             opened: false,
@@ -288,8 +289,7 @@ impl LocalPty {
 
     /// Starts the shell at the screen's current size if it has not started yet.
     pub fn ensure_started(&mut self) {
-        let Some(PendingStart { cwd, env, original_shell, candidates, history_path, clock, on_wake }) =
-            self.pending.take()
+        let Some(PendingStart { cwd, env, original_shell, candidates, history_path, clock }) = self.pending.take()
         else {
             return;
         };
@@ -301,7 +301,7 @@ impl LocalPty {
             }
             Err(message) => {
                 self.fail_to_start(&message, clock.now_ms());
-                on_wake();
+                self.wake.wake_now();
                 return;
             }
         }
@@ -329,8 +329,7 @@ impl LocalPty {
                     shared: Arc::clone(&self.shared),
                     stdin: Arc::clone(&self.stdin),
                     clock: Arc::clone(&clock),
-                    on_wake: Arc::clone(&on_wake),
-                    sync_timer: Arc::new(AtomicBool::new(false)),
+                    wake: Arc::clone(&self.wake),
                 };
                 let log = Arc::new(Mutex::new(HistoryLog::open(history_path)));
                 if let Some(stdout) = child.stdout.take() {
@@ -344,7 +343,7 @@ impl LocalPty {
                     self.resolved_shell.clone(),
                     Arc::clone(&self.shared),
                     stop_rx,
-                    Arc::clone(&on_wake),
+                    Arc::clone(&self.wake),
                     self.sessions.clone().map(|sessions| (sessions, self.workspace_id.clone())),
                 );
                 self.child = Some(child);
@@ -353,7 +352,7 @@ impl LocalPty {
             }
             Err(err) => {
                 self.fail_to_start(&format!("Failed to start terminal: {err}"), clock.now_ms());
-                on_wake();
+                self.wake.wake_now();
             }
         }
     }
@@ -377,6 +376,7 @@ impl LocalPty {
         if !crate::keys::is_terminal_report(bytes) {
             self.typed.store(true, Ordering::SeqCst);
         }
+        self.wake.note_input();
         write_to(&self.stdin, bytes);
     }
 
@@ -421,6 +421,18 @@ impl LocalPty {
 
     pub fn revision(&self) -> u64 {
         lock(&self.shared).revision
+    }
+
+    /// [`Self::revision`] for the one reader `on_wake` wakes: output after this call wakes it
+    /// again, and until then further output does not.
+    pub fn take_revision(&self) -> u64 {
+        self.wake.read();
+        self.revision()
+    }
+
+    /// Gives back spare buffers of a hidden terminal. Its shell and scrollback stay.
+    pub fn release_spare_memory(&self) {
+        lock(&self.shared).screen.release_spare_memory();
     }
 
     /// Runs a closure with read access to the [`VtScreen`].
@@ -748,38 +760,7 @@ struct Reader {
     shared: Arc<Mutex<SharedSession>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     clock: Arc<dyn Clock>,
-    on_wake: Arc<dyn Fn() + Send + Sync>,
-    /// Whether a synchronized-redraw timeout wake is pending.
-    sync_timer: Arc<AtomicBool>,
-}
-
-/// Wakes the app when the open synchronized redraw times out, following the deadline as
-/// back-to-back groups move it, so an unfinished redraw appears without other input.
-fn arm_sync_timer(
-    shared: &Arc<Mutex<SharedSession>>,
-    armed: &Arc<AtomicBool>,
-    clock: &Arc<dyn Clock>,
-    on_wake: &Arc<dyn Fn() + Send + Sync>,
-) {
-    if armed.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let (shared, armed, clock, on_wake) =
-        (Arc::clone(shared), Arc::clone(armed), Arc::clone(clock), Arc::clone(on_wake));
-    drop(std::thread::Builder::new().name("aiden-terminal-sync".to_owned()).spawn(move || {
-        loop {
-            let deadline = lock(&shared).screen.sync_deadline_ms();
-            let Some(deadline) = deadline else { break };
-            let wait = deadline - clock.now_ms();
-            if wait <= 0 {
-                break;
-            }
-            // `park_timeout` may return early; the loop reads the deadline again.
-            std::thread::park_timeout(Duration::from_millis(u64::try_from(wait).unwrap_or(0) + 1));
-        }
-        armed.store(false, Ordering::SeqCst);
-        on_wake();
-    }));
+    wake: Arc<WakePacer>,
 }
 
 impl Reader {
@@ -789,8 +770,7 @@ impl Reader {
         let shared = Arc::clone(&self.shared);
         let stdin = Arc::clone(&self.stdin);
         let clock = Arc::clone(&self.clock);
-        let on_wake = Arc::clone(&self.on_wake);
-        let sync_timer = Arc::clone(&self.sync_timer);
+        let wake = Arc::clone(&self.wake);
         drop(std::thread::Builder::new().name("aiden-terminal-pty".to_owned()).spawn(move || {
             let mut chunk = [0u8; 4096];
             let mut pending_control_seq = String::new();
@@ -828,14 +808,16 @@ impl Reader {
                             (guard.screen.take_responses(), guard.screen.sync_deadline_ms().is_some())
                         };
                         if sync_open {
-                            arm_sync_timer(&shared, &sync_timer, &clock, &on_wake);
+                            // An unfinished redraw appears at its timeout without other input.
+                            let shared = Arc::clone(&shared);
+                            wake.wake_at(move || lock(&shared).screen.sync_deadline_ms());
                         }
                         // Device attribute and cursor reports go back to the program, as the
                         // TS core's PTY writer sends them.
                         if !replies.is_empty() {
                             write_to(&stdin, &replies);
                         }
-                        on_wake();
+                        wake.output();
                     }
                 }
             }
@@ -845,7 +827,7 @@ impl Reader {
                 guard.foreground.clear();
                 guard.revision += 1;
             }
-            on_wake();
+            wake.wake_now();
         }));
     }
 }
@@ -858,7 +840,7 @@ fn spawn_foreground_monitor(
     shell: String,
     shared: Arc<Mutex<SharedSession>>,
     stop: Receiver<()>,
-    on_wake: Arc<dyn Fn() + Send + Sync>,
+    wake: Arc<WakePacer>,
     sessions: Option<(WorkspaceSessions, String)>,
 ) {
     drop(std::thread::Builder::new().name("aiden-terminal-foreground".to_owned()).spawn(move || {
@@ -888,7 +870,7 @@ fn spawn_foreground_monitor(
             if !guard.exited && guard.foreground.observe(reading) {
                 guard.revision += 1;
                 drop(guard);
-                on_wake();
+                wake.wake_now();
             }
         }
         let (exited, shell_pid) = {

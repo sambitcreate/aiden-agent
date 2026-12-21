@@ -4,6 +4,7 @@
 //! mouse tracking + selection + links + find + OSC 133 marks + cursor blink +
 //! context attachment formatting + bounded history + local PTY sessions.
 
+pub mod cell;
 pub mod context;
 pub mod find;
 pub mod foreground;
@@ -12,10 +13,12 @@ pub mod keys;
 pub mod links;
 pub mod marks;
 pub mod pty;
+pub mod publish;
 pub mod selection_drag;
 pub mod sessions;
 pub mod vt;
 
+pub use cell::{BgSpan, Cell, CellColor, CellFlags, CellStyle, LinkSpan, RenderedCell, ScreenLine, WIDE_CONTINUATION};
 pub use context::{
     MAX_TERMINAL_CONTEXT_CHARACTERS, TERMINAL_CONTEXT_UNAVAILABLE, TerminalContextSelection, terminal_context_filename,
     terminal_context_text,
@@ -45,12 +48,12 @@ pub use pty::{
     default_shell_candidates, foreground_command_name, parse_foreground_command_from_ps, parse_pty_device,
     resolve_shell,
 };
+pub use publish::{Claim, Handoff, MOUSE_MOVE_INTERVAL_MS, MouseMoveCap};
 pub use selection_drag::{DragPointer, SelectionDrag};
 pub use sessions::{
     MAX_TERMINAL_SESSIONS, SessionAudit, ShellExit, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions, admit_terminal_session,
 };
 pub use vt::{
-    CURSOR_BLINK_MS, Cell, CellColor, CellPoint, CellStyle, MAX_COLS, MAX_ROWS, MAX_SCROLLBACK_LINES, MIN_COLS,
-    MIN_ROWS, SYNCHRONIZED_OUTPUT_TIMEOUT_MS, ScreenLine, ScrollbarState, SelectionRange, VtScreen, WIDE_CONTINUATION,
-    char_width, should_blink_terminal_cursor,
+    CURSOR_BLINK_MS, CellPoint, MAX_COLS, MAX_ROWS, MAX_SCROLLBACK_LINES, MIN_COLS, MIN_ROWS,
+    SYNCHRONIZED_OUTPUT_TIMEOUT_MS, ScrollbarState, SelectionRange, VtScreen, char_width, should_blink_terminal_cursor,
 };

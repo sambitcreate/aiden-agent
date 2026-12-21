@@ -18,7 +18,7 @@ pub use aiden_feature_terminal::{
     terminal_overlay,
 };
 use aiden_feature_terminal::{
-    DEFAULT_CELL_H, DEFAULT_CELL_W, GridRowCache, GridSource, MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL,
+    DEFAULT_CELL_H, DEFAULT_CELL_W, GridSource, MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, TabRowCaches,
     TerminalColors, TerminalSelectDrag, context_menu_entries,
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
@@ -96,7 +96,7 @@ pub struct TerminalState {
     last_seen_revision: u64,
     clock: Arc<SystemClock>,
     /// Each pane's last built screen rows, reused while its revision is unchanged.
-    row_caches: std::cell::RefCell<std::collections::HashMap<usize, GridRowCache>>,
+    row_caches: std::cell::RefCell<TabRowCaches>,
 }
 
 /// What a new shell needs from the app: the active workspace, its folder, and the environment
@@ -265,6 +265,7 @@ impl TerminalState {
     fn reset_if_workspace_changed(&mut self, workspace_id: &str) {
         if self.workspace_id.as_deref() != Some(workspace_id) {
             self.panes.clear();
+            self.row_caches.take();
             self.layout_ids.clear();
             self.split_direction = SplitDirection::Single;
             self.active_pane_id = None;
@@ -550,7 +551,7 @@ fn active_cursor_should_blink(s: &App) -> bool {
     should_blink_terminal_cursor(focused, blinking, visible, s.applied.reduce_motion)
 }
 
-/// Returns how long until the next terminal cursor blink toggle (or `None` when steady/closed/reduced-motion).
+/// Returns how long until the next cursor blink toggle, drag scroll or hidden tab to detach, if any.
 pub fn next_wake_delay(s: &App) -> Option<Duration> {
     let now_ms = s.now();
     let autoscroll = s
@@ -558,13 +559,15 @@ pub fn next_wake_delay(s: &App) -> Option<Duration> {
         .selection_drag
         .and_then(|(_, drag)| drag.wake_in_ms(now_ms))
         .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or_default()));
+    let detach = s.terminal.row_caches.borrow().wake_in_ms(now_ms).and_then(|ms| u64::try_from(ms).ok());
+    let other = autoscroll.into_iter().chain(detach.map(Duration::from_millis)).min();
     if !active_cursor_should_blink(s) {
-        return autoscroll;
+        return other;
     }
     let elapsed = (now_ms - s.terminal.cursor_blink_anchor_ms).max(0);
     let remaining = (CURSOR_BLINK_MS - (elapsed % CURSOR_BLINK_MS)).clamp(1, CURSOR_BLINK_MS);
     let blink = Duration::from_millis(remaining as u64);
-    Some(autoscroll.map_or(blink, |scroll| scroll.min(blink)))
+    Some(other.map_or(blink, |other| other.min(blink)))
 }
 
 /// Syncs `s.terminal.find` when the find bar's `TextEdit` changed.
@@ -643,7 +646,7 @@ pub fn poll(s: &mut App) -> bool {
         }
     }
 
-    let total_rev: u64 = s.terminal.panes.iter().map(LocalPty::revision).sum();
+    let total_rev: u64 = s.terminal.panes.iter().map(LocalPty::take_revision).sum();
     if total_rev != s.terminal.last_seen_revision {
         s.terminal.last_seen_revision = total_rev;
         let now_ms = s.now();
@@ -661,6 +664,12 @@ pub fn poll(s: &mut App) -> bool {
     if sync_find_query(s) {
         changed = true;
     }
+
+    // Tabs hidden for long give back their drawn rows and spare buffers.
+    let shown = if s.terminal.is_visible() { s.terminal.visible_pane_ids() } else { Vec::new() };
+    let tabs = s.terminal.panes.iter().map(|pane| (pane.id, shown.contains(&pane.id)));
+    let detached = s.terminal.row_caches.borrow_mut().sweep(tabs, now_ms);
+    s.terminal.panes.iter().filter(|pane| detached.contains(&pane.id)).for_each(LocalPty::release_spare_memory);
 
     // Cursor blink: steady (always on) when reduced-motion is enabled, unfocused, or not blinking.
     if active_cursor_should_blink(s) {
@@ -1325,7 +1334,6 @@ fn build_drawer_props(s: &App, code_style: rune::TextStyle) -> Option<TerminalDr
         TerminalColors::from_cascade(aiden_theme::statics::Cascade::applied(s.applied.scheme, &s.applied.tokens));
     let visible_ids = s.terminal.visible_pane_ids();
     let mut caches = s.terminal.row_caches.borrow_mut();
-    caches.retain(|id, _| s.terminal.panes.iter().any(|p| p.id == *id));
     let panes: Vec<TerminalPaneView> = visible_ids
         .into_iter()
         .filter_map(|id| {
@@ -1349,7 +1357,7 @@ fn build_drawer_props(s: &App, code_style: rune::TextStyle) -> Option<TerminalDr
                 .wrapping_add(if is_active { s.terminal.find_epoch } else { 0 })
                 .wrapping_mul(31)
                 .wrapping_add(s.terminal.hovered_link_epoch);
-            let rows = caches.entry(id).or_default().rows(cache_rev, &colors, code_style, || {
+            let rows = caches.tab(id).rows(cache_rev, &colors, code_style, || {
                 pane.with_screen(|vt| GridSource {
                     lines: vt.visible_rows(),
                     first_abs_row: vt.scrollback_len().saturating_sub(vt.viewport_offset()),

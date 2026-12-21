@@ -2,12 +2,14 @@
 //! `integrations.md` §3.2, §3.5).
 
 pub mod grid;
+pub mod idle_detach;
 pub mod view;
 
 pub use grid::{
     DEFAULT_CELL_H, DEFAULT_CELL_W, GridRowCache, GridSource, RowPlan, TerminalColors, build_grid_rows, indexed_color,
     plan_row,
 };
+pub use idle_detach::{IDLE_DETACH_MS, IdleDetach, KEPT_HIDDEN_TABS, TabRowCaches};
 pub use view::{
     CLOSE_ANIMATION_MS, ContextMenuState, DEFAULT_DRAWER_HEIGHT, HEADER_HEIGHT, MAX_DRAWER_RATIO, MAX_TERMINAL_PANES,
     MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, MIN_CHAT_HEIGHT, MIN_DRAWER_HEIGHT, PendingClose,

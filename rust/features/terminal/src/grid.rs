@@ -327,10 +327,10 @@ pub fn plan_row(
     let mut bg_runs: Vec<(u16, u16, Color)> = Vec::new();
     let mut pinned: Vec<(u16, u16, String, Color)> = Vec::new();
     let mut triangles = Vec::new();
-    for (col_idx, cell) in line.cells.iter().enumerate() {
+    for (col_idx, cell) in line.rendered_cells().enumerate() {
         let byte_start = text.len();
         let is_wide = char_width(cell.ch) == 2;
-        let has_marks = !line.combining.is_empty() && line.marks_at(col_idx).is_some();
+        let has_marks = line.marks_at(col_idx).is_some();
         let triangle = powerline_triangle(cell.ch, col_idx as f32 * DEFAULT_CELL_W);
         // Wide characters and clusters sit pinned on their columns; the line holds spaces there.
         if cell.ch == WIDE_CONTINUATION || is_wide || has_marks || triangle.is_some() {
@@ -341,10 +341,10 @@ pub fn plan_row(
         let byte_end = text.len();
 
         let (fg_raw, bg_raw) =
-            if cell.style.inverse { (cell.style.bg, cell.style.fg) } else { (cell.style.fg, cell.style.bg) };
+            if cell.style.is_inverse() { (cell.style.bg, cell.style.fg) } else { (cell.style.fg, cell.style.bg) };
         let mut fg = resolve_color(fg_raw, default_fg, colors);
         let mut bg = resolve_color(bg_raw, default_bg, colors);
-        if cell.style.inverse {
+        if cell.style.is_inverse() {
             if fg_raw == CellColor::Default {
                 fg = default_bg;
             }
@@ -363,13 +363,13 @@ pub fn plan_row(
         }
 
         let is_link_col = hovered_link.is_some_and(|(s, e)| (col_idx as u16) >= s && (col_idx as u16) < e);
-        let underline = cell.style.underline || is_link_col;
-        if fg != default_fg || cell.style.bold || cell.style.italic || underline {
+        let underline = cell.style.is_underline() || is_link_col;
+        if fg != default_fg || cell.style.is_bold() || cell.style.is_italic() || underline {
             let mut span = Span::new(byte_start, byte_end).color(fg);
-            if cell.style.bold {
+            if cell.style.is_bold() {
                 span = span.weight(700.0);
             }
-            if cell.style.italic {
+            if cell.style.is_italic() {
                 span = span.italic();
             }
             if underline {

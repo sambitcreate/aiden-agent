@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::cell::CellFlags;
+pub use crate::cell::{BgSpan, Cell, CellColor, CellStyle, RenderedCell, ScreenLine, WIDE_CONTINUATION};
 use crate::context::TerminalContextSelection;
 use crate::marks::{PromptMark, PromptMarkKind, parse_osc_133};
 
@@ -21,12 +23,8 @@ pub const MAX_SCROLLBACK_LINES: usize = 5_000;
 pub const SYNCHRONIZED_OUTPUT_TIMEOUT_MS: i64 = 500;
 /// Half a cursor blink cycle in milliseconds (`surface.ts:42`).
 pub const CURSOR_BLINK_MS: i64 = 500;
-/// The cell right of a wide (two-column) character: it holds no character of its own.
-pub const WIDE_CONTINUATION: char = '\u{0}';
 /// Most CSI parameters kept per sequence; the rest are dropped (no unbounded growth).
 const MAX_CSI_PARAMS: usize = 32;
-/// Most bytes of combining marks one cell keeps, so output cannot grow a single cell forever.
-const MAX_CLUSTER_BYTES: usize = 1024 * 1024;
 /// Most keyboard-flag levels a program can push (`CSI > flags u`); the oldest goes first.
 const MAX_KITTY_STACK: usize = 8;
 /// Kitty keyboard flags this terminal honours: disambiguate (1), alternate keys (4), report all
@@ -34,6 +32,9 @@ const MAX_KITTY_STACK: usize = 8;
 const SUPPORTED_KITTY_FLAGS: u8 = 0b1_1101;
 /// Maximum bytes buffered for one OSC sequence (OSC 8 URIs / OSC 133 marks).
 const MAX_OSC_BYTES: usize = 4_096;
+/// Most bytes of replies kept while nobody reads them, so queries cannot grow a screen forever.
+/// One PTY read's worth of queries stays far below it.
+const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Returns `true` when the terminal cursor should actively blink (`shouldBlinkTerminalCursor`,
 /// `surface.ts:148`). Unfocused terminals and reduced-motion readers get a steady cursor.
@@ -190,203 +191,6 @@ fn utf8_sequence_len(lead: u8) -> usize {
         0xE0..=0xEF => 3,
         0xF0..=0xF4 => 4,
         _ => 0,
-    }
-}
-
-/// Terminal cell color.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CellColor {
-    #[default]
-    Default,
-    /// Standard 16 ANSI colors (0-7 normal, 8-15 bright).
-    Ansi(u8),
-    /// 256-color indexed palette.
-    Indexed(u8),
-    /// 24-bit RGB color.
-    Rgb(u8, u8, u8),
-}
-
-/// Visual attributes of one cell.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CellStyle {
-    pub fg: CellColor,
-    pub bg: CellColor,
-    pub bold: bool,
-    pub dim: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub inverse: bool,
-    pub strikethrough: bool,
-}
-
-/// One cell on the terminal grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cell {
-    pub ch: char,
-    pub style: CellStyle,
-}
-
-// Compile-time 64-bit size ceilings for hot terminal grid types (baseline before Wave 4 packing).
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(std::mem::size_of::<Cell>() <= 20);
-    assert!(std::mem::size_of::<CellStyle>() <= 14);
-    assert!(std::mem::size_of::<CellColor>() <= 4);
-    assert!(std::mem::size_of::<ScreenLine>() <= 80);
-};
-
-impl Default for Cell {
-    fn default() -> Self {
-        Self { ch: ' ', style: CellStyle::default() }
-    }
-}
-
-/// One line in the grid or scrollback buffer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScreenLine {
-    pub cells: Vec<Cell>,
-    /// True when this line soft-wrapped onto the next line.
-    pub wrapped: bool,
-    /// Explicit OSC 8 hyperlink spans `(start_col, end_col_exclusive, uri)`.
-    pub hyperlinks: Vec<(u16, u16, Arc<str>)>,
-    /// Combining marks written after a cell's character, `(column, marks)` by column.
-    pub combining: Vec<(u16, String)>,
-}
-
-impl ScreenLine {
-    fn blank(cols: usize) -> Self {
-        Self { cells: vec![Cell::default(); cols], wrapped: false, hyperlinks: Vec::new(), combining: Vec::new() }
-    }
-
-    /// Plain text of the line with trailing spaces trimmed (`surface.ts:1995`).
-    pub fn text(&self) -> String {
-        let mut s = self.slice_text(0, self.cells.len());
-        while s.ends_with(' ') {
-            s.pop();
-        }
-        s
-    }
-
-    /// The combining marks on the character at `col`.
-    pub fn marks_at(&self, col: usize) -> Option<&str> {
-        let col = u16::try_from(col).ok()?;
-        let at = self.combining.binary_search_by_key(&col, |(c, _)| *c).ok()?;
-        self.combining.get(at).map(|(_, marks)| marks.as_str())
-    }
-
-    /// The whole grapheme cluster of the cell at `col`: its character and every combining mark
-    /// on it (`ghosttyCellText`). Empty for a cell that holds no character of its own.
-    pub fn cell_text(&self, col: usize) -> String {
-        self.slice_text(col, col.saturating_add(1))
-    }
-
-    /// The text of columns `start..end`, spaces kept.
-    fn slice_text(&self, start: usize, end: usize) -> String {
-        let mut out = String::new();
-        for (col, cell) in self.cells.iter().enumerate().take(end).skip(start) {
-            if cell.ch == WIDE_CONTINUATION {
-                continue;
-            }
-            out.push(cell.ch);
-            if !self.combining.is_empty()
-                && let Some(marks) = self.marks_at(col)
-            {
-                out.push_str(marks);
-            }
-        }
-        out
-    }
-
-    fn push_mark(&mut self, col: usize, mark: char) {
-        let Ok(col) = u16::try_from(col) else { return };
-        match self.combining.binary_search_by_key(&col, |(c, _)| *c) {
-            Ok(at) => {
-                if let Some((_, marks)) = self.combining.get_mut(at)
-                    && marks.len() + mark.len_utf8() <= MAX_CLUSTER_BYTES
-                {
-                    marks.push(mark);
-                }
-            }
-            Err(at) => self.combining.insert(at, (col, mark.to_string())),
-        }
-    }
-
-    fn drop_marks(&mut self, start: usize, end: usize) {
-        self.combining.retain(|(c, _)| usize::from(*c) < start || usize::from(*c) >= end);
-    }
-
-    fn set_cols(&mut self, cols: usize) {
-        self.cells.resize(cols, Cell::default());
-        self.drop_marks(cols, usize::MAX);
-    }
-
-    /// Returns the explicit OSC 8 hyperlink URI at `col`, if any.
-    pub fn hyperlink_at(&self, col: usize) -> Option<&str> {
-        let col = u16::try_from(col).ok()?;
-        self.hyperlinks.iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, uri)| uri.as_ref())
-    }
-
-    fn set_hyperlink_cell(&mut self, col: usize, uri: Option<&Arc<str>>) {
-        let Ok(c) = u16::try_from(col) else { return };
-        // Remove any existing span covering `c` (splitting if needed).
-        let mut next = Vec::with_capacity(self.hyperlinks.len() + 1);
-        for (start, end, existing) in self.hyperlinks.drain(..) {
-            if c < start || c >= end {
-                next.push((start, end, existing));
-            } else {
-                if start < c {
-                    next.push((start, c, Arc::clone(&existing)));
-                }
-                if c + 1 < end {
-                    next.push((c + 1, end, existing));
-                }
-            }
-        }
-        if let Some(uri) = uri {
-            next.push((c, c + 1, Arc::clone(uri)));
-        }
-        next.sort_by_key(|(s, _, _)| *s);
-        // Coalesce adjacent identical URIs.
-        let mut merged: Vec<(u16, u16, Arc<str>)> = Vec::with_capacity(next.len());
-        for (s, e, u) in next {
-            if let Some(last) = merged.last_mut()
-                && last.1 == s
-                && last.2 == u
-            {
-                last.1 = e;
-            } else {
-                merged.push((s, e, u));
-            }
-        }
-        self.hyperlinks = merged;
-    }
-
-    fn clear_range(&mut self, start: usize, end: usize, style: CellStyle) {
-        let len = self.cells.len();
-        let s = start.min(len);
-        let e = end.min(len);
-        for cell in &mut self.cells[s..e] {
-            *cell = Cell { ch: ' ', style };
-        }
-        self.drop_marks(s, e);
-        if !self.hyperlinks.is_empty() && s < e {
-            let s16 = s as u16;
-            let e16 = e as u16;
-            let mut next = Vec::with_capacity(self.hyperlinks.len());
-            for (hs, he, uri) in self.hyperlinks.drain(..) {
-                if he <= s16 || hs >= e16 {
-                    next.push((hs, he, uri));
-                } else {
-                    if hs < s16 {
-                        next.push((hs, s16, Arc::clone(&uri)));
-                    }
-                    if he > e16 {
-                        next.push((e16, he, uri));
-                    }
-                }
-            }
-            self.hyperlinks = next;
-        }
     }
 }
 
@@ -662,6 +466,20 @@ impl VtScreen {
     /// Drains the replies owed to the program (`ESC [ ? 62 ; 22 c`, `ESC [ row ; col R`, ...).
     pub fn take_responses(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.responses)
+    }
+
+    fn reply(&mut self, bytes: &[u8]) {
+        if self.responses.len() + bytes.len() <= MAX_RESPONSE_BYTES {
+            self.responses.extend_from_slice(bytes);
+        }
+    }
+
+    /// Gives back buffer space kept for growth, for a screen nobody has looked at in a while.
+    /// Nothing it shows or remembers changes.
+    pub fn release_spare_memory(&mut self) {
+        self.scrollback.shrink_to_fit();
+        self.prompt_marks.shrink_to_fit();
+        self.grid.iter_mut().for_each(ScreenLine::compact);
     }
 
     /// Whether the program asked for application cursor keys (DECCKM).
@@ -1014,7 +832,7 @@ impl VtScreen {
             if self.saved_main.is_none() {
                 let drained: Vec<_> = self.grid.drain(..excess).collect();
                 for line in drained {
-                    self.push_scrollback(line);
+                    drop(self.push_scrollback(line));
                 }
             } else {
                 self.grid.truncate(new_rows);
@@ -1363,7 +1181,7 @@ impl VtScreen {
             // DECRQM (`CSI [?] Pm $ p`): whether a mode is set.
             if inter == b'$' && final_byte == b'p' && matches!(prefix, 0 | b'?') {
                 let (marker, state) = if prefix == b'?' { ("?", self.dec_private_mode_state(p0)) } else { ("", 0) };
-                self.responses.extend_from_slice(format!("\x1b[{marker}{p0};{state}$y").as_bytes());
+                self.reply(format!("\x1b[{marker}{p0};{state}$y").as_bytes());
             }
             return;
         }
@@ -1377,7 +1195,7 @@ impl VtScreen {
                 // Secondary device attributes (`CSI > c`); `CSI > 4 ; 2 m` (modifyOtherKeys) and the
                 // like are keyboard settings, never SGR.
                 if final_byte == b'c' && p0 == 0 {
-                    self.responses.extend_from_slice(b"\x1b[>1;10;0c");
+                    self.reply(b"\x1b[>1;10;0c");
                 }
                 return;
             }
@@ -1399,7 +1217,7 @@ impl VtScreen {
                 // DECXCPR, the cursor report that cannot be mistaken for a key.
                 b'n' if p0 == 6 => {
                     let report = format!("\x1b[?{};{}R", self.cursor_row + 1, self.cursor_col + 1);
-                    self.responses.extend_from_slice(report.as_bytes());
+                    self.reply(report.as_bytes());
                 }
                 _ => {}
             }
@@ -1493,20 +1311,20 @@ impl VtScreen {
             b'm' => self.apply_sgr(params, subs),
             b'c' if p0 == 0 => {
                 // Primary device attributes: a VT220-class terminal with ANSI colour.
-                self.responses.extend_from_slice(b"\x1b[?62;22c");
+                self.reply(b"\x1b[?62;22c");
             }
             b'n' => match p0 {
-                5 => self.responses.extend_from_slice(b"\x1b[0n"),
+                5 => self.reply(b"\x1b[0n"),
                 6 => {
                     let report = format!("\x1b[{};{}R", self.cursor_row + 1, self.cursor_col + 1);
-                    self.responses.extend_from_slice(report.as_bytes());
+                    self.reply(report.as_bytes());
                 }
                 _ => {}
             },
             // The screen's size in characters (`CSI 18 t`); pixel sizes are not this layer's to know.
             b't' if p0 == 18 => {
                 let report = format!("\x1b[8;{};{}t", self.rows, self.cols);
-                self.responses.extend_from_slice(report.as_bytes());
+                self.reply(report.as_bytes());
             }
             b's' => {
                 self.saved_cursor = Some((self.cursor_col, self.cursor_row, self.style));
@@ -1585,7 +1403,7 @@ impl VtScreen {
         match prefix {
             b'?' => {
                 let report = format!("\x1b[?{}u", self.kitty_keyboard_flags());
-                self.responses.extend_from_slice(report.as_bytes());
+                self.reply(report.as_bytes());
             }
             b'>' => {
                 if self.kitty_flags.len() >= MAX_KITTY_STACK {
@@ -1722,9 +1540,7 @@ impl VtScreen {
         {
             tail.ch = ' ';
         }
-        if let Some(cell) = line.cells.get_mut(col) {
-            *cell = Cell { ch, style };
-        }
+        line.write(col, ch, style);
         line.set_hyperlink_cell(col, self.active_hyperlink.as_ref());
     }
 
@@ -1815,12 +1631,12 @@ impl VtScreen {
         let region_len = bottom - top + 1;
         let n = count.min(region_len);
         let save_to_scrollback = top == 0 && bottom == self.grid.len().saturating_sub(1) && self.saved_main.is_none();
+        let cols = self.cols as usize;
         for _ in 0..n {
             let removed = self.grid.remove(top);
-            if save_to_scrollback {
-                self.push_scrollback(removed);
-            }
-            self.grid.insert(bottom, ScreenLine::blank(self.cols as usize));
+            // A full scrollback gives back its oldest line, so steady output allocates none.
+            let spare = if save_to_scrollback { self.push_scrollback(removed) } else { Some(removed) };
+            self.grid.insert(bottom, spare.map_or_else(|| ScreenLine::blank(cols), |line| line.into_blank(cols)));
         }
     }
 
@@ -1833,14 +1649,16 @@ impl VtScreen {
         let region_len = bottom - top + 1;
         let n = count.min(region_len);
         for _ in 0..n {
-            self.grid.remove(bottom);
-            self.grid.insert(top, ScreenLine::blank(self.cols as usize));
+            let spare = self.grid.remove(bottom);
+            self.grid.insert(top, spare.into_blank(self.cols as usize));
         }
     }
 
-    fn push_scrollback(&mut self, line: ScreenLine) {
+    /// Adds `line` to the scrollback, returning the oldest one when it has to go.
+    fn push_scrollback(&mut self, mut line: ScreenLine) -> Option<ScreenLine> {
+        let mut evicted = None;
         if self.scrollback.len() >= MAX_SCROLLBACK_LINES {
-            self.scrollback.pop_front();
+            evicted = self.scrollback.pop_front();
             // Shift prompt marks down by 1 row and drop marks that scrolled off the buffer.
             self.prompt_marks.retain_mut(|m| {
                 if m.abs_row == 0 {
@@ -1851,10 +1669,12 @@ impl VtScreen {
                 }
             });
         }
+        line.compact();
         self.scrollback.push_back(line);
         if self.viewport_offset > 0 {
             self.viewport_offset = (self.viewport_offset + 1).min(self.scrollback.len());
         }
+        evicted
     }
 
     fn insert_lines(&mut self, count: usize) {
@@ -1865,8 +1685,8 @@ impl VtScreen {
         }
         let n = count.min(bottom - row + 1);
         for _ in 0..n {
-            self.grid.remove(bottom);
-            self.grid.insert(row, ScreenLine::blank(self.cols as usize));
+            let spare = self.grid.remove(bottom);
+            self.grid.insert(row, spare.into_blank(self.cols as usize));
         }
     }
 
@@ -1878,42 +1698,24 @@ impl VtScreen {
         }
         let n = count.min(bottom - row + 1);
         for _ in 0..n {
-            self.grid.remove(row);
-            self.grid.insert(bottom, ScreenLine::blank(self.cols as usize));
+            let spare = self.grid.remove(row);
+            self.grid.insert(bottom, spare.into_blank(self.cols as usize));
         }
     }
 
     fn insert_chars(&mut self, count: usize) {
         let row = self.cursor_row as usize;
         let col = self.cursor_col as usize;
-        let cols = self.cols as usize;
         if let Some(line) = self.grid.get_mut(row) {
-            let n = count.min(cols.saturating_sub(col));
-            for _ in 0..n {
-                line.cells.pop();
-                line.cells.insert(col, Cell { ch: ' ', style: self.style });
-            }
-            for (at, _) in line.combining.iter_mut().filter(|(at, _)| usize::from(*at) >= col) {
-                *at = at.saturating_add(n as u16);
-            }
-            line.drop_marks(cols, usize::MAX);
+            line.insert_blanks(col, count, self.style);
         }
     }
 
     fn delete_chars(&mut self, count: usize) {
         let row = self.cursor_row as usize;
         let col = self.cursor_col as usize;
-        let cols = self.cols as usize;
         if let Some(line) = self.grid.get_mut(row) {
-            let n = count.min(cols.saturating_sub(col));
-            for _ in 0..n {
-                line.cells.remove(col);
-                line.cells.push(Cell { ch: ' ', style: self.style });
-            }
-            line.drop_marks(col, col + n);
-            for (at, _) in line.combining.iter_mut().filter(|(at, _)| usize::from(*at) >= col) {
-                *at = at.saturating_sub(n as u16);
-            }
+            line.remove_cells(col, count, self.style);
         }
     }
 
@@ -1995,7 +1797,7 @@ impl VtScreen {
         while i < params.len() {
             // `4:3` (curly underline) and other colon forms: the group is one attribute.
             if params[i] == 4 && is_sub(i + 1) {
-                self.style.underline = params[i + 1] != 0;
+                self.style.flags.set(CellFlags::UNDERLINE, params[i + 1] != 0);
                 i += 2;
                 while is_sub(i) {
                     i += 1;
@@ -2030,20 +1832,20 @@ impl VtScreen {
             }
             match params[i] {
                 0 => self.style = CellStyle::default(),
-                1 => self.style.bold = true,
-                2 => self.style.dim = true,
-                3 => self.style.italic = true,
-                4 => self.style.underline = true,
-                7 => self.style.inverse = true,
-                9 => self.style.strikethrough = true,
+                1 => self.style.flags.set(CellFlags::BOLD, true),
+                2 => self.style.flags.set(CellFlags::DIM, true),
+                3 => self.style.flags.set(CellFlags::ITALIC, true),
+                4 => self.style.flags.set(CellFlags::UNDERLINE, true),
+                7 => self.style.flags.set(CellFlags::INVERSE, true),
+                9 => self.style.flags.set(CellFlags::STRIKETHROUGH, true),
                 22 => {
-                    self.style.bold = false;
-                    self.style.dim = false;
+                    self.style.flags.set(CellFlags::BOLD, false);
+                    self.style.flags.set(CellFlags::DIM, false);
                 }
-                23 => self.style.italic = false,
-                24 => self.style.underline = false,
-                27 => self.style.inverse = false,
-                29 => self.style.strikethrough = false,
+                23 => self.style.flags.set(CellFlags::ITALIC, false),
+                24 => self.style.flags.set(CellFlags::UNDERLINE, false),
+                27 => self.style.flags.set(CellFlags::INVERSE, false),
+                29 => self.style.flags.set(CellFlags::STRIKETHROUGH, false),
                 30..=37 => self.style.fg = CellColor::Ansi((params[i] - 30) as u8),
                 39 => self.style.fg = CellColor::Default,
                 40..=47 => self.style.bg = CellColor::Ansi((params[i] - 40) as u8),
@@ -2172,8 +1974,8 @@ mod tests {
         assert!(!vt.selection_action_visible());
         assert!(!vt.has_selection());
     }
-    fn cell(vt: &VtScreen, row: usize, col: usize) -> Cell {
-        vt.visible_rows()[row].cells[col]
+    fn cell(vt: &VtScreen, row: usize, col: usize) -> RenderedCell {
+        vt.visible_rows()[row].cell(col).expect("a cell")
     }
 
     /// rust-only: non-ASCII output followed by an escape sequence in the same read still parses the sequence.
