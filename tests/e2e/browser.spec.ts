@@ -532,6 +532,44 @@ test("the device toolbar keeps its preset menu clear of the size fields", async 
   const tabId = (await command(page, { action: "open_file", path: "sized.html" })).tabId!;
   const toolbar = page.getByRole("group", { name: "Browser device toolbar" });
   const preset = toolbar.getByRole("combobox", { name: "Browser device preset" });
+  const label = preset.locator("span").first();
+  // One read for every box: the panel slides after a resize, so separate reads can disagree.
+  const measure = () =>
+    toolbar.evaluate((bar) => {
+      const box = (element: Element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      const trigger = bar.querySelector('[role="combobox"]')!;
+      const [width, height] = bar.querySelectorAll('input[type="number"]');
+      return {
+        bar: box(bar),
+        trigger: box(trigger),
+        label: box(trigger.querySelector("span")!),
+        width: box(width),
+        height: box(height),
+      };
+    });
+  /** Resizes the window, then measures once the toolbar has reached its new size and stopped. */
+  const measureAt = async (windowWidth: number, reached: (barWidth: number) => boolean) => {
+    await aiden.app.evaluate(
+      ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(size, 800),
+      windowWidth,
+    );
+    let last = await measure();
+    await expect
+      .poll(
+        async () => {
+          const previous = last;
+          last = await measure();
+          return reached(last.bar.width) && JSON.stringify(previous) === JSON.stringify(last);
+        },
+        { intervals: [250] },
+      )
+      .toBe(true);
+    return last;
+  };
+
   for (const deviceName of [undefined, "Samsung Galaxy S20 Ultra"]) {
     await command(page, {
       action: "viewport",
@@ -539,20 +577,26 @@ test("the device toolbar keeps its preset menu clear of the size fields", async 
       viewport: { mode: "responsive", width: 412, height: 915, deviceName },
     });
     await expect(preset).toContainText(deviceName ?? "Responsive");
-    const [bar, trigger, label, width] = await Promise.all(
-      [
-        toolbar,
-        preset,
-        preset.locator("span").first(),
-        toolbar.getByRole("spinbutton", { name: "Viewport width" }),
-      ].map(async (part) => (await part.boundingBox())!),
-    );
-    // The name stays inside its own control, on one line, and the control stays inside the bar.
-    expect(label.x + label.width).toBeLessThanOrEqual(trigger.x + trigger.width);
-    expect(label.height).toBeLessThanOrEqual(trigger.height);
-    expect(trigger.x + trigger.width).toBeLessThanOrEqual(width.x);
-    expect(trigger.y).toBeGreaterThanOrEqual(bar.y);
-    expect(trigger.y + trigger.height).toBeLessThanOrEqual(bar.y + bar.height);
+    const wide = await measureAt(1280, (barWidth) => barWidth > 500);
+    // The narrowest window Aiden allows.
+    const narrow = await measureAt(390, (barWidth) => barWidth <= 390);
+
+    for (const { bar, trigger, label: name, width, height } of [wide, narrow]) {
+      // The name stays inside its own control, on one line, and the control stays inside the bar.
+      expect(name.x + name.width).toBeLessThanOrEqual(trigger.x + trigger.width);
+      expect(name.height).toBeLessThanOrEqual(trigger.height);
+      expect(trigger.x + trigger.width).toBeLessThanOrEqual(width.x);
+      expect(width.x + width.width).toBeLessThanOrEqual(height.x);
+      expect(trigger.y).toBeGreaterThanOrEqual(bar.y);
+      expect(trigger.y + trigger.height).toBeLessThanOrEqual(bar.y + bar.height);
+    }
+    // Only the preset gives up room: the size fields keep theirs.
+    expect(narrow.trigger.width).toBeLessThan(wide.trigger.width);
+    expect(narrow.width.width).toBeCloseTo(wide.width.width, 0);
+    expect(narrow.height.width).toBeCloseTo(wide.height.width, 0);
+    if (!deviceName) {
+      expect(await label.evaluate((span) => span.scrollWidth <= span.clientWidth)).toBe(true);
+    }
   }
 });
 
