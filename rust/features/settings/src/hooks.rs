@@ -332,15 +332,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 }
 
 fn modal_layer(viewport: (f32, f32), card: El, look: &Look) -> El {
-    let mut frame = col()
+    let frame = col()
         .w(480.0_f32.min((viewport.0 - 32.0).max(280.0)))
         .max_h((viewport.1 - 64.0).max(240.0))
         .radius(RADII.dialog)
         .fill(look.p.popover)
         .child(card);
-    for s in look.p.elevation.dialog {
-        frame = frame.box_shadow(aiden_ui::pal::to_shadow(s));
-    }
+    let frame = look.p.apply_shadows(frame, look.p.elevation.dialog);
     col()
         .absolute(0.0, 0.0)
         .w(viewport.0)

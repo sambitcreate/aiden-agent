@@ -127,7 +127,8 @@ fn leading_cluster<H: ShellHost>(h: &H, look: &Look) -> El {
 /// The chat shell around `page` (the conversation and message box).
 pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
     let ui = h.ui();
-    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
+        .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
     // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
     // compact sheet is not collapsed, so the header keeps its own padding under the sheet.
@@ -147,7 +148,8 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
 /// outline).
 pub fn chat_shell_with_sidebar<H: ShellHost>(h: &H, cx: &Cx<H>, custom_sidebar: El, page: El) -> El {
     let ui = h.ui();
-    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
+        .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
     let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
     let main = col()
@@ -174,7 +176,8 @@ pub fn chat_shell_with_sidebar_and_top_bar<H: ShellHost>(
     build_page: impl FnOnce(El) -> El,
 ) -> El {
     let ui = h.ui();
-    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
+        .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
     let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
     let top_bar = chat_top_bar(h, inset, &look);
@@ -196,7 +199,8 @@ pub fn chat_shell_with_custom_sidebar<H: ShellHost>(
     build_page: impl FnOnce(Option<f32>) -> El,
 ) -> El {
     let ui = h.ui();
-    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
+        .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
     let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
     let main = build_page(inset).key("chat-page").w_full().h_full().min_h(0.0);
@@ -293,7 +297,8 @@ fn shell_root_with_sidebar<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, sidebar
 /// (`TranscriptChrome { toolbar: Some(top_bar) }`), as React's `ScrollArea`.
 pub fn chat_shell_with_top_bar<H: ShellHost>(h: &H, cx: &Cx<H>, build_page: impl FnOnce(El) -> El) -> El {
     let ui = h.ui();
-    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
+        .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
     // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
     // compact sheet is not collapsed, so the header keeps its own padding under the sheet.

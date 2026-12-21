@@ -48,6 +48,7 @@ fn hash_text_style(h: &mut impl Hasher, s: &TextStyle) {
 
 fn hash_pal(h: &mut impl Hasher, p: &Pal) {
     p.dark.hash(h);
+    p.settled_software.hash(h);
     for c in [
         p.text,
         p.toolbar_icon,

@@ -1,13 +1,18 @@
 //! Behavioral tests for `terminal_drawer`: cursor blink, link hover/click, find bar
 //! (search, next/prev, match count, Escape closes & returns focus), OSC 133 prompt marks,
-//! and the bottom drawer resize handle (drag + keyboard + min/max bounds + hidden in side mode).
+//! the bottom drawer resize handle (drag + keyboard + min/max bounds + hidden in side mode), and
+//! screens drawn in islands of their own.
+
+use std::cell::Cell;
 
 use aiden_feature_terminal::{
     DEFAULT_DRAWER_HEIGHT, MIN_DRAWER_HEIGHT, SplitDirection, TERMINAL_FIND_BAR_KEY, TERMINAL_FIND_CLOSE_KEY,
     TERMINAL_FIND_COUNT_KEY, TERMINAL_FIND_INPUT_KEY, TERMINAL_FIND_NEXT_KEY, TERMINAL_FIND_PREV_KEY,
     TERMINAL_INPUT_KEY, TERMINAL_RESIZE_HANDLE_KEY, TerminalColors, TerminalDrawerProps, TerminalFindProps,
-    TerminalHost, TerminalPaneView, TerminalPlacement, build_grid_rows, clamp_drawer_height, max_drawer_height,
-    terminal_drawer,
+    TerminalHost, TerminalPaneExtras, TerminalPaneView, TerminalPlacement, build_grid_rows, clamp_drawer_height,
+    max_drawer_height,
+    retained::{PaneDrawing, PaneIslands, TERMINAL_IME_KEY},
+    terminal_drawer_with,
 };
 use aiden_rune_test::Harness;
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
@@ -35,6 +40,13 @@ struct FakeHost {
     find_edit: TextEdit,
     hovered_link: Option<TerminalLinkWithRange>,
     opened_links: Vec<String>,
+    /// Draws the screen in an island and redraws only that when the program prints.
+    islands: Option<PaneIslands>,
+    /// What the program prints next, one entry a frame.
+    printing: Vec<Vec<u8>>,
+    revision: u64,
+    ime_cell: Option<(u16, u16)>,
+    views: Cell<u32>,
 }
 
 impl FakeHost {
@@ -57,6 +69,11 @@ impl FakeHost {
             find_edit: TextEdit::default(),
             hovered_link: None,
             opened_links: Vec::new(),
+            islands: None,
+            printing: Vec::new(),
+            revision: 0,
+            ime_cell: None,
+            views: Cell::new(0),
         }
     }
 }
@@ -153,14 +170,28 @@ impl TerminalHost for FakeHost {
             self.hovered_link = None;
         }
     }
+    fn terminal_pane_drawing(&self, pane_id: usize) -> Option<PaneDrawing> {
+        (pane_id == 1).then(|| PaneDrawing { view: pane_of(self), colors: terminal_colors(), revision: self.revision })
+    }
 }
 
-fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
-    let cascade = Cascade::fallback(Scheme::Dark);
-    let p = Pal::from_cascade(cascade);
-    let t = Type::at(13.0, 12.0);
-    let m = Motion::new(false);
-    let colors = TerminalColors::from_cascade(cascade);
+/// Prints the next chunk and redraws what changed, as the app's poll does.
+fn print_next(h: &mut FakeHost, _now: f64, tx: &mut Tx) -> bool {
+    if h.printing.is_empty() {
+        return false;
+    }
+    let bytes = h.printing.remove(0);
+    h.vt.write_bytes(&bytes, 0);
+    h.revision += 1;
+    !h.islands.as_ref().is_some_and(|islands| islands.redraw(&[(1, h.revision)], tx))
+}
+
+fn terminal_colors() -> TerminalColors {
+    TerminalColors::from_cascade(Cascade::fallback(Scheme::Dark))
+}
+
+fn pane_of(h: &FakeHost) -> TerminalPaneView {
+    let (t, colors) = (Type::at(13.0, 12.0), terminal_colors());
     let first_abs_row = h.vt.scrollback_len().saturating_sub(h.vt.viewport_offset());
     let visible_cursor = h.cursor_on.then(|| h.vt.visible_cursor()).flatten();
     let lines = h.vt.visible_rows();
@@ -172,7 +203,7 @@ fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
             .filter(|m| m.abs_row >= first_abs_row && m.abs_row < first_abs_row + visible_count)
             .map(|m| (m.abs_row - first_abs_row, m.kind))
             .collect();
-    let pane = TerminalPaneView {
+    TerminalPaneView {
         id: 1,
         label: "Terminal 1".to_owned(),
         foreground_command: None,
@@ -186,10 +217,17 @@ fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
         is_mouse_tracking: false,
         visible_marks,
         hovered_link_cursor: h.hovered_link.is_some(),
-    };
+    }
+}
+
+fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
+    h.views.set(h.views.get() + 1);
+    let p = Pal::from_cascade(Cascade::fallback(Scheme::Dark));
+    let t = Type::at(13.0, 12.0);
+    let m = Motion::new(false);
     let props = TerminalDrawerProps {
         placement: h.placement,
-        colors,
+        colors: terminal_colors(),
         hide_shortcut: None,
         height: h.height,
         window_height: h.window_height,
@@ -197,7 +235,7 @@ fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
         can_open: true,
         split_direction: SplitDirection::Single,
         tabs: vec![(1, "Terminal 1".to_owned(), None)],
-        panes: vec![pane],
+        panes: vec![pane_of(h)],
         active_pane_id: Some(1),
         find: TerminalFindProps {
             open: h.find.open,
@@ -206,7 +244,8 @@ fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
             has_matches: !h.find.matches.is_empty(),
         },
     };
-    col().w_full().h_full().child(terminal_drawer::<FakeHost>(props, &p, &t, &m))
+    let extras = TerminalPaneExtras { islands: h.islands.as_ref(), ime_cell: h.ime_cell };
+    col().w_full().h_full().child(terminal_drawer_with::<FakeHost>(props, extras, &p, &t, &m))
 }
 
 #[test]
@@ -303,4 +342,117 @@ fn prompt_marks_render_gutter_indicators_and_links_never_auto_open() {
     // Prompt marks render subtle gutter indicators on marked rows.
     assert!(h.by_key("terminal-mark-1-0").is_some(), "PromptStart mark on row 0");
     assert!(h.by_key("terminal-mark-1-2").is_some(), "CommandEnd mark on row 2");
+}
+
+/// Two hosts printing the same thing: one draws its screen in an island, the other in the drawer.
+fn printed(chunks: &[&str]) -> [Harness<FakeHost>; 2] {
+    [true, false].map(|island| {
+        let mut host = FakeHost::new();
+        host.islands = island.then(PaneIslands::default);
+        let mut h = Harness::mount(host, render, (900.0, 800.0), true);
+        h.rt.poll = Some(print_next);
+        h.settle();
+        h.state().views.set(0);
+        h.rt.state.printing = chunks.iter().map(|c| c.as_bytes().to_vec()).collect();
+        h.advance(40.0 * chunks.len() as f64);
+        h
+    })
+}
+
+fn output(h: &Harness<FakeHost>) -> String {
+    h.by_role("log", "Terminal output").and_then(|n| n.info.text).unwrap_or_default()
+}
+
+fn marks(h: &Harness<FakeHost>) -> Vec<(String, [f32; 4])> {
+    let mark = |e: &rune::ElementInfo| e.key.as_deref().is_some_and(|k| k.starts_with("terminal-mark-1-"));
+    h.elements().into_iter().filter(mark).map(|e| (e.key.unwrap_or_default(), e.rect)).collect()
+}
+
+/// rust-only: a program that prints redraws its own screen, scrollback and prompt marks, and the
+/// result is what the whole drawer would have drawn.
+#[test]
+fn printed_lines_redraw_the_screen_alone_and_look_the_same() {
+    let _verify = rune::memo::verify::guard_region_verify(rune::memo::MemoVerifyMode::WARN);
+    let mut chunks: Vec<String> = (0..20).map(|i| format!("line {i}\r\n")).collect();
+    chunks.push("\x1b]133;D;1\x07\x1b]133;A\x07$ next".to_owned());
+    let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
+    let [mut island, mut drawer] = printed(&chunks);
+
+    let stats = island.rt.retained_stats();
+    assert_eq!(island.state().views.get(), 0, "no line ran the whole view: {stats:?}");
+    assert_eq!((stats.splices, stats.fallbacks), (21, 0), "{stats:?}");
+    assert_eq!(drawer.state().views.get(), 21, "without the island each did");
+    assert_eq!(island.rt.verify_retained_regions(), Vec::<String>::new());
+
+    assert!(output(&island).contains("$ next") && !output(&island).contains("line 3"), "{}", output(&island));
+    assert_eq!(output(&island), output(&drawer));
+    assert!(!marks(&island).is_empty(), "the failed command is marked");
+    assert_eq!(marks(&island), marks(&drawer));
+    // The reader scrolls back, which the island shows as well.
+    for h in [&mut island, &mut drawer] {
+        h.update(|s, _| assert!(s.vt.scroll_to_top()));
+    }
+    assert!(output(&island).contains("alpha one"), "{}", output(&island));
+    assert_eq!(output(&island), output(&drawer));
+    let (Some(island), Some(drawer)) = (island.snap(), drawer.snap()) else { return };
+    assert!(island.rgba == drawer.rgba, "the island's pixels differ from the drawer's");
+}
+
+/// rust-only: a screen that is not in an island yet, or no longer, takes the whole view, and one
+/// that did not change asks for nothing.
+#[test]
+fn only_a_mounted_screen_is_redrawn_alone() {
+    let islands = PaneIslands::default();
+    let mut host = FakeHost::new();
+    host.islands = Some(islands);
+    let mut h = Harness::mount(host, render, (900.0, 800.0), true);
+    h.settle();
+    let redraw = |h: &mut Harness<FakeHost>, shown: &[(usize, u64)]| {
+        let mut alone = false;
+        h.rt.update(|s, tx| {
+            alone = s.islands.as_ref().is_some_and(|islands| islands.redraw(shown, tx));
+            let asked = tx.cold().map_or(0, |cold| cold.retained_invalidations.len());
+            s.hidden_count = asked;
+        });
+        (alone, h.state().hidden_count)
+    };
+    assert_eq!(redraw(&mut h, &[(1, 0)]), (true, 0), "revision 0 is on screen");
+    assert_eq!(redraw(&mut h, &[(1, 1)]), (true, 1));
+    assert_eq!(redraw(&mut h, &[(1, 1), (2, 0)]), (false, 0), "pane 2 was never drawn");
+    h.update(|s, _| {
+        if let Some(islands) = &s.islands {
+            islands.retain(|id| id != 1);
+        }
+        s.islands = None;
+    });
+    h.update(|s, _| s.islands = Some(PaneIslands::default()));
+    assert_eq!(redraw(&mut h, &[(1, 0)]), (true, 0), "mounted again");
+}
+
+/// rust-only: the input method composes over the cursor's cell and stays out of the island, so
+/// what a program prints under it still redraws alone.
+#[test]
+fn the_input_method_composes_over_the_cursor() {
+    let mut host = FakeHost::new();
+    host.islands = Some(PaneIslands::default());
+    host.ime_cell = Some((3, 2));
+    let mut h = Harness::mount(host, render, (900.0, 800.0), true);
+    h.rt.poll = Some(print_next);
+    h.settle();
+    h.focus(TERMINAL_INPUT_KEY);
+    let screen = h.by_key("terminal-screen-1").expect("screen").info.rect;
+    let area = h.rt.ime_area().expect("the terminal takes composed text");
+    let caret = h.by_key(TERMINAL_IME_KEY).expect("caret").info.rect;
+    let (cell_w, cell_h) = (caret[2], caret[3]);
+    assert!((area[0] - (screen[0] + 3.0 * cell_w)).abs() < 1.0, "{area:?} in {screen:?}");
+    assert!((area[1] - (screen[1] + 2.0 * cell_h)).abs() < 1.0, "{area:?} in {screen:?}");
+    assert_eq!(h.rt.ime_purpose(), rune::ImePurpose::Terminal);
+
+    let (views, before) = (h.state().views.get(), h.rt.retained_stats());
+    h.rt.state.printing = vec![b"more\r\n".to_vec()];
+    h.advance(50.0);
+    let after = h.rt.retained_stats();
+    assert_eq!((h.state().views.get(), after.splices), (views, before.splices + 1), "{after:?}");
+    h.update(|s, _| s.ime_cell = None);
+    assert_eq!(h.rt.ime_area(), None);
 }

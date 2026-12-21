@@ -117,6 +117,8 @@ pub const INLINE_VISUALS_KEY: &str = "appearance-inline-visuals";
 pub const BROWSER_LINK_OPENING_KEY: &str = "appearance-browser-link-opening";
 pub const WINDOW_GROUP_KEY: &str = "appearance-window";
 pub const SYSTEM_TITLE_BAR_KEY: &str = "appearance-system-title-bar";
+/// Optional dev/experimental Windfoil text renderer radio group (hidden by default; `W5B-4`).
+pub const TEXT_RENDERER_GROUP_KEY: &str = "appearance-experimental-text-renderer";
 
 /// The swatch key of a theme tile, carrying the scheme it previews (`data-preview-scheme`).
 pub fn tile_swatch_key(preset: PresetId, scheme: Scheme) -> String {
@@ -355,6 +357,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         page = page.child(window_group(host, &config, look));
     }
     page = page.child(chat_width_section(host, &config, look)).child(sidebar_section(host, look));
+    if let Some(current) = host.experimental_text_renderer() {
+        page = page.child(experimental_text_renderer_section::<H>(current, look));
+    }
     if !hydrated {
         page = page.busy(true).inert().opacity(0.72);
     }
@@ -611,7 +616,7 @@ fn mode_preview(mode: AppearanceMode, config: &AppearanceConfig, look: &Look) ->
             .child(toolbar);
         preview = preview.child(scene);
     }
-    crate::widgets::shadowed_clip(preview, RADII.control, look.p.elevation.control).a11y_hidden()
+    crate::widgets::shadowed_clip(preview, RADII.control, &look.p, look.p.elevation.control).a11y_hidden()
 }
 
 fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, look: &Look) -> El {
@@ -656,9 +661,10 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
                         .size(11.0, 11.0)
                         .radius(RADII.pill)
                         .fill(hex_color(palette.accent)),
+                    p,
                     &ACCENT_DOT_SHADOW,
                 ));
-            swatch = with_shadows(swatch, p.elevation.control);
+            swatch = p.apply_shadows(swatch, p.elevation.control);
             if checked {
                 let check = el()
                     .pin(None, Some(-7.0), Some(-7.0), None)
@@ -676,7 +682,7 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
                         inset: false,
                     })
                     .child(icon(&aiden_icons::lucide::CHECK, 11.0).color(p.accent));
-                swatch = swatch.child(with_shadows(check, p.elevation.control));
+                swatch = swatch.child(p.apply_shadows(check, p.elevation.control));
             }
             // `.appearance-tile-label`: 12 pt at the body's 1.5 line height.
             let label = text(preset.label)
@@ -1144,7 +1150,7 @@ fn choice_card<H: SettingsHost + 'static>(
 /// `inner`, the card's own row.
 fn preview_frame(p: &Pal, look: &Look, inner: impl FnOnce(El) -> El) -> El {
     let frame = col().w_full().aspect_ratio(1.52).radius(RADII.control).clip_rounded(RADII.control).fill(p.popover);
-    crate::widgets::shadowed_clip(inner(frame), RADII.control, look.p.elevation.control)
+    crate::widgets::shadowed_clip(inner(frame), RADII.control, &look.p, look.p.elevation.control)
 }
 
 fn chat_width_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
@@ -1329,6 +1335,65 @@ fn dock_badge_setting<H: SettingsHost + 'static>(host: &H, view: SidebarView, lo
     Some(crate::widgets::settings_group("appearance-sidebar-badge", "", None, vec![row], look).mt(12.0).mb(0.0))
 }
 
+/// Optional dev/experimental Windfoil text renderer selector (`W5B-4`).
+///
+/// Rendered only when `host.experimental_text_renderer()` returns `Some(_)` (opted in via
+/// `AIDEN_DEV_TEXT_RENDERER=1` or `AIDEN_EXPERIMENTAL_TEXT_RENDERER`). Hidden by default so
+/// production UI, copy parity, and goldens remain unchanged.
+fn experimental_text_renderer_section<H: SettingsHost + 'static>(
+    current: aiden_ui::platform::TextRendererPref,
+    look: &Look,
+) -> El {
+    use aiden_ui::platform::TextRendererPref;
+    let (p, t) = (&look.p, &look.t);
+    let values: Rc<[String]> = TextRendererPref::ALL.iter().map(|v| v.as_str().to_owned()).collect();
+    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+        if let Some(pref) = TextRendererPref::parse(value) {
+            s.set_experimental_text_renderer(pref);
+        }
+    });
+    let mut group = row()
+        .key(TEXT_RENDERER_GROUP_KEY)
+        .role("radiogroup")
+        .label("Experimental text renderer")
+        .w_full()
+        .gap(8.0)
+        .focus_group();
+    for (i, pref) in TextRendererPref::ALL.into_iter().enumerate() {
+        let checked = pref == current;
+        let ink = choice_ink(p, checked);
+        let sel = select.clone();
+        let value = pref.as_str().to_owned();
+        let option = row()
+            .key(option_key(TEXT_RENDERER_GROUP_KEY, pref.as_str()))
+            .role("radio")
+            .label(pref.label())
+            .checked(checked)
+            .focus_selected(checked)
+            .focusable(true)
+            .items_center()
+            .px(10.0)
+            .py(6.0)
+            .radius(RADII.control)
+            .fill(if checked { p.list_selection } else { p.control })
+            .hover_fill(if checked { p.list_selection } else { p.control_hover })
+            .focus_default(p)
+            .child(text(pref.label()).font(t.small_strong).color(ink))
+            .on_press(move |s: &mut H, tx: &mut Tx| sel(s, &value, tx))
+            .on_key(roving(TEXT_RENDERER_GROUP_KEY, values.clone(), i, select.clone()));
+        group = group.child(option);
+    }
+    let row_el = crate::widgets::field(
+        "appearance-experimental-text-renderer-row",
+        "Text renderer (experimental)",
+        Some("Opt-in Windfoil text rasterizer for local dev testing; Default keeps platform rendering."),
+        group,
+        FieldLayout::Vertical,
+        look,
+    );
+    crate::widgets::settings_group("appearance-experimental-group", "Experimental", None, vec![row_el], look).mt(24.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1369,5 +1434,36 @@ mod tests {
         assert_eq!(second, PreviewInks::resolve(&after, Scheme::Light));
         assert_ne!(first.bg, second.bg, "the edit changes the preview background");
         assert_eq!(preview_inks(&before, Scheme::Light), first);
+    }
+
+    #[test]
+    fn experimental_text_renderer_section_is_hidden_by_default_and_selectable_when_opted_in() {
+        use aiden_rune_test::Harness;
+        use aiden_settings_core::SettingsSection;
+        use aiden_ui::platform::TextRendererPref;
+
+        fn mount_page(s: &crate::fake::FakeSettingsHost, cx: &mut rune::Cx<crate::fake::FakeSettingsHost>) -> El {
+            let look = s.settings_look_for_cx(cx.system_contrast(), cx.render_tier());
+            page(s, &look)
+        }
+
+        // Default host returns `None` from `experimental_text_renderer()`: group must not mount.
+        let mut default_host = crate::fake::FakeSettingsHost::new(SettingsSection::Appearance);
+        default_host.appearance = Some(AppearanceConfig::default());
+        let h_default = Harness::mount(default_host, mount_page, (800.0, 3200.0), false);
+        assert!(h_default.by_key(TEXT_RENDERER_GROUP_KEY).is_none(), "selector must stay hidden by default");
+
+        // Opt-in host mounts the real `page(s, &look)` with the Windfoil selector and updates host state when clicked.
+        let mut optin_host = crate::fake::FakeSettingsHost::new(SettingsSection::Appearance);
+        optin_host.appearance = Some(AppearanceConfig::default());
+        optin_host.experimental_text_renderer = Some(TextRendererPref::Default);
+        let mut h_optin = Harness::mount(optin_host, mount_page, (800.0, 3200.0), false);
+        assert!(h_optin.by_key(TEXT_RENDERER_GROUP_KEY).is_some());
+        let windfoil_key = option_key(TEXT_RENDERER_GROUP_KEY, "windfoil");
+        assert!(h_optin.by_key(&windfoil_key).is_some());
+        assert!(h_optin.by_key(&option_key(TEXT_RENDERER_GROUP_KEY, "windfoil-chromium")).is_some());
+        assert!(h_optin.by_key(&option_key(TEXT_RENDERER_GROUP_KEY, "windfoil-rgb")).is_some());
+        assert!(h_optin.click(&windfoil_key));
+        assert_eq!(h_optin.state().experimental_text_renderer, Some(TextRendererPref::Windfoil));
     }
 }

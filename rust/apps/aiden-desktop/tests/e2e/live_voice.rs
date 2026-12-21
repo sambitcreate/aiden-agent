@@ -938,3 +938,45 @@ fn live_computer_use_needs_the_users_one_use_token_and_stops_with_the_setting() 
     assert!(prepare(Some("third")).is_none(), "the window that asked is gone");
     assert_eq!(authorize("fourth"), None);
 }
+
+/// Rust-only e2e: while Live listens its wave moves every frame in an island of its own, the
+/// window's view does not run, and everything else Live shows still arrives.
+#[test]
+fn desktop_live_wave_moves_without_running_the_view() {
+    let (mut app, _fake) = setup_app(false);
+    app.h.rt.set_system_reduced_motion(false);
+    app.h.update(|s, _| {
+        s.system_reduced_motion = false;
+        s.apply_appearance();
+    });
+    start_live(&mut app);
+    app.advance_clock(3_000);
+    app.wait_for_toasts_to_clear();
+    let views = |a: &AppHarness| a.h.rt.core().commit.view_commits();
+
+    let (before, stats) = (views(&app), app.h.rt.retained_stats());
+    for _ in 0..60 {
+        app.pump();
+    }
+    let after = app.h.rt.retained_stats();
+    assert!(after.splices >= stats.splices + 55, "the wave moved every frame: {stats:?} -> {after:?}");
+    assert_eq!((views(&app), after.fallbacks), (before, stats.fallbacks), "and nothing else was drawn");
+
+    // Changes made away from the ribbon's own buttons are still drawn.
+    app.state().live.controller.set_microphone_muted(true);
+    app.pump();
+    app.pump();
+    assert!(app.role("status", "Live · mic off").is_some(), "the pill says the microphone is off");
+    app.click_key("live-ribbon-end");
+    app.wait_until("Live ended", |a| {
+        !a.state().live.controller.view().active && a.role("region", "Aiden Live").is_none()
+    });
+    for _ in 0..10 {
+        app.pump();
+    }
+    let ended = app.h.rt.retained_stats();
+    for _ in 0..30 {
+        app.pump();
+    }
+    assert_eq!(app.h.rt.retained_stats().splices, ended.splices, "no wave is left running");
+}

@@ -97,6 +97,18 @@ impl Look {
         }
     }
 
+    /// Adapts this shell look for an OS forced-colors palette (`Cx::system_contrast()`) and
+    /// settled rendering tier (`Cx::render_tier()`).
+    #[must_use]
+    pub fn with_system_and_tier(
+        mut self,
+        system_contrast: Option<rune::SystemContrast>,
+        render_tier: Option<rune::RenderTier>,
+    ) -> Self {
+        self.p = self.p.with_system_contrast(system_contrast).with_render_tier(render_tier);
+        self
+    }
+
     pub fn mac(&self) -> bool {
         self.host == Host::MacOs
     }

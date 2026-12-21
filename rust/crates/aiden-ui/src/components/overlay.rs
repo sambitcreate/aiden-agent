@@ -15,14 +15,11 @@ use crate::focus_return::{ClosingFocus, return_closing_focus};
 use crate::layers::{EscapeKey, LayerId, LayerKind, LayerSlot, LayerStack};
 use crate::modality::{ModalityKey, ModalityTracker};
 use crate::motion::Motion;
-use crate::pal::{Pal, to_shadow};
+use crate::pal::Pal;
 use crate::typo::Type;
 
-fn shadows(mut e: El, layers: &[aiden_theme::ShadowSpec]) -> El {
-    for s in layers {
-        e = e.box_shadow(to_shadow(s));
-    }
-    e
+fn shadows(e: El, p: &Pal, layers: &[aiden_theme::ShadowSpec]) -> El {
+    p.apply_shadows(e, layers)
 }
 
 /// `Dialog` sizes (`ui.tsx:1898-1903`).
@@ -604,20 +601,22 @@ pub fn dialog<S: 'static>(
     } else {
         content.max_h(viewport.1 * 0.85)
     };
-    content = shadows(content, layer.elevation(p));
+    content = shadows(content, p, layer.elevation(p));
     if let Some(d) = description {
         content = content.child(text(d.to_owned()).font(t.regular).color(p.text2).mt(6.0).wrap());
     }
     // `overflow-y-auto` reserves the scrollbar gutter (`scrollbar-gutter: stable`).
-    let mut scroller = col()
-        .key(format!("{key}-body"))
-        .mt(16.0)
-        .min_h(0.0)
-        .shrink()
-        .pl(2.0)
-        .pr(2.0 + crate::components::shell::SCROLLBAR_GUTTER)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(12.0);
+    let mut scroller = p.apply_scroll_edge_fade(
+        col()
+            .key(format!("{key}-body"))
+            .mt(16.0)
+            .min_h(0.0)
+            .shrink()
+            .pl(2.0)
+            .pr(2.0 + crate::components::shell::SCROLLBAR_GUTTER)
+            .scroll(ScrollSpec::default()),
+        12.0,
+    );
     if size == DialogSize::Full {
         scroller = scroller.grow(1.0);
     }
@@ -734,7 +733,7 @@ fn alert_dialog_with<S: 'static>(
         .child(
             text(title.to_owned()).key(format!("{key}-title")).role("heading").level(2).font(t.heading2).color(p.text),
         );
-    content = shadows(content, layer.elevation(p));
+    content = shadows(content, p, layer.elevation(p));
     if let Some(d) = description {
         content = content.child(text(d.to_owned()).font(description_font).color(p.text2).mt(8.0).wrap());
     }
@@ -1022,7 +1021,7 @@ pub fn menu<S: 'static>(
         .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 6.0)
         .raise()
         .modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
-    content = shadows(content, p.elevation.popover);
+    content = shadows(content, p, p.elevation.popover);
     for (i, entry) in entries.iter().enumerate() {
         let item = match entry {
             MenuEntry::Label(l) => {
@@ -1171,6 +1170,7 @@ pub fn popover<S: 'static>(
             .anchored(anchor.to_owned(), Side::Bottom, Align::Center, 6.0)
             .modal_tx(true, returning_dismiss(anchor, ClosingFocus::default(), dismiss))
             .child(body),
+        p,
         p.elevation.popover,
     );
     popup_motion(content, PopupMotion::Popover(Side::Bottom), m)
@@ -1187,6 +1187,7 @@ pub fn hover_card(key: &str, anchor: &str, body: El, m: &Motion, p: &Pal) -> El 
             .padding(12.0)
             .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 8.0)
             .child(body),
+        p,
         p.elevation.popover,
     );
     popup_motion(content, PopupMotion::Popover(Side::Bottom), m)
@@ -1207,6 +1208,7 @@ pub fn tooltip(key: &str, anchor: &str, content: &str, p: &Pal, t: &Type) -> El 
             .py(6.0)
             .anchored(anchor.to_owned(), Side::Top, Align::Center, 6.0)
             .child(text(content.to_owned()).font(t.small).color(p.text).wrap()),
+        p,
         p.elevation.popover,
     );
     popup_motion(tip, PopupMotion::None, &Motion::new(true))
@@ -1246,6 +1248,7 @@ pub fn info_hint_content(key: &str, anchor: &str, body: &str, m: &Motion, p: &Pa
             .py(10.0)
             .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 6.0)
             .child(text(body.to_owned()).font(t.small).color(p.text2).wrap()),
+        p,
         p.elevation.popover,
     );
     popup_motion(content, PopupMotion::Popover(Side::Bottom), m)

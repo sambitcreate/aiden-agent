@@ -424,7 +424,7 @@ pub fn handle_escape(s: &mut App) -> bool {
 /// frame presents, and fires settled deferred non-visual chat side effects once their deadline
 /// elapses.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = aiden_feature_transcript::mermaid::poll(s, tx);
     match std::mem::take(&mut s.navigation.queue) {
         ChatNavQueue::Idle => {}
         ChatNavQueue::Queued { target, history_index } => {
@@ -443,41 +443,42 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
 
     let now = s.now();
-    match s.navigation.side_effects.clone() {
-        PendingChatSideEffects::Idle => false,
-        PendingChatSideEffects::ArmedImmediate { chat_id, due_ms } => {
-            if s.open_chat_id() != Some(chat_id.as_str()) {
-                s.navigation.side_effects = PendingChatSideEffects::Idle;
-                s.navigation.wait_first_paint = false;
-                return false;
+    changed
+        | match s.navigation.side_effects.clone() {
+            PendingChatSideEffects::Idle => false,
+            PendingChatSideEffects::ArmedImmediate { chat_id, due_ms } => {
+                if s.open_chat_id() != Some(chat_id.as_str()) {
+                    s.navigation.side_effects = PendingChatSideEffects::Idle;
+                    s.navigation.wait_first_paint = false;
+                    return changed;
+                }
+                if s.navigation.wait_first_paint {
+                    s.navigation.wait_first_paint = false;
+                    tx.wake_after(Duration::ZERO);
+                    return changed;
+                }
+                if now < due_ms {
+                    let rem = (due_ms - now).max(1) as u64;
+                    tx.wake_after(Duration::from_millis(rem));
+                    return changed;
+                }
+                fire_deferred_side_effects(s, tx);
+                true
             }
-            if s.navigation.wait_first_paint {
-                s.navigation.wait_first_paint = false;
-                tx.wake_after(Duration::ZERO);
-                return false;
+            PendingChatSideEffects::Armed { chat_id, due_ms } => {
+                if s.open_chat_id() != Some(chat_id.as_str()) {
+                    s.navigation.side_effects = PendingChatSideEffects::Idle;
+                    return changed;
+                }
+                if now < due_ms {
+                    let rem = (due_ms - now).max(1) as u64;
+                    tx.wake_after(Duration::from_millis(rem));
+                    return changed;
+                }
+                fire_deferred_side_effects(s, tx);
+                true
             }
-            if now < due_ms {
-                let rem = (due_ms - now).max(1) as u64;
-                tx.wake_after(Duration::from_millis(rem));
-                return false;
-            }
-            fire_deferred_side_effects(s, tx);
-            true
         }
-        PendingChatSideEffects::Armed { chat_id, due_ms } => {
-            if s.open_chat_id() != Some(chat_id.as_str()) {
-                s.navigation.side_effects = PendingChatSideEffects::Idle;
-                return false;
-            }
-            if now < due_ms {
-                let rem = (due_ms - now).max(1) as u64;
-                tx.wake_after(Duration::from_millis(rem));
-                return false;
-            }
-            fire_deferred_side_effects(s, tx);
-            true
-        }
-    }
 }
 
 /// Executes the single coalesced wave of non-visual post-navigation side effects (Git status and

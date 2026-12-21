@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,6 +56,9 @@ use crate::contracts::{
 use crate::images::{ChatImageStore, ImageStoreError};
 use crate::message_fields::{insert_stored_message_fields, node_base64_decode, safe_stored_attachments};
 use crate::summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
+
+mod file_stamp;
+pub use file_stamp::FileStamp;
 
 const INDEX: &str = "index.json";
 /// `DEFAULT_WORKSPACE_ID`.
@@ -1043,17 +1046,7 @@ impl ChatStore {
     }
 
     fn current_index_stamp(&self) -> Result<Option<String>> {
-        match fs::metadata(self.index_path()) {
-            Ok(m) => Ok(Some(format!(
-                "{}:{}:{}:{}",
-                m.ino(),
-                m.size(),
-                i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()),
-                i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec())
-            ))),
-            Err(e) if is_not_found(&e) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(FileStamp::of(&self.index_path())?.map(|stamp| stamp.to_string()))
     }
 
     // --- Index --------------------------------------------------------------------------------

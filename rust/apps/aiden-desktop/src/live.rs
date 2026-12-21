@@ -48,8 +48,9 @@ use aiden_live::aiden_live_settings::{
 };
 use aiden_live::assistant_live_controller::{
     AssistantLiveApi, AssistantLiveController, AssistantLiveDependencies, AssistantLiveError, AssistantLiveEvent,
-    AssistantLiveSnapshot, CaptureContextPort, ComputerUsePort, DisplayFrameSourcePort, LiveConnectionCue,
-    LiveDisplaySources, MicrophoneStreamPort, PcmPlayerHandle, PcmPlayerPort, PlaybackContextPort, WorkletPort,
+    AssistantLiveSnapshot, AssistantLiveView, CaptureContextPort, ComputerUsePort, DisplayFrameSourcePort,
+    LiveConnectionCue, LiveDisplaySources, MicrophoneStreamPort, PcmPlayerHandle, PcmPlayerPort, PlaybackContextPort,
+    WorkletPort,
 };
 use aiden_live::assistant_live_parse::AssistantLiveStartIntent;
 use aiden_live::gemini_live::app_control::provider::{
@@ -282,6 +283,8 @@ pub struct LiveDesktop {
     pub settings_page: AidenLiveSettingsPageState,
     /// Whether the ribbon was mounted on the previous frame (for `unmount()`).
     ribbon_mounted: bool,
+    /// What the controller showed at the last poll, its microphone level aside.
+    shown_view: Option<AssistantLiveView>,
     /// Pending preference patches emitted by the ribbon's `•••` menu.
     pending_preference_patches: Arc<Mutex<Vec<LivePreferencesPatch>>>,
     /// Pending ribbon drag offset to persist under `live_ribbon_offset_key("main")`.
@@ -513,6 +516,7 @@ impl LiveDesktop {
             preference_saver,
             settings_page,
             ribbon_mounted: false,
+            shown_view: None,
             pending_preference_patches,
             pending_ribbon_offset,
             pending_dock_launch,
@@ -1365,7 +1369,7 @@ pub fn persist_setting(app: &mut App, key: &str, value: Value) -> Result<(), Str
     Ok(())
 }
 
-fn dock_input_for(app: &App, view: &aiden_live::assistant_live_controller::AssistantLiveView) -> LiveDockInput {
+fn dock_input_for(app: &App, view: &AssistantLiveView) -> LiveDockInput {
     let activity = locked(&app.live.activity).get().cloned();
     let mark = assistant_live_mark_state(view);
     let kind = live_ribbon_state(mark, activity.as_ref());
@@ -1592,15 +1596,6 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mark = assistant_live_mark_state(&view);
     let output_level = if mark == LiveRibbonMark::Speaking { app.live.controller.output_level() } else { 0.0 };
     let mut ribbon = app.live.ribbon.clone();
-    let previous = (
-        ribbon.listening,
-        ribbon.mark_state,
-        ribbon.muted,
-        ribbon.busy,
-        ribbon.error.clone(),
-        ribbon.user_caption.clone(),
-        ribbon.live_caption.clone(),
-    );
     ribbon.listening = view.active;
     ribbon.mark_state = mark;
     ribbon.muted = view.microphone_muted;
@@ -1613,23 +1608,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     ribbon.reduce_motion = app.applied.reduce_motion;
     ribbon.hidden = false;
     ribbon.set_captions(&view.captions);
-    if previous
-        != (
-            ribbon.listening,
-            ribbon.mark_state,
-            ribbon.muted,
-            ribbon.busy,
-            ribbon.error.clone(),
-            ribbon.user_caption.clone(),
-            ribbon.live_caption.clone(),
-        )
-    {
-        changed = true;
-    }
     app.live.ribbon = ribbon;
     if app.live.ribbon_visible() {
         app.live.ribbon_mounted = true;
-        changed |= app.live.ribbon.animate_wave(tx);
+        // The setup dialog's mark moves with the microphone too.
+        let whole_window = app.live.surfaces().setup;
+        changed |= if whole_window { app.live.ribbon.animate_wave(tx) } else { app.live.ribbon.step_wave(tx) };
     } else if app.live.ribbon_mounted {
         app.live.ribbon_mounted = false;
         app.live.ribbon.unmount();
@@ -1638,6 +1622,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 
     // Keep Settings → Voice & Speech → Aiden Live page state synced with live controller + computer use.
     sync_settings_page_state(app, &view);
+    // The wave follows the level by itself; anything else Live shows is drawn with the window.
+    let shown = AssistantLiveView { microphone_level: 0.0, ..view };
+    if app.live.shown_view.as_ref() != Some(&shown) {
+        app.live.shown_view = Some(shown);
+        changed = true;
+    }
 
     // A deferred press that needs Settings navigates there.
     let pending = locked(&app.live.pending_open_settings).take();
@@ -1653,7 +1643,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-fn sync_settings_page_state(app: &mut App, view: &aiden_live::assistant_live_controller::AssistantLiveView) {
+fn sync_settings_page_state(app: &mut App, view: &AssistantLiveView) {
     let caps = app.settings_capabilities();
     let cu_status = app.services.computer_use.status_snapshot();
     let computer_use_checking = cu_status.is_none();

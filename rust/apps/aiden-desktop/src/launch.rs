@@ -12,13 +12,15 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 16] = [
+pub const ENV_NAMES: [&str; 18] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
     "AIDEN_RUNTIME_PROFILE",
     "AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS",
     "AIDEN_DISABLE_RENDERER_DIAGNOSTICS",
+    aiden_ui::platform::EXPERIMENTAL_TEXT_RENDERER_ENV,
+    aiden_ui::platform::DEV_TEXT_RENDERER_UI_ENV,
     "PATH",
     "LANG",
     "SHELL",
@@ -274,5 +276,62 @@ mod tests {
     fn unwind_check_unwinds_all_frames_and_drops_every_guard() {
         let report = run_unwind_check();
         assert_eq!(report, Ok(UnwindCheckReport { frames: UNWIND_CHECK_FRAMES, dropped: UNWIND_CHECK_EXPECTED_DROPS }));
+    }
+
+    #[test]
+    fn env_names_captures_experimental_text_renderer_flags_through_launch_env() {
+        use aiden_core::{EnvSnapshot, Platform};
+        use aiden_ui::platform::{
+            DEV_TEXT_RENDERER_UI_ENV, EXPERIMENTAL_TEXT_RENDERER_ENV, TextRendererPref,
+            experimental_text_renderer_ui_enabled,
+        };
+
+        assert!(
+            super::ENV_NAMES.contains(&EXPERIMENTAL_TEXT_RENDERER_ENV),
+            "launch ENV_NAMES must include {EXPERIMENTAL_TEXT_RENDERER_ENV}"
+        );
+        assert!(
+            super::ENV_NAMES.contains(&DEV_TEXT_RENDERER_UI_ENV),
+            "launch ENV_NAMES must include {DEV_TEXT_RENDERER_UI_ENV}"
+        );
+
+        let filter_snapshot = |pairs: &[(&str, &str)]| {
+            EnvSnapshot::from_pairs(pairs.iter().copied().filter(|(k, _)| super::ENV_NAMES.contains(k)))
+        };
+
+        let default_env = super::launch_env(&filter_snapshot(&[]), Platform::MacOs, (1280.0, 800.0));
+        assert_eq!(
+            TextRendererPref::from_env_value(default_env.env_snapshot.get(EXPERIMENTAL_TEXT_RENDERER_ENV)),
+            TextRendererPref::Default
+        );
+        assert!(!experimental_text_renderer_ui_enabled(
+            default_env.env_snapshot.get(EXPERIMENTAL_TEXT_RENDERER_ENV),
+            default_env.env_snapshot.get(DEV_TEXT_RENDERER_UI_ENV),
+        ));
+
+        let windfoil_env = super::launch_env(
+            &filter_snapshot(&[(EXPERIMENTAL_TEXT_RENDERER_ENV, "windfoil")]),
+            Platform::MacOs,
+            (1280.0, 800.0),
+        );
+        assert_eq!(
+            TextRendererPref::from_env_value(windfoil_env.env_snapshot.get(EXPERIMENTAL_TEXT_RENDERER_ENV)),
+            TextRendererPref::Windfoil
+        );
+        assert!(experimental_text_renderer_ui_enabled(
+            windfoil_env.env_snapshot.get(EXPERIMENTAL_TEXT_RENDERER_ENV),
+            windfoil_env.env_snapshot.get(DEV_TEXT_RENDERER_UI_ENV),
+        ));
+
+        let dev_ui_env =
+            super::launch_env(&filter_snapshot(&[(DEV_TEXT_RENDERER_UI_ENV, "1")]), Platform::MacOs, (1280.0, 800.0));
+        assert_eq!(
+            TextRendererPref::from_env_value(dev_ui_env.env_snapshot.get(EXPERIMENTAL_TEXT_RENDERER_ENV)),
+            TextRendererPref::Default
+        );
+        assert!(experimental_text_renderer_ui_enabled(
+            dev_ui_env.env_snapshot.get(EXPERIMENTAL_TEXT_RENDERER_ENV),
+            dev_ui_env.env_snapshot.get(DEV_TEXT_RENDERER_UI_ENV),
+        ));
     }
 }

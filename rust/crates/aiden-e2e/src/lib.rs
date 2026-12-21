@@ -1066,12 +1066,16 @@ impl AppHarness {
     }
 
     /// Runs the app's `poll` once with nothing new delivered and reports whether it asked for a
-    /// redraw. An idle app must answer false, or the window redraws every frame.
+    /// redraw, of the whole view or of one retained region. An idle app must answer false, or the
+    /// window redraws every frame.
     pub fn poll_idle(&mut self) -> bool {
         self.clock.advance(16);
         let now = self.h.now_ms() + 16.0;
         let mut changed = false;
-        self.h.update(|s, tx| changed = aiden_desktop::poll(s, now, tx));
+        self.h.update(|s, tx| {
+            changed = aiden_desktop::poll(s, now, tx);
+            changed |= tx.cold().is_some_and(|cold| !cold.retained_invalidations.is_empty());
+        });
         changed
     }
 

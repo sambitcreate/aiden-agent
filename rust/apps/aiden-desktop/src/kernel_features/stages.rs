@@ -22,6 +22,7 @@ impl Feature<App> for Stages {
         builder.register_slot(&TITLE_REVEAL_UNTIL)?;
         builder
             .add_stage(Stage::new("foundation-models.recheck", Phase::Ingest, crate::foundation_models::tick))?
+            .add_stage(Stage::new("window.render-a11y", Phase::Ingest, super::sync_observed_system_and_renderer))?
             .add_stage(Stage::new("sidebar.title-reveal", Phase::Derive, title_reveal))?
             .add_stage(Stage::new("composer.question-countdown", Phase::Derive, question_countdown))?
             .add_stage(Stage::new("sidebar.update-banner", Phase::Derive, update_banner))?

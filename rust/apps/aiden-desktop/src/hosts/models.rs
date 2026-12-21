@@ -16,12 +16,17 @@ use aiden_shell_core::route::Route;
 
 use crate::app::App;
 
+mod chat_models;
+use chat_models::{CHAT_MODELS, ChatModels};
+
 /// The Agent Slider page's one action toast (`id: "agent-slider-action"`).
 pub static SLIDER_ACTION_TOAST: Slot<Option<aiden_ui::toast::ToastId>> = Slot::new_untracked_mut();
 
 slot_feature!(
-    /// [`SLIDER_ACTION_TOAST`]'s owner.
-    AgentSliderToast, "agent-slider-toast", [SLIDER_ACTION_TOAST]
+    /// The owner of [`SLIDER_ACTION_TOAST`] and [`CHAT_MODELS`].
+    AgentSliderToast,
+    "agent-slider-toast",
+    [SLIDER_ACTION_TOAST, CHAT_MODELS]
 );
 
 fn take_action_toast(s: &mut App) -> Option<aiden_ui::toast::ToastId> {
@@ -170,20 +175,18 @@ impl App {
     /// message owns its model selection rather than following the app's new-chat model.
     pub(crate) fn open_chat_owning_model(&self) -> Option<(String, ChatModel)> {
         let chat_id = self.open_chat_id()?;
-        let chat = self.services.chats.get(chat_id).ok().flatten()?;
-        if chat.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
-            return None;
+        let saved = self.saved_chat_model(chat_id)?;
+        saved.owns.then(|| (chat_id.to_owned(), saved.model))
+    }
+
+    /// The model `chat_id` was saved with, read again only once its file changed: every view
+    /// asks several times, and a chat's file holds its whole transcript.
+    fn saved_chat_model(&self, chat_id: &str) -> Option<chat_models::SavedChatModel> {
+        let chats = &self.services.chats;
+        match self.kernel.slots.peek(&CHAT_MODELS) {
+            Some(cache) => cache.get(chats, chat_id),
+            None => ChatModels::default().get(chats, chat_id),
         }
-        let has_messages = chat.get("messages").and_then(Value::as_array).is_some_and(|messages| !messages.is_empty());
-        if !has_messages {
-            return None;
-        }
-        let model = ChatModel {
-            provider_id: chat.get("providerId").and_then(Value::as_str).map(str::to_owned),
-            model: chat.get("model").and_then(Value::as_str).map(str::to_owned),
-            thinking_level: chat.get("thinkingLevel").and_then(Value::as_str).map(str::to_owned),
-        };
-        Some((chat_id.to_owned(), model))
     }
 
     /// The effective model selection for `chat_id` (`chatModelSelection`): the chat's own saved
@@ -194,19 +197,8 @@ impl App {
             model: self.providers.selection.model.clone(),
             thinking_level: self.providers.selection.thinking_level.clone(),
         };
-        let chat = self.services.chats.get(chat_id).ok().flatten();
-        let (owns_model, chat_model) = match chat {
-            Some(chat) => {
-                let is_bot = chat.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
-                let has_messages =
-                    chat.get("messages").and_then(Value::as_array).is_some_and(|messages| !messages.is_empty());
-                let model = ChatModel {
-                    provider_id: chat.get("providerId").and_then(Value::as_str).map(str::to_owned),
-                    model: chat.get("model").and_then(Value::as_str).map(str::to_owned),
-                    thinking_level: chat.get("thinkingLevel").and_then(Value::as_str).map(str::to_owned),
-                };
-                (!is_bot && has_messages, Some(model))
-            }
+        let (owns_model, chat_model) = match self.saved_chat_model(chat_id) {
+            Some(saved) => (saved.owns, Some(saved.model)),
             None => (false, None),
         };
         let resolved = chat_model_selection(chat_model.as_ref(), owns_model, &app_selection);

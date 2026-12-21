@@ -80,7 +80,7 @@ impl std::io::Write for HashWriter<'_> {
 const FIELD_END: u8 = 0xff;
 
 /// Hashes `value`'s `Debug` form (for view state without a `Hash` impl).
-fn hash_debug(value: &impl std::fmt::Debug, h: &mut DefaultHasher) {
+pub(crate) fn hash_debug(value: &impl std::fmt::Debug, h: &mut DefaultHasher) {
     use std::fmt::Write as _;
     write!(HashWriter(h), "{value:?}").is_ok().hash(h);
     FIELD_END.hash(h);
@@ -209,6 +209,7 @@ fn hash_shared_ui(ui: &TranscriptUi, h: &mut DefaultHasher) {
     ui.grabbed_chip_open.hash(h);
     ui.grabbed_chip_details_open.hash(h);
     ui.expanded_image.as_ref().map(|e| (&e.chat_id, &e.attachment_id, &e.name)).hash(h);
+    ui.mermaid_lightbox.as_ref().map(|m| (&m.doc_key, m.block)).hash(h);
     ui.image_context_menu
         .as_ref()
         .map(|c| (&c.anchor_key, c.x.to_bits(), c.y.to_bits(), c.highlighted, &c.image.attachment_id))

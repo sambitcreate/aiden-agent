@@ -7,7 +7,7 @@ use rune::{El, Shadow, el, icon, text};
 
 use super::{DISABLED_OPACITY, Handler};
 use crate::focus::FocusExt;
-use crate::pal::{Pal, to_shadow};
+use crate::pal::Pal;
 use crate::shape::ShapeExt;
 use crate::typo::Type;
 
@@ -124,9 +124,9 @@ pub fn look(p: &Pal, variant: Variant, pressed: bool) -> VariantLook {
     }
 }
 
-/// The control elevation as Rune shadows.
+/// The control elevation as Rune shadows (skips blurred layers on settled software fallback).
 pub fn control_shadows(p: &Pal) -> Vec<Shadow> {
-    p.elevation.control.iter().map(to_shadow).collect()
+    p.shadows_for(p.elevation.control)
 }
 
 /// A button.

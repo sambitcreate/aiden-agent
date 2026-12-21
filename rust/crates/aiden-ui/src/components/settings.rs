@@ -5,7 +5,7 @@ use aiden_theme::generated::{RADII, SETTINGS};
 use rune::{El, Tx, col, el, icon, row, text};
 
 use crate::focus::FocusExt;
-use crate::pal::{Pal, to_shadow};
+use crate::pal::Pal;
 use crate::typo::Type;
 
 /// Which chrome a FieldSet/Field draws.
@@ -98,11 +98,8 @@ fn card_chrome(card: El, chrome: Chrome, p: &Pal) -> El {
     match chrome {
         Chrome::Default => card.radius(RADII.card).fill(p.well),
         Chrome::Settings => {
-            let mut c = card.radius(SETTINGS.card_radius).fill(settings_card_fill(p));
-            for s in p.elevation.control {
-                c = c.box_shadow(to_shadow(s));
-            }
-            c
+            let c = card.radius(SETTINGS.card_radius).fill(settings_card_fill(p));
+            p.apply_shadows(c, p.elevation.control)
         }
     }
 }
@@ -307,7 +304,7 @@ pub fn settings_disclosure<S: 'static>(
         .hover_fill(p.list_hover)
         .focus_inset(p)
         .child(copy)
-        .child(icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0).color(p.text3).rotate(if open {
+        .child(icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0).color(p.text3).icon_rotation(if open {
             std::f32::consts::PI
         } else {
             0.0
@@ -325,4 +322,50 @@ pub fn settings_disclosure<S: 'static>(
         panel = panel.h(0.0).clip_rounded(0.0).opacity(0.0).inert().a11y_hidden();
     }
     card_chrome(col().key(format!("{key}-card")).mb(28.0), chrome, p).child(head).child(panel)
+}
+
+#[cfg(test)]
+mod tests {
+    use aiden_theme::Scheme;
+    use rune::{Env, Runtime};
+
+    use super::{Chrome, settings_disclosure};
+    use crate::pal::Pal;
+    use crate::typo::Type;
+
+    #[test]
+    fn settings_disclosure_chevron_uses_icon_rotation_and_toggles_cleanly() {
+        let mut rt = Runtime::new(
+            false,
+            |open: &bool, _| {
+                let p = Pal::fallback(Scheme::Dark);
+                let t = Type::at(14.0, 12.0);
+                settings_disclosure(
+                    "disc",
+                    "Advanced",
+                    None,
+                    None,
+                    *open,
+                    rune::text("Details"),
+                    |s: &mut bool| *s = !*s,
+                    Chrome::Settings,
+                    &p,
+                    &t,
+                )
+            },
+            (400.0, 200.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let closed_head = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("disc")).expect("head");
+        assert!(!closed_head.expanded.unwrap_or(true));
+
+        rt.update(|open, _| *open = true);
+        rt.frame(0.016);
+        let open_head = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("disc")).expect("head");
+        assert_eq!(open_head.expanded, Some(true));
+        // `.icon_rotation` rotates only the glyph without altering the disclosure header geometry.
+        assert_eq!(closed_head.rect[2], open_head.rect[2]);
+        assert_eq!(closed_head.rect[3], open_head.rect[3]);
+    }
 }

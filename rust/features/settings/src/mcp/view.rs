@@ -1207,9 +1207,7 @@ fn connector_card<H: SettingsHost + 'static>(
         );
     }
 
-    for shadow in p.elevation.control {
-        card = card.box_shadow(aiden_ui::pal::to_shadow(shadow));
-    }
+    let card = p.apply_shadows(card, p.elevation.control);
     // `mt-auto pt-1`: the vendor row sits at the card's foot.
     card.child(el().grow(1.0)).child(
         row()

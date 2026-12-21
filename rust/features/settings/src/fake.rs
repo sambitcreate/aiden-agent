@@ -48,6 +48,8 @@ pub struct FakeSettingsHost {
     pub appearance_saves: Vec<AppearanceConfig>,
     pub fail_appearance_save: Option<String>,
     pub system_dark: bool,
+    /// Optional dev/experimental text renderer selector override (None = hidden by default).
+    pub experimental_text_renderer: Option<aiden_ui::platform::TextRendererPref>,
     pub theme_requests: Vec<AppearanceMode>,
     pub bots_detailed: bool,
     pub sidebar: SidebarView,
@@ -250,6 +252,7 @@ impl FakeSettingsHost {
             appearance_saves: Vec::new(),
             fail_appearance_save: None,
             system_dark: false,
+            experimental_text_renderer: None,
             theme_requests: Vec::new(),
             bots_detailed: false,
             sidebar: SidebarView::Projects,
@@ -563,6 +566,14 @@ impl SettingsHost for FakeSettingsHost {
 
     fn settings_look(&self) -> Look {
         Look::fallback(self.dark)
+    }
+
+    fn experimental_text_renderer(&self) -> Option<aiden_ui::platform::TextRendererPref> {
+        self.experimental_text_renderer
+    }
+
+    fn set_experimental_text_renderer(&mut self, pref: aiden_ui::platform::TextRendererPref) {
+        self.experimental_text_renderer = Some(pref);
     }
 
     fn settings_capabilities(&self) -> SettingsCapabilities {

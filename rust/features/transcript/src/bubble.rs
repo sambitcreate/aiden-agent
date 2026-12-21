@@ -666,6 +666,12 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
                     h.transcript_effect(TranscriptEffect::LoadTranscriptImage(src), tx);
                 }
             }
+            MarkdownEvent::OpenDiagram { block, source, title, trigger_key } => {
+                crate::mermaid::open(
+                    h,
+                    crate::mermaid::MermaidLightbox { doc_key: doc.clone(), block, title, source, trigger_key },
+                );
+            }
         })
         .build(theme);
     match crate::rich_links::rich_link_triggers(host, doc_key, source) {

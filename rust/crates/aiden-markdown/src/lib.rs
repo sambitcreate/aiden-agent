@@ -17,9 +17,12 @@ pub mod code_block;
 pub mod highlight;
 pub mod images;
 pub mod math;
+pub mod mermaid;
 pub mod strings;
+pub mod syntax_pool;
 pub mod theme;
 
 pub use chat::{ChatMarkdown, ImageView, MarkdownEvent};
 pub use code_block::SvgDrawing;
+pub use highlight::{AidenSyntaxPool, PackedSpan, UpdateKind};
 pub use theme::{MarkdownTheme, SyntaxColors};

@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use aiden_theme::{Rgba, ShadowSpec};
 use aiden_ui::Pal;
-use aiden_ui::pal::to_shadow;
 use rune::{El, Key, KeyEvent, Tx, col, el, text};
 
 use crate::Look;
@@ -47,19 +46,17 @@ pub fn hex_color(hex: &str) -> rune::Color {
     aiden_ui::pal::to_color(Rgba::rgb(r as u8, g as u8, b as u8))
 }
 
-/// Adds every layer of a `box-shadow`.
-pub fn with_shadows(mut e: El, layers: &[ShadowSpec]) -> El {
-    for s in layers {
-        e = e.box_shadow(to_shadow(s));
-    }
-    e
+/// Adds every render-tier-adapted layer of a `box-shadow` (skipping blurred layers on settled
+/// software rendering tiers via [`Pal::apply_shadows`]).
+pub fn with_shadows(e: El, p: &Pal, layers: &[ShadowSpec]) -> El {
+    p.apply_shadows(e, layers)
 }
 
 /// `overflow: hidden` + `box-shadow` on one CSS box: Rune's `clip_rounded` would clip the
 /// element's own shadows too, so the shadows go on an unclipped wrapper with the same width and
 /// corner radius, and `clipped` (which carries `clip_rounded`) sits inside it.
-pub fn shadowed_clip(clipped: El, radius: f32, layers: &[ShadowSpec]) -> El {
-    with_shadows(col().w_full().radius(radius).child(clipped), layers)
+pub fn shadowed_clip(clipped: El, radius: f32, p: &Pal, layers: &[ShadowSpec]) -> El {
+    with_shadows(col().w_full().radius(radius).child(clipped), p, layers)
 }
 
 /// Selects a radio value.
@@ -210,10 +207,10 @@ fn group_with(
     if let Some(hint) = hint {
         title_row = title_row.child(hint);
     }
-    let mut card = col().key(format!("{key}-card")).radius(SETTINGS.card_radius).fill(settings_card_fill(p));
-    for s in p.elevation.control {
-        card = card.box_shadow(to_shadow(s));
-    }
+    let mut card = p.apply_shadows(
+        col().key(format!("{key}-card")).radius(SETTINGS.card_radius).fill(settings_card_fill(p)),
+        p.elevation.control,
+    );
     let n = rows.len();
     for (i, row_el) in rows.into_iter().enumerate() {
         if i + 1 < n && !flow_separators {

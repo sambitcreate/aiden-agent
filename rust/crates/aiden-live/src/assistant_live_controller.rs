@@ -842,7 +842,7 @@ pub struct AssistantLiveDependencies {
 pub use aiden_computer_use::platform::ComputerUsePermissions;
 
 /// The window's view of the controller (`AssistantLiveController`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AssistantLiveView {
     /// Visible (`geminiLive`).
     pub visible: bool,

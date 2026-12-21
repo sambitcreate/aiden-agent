@@ -198,8 +198,8 @@ pub fn set_viewport(s: &mut dyn SettingsHost, viewport_w: f32, tx: &mut Tx) {
 }
 
 /// The shell: `view(host, cx)` for the app's root.
-pub fn view<H: SettingsHost + 'static>(host: &H, _cx: &Cx<H>) -> El {
-    let look = host.settings_look();
+pub fn view<H: SettingsHost + 'static>(host: &H, cx: &Cx<H>) -> El {
+    let look = host.settings_look_for_cx(cx.system_contrast(), cx.render_tier());
     shell(host, &look)
 }
 
@@ -237,22 +237,36 @@ fn hash_look_color(h: &mut impl Hasher, c: rune::Color) {
 fn hash_settings_look(h: &mut impl Hasher, look: &Look) {
     let p = &look.p;
     p.dark.hash(h);
+    p.settled_software.hash(h);
     for c in [
         p.text,
+        p.toolbar_icon,
         p.text2,
         p.text3,
+        p.text4,
         p.background,
         p.sidebar,
+        p.popover,
+        p.context_bar,
         p.control,
         p.control_hover,
         p.control_active,
         p.input,
+        p.well,
         p.list_hover,
         p.list_selection,
         p.border_field,
         p.separator,
         p.accent,
+        p.accent_text,
+        p.accent_foreground,
+        p.match_text,
+        p.fill_accent.rest,
+        p.fill_accent.foreground,
+        p.fill_accent.hover,
+        p.fill_accent.active,
         p.focus_ring,
+        p.glass,
         p.window_base,
     ] {
         hash_look_color(h, c);
@@ -696,4 +710,61 @@ pub fn page_tabs<S: 'static>(
         .w_full()
         .child(list)
         .child(col().key(PANEL_KEY).role("tabpanel").label(settings_tab_label(tab)).w_full().child(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn look_stamp(look: &Look) -> u64 {
+        let mut h = DefaultHasher::new();
+        hash_settings_look(&mut h, look);
+        h.finish()
+    }
+
+    #[test]
+    fn hash_settings_look_invalidates_on_all_system_contrast_and_render_tier_changes() {
+        let base = Look::fallback(true);
+        let sc = rune::SystemContrast {
+            window: rune::Color::BLACK,
+            text: rune::Color::WHITE,
+            highlight: rune::Color { r: 0.0, g: 1.0, b: 1.0, a: 1.0 },
+            highlight_text: rune::Color::BLACK,
+            disabled: rune::Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 },
+            button: rune::Color::BLACK,
+            button_text: rune::Color::WHITE,
+            link: rune::Color { r: 1.0, g: 1.0, b: 0.0, a: 1.0 },
+        };
+
+        let gpu_stamp = look_stamp(&base.with_system_and_tier(None, Some(rune::RenderTier::HardwareGpu)));
+        let cpu_stamp = look_stamp(&base.with_system_and_tier(None, Some(rune::RenderTier::SoftwareCpu)));
+        assert_ne!(gpu_stamp, cpu_stamp, "settled software tier must invalidate settings stamp");
+
+        let forced_stamp = look_stamp(&base.with_system_and_tier(Some(sc), None));
+        assert_ne!(gpu_stamp, forced_stamp, "forced colors must invalidate settings stamp");
+
+        let mut sc_link = sc;
+        sc_link.link = rune::Color { r: 0.5, g: 1.0, b: 0.5, a: 1.0 };
+        assert_ne!(
+            forced_stamp,
+            look_stamp(&base.with_system_and_tier(Some(sc_link), None)),
+            "sc.link (accent_text) change must invalidate settings stamp"
+        );
+
+        let mut sc_hi_text = sc;
+        sc_hi_text.highlight_text = rune::Color { r: 0.05, g: 0.05, b: 0.05, a: 1.0 };
+        assert_ne!(
+            forced_stamp,
+            look_stamp(&base.with_system_and_tier(Some(sc_hi_text), None)),
+            "sc.highlight_text (accent_foreground / match_text / fill_accent.foreground) must invalidate stamp"
+        );
+
+        let mut sc_disabled = sc;
+        sc_disabled.disabled = rune::Color { r: 0.65, g: 0.65, b: 0.65, a: 1.0 };
+        assert_ne!(
+            forced_stamp,
+            look_stamp(&base.with_system_and_tier(Some(sc_disabled), None)),
+            "sc.disabled (text3 / text4) change must invalidate settings stamp"
+        );
+    }
 }

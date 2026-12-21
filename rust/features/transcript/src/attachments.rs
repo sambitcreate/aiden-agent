@@ -373,6 +373,8 @@ pub const IMAGE_FULL_VIEW_KEY: &str = "transcript-image-full-view";
 fn open_full_view(h: &mut dyn TranscriptHost, image: ExpandedImage) {
     let ui = h.transcript_ui_mut();
     ui.image_context_menu = None;
+    ui.mermaid_lightbox = None;
+    ui.mermaid_zoom.0.reset();
     ui.expanded_image = Some(image);
 }
 
@@ -477,6 +479,9 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
     theme: &MarkdownTheme,
     viewport: (f32, f32),
 ) -> Option<El> {
+    if let Some(diagram) = crate::mermaid::lightbox_overlay(host, theme, viewport) {
+        return Some(diagram);
+    }
     let exp = host.transcript_ui().expanded_image.as_ref()?;
     let description = file_size(exp.size);
     let frame = DialogFrame {

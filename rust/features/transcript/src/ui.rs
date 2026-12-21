@@ -99,6 +99,8 @@ pub struct TranscriptUi {
     pub following: Rc<Cell<bool>>,
     /// Live drawn rect `[x, y, w, h]` of `SCROLL_KEY` in window points (`El::drawn_rect_into`).
     pub viewport_live: rune::Live<[f32; 4]>,
+    /// The heights recently open chats' rows had, which outlive a chat switch.
+    pub row_heights: Rc<crate::list::RowHeightRecall>,
     /// Current `--scroll-area-sticky-top` inset (measured toolbar height).
     pub sticky_top: Cell<f32>,
     /// Live drawn-rect handles for open sticky activity sections, keyed by feed key.
@@ -123,6 +125,8 @@ pub struct TranscriptUi {
     pub far: bool,
     /// When `far` turned on (the button shows after [`JUMP_BUTTON_SHOW_DELAY_MS`]).
     pub far_since: Option<f64>,
+    /// The island the jump button redraws in when its show delay ends (`jump_button`).
+    pub jump_island: std::sync::Arc<rune::RetainedRegion>,
     /// Row keys a settled message took over from the live row (`handedOffKeysRef`).
     pub handed_off: BTreeMap<String, String>,
     /// The live row's base and held key (`liveKeyRef`).
@@ -133,6 +137,10 @@ pub struct TranscriptUi {
     pub settled_reply_keys: BTreeSet<String>,
     /// Full-size image preview lightbox currently open, if any.
     pub expanded_image: Option<ExpandedImage>,
+    /// Native Mermaid diagram spring-zoom lightbox currently open, if any.
+    pub mermaid_lightbox: Option<crate::mermaid::MermaidLightbox>,
+    /// Spring-zoom / pan state driving the active Mermaid diagram lightbox.
+    pub mermaid_zoom: crate::mermaid::MermaidZoomSlot,
     /// Right-click context menu on a transcript image, if open.
     pub image_context_menu: Option<ImageContextMenu>,
     /// The transcript's hover cards and tooltips, and the floating side panel's dismissal epoch.
@@ -279,6 +287,7 @@ impl Default for TranscriptUi {
             scroll_pos: Rc::new(Cell::new(None)),
             following: Rc::new(Cell::new(true)),
             viewport_live: rune::Live::new([f32::NAN; 4]),
+            row_heights: Rc::default(),
             sticky_top: Cell::new(0.0),
             sticky_lives: RefCell::new(BTreeMap::new()),
             reasoning: BTreeMap::new(),
@@ -292,11 +301,14 @@ impl Default for TranscriptUi {
             image_slots: crate::image_generation::ImageSlotsUi::default(),
             far: false,
             far_since: None,
+            jump_island: std::sync::Arc::default(),
             handed_off: BTreeMap::new(),
             live_key: None,
             live_run: None,
             settled_reply_keys: BTreeSet::new(),
             expanded_image: None,
+            mermaid_lightbox: None,
+            mermaid_zoom: crate::mermaid::MermaidZoomSlot::default(),
             image_context_menu: None,
             hover: crate::hover_surfaces::HoverSurfaces::default(),
             fork_summary_open: BTreeSet::new(),
@@ -355,6 +367,8 @@ impl TranscriptUi {
             let following = self.following.clone();
             following.set(true);
             let viewport_live = self.viewport_live.clone();
+            let row_heights = self.row_heights.clone();
+            row_heights.leave(|key| self.disclosed(key));
             let sticky_top = self.sticky_top.clone();
             let mut link_opener = self.link_opener.clone();
             let html_frames = std::mem::take(&mut self.html_frames);
@@ -366,6 +380,7 @@ impl TranscriptUi {
                 scroll_pos,
                 following,
                 viewport_live,
+                row_heights,
                 sticky_top,
                 link_opener,
                 html_frames,
@@ -375,6 +390,15 @@ impl TranscriptUi {
                 self.follow.reset(port);
             }
         }
+    }
+
+    /// Whether the reader opened something in row `key`: this state starts over with its chat.
+    fn disclosed(&self, key: &str) -> bool {
+        let own = |k: &str| k.strip_prefix(key).is_some_and(|rest| rest.starts_with('-'));
+        self.unfolded.contains(key)
+            || self.activity_choice.keys().any(|k| own(k))
+            || self.reasoning.keys().any(|k| own(k))
+            || self.code_previews.iter().any(|(doc, _)| own(doc))
     }
 
     /// A reasoning row's disclosure state.

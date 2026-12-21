@@ -11,6 +11,7 @@ pub mod live_ribbon;
 pub mod live_screen_source_picker;
 pub mod live_session;
 pub mod settings;
+pub mod wave_island;
 
 pub use composer_live_button::{
     ComposerSlotPress, ComposerSlotView, LIVE_LAUNCH_IDLE, LIVE_PRESS_GUARD_MS, LIVE_SWAP_DELAY_MS, LiveLaunchCallback,

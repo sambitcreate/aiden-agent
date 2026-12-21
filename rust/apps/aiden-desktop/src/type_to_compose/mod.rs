@@ -82,6 +82,7 @@ pub fn overlay_or_drawer_open(s: &App) -> bool {
         || s.design_pane.logs_drawer.open
         || s.transcript_ui.visual_menu_open.is_some()
         || s.transcript_ui.visual_expanded_html.is_some()
+        || s.transcript_ui.mermaid_lightbox.is_some()
         || s.transcript_ui.image_context_menu.is_some()
         || s.transcript_ui.fork_context_menu.is_some()
         || s.transcript_ui.link_menu_at.is_some()

@@ -18,8 +18,8 @@ pub use aiden_feature_terminal::{
     terminal_overlay,
 };
 use aiden_feature_terminal::{
-    DEFAULT_CELL_H, DEFAULT_CELL_W, GridSource, MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, TabRowCaches,
-    TerminalColors, TerminalSelectDrag, context_menu_entries,
+    DEFAULT_CELL_H, DEFAULT_CELL_W, MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, TabRowCaches,
+    TerminalSelectDrag, context_menu_entries, retained::PaneDrawing,
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
 use aiden_terminal::sessions::{WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
@@ -36,6 +36,10 @@ use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx};
 use crate::app::{App, WakeSlot};
 use crate::hosts::kit;
 use crate::quick_view::active_workspace_info;
+
+mod panes;
+
+pub use panes::on_ime;
 
 /// The top bar's terminal toggle (`data-terminal-toggle`).
 pub const TERMINAL_TOGGLE_KEY: &str = aiden_shell::top_bar::TERMINAL_TOGGLE_KEY;
@@ -97,6 +101,8 @@ pub struct TerminalState {
     clock: Arc<SystemClock>,
     /// Each pane's last built screen rows, reused while its revision is unchanged.
     row_caches: std::cell::RefCell<TabRowCaches>,
+    /// How the panes were last drawn, so a change to one screen redraws only that screen.
+    drawn: panes::DrawnPanes,
 }
 
 /// What a new shell needs from the app: the active workspace, its folder, and the environment
@@ -201,6 +207,7 @@ impl Default for TerminalState {
             last_seen_revision: 0,
             clock: Arc::new(SystemClock::new()),
             row_caches: std::cell::RefCell::default(),
+            drawn: panes::DrawnPanes::default(),
         }
     }
 }
@@ -266,6 +273,7 @@ impl TerminalState {
         if self.workspace_id.as_deref() != Some(workspace_id) {
             self.panes.clear();
             self.row_caches.take();
+            self.drawn = panes::DrawnPanes::default();
             self.layout_ids.clear();
             self.split_direction = SplitDirection::Single;
             self.active_pane_id = None;
@@ -560,7 +568,8 @@ pub fn next_wake_delay(s: &App) -> Option<Duration> {
         .and_then(|(_, drag)| drag.wake_in_ms(now_ms))
         .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or_default()));
     let detach = s.terminal.row_caches.borrow().wake_in_ms(now_ms).and_then(|ms| u64::try_from(ms).ok());
-    let other = autoscroll.into_iter().chain(detach.map(Duration::from_millis)).min();
+    let caret = panes::ime_wake(s, now_ms);
+    let other = autoscroll.into_iter().chain(detach.map(Duration::from_millis)).chain(caret).min();
     if !active_cursor_should_blink(s) {
         return other;
     }
@@ -594,11 +603,13 @@ fn sync_find_query(s: &mut App) -> bool {
 /// Polls the terminal drawer's closing animation, DEC 2026 synchronized output deadlines,
 /// cursor blink phase (respecting reduced-motion), and find query sync,
 /// and picks up PTY output and foreground program changes (read off the UI thread by each
-/// session). Returns `true` only when visible terminal state changed, so an idle terminal never
-/// re-renders. Each session wakes the app on output, on a changed foreground program, and at an
+/// session). Returns `true` only when the window must be drawn; a change to a pane's screen alone
+/// redraws that screen, and an idle terminal never re-renders. Each session wakes the app on output, on a changed foreground program, and at an
 /// open synchronized redraw's timeout.
-pub fn poll(s: &mut App) -> bool {
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
+    // Changes only the panes' screens show, which are redrawn alone.
+    let mut screens = false;
     // A menu closed by hiding, moving or closing its terminal gives back its layer.
     if s.terminal.context_menu.is_none() && s.terminal.menu_state.open {
         s.terminal.menu_state.set_open(&mut s.shell.layers, false, false);
@@ -632,7 +643,7 @@ pub fn poll(s: &mut App) -> bool {
     {
         match s.terminal.pane_by_id_mut(pane_id) {
             Some(pane) => {
-                changed |= pane.with_screen_mut(|vt| drag.tick(vt, now_ms));
+                screens |= pane.with_screen_mut(|vt| drag.tick(vt, now_ms));
                 s.terminal.selection_drag = Some((pane_id, drag));
             }
             None => s.terminal.selection_drag = None,
@@ -642,7 +653,7 @@ pub fn poll(s: &mut App) -> bool {
     let real_now_ms = s.terminal.clock.now_ms();
     for pane in &s.terminal.panes {
         if pane.tick_sync(real_now_ms) {
-            changed = true;
+            screens = true;
         }
     }
 
@@ -658,11 +669,11 @@ pub fn poll(s: &mut App) -> bool {
                 s.terminal.find_epoch = s.terminal.find_epoch.wrapping_add(1);
             }
         }
-        changed = true;
+        screens = true;
     }
 
     if sync_find_query(s) {
-        changed = true;
+        screens = true;
     }
 
     // Tabs hidden for long give back their drawn rows and spare buffers.
@@ -670,6 +681,7 @@ pub fn poll(s: &mut App) -> bool {
     let tabs = s.terminal.panes.iter().map(|pane| (pane.id, shown.contains(&pane.id)));
     let detached = s.terminal.row_caches.borrow_mut().sweep(tabs, now_ms);
     s.terminal.panes.iter().filter(|pane| detached.contains(&pane.id)).for_each(LocalPty::release_spare_memory);
+    panes::sweep(s);
 
     // Cursor blink: steady (always on) when reduced-motion is enabled, unfocused, or not blinking.
     if active_cursor_should_blink(s) {
@@ -679,15 +691,16 @@ pub fn poll(s: &mut App) -> bool {
         if phase_on != s.terminal.cursor_on {
             s.terminal.cursor_on = phase_on;
             s.terminal.cursor_blink_epoch = s.terminal.cursor_blink_epoch.wrapping_add(1);
-            changed = true;
+            screens = true;
         }
     } else if !s.terminal.cursor_on {
         s.terminal.cursor_on = true;
         s.terminal.cursor_blink_epoch = s.terminal.cursor_blink_epoch.wrapping_add(1);
-        changed = true;
+        screens = true;
     }
 
-    changed
+    changed |= screens && !panes::redraw(s, tx);
+    changed | panes::follow_focus(s, tx)
 }
 
 /// Opens the terminal drawer for the active workspace, spawning its first PTY if needed.
@@ -979,12 +992,7 @@ fn handle_terminal_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     let now_ms = s.now();
     s.terminal.reset_cursor_blink(now_ms);
-    let Some(pane) = s.terminal.active_pane_mut() else { return false };
-    pane.with_screen_mut(|vt| {
-        vt.scroll_to_bottom();
-    });
-    pane.write_input(&bytes);
-    true
+    panes::type_bytes(s, &bytes, _tx)
 }
 
 /// Reads the clipboard and pastes its text into `pane_id` (`pasteFromClipboard`).
@@ -1291,6 +1299,7 @@ impl TerminalHost for App {
                 if let Some(pane) = self.terminal.pane_by_id_mut(id) {
                     pane.with_screen_mut(|vt| drag.move_to(vt, pointer, now_ms));
                     self.terminal.selection_drag = Some((id, drag));
+                    panes::redraw_only(self, id, tx);
                 }
             }
             TerminalSelectDrag::End => {
@@ -1300,6 +1309,10 @@ impl TerminalHost for App {
                 }
             }
         }
+    }
+
+    fn terminal_pane_drawing(&self, pane_id: usize) -> Option<PaneDrawing> {
+        panes::drawing(self, pane_id)
     }
 
     fn terminal_hover_cell(&mut self, pane_id: usize, cell: Option<(usize, usize)>, mods: Mods) {
@@ -1317,122 +1330,13 @@ impl TerminalHost for App {
     }
 }
 
-fn build_drawer_props(s: &App, code_style: rune::TextStyle) -> Option<TerminalDrawerProps<'_>> {
-    let can_open = active_workspace_info(s).is_some();
-    if !can_open {
-        return None;
-    }
-    let tabs: Vec<(usize, String, Option<String>)> = s
-        .terminal
-        .panes
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.id, format!("Terminal {}", i + 1), p.foreground_command()))
-        .collect();
-
-    let colors =
-        TerminalColors::from_cascade(aiden_theme::statics::Cascade::applied(s.applied.scheme, &s.applied.tokens));
-    let visible_ids = s.terminal.visible_pane_ids();
-    let mut caches = s.terminal.row_caches.borrow_mut();
-    let panes: Vec<TerminalPaneView> = visible_ids
-        .into_iter()
-        .filter_map(|id| {
-            let pane = s.terminal.pane_by_id(id)?;
-            let label = s.terminal.label_for_pane(id);
-            let fg = pane.foreground_command();
-            let is_active = s.terminal.active_pane_id == Some(id);
-            let cursor_on = if is_active { s.terminal.cursor_on } else { true };
-            let find_matches =
-                if is_active && s.terminal.find.open { s.terminal.find.matches.clone() } else { Vec::new() };
-            let active_find_match =
-                if is_active && s.terminal.find.open { s.terminal.find.active_match() } else { None };
-            let hovered_link =
-                s.terminal.hovered_link.as_ref().filter(|(pid, _)| *pid == id).map(|(_, link)| link.range);
-            let hovered_link_cursor = hovered_link.is_some();
-            let cache_rev = pane
-                .revision()
-                .wrapping_mul(31)
-                .wrapping_add(if is_active { s.terminal.cursor_blink_epoch } else { 0 })
-                .wrapping_mul(31)
-                .wrapping_add(if is_active { s.terminal.find_epoch } else { 0 })
-                .wrapping_mul(31)
-                .wrapping_add(s.terminal.hovered_link_epoch);
-            let rows = caches.tab(id).rows(cache_rev, &colors, code_style, || {
-                pane.with_screen(|vt| GridSource {
-                    lines: vt.visible_rows(),
-                    first_abs_row: vt.scrollback_len().saturating_sub(vt.viewport_offset()),
-                    selection: vt.selection(),
-                    cursor: cursor_on.then(|| vt.visible_cursor()).flatten(),
-                    find_matches: find_matches.clone(),
-                    active_find_match,
-                    hovered_link,
-                })
-            });
-            let view = pane.with_screen(|vt| {
-                let first_abs_row = vt.scrollback_len().saturating_sub(vt.viewport_offset());
-                let visible_count = usize::from(vt.rows());
-                let visible_marks = vt
-                    .prompt_marks()
-                    .iter()
-                    .filter(|m| m.abs_row >= first_abs_row && m.abs_row < first_abs_row + visible_count)
-                    .map(|m| (m.abs_row - first_abs_row, m.kind))
-                    .collect();
-                TerminalPaneView {
-                    id,
-                    label,
-                    foreground_command: fg,
-                    cols: vt.cols(),
-                    rows,
-                    visible_cursor: cursor_on.then(|| vt.visible_cursor()).flatten(),
-                    visible_text: vt.visible_text(),
-                    first_abs_row,
-                    selection: vt.selection(),
-                    selection_action_visible: vt.selection_action_visible(),
-                    is_mouse_tracking: vt.is_mouse_tracking(),
-                    visible_marks,
-                    hovered_link_cursor,
-                }
-            });
-            Some(view)
-        })
-        .collect();
-    drop(caches);
-
-    let hide_shortcut = s.bindings().get(aiden_keymap::CommandId::TerminalToggle).map(|binding| {
-        let platform = aiden_keymap::accelerator::KeyboardPlatform::from_host(s.env.platform);
-        aiden_keymap::accelerator::pretty_accelerator_for_platform(Some(binding), platform)
-    });
-    let window_height = s.viewport().1.max(MIN_DRAWER_HEIGHT + MIN_CHAT_HEIGHT);
-    let clamped_height = clamp_drawer_height(s.terminal.height, window_height);
-    Some(TerminalDrawerProps {
-        placement: s.terminal.placement,
-        colors,
-        hide_shortcut,
-        height: clamped_height,
-        window_height,
-        closing: s.terminal.is_closing(),
-        can_open,
-        split_direction: s.terminal.split_direction,
-        tabs,
-        panes,
-        active_pane_id: s.terminal.active_pane_id,
-        find: TerminalFindProps {
-            open: s.terminal.find.open,
-            edit: &s.terminal.find_edit,
-            match_count_label: s.terminal.find.match_count_label(),
-            has_matches: !s.terminal.find.matches.is_empty(),
-        },
-    })
-}
-
 /// Renders the bottom terminal drawer when docked at the bottom.
 pub fn drawer(s: &App) -> Option<El> {
     if !s.terminal.is_visible() || s.terminal.placement != TerminalPlacement::Bottom {
         return None;
     }
     let (p, t, m) = kit(s);
-    let props = build_drawer_props(s, t.code)?;
-    Some(terminal_drawer::<App>(props, &p, &t, &m))
+    panes::draw(s, &p, &t, &m)
 }
 
 /// Renders the terminal drawer inside the Environment side panel when docked to the side.
@@ -1441,8 +1345,7 @@ pub fn side_drawer(s: &App) -> Option<El> {
         return None;
     }
     let (p, t, m) = kit(s);
-    let props = build_drawer_props(s, t.code)?;
-    Some(terminal_drawer::<App>(props, &p, &t, &m))
+    panes::draw(s, &p, &t, &m)
 }
 
 /// Renders terminal overlays (right-click context menu + close-running alertdialog).

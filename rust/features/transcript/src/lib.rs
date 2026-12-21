@@ -22,8 +22,10 @@ pub mod host;
 pub mod hover_surfaces;
 pub mod html_frame;
 pub mod image_generation;
+pub mod jump_button;
 pub mod link_open;
 pub mod list;
+pub mod mermaid;
 // NOTE S-final2: `AgentNoticeCard`.
 pub mod notice_card;
 pub mod reasoning;

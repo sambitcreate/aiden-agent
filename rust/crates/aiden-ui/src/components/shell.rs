@@ -147,9 +147,7 @@ impl SplitView {
             // also clip the compact sheet's `shadow-dialog`, which CSS paints outside the box.
             .child(inner);
         if compact_overlay {
-            for sh in p.elevation.dialog {
-                aside = aside.box_shadow(crate::pal::to_shadow(sh));
-            }
+            aside = p.apply_shadows(aside, p.elevation.dialog);
         }
         if hidden {
             aside = aside.inert().a11y_hidden();

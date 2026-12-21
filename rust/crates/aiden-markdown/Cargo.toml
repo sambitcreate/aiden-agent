@@ -13,7 +13,7 @@ aiden-core.workspace = true
 aiden-ui.workspace = true
 aiden-icons.workspace = true
 aiden-theme.workspace = true
-rune-kit = { workspace = true, features = ["markdown"] }
+rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
 
 [dev-dependencies]
 aiden-rune-test.workspace = true

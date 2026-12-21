@@ -1124,7 +1124,14 @@ fn presentation_overlay(s: &App) -> Option<El> {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
-    crate::kernel_features::observe_system(s, dark, cx.system_reduced_motion());
+    crate::kernel_features::observe_system(
+        s,
+        dark,
+        cx.system_reduced_motion(),
+        cx.system_increased_contrast(),
+        cx.system_contrast(),
+        cx.render_tier(),
+    );
     // The root's size is the window's: the shell, Settings, onboarding and the toaster lay
     // out at it (`App::set_viewport` applies a change on the next poll).
     if let Some([w, h]) = cx.layout_size("app") {
@@ -1155,7 +1162,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             s,
             cx,
             aiden_feature_scheduled::task_view::render_scheduled_tasks_view(s, &{
-                let l = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);
+                let l = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
+                    .with_system_and_tier(cx.system_contrast(), cx.render_tier());
                 crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t)
             }),
         ),
@@ -1290,7 +1298,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             s.shell.host,
             s.shell.translucent_sidebar,
             cx.is_reduced_motion(),
-        );
+        )
+        .with_system_and_tier(cx.system_contrast(), cx.render_tier());
         aiden_shell::window_controls::window_controls(
             s.shell_cores.window.maximized,
             s.shell_cores.window.full_screen,
@@ -1358,7 +1367,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(layer(d));
     }
     // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).
-    let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);
+    let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
+        .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     if let Some(d) = aiden_feature_settings::memory::delete_dialog(s, &settings_look) {
         root = root.child(layer(d));
     }

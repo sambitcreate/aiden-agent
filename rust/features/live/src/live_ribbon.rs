@@ -1030,6 +1030,8 @@ pub struct LiveRibbonState {
     pub placement: Arc<Mutex<LiveRibbonPlacementState>>,
     /// The wave, kept while the ribbon is mounted; `None` until the ribbon first shows.
     pub wave: Arc<Mutex<Option<LiveRibbonWaveState>>>,
+    /// Where the wave is drawn, apart from the rest of the pill.
+    pub wave_island: Arc<rune::RetainedRegion>,
     /// Whether the next press of the Live shortcut ends Live; shared with the window's
     /// [`crate::live_dock::LiveDock`].
     pub stop_arm: LiveStopArm,
@@ -1061,6 +1063,7 @@ impl Default for LiveRibbonState {
             menu: Arc::new(Mutex::new(LiveRibbonMenuState::default())),
             placement: Arc::new(Mutex::new(LiveRibbonPlacementState::default())),
             wave: Arc::new(Mutex::new(None)),
+            wave_island: Self::new_wave_island(),
             stop_arm: LiveStopArm::default(),
             preferences_listener: None,
             offset_listener: None,
@@ -1115,7 +1118,7 @@ impl LiveRibbonState {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -1574,34 +1577,6 @@ fn ribbon_width(viewport: f32) -> f32 {
     LIVE_RIBBON_WIDTH.min(viewport - 32.0)
 }
 
-/// The level the wave follows: Live's voice while it speaks, yours while it listens.
-fn ribbon_level(state: &LiveRibbonState, kind: LiveRibbonStateKind) -> f64 {
-    match kind {
-        LiveRibbonStateKind::Speaking => state.output_level,
-        LiveRibbonStateKind::Listening if !state.muted => state.mic_level,
-        _ => 0.0,
-    }
-}
-
-/// Feeds the mounted wave what the pill shows now and draws it.
-fn ribbon_wave(state: &LiveRibbonState, kind: LiveRibbonStateKind, compact: bool, p: &Pal) -> El {
-    let props = LiveRibbonWaveProps {
-        motion: LiveRibbonMotion::from_state(kind),
-        colors: state.ribbon_colors(),
-        width: if compact { 72.0 } else { 168.0 },
-        height: if compact { 40.0 } else { 48.0 },
-        accent: p.accent,
-        ink: hex(LIVE_GLASS_INK_HEX),
-    };
-    let mut mounted = lock(&state.wave);
-    let wave = mounted.get_or_insert_with(|| LiveRibbonWaveState::new(props, Some(state.reduce_motion), false));
-    wave.set_props(props);
-    wave.set_reduce_motion(Some(state.reduce_motion), false);
-    wave.set_visible(!state.hidden);
-    wave.set_level(ribbon_level(state, kind));
-    live_ribbon_wave(wave)
-}
-
 /// What the pill says beside the wave while it is compact.
 fn ribbon_words(activity: Option<&LiveActivity>, t: &Type) -> El {
     let (key, title, detail) = match activity {
@@ -1665,7 +1640,15 @@ fn ribbon_column<S: 'static>(
     for shadow in glass_shadows(p.dark) {
         pill = pill.box_shadow(shadow);
     }
-    pill = pill.child(ribbon_wave(state, kind, compact, p));
+    let wave = LiveRibbonWaveProps {
+        motion: LiveRibbonMotion::from_state(kind),
+        colors: state.ribbon_colors(),
+        width: if compact { 72.0 } else { 168.0 },
+        height: if compact { 40.0 } else { 48.0 },
+        accent: p.accent,
+        ink,
+    };
+    pill = pill.child(crate::wave_island::ribbon_wave::<S>(state, wave));
     pill = pill.child(if compact {
         ribbon_words(view.activity.as_ref(), t)
     } else {

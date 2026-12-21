@@ -74,9 +74,21 @@ impl Look {
     /// The look of an applied appearance.
     pub fn applied(applied: &aiden_theme::AppliedAppearance, reduced_motion: bool) -> Self {
         Self {
-            p: aiden_ui::Pal::new(applied),
+            p: aiden_ui::Pal::cached(applied),
             t: aiden_ui::Type::of(applied),
             m: aiden_ui::Motion::new(reduced_motion),
         }
+    }
+
+    /// Adapts this look for an OS forced-colors palette (`Cx::system_contrast()`) and settled
+    /// rendering tier (`Cx::render_tier()`).
+    #[must_use]
+    pub fn with_system_and_tier(
+        mut self,
+        system_contrast: Option<rune::SystemContrast>,
+        render_tier: Option<rune::RenderTier>,
+    ) -> Self {
+        self.p = self.p.with_system_contrast(system_contrast).with_render_tier(render_tier);
+        self
     }
 }

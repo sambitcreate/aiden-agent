@@ -862,7 +862,9 @@ pub static VOICE_DOWNLOADS: Slot<Vec<(String, std::sync::mpsc::Receiver<ModelDow
 
 slot_feature!(
     /// [`VOICE_DOWNLOADS`]' owner.
-    VoiceDownloads, "voice-downloads", [VOICE_DOWNLOADS]
+    VoiceDownloads,
+    "voice-downloads",
+    [VOICE_DOWNLOADS]
 );
 
 /// Manage Models → Download (`localVoice:downloadModel`): downloads from the catalog's pinned URL

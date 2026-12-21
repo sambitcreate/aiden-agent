@@ -9,7 +9,7 @@ use rune::{El, Key, KeyEvent, Tx, col, el, row, text};
 
 use crate::components::button::control_shadows;
 use crate::focus::FocusExt;
-use crate::pal::{Pal, to_shadow};
+use crate::pal::Pal;
 use crate::shape::ShapeExt;
 use crate::typo::Type;
 
@@ -17,7 +17,7 @@ use crate::typo::Type;
 type Select<S> = Rc<dyn Fn(&mut S, &str)>;
 
 fn pressed_shadows(p: &Pal) -> Vec<rune::Shadow> {
-    p.elevation.control_pressed.iter().map(to_shadow).collect()
+    p.shadows_for(p.elevation.control_pressed)
 }
 
 fn with_shadows(mut e: El, shadows: Vec<rune::Shadow>) -> El {

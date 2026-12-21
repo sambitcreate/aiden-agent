@@ -18,7 +18,7 @@ use aiden_theme::resolve::ResolvedTokens;
 use aiden_theme::statics::{Cascade, elevations};
 use aiden_theme::tokens::{Elevations, ShadowSpec};
 use aiden_theme::{AppliedAppearance, Rgba, Scheme};
-use rune::{Color, Shadow};
+use rune::{Color, El, RenderTier, Shadow, SystemContrast};
 
 /// A fully transparent colour (what an unknown token resolves to).
 pub const CLEAR: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
@@ -110,6 +110,9 @@ pub struct Pal {
     /// The opaque window base (`#f6f7f9` light, `#181b21` dark) under translucent surfaces.
     pub window_base: Color,
     pub elevation: &'static Elevations,
+    /// `true` when `Cx::render_tier()` has settled on a CPU or software-GPU fallback tier;
+    /// views skip blurred box-shadows and word/scroll edge-fade masks to keep CPU paint fast.
+    pub settled_software: bool,
 }
 
 impl Pal {
@@ -130,6 +133,79 @@ impl Pal {
                 cache.get_or_build(applied)
             })
             .unwrap_or_else(|_| Self::new(applied))
+    }
+
+    /// [`Self::cached`] adapted for an optional OS forced-colors [`SystemContrast`] palette and
+    /// settled [`RenderTier`] (`W5B-4`). When both are `None` / hardware GPU, this is bit-identical
+    /// to [`Self::cached`] with zero allocations.
+    #[must_use]
+    pub fn cached_for(
+        applied: &AppliedAppearance,
+        system_contrast: Option<SystemContrast>,
+        render_tier: Option<RenderTier>,
+    ) -> Self {
+        Self::cached(applied).with_system_contrast(system_contrast).with_render_tier(render_tier)
+    }
+
+    /// Applies an OS forced-colors palette (`Cx::system_contrast()`) when active (`Some`).
+    ///
+    /// Returns `self` unchanged when `contrast` is `None`, preserving every theme preset token.
+    ///
+    /// Every surface that Aiden consumers paint `self.text` or `self.toolbar_icon` directly onto
+    /// (`control`, `control_hover`, `control_active`, `list_hover`, `list_selection`) is kept at
+    /// `>= 4.5:1` WCAG AA contrast against `sc.text`: `sc.button` is used only when legible with
+    /// `sc.text` (falling back to `sc.window` when `sc.button` is inverted for `sc.button_text`),
+    /// and hover/selection fills tint toward `sc.highlight` while clamping tint strength so text
+    /// stays readable across dark and light forced-colors themes (including Windows High Contrast
+    /// Black/Aquatic/Dusk/Night Sky/Desert).
+    #[must_use]
+    pub fn with_system_contrast(mut self, contrast: Option<SystemContrast>) -> Self {
+        let Some(sc) = contrast else { return self };
+        const MIN_TEXT_CONTRAST: f32 = 4.5;
+        self.dark = relative_luminance(sc.window) < 0.2;
+        self.text = sc.text;
+        self.toolbar_icon = sc.text;
+        self.text2 = sc.text;
+        self.text3 = sc.disabled;
+        self.text4 = sc.disabled;
+        self.background = sc.window;
+        self.sidebar = sc.window;
+        self.popover = sc.window;
+        self.context_bar = sc.window;
+        // `Pal` paints `self.text` (`sc.text`) on `self.control` without a separate
+        // `control_foreground` slot: adopt `sc.button` when it is legible with `sc.text` (or
+        // shares the same polarity as `sc.button_text`), and fall back to `sc.window` when an OS
+        // theme inverts `sc.button` specifically for `sc.button_text`.
+        let button_legible_with_text = contrast_ratio(sc.text, sc.button) >= MIN_TEXT_CONTRAST
+            || (contrast_ratio(sc.button_text, sc.button) < MIN_TEXT_CONTRAST
+                && contrast_ratio(sc.text, sc.button) >= contrast_ratio(sc.text, sc.window));
+        let control_fill = if button_legible_with_text { sc.button } else { sc.window };
+        self.control = control_fill;
+        self.control_hover = tint_for_min_contrast(control_fill, sc.highlight, sc.text, 0.12, MIN_TEXT_CONTRAST);
+        self.control_active = tint_for_min_contrast(control_fill, sc.highlight, sc.text, 0.22, MIN_TEXT_CONTRAST);
+        self.input = sc.window;
+        self.well = sc.window;
+        self.list_hover = tint_for_min_contrast(sc.window, sc.highlight, sc.text, 0.12, MIN_TEXT_CONTRAST);
+        self.list_selection = tint_for_min_contrast(sc.window, sc.highlight, sc.text, 0.22, MIN_TEXT_CONTRAST);
+        self.border_field = sc.text;
+        self.separator = sc.text;
+        self.accent = sc.highlight;
+        self.accent_text = if contrast_ratio(sc.link, sc.window) >= MIN_TEXT_CONTRAST { sc.link } else { sc.text };
+        self.accent_foreground = sc.highlight_text;
+        self.match_text = sc.highlight_text;
+        self.fill_accent =
+            Fill { rest: sc.highlight, foreground: sc.highlight_text, hover: sc.highlight, active: sc.highlight };
+        self.focus_ring = sc.highlight;
+        self.glass = sc.window;
+        self.window_base = sc.window;
+        self
+    }
+
+    /// Marks whether the active window settled on a software rendering tier (`Cx::render_tier()`).
+    #[must_use]
+    pub const fn with_render_tier(mut self, tier: Option<RenderTier>) -> Self {
+        self.settled_software = crate::platform::settled_software(tier);
+        self
     }
 
     /// The palette before any appearance is applied (static fallbacks).
@@ -206,6 +282,7 @@ impl Pal {
             glass: k("--glass-fill"),
             window_base,
             elevation: elevations(scheme),
+            settled_software: false,
         }
     }
 
@@ -217,6 +294,37 @@ impl Pal {
     /// An elevation as Rune shadows.
     pub fn shadows(layers: &[ShadowSpec]) -> Vec<Shadow> {
         layers.iter().map(to_shadow).collect()
+    }
+
+    /// Elevation shadows adapted for the active render tier: skips blurred shadow layers
+    /// (`blur > 0.0`) on settled software rendering tiers (`SoftwareCpu` / `SoftwareGpu`), while
+    /// keeping crisp 0-blur hairline layers and preserving every shadow on GPU/pending tiers.
+    #[must_use]
+    pub fn shadows_for(&self, layers: &[ShadowSpec]) -> Vec<Shadow> {
+        layers.iter().filter(|s| !self.settled_software || s.blur <= 0.0).map(to_shadow).collect()
+    }
+
+    /// Attaches [`Self::shadows_for`] to `el`.
+    #[must_use]
+    pub fn apply_shadows(&self, mut el: El, layers: &[ShadowSpec]) -> El {
+        for shadow in self.shadows_for(layers) {
+            el = el.box_shadow(shadow);
+        }
+        el
+    }
+
+    /// Applies `.scroll_edge_fade(fade_px)` on hardware/pending tiers, skipping the alpha fade
+    /// mask on settled software fallback (`settled_software`).
+    #[must_use]
+    pub fn apply_scroll_edge_fade(&self, el: El, fade_px: f32) -> El {
+        if self.settled_software || fade_px <= 0.0 { el } else { el.scroll_edge_fade(fade_px) }
+    }
+
+    /// Whether per-word / per-character fade masks should be skipped (settled software fallback).
+    #[inline]
+    #[must_use]
+    pub const fn skip_word_fade_masks(&self) -> bool {
+        self.settled_software
     }
 }
 
@@ -308,6 +416,59 @@ fn resolve_window_base(base_hex: &str, surface_bg: Option<Rgba>) -> Color {
         ((f32::from(fg) * a) + (f32::from(dst) * (1.0 - a))).round().clamp(0.0, 255.0) as u8
     };
     to_color(Rgba::new(blend(bg.r, br), blend(bg.g, bg_c), blend(bg.b, bb), 1.0))
+}
+
+/// WCAG 2.x relative luminance on Rune's linear RGB channels.
+fn relative_luminance(c: Color) -> f32 {
+    0.2126 * c.r.clamp(0.0, 1.0) + 0.7152 * c.g.clamp(0.0, 1.0) + 0.0722 * c.b.clamp(0.0, 1.0)
+}
+
+/// WCAG 2.x contrast ratio between two opaque linear colours (`1.0..=21.0`).
+fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Linearly blends `tint` over `base` by `alpha`, clamped to an opaque colour.
+fn mix_opaque(base: Color, tint: Color, alpha: f32) -> Color {
+    let t = alpha.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color {
+        r: (base.r * inv + tint.r * t).clamp(0.0, 1.0),
+        g: (base.g * inv + tint.g * t).clamp(0.0, 1.0),
+        b: (base.b * inv + tint.b * t).clamp(0.0, 1.0),
+        a: 1.0,
+    }
+}
+
+/// Tints `base` toward `tint` by up to `target_alpha` while keeping `contrast_ratio(ink, result)`
+/// at or above `min_ratio` whenever `base` itself satisfies `min_ratio`.
+fn tint_for_min_contrast(base: Color, tint: Color, ink: Color, target_alpha: f32, min_ratio: f32) -> Color {
+    let candidate = mix_opaque(base, tint, target_alpha);
+    if contrast_ratio(ink, candidate) >= min_ratio {
+        return candidate;
+    }
+    let base_ratio = contrast_ratio(ink, base);
+    if base_ratio < min_ratio {
+        return if contrast_ratio(ink, candidate) > base_ratio { candidate } else { base };
+    }
+    let l_ink = relative_luminance(ink);
+    let l_base = relative_luminance(base);
+    let l_tint = relative_luminance(tint);
+    let max_alpha = if l_ink >= l_base && l_tint > l_base {
+        let l_max = (l_ink + 0.05) / min_ratio - 0.05;
+        ((l_max - l_base) / (l_tint - l_base)).clamp(0.0, target_alpha)
+    } else if l_ink < l_base && l_tint < l_base {
+        let l_min = (l_ink + 0.05) * min_ratio - 0.05;
+        ((l_base - l_min) / (l_base - l_tint)).clamp(0.0, target_alpha)
+    } else {
+        target_alpha
+    };
+    let clamped = (max_alpha - 1e-4).max(0.0);
+    let adjusted = mix_opaque(base, tint, clamped);
+    if contrast_ratio(ink, adjusted) >= min_ratio { adjusted } else { base }
 }
 
 #[cfg(test)]
@@ -447,5 +608,174 @@ mod tests {
         cache.rest();
         assert_eq!(cache.entries.len(), 1);
         assert!(cache.entries[0].tokens == newest, "a rest keeps the most recent palette");
+    }
+
+    #[test]
+    fn system_contrast_and_settled_software_adapt_palette_and_skip_blurred_shadows() {
+        let base = Pal::fallback(Scheme::Dark);
+        assert!(!base.settled_software);
+        assert!(!base.skip_word_fade_masks());
+        assert_eq!(format!("{:?}", base.with_system_contrast(None)), format!("{base:?}"));
+        assert!(!base.with_render_tier(None).settled_software);
+        assert!(!base.with_render_tier(Some(RenderTier::HardwareGpu)).settled_software);
+
+        let soft_cpu = base.with_render_tier(Some(RenderTier::SoftwareCpu));
+        let soft_gpu = base.with_render_tier(Some(RenderTier::SoftwareGpu));
+        assert!(soft_cpu.settled_software && soft_cpu.skip_word_fade_masks());
+        assert!(soft_gpu.settled_software && soft_gpu.skip_word_fade_masks());
+
+        let gpu_shadows = base.shadows_for(base.elevation.popover);
+        assert!(gpu_shadows.iter().any(|s| s.blur > 0.0), "GPU popover elevation should include blurred shadow");
+        let cpu_shadows = soft_cpu.shadows_for(soft_cpu.elevation.popover);
+        assert!(cpu_shadows.iter().all(|s| s.blur <= 0.0), "settled software must skip all blurred shadows");
+        assert!(cpu_shadows.len() < gpu_shadows.len(), "blurred layers must be dropped on settled software");
+
+        let sc = SystemContrast {
+            window: Color::BLACK,
+            text: Color::WHITE,
+            highlight: Color { r: 0.0, g: 1.0, b: 1.0, a: 1.0 },
+            highlight_text: Color::BLACK,
+            disabled: Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 },
+            button: Color { r: 0.1, g: 0.1, b: 0.1, a: 1.0 },
+            button_text: Color::WHITE,
+            link: Color { r: 1.0, g: 1.0, b: 0.0, a: 1.0 },
+        };
+        let forced = base.with_system_contrast(Some(sc));
+        assert!(forced.dark);
+        assert_eq!(forced.background, sc.window);
+        assert_eq!(forced.text, sc.text);
+        assert_eq!(forced.accent, sc.highlight);
+        assert_eq!(forced.accent_foreground, sc.highlight_text);
+        assert_eq!(forced.accent_text, sc.link);
+        assert_eq!(forced.text3, sc.disabled);
+        assert_eq!(forced.control, sc.button);
+        assert_eq!(forced.focus_ring, sc.highlight);
+        assert_eq!(forced.fill_accent.rest, sc.highlight);
+        assert_eq!(forced.fill_accent.foreground, sc.highlight_text);
+    }
+
+    #[test]
+    fn forced_colors_consumer_ink_surface_pairs_preserve_wcag_aa_contrast() {
+        let hex = |r: u8, g: u8, b: u8| to_color(Rgba::rgb(r, g, b));
+        let palettes: [(&str, SystemContrast, bool); 6] = [
+            (
+                "Windows 11 Aquatic",
+                SystemContrast {
+                    window: hex(0x20, 0x20, 0x20),
+                    text: hex(0xff, 0xff, 0xff),
+                    highlight: hex(0x8e, 0xe3, 0xf0),
+                    highlight_text: hex(0x26, 0x3b, 0x50),
+                    disabled: hex(0xa6, 0xa6, 0xa6),
+                    button: hex(0x20, 0x20, 0x20),
+                    button_text: hex(0xff, 0xff, 0xff),
+                    link: hex(0x75, 0xe9, 0xfc),
+                },
+                true,
+            ),
+            (
+                "Windows 11 Desert",
+                SystemContrast {
+                    window: hex(0xff, 0xfa, 0xef),
+                    text: hex(0x3d, 0x3d, 0x3d),
+                    highlight: hex(0x90, 0x39, 0x09),
+                    highlight_text: hex(0xff, 0xf5, 0xe3),
+                    disabled: hex(0x6d, 0x6d, 0x6d),
+                    button: hex(0xff, 0xfa, 0xef),
+                    button_text: hex(0x3d, 0x3d, 0x3d),
+                    link: hex(0x1c, 0x5e, 0x75),
+                },
+                false,
+            ),
+            (
+                "Windows 11 Dusk",
+                SystemContrast {
+                    window: hex(0x2d, 0x32, 0x36),
+                    text: hex(0xff, 0xff, 0xff),
+                    highlight: hex(0xa1, 0xbf, 0xde),
+                    highlight_text: hex(0x21, 0x2d, 0x3b),
+                    disabled: hex(0xa6, 0xa6, 0xa6),
+                    button: hex(0x2d, 0x32, 0x36),
+                    button_text: hex(0xff, 0xff, 0xff),
+                    link: hex(0x70, 0xeb, 0xde),
+                },
+                true,
+            ),
+            (
+                "Windows 11 Night Sky",
+                SystemContrast {
+                    window: hex(0x00, 0x00, 0x00),
+                    text: hex(0xff, 0xff, 0xff),
+                    highlight: hex(0xd6, 0xb4, 0xfd),
+                    highlight_text: hex(0x2b, 0x2b, 0x2b),
+                    disabled: hex(0xa6, 0xa6, 0xa6),
+                    button: hex(0x00, 0x00, 0x00),
+                    button_text: hex(0xff, 0xff, 0xff),
+                    link: hex(0x80, 0x80, 0xff),
+                },
+                true,
+            ),
+            (
+                "Windows High Contrast Black (bright cyan/yellow)",
+                SystemContrast {
+                    window: Color::BLACK,
+                    text: Color::WHITE,
+                    highlight: hex(0x1a, 0xeb, 0xff),
+                    highlight_text: Color::BLACK,
+                    disabled: hex(0x3f, 0xf2, 0x3f),
+                    button: Color::BLACK,
+                    button_text: Color::WHITE,
+                    link: hex(0xff, 0xff, 0x00),
+                },
+                true,
+            ),
+            (
+                "Inverted button surface (light button on dark window)",
+                SystemContrast {
+                    window: Color::BLACK,
+                    text: Color::WHITE,
+                    highlight: hex(0xff, 0xff, 0x00),
+                    highlight_text: Color::BLACK,
+                    disabled: hex(0xa6, 0xa6, 0xa6),
+                    button: Color::WHITE,
+                    button_text: Color::BLACK,
+                    link: hex(0x80, 0xff, 0xff),
+                },
+                true,
+            ),
+        ];
+
+        let base = Pal::fallback(Scheme::Dark);
+        for (name, sc, expected_dark) in palettes {
+            let p = base.with_system_contrast(Some(sc));
+            assert_eq!(p.dark, expected_dark, "{name}: dark flag");
+            let pairs = [
+                ("text on background", p.text, p.background),
+                ("text on control (button.rs Muted)", p.text, p.control),
+                ("text on control_hover (button.rs hover)", p.text, p.control_hover),
+                ("text on control_active (button.rs active)", p.text, p.control_active),
+                ("toolbar_icon on control_hover", p.toolbar_icon, p.control_hover),
+                ("text on list_hover (chat_row.rs hover)", p.text, p.list_hover),
+                ("text on list_selection (chat_row.rs / appearance.rs checked)", p.text, p.list_selection),
+                ("text2 on control (widgets.rs unchecked radio)", p.text2, p.control),
+                (
+                    "fill_accent.foreground on fill_accent.rest (Primary button)",
+                    p.fill_accent.foreground,
+                    p.fill_accent.rest,
+                ),
+                ("accent_text on background (links)", p.accent_text, p.background),
+            ];
+            for (pair_name, fg, bg) in pairs {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: {pair_name} contrast ratio {ratio:.2}:1 is below WCAG AA 4.5:1 (fg={fg:?}, bg={bg:?})"
+                );
+            }
+            assert_ne!(p.list_hover, p.background, "{name}: list_hover should stay visually distinct from window");
+            assert_ne!(
+                p.list_selection, p.list_hover,
+                "{name}: list_selection should stay visually distinct from list_hover"
+            );
+        }
     }
 }

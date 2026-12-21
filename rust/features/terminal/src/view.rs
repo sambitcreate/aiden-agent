@@ -1,5 +1,7 @@
 //! Terminal drawer, split panes, right-click menu, selection action, and close-running dialog.
 
+use std::collections::BTreeMap;
+
 use aiden_icons::lucide;
 use aiden_shell::resize::{DragLens, PanelSide, ResizeEvent, ResizeOptions, ResizeOrientation, resize_divider};
 use aiden_terminal::{DragPointer, PromptMarkKind, SelectionRange};
@@ -15,11 +17,12 @@ use aiden_ui::components::overlay::{
 use aiden_ui::motion::Motion;
 use aiden_ui::pal::{CLEAR, Pal};
 use rune::{
-    Cursor, Drag, El, Key, KeyEvent, Mods, Phase, PointerButton, TextEdit, Tx, col, el, grid, icon, row, text,
+    Anim, Cursor, Drag, El, Key, KeyEvent, Mods, Phase, PointerButton, TextEdit, Tx, col, el, grid, icon, row, text,
     text_input,
 };
 
 use crate::grid::{DEFAULT_CELL_H, DEFAULT_CELL_W, TerminalColors};
+use crate::retained::{PaneDrawing, PaneIslands, ime_caret};
 
 /// Element keys.
 pub const TERMINAL_DRAWER_KEY: &str = "terminal-drawer";
@@ -236,6 +239,10 @@ pub trait TerminalHost: Sized + 'static {
     fn terminal_hover_cell(&mut self, pane_id: usize, cell: Option<(usize, usize)>, mods: Mods);
     /// A primary-button drag over the pane's grid, from press to release (text selection).
     fn terminal_select_drag(&mut self, _pane_id: usize, _drag: TerminalSelectDrag, _tx: &mut Tx) {}
+    /// A pane's screen as it is now, for [`PaneIslands`]. `None` draws an empty pane.
+    fn terminal_pane_drawing(&self, _pane_id: usize) -> Option<PaneDrawing> {
+        None
+    }
 }
 
 /// One step of selecting terminal text with the pointer.
@@ -246,8 +253,130 @@ pub enum TerminalSelectDrag {
     End,
 }
 
+/// A pane's screen, front to back: the grid, the output log and the prompt marks.
+pub(crate) fn pane_screen<H: TerminalHost>(pane: TerminalPaneView, colors: &TerminalColors) -> Vec<El> {
+    let pane_id = pane.id;
+    let mut screen_el = grid(pane.cols, DEFAULT_CELL_W, DEFAULT_CELL_H, pane.rows)
+        .key(format!("terminal-screen-{pane_id}"))
+        .w_full()
+        .h_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(colors.background)
+        .on_layout_tx(move |h: &mut H, [_, _, w, hgt], tx| h.terminal_resize_pane(pane_id, w, hgt, tx))
+        .on_pointer_move_local(move |h: &mut H, ev, tx| {
+            let col = (ev.x.max(0.0) / DEFAULT_CELL_W).floor() as usize;
+            let row = (ev.y.max(0.0) / DEFAULT_CELL_H).floor() as usize;
+            h.terminal_hover_cell(pane_id, Some((col, row)), tx.mods());
+        })
+        .on_hover_change(move |h: &mut H, inside, tx| {
+            if !inside {
+                h.terminal_hover_cell(pane_id, None, tx.mods());
+            }
+        })
+        .on_drag(move |h: &mut H, drag: &mut Drag, tx: &mut Tx| {
+            let cell = |at: f32, size: f32| (at.max(0.0) / size).floor() as usize;
+            let pointer = DragPointer {
+                col: cell(drag.x, DEFAULT_CELL_W),
+                row: cell(drag.y, DEFAULT_CELL_H),
+                y: drag.y,
+                height: drag.h,
+            };
+            h.terminal_select_drag(
+                pane_id,
+                match drag.phase {
+                    Phase::Down => TerminalSelectDrag::Begin { pointer, clicks: drag.clicks },
+                    Phase::Move => TerminalSelectDrag::Move(pointer),
+                    Phase::Up => TerminalSelectDrag::End,
+                },
+                tx,
+            );
+        })
+        .on_any_press(move |h: &mut H, btn: PointerButton, ev, tx| match btn {
+            PointerButton::Primary => {
+                h.terminal_close_context_menu(tx);
+                h.terminal_select_pane(pane_id, tx);
+                let col = (ev.x.max(0.0) / DEFAULT_CELL_W).floor() as usize;
+                let row = (ev.y.max(0.0) / DEFAULT_CELL_H).floor() as usize;
+                h.terminal_click_cell(pane_id, col, row, tx.mods(), tx);
+            }
+            PointerButton::Secondary => {
+                h.terminal_select_pane(pane_id, tx);
+                let pos = ev.window();
+                h.terminal_open_context_menu(pane_id, pos.x, pos.y, tx);
+            }
+            _ => {}
+        });
+    if pane.hovered_link_cursor {
+        screen_el = screen_el.cursor(Cursor::Pointer);
+    }
+    if let Some((col, row)) = pane.visible_cursor {
+        screen_el = screen_el.grid_caret(col, row);
+    }
+
+    // Zero-size accessible log node so `role("log", "Terminal output")` exposes the exact
+    // visible screen text without altering the grid's flush edge geometry.
+    let log_el = text(pane.visible_text)
+        .key(format!("terminal-output-{pane_id}"))
+        .role("log")
+        .label("Terminal output")
+        .absolute(0.0, 0.0)
+        .w(0.0)
+        .h(0.0)
+        .opacity(0.0);
+
+    let mut children = vec![screen_el, log_el];
+
+    // Subtle 2 px semantic gutter bar on rows with OSC 133 prompt marks. A row that ends one
+    // command and prompts for the next shows the later mark. Marks move with their lines, so they
+    // come and go at once instead of fading where the line used to be.
+    let mut marks = BTreeMap::new();
+    for (row_idx, kind) in pane.visible_marks {
+        let color = match kind {
+            PromptMarkKind::CommandEnd { exit_code: Some(0) } => colors.ansi[2],
+            PromptMarkKind::CommandEnd { exit_code: Some(_) } => colors.ansi[1],
+            PromptMarkKind::PromptStart => colors.cursor,
+            _ => continue,
+        };
+        marks.insert(row_idx, color);
+    }
+    children.extend(marks.into_iter().map(|(row_idx, color)| {
+        el().key(format!("terminal-mark-{pane_id}-{row_idx}"))
+            .absolute(0.0, (row_idx as f32) * DEFAULT_CELL_H)
+            .w(2.0)
+            .h(DEFAULT_CELL_H)
+            .fill(color)
+            .a11y_hidden()
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+    }));
+    children
+}
+
+/// How a drawer's panes are drawn beyond [`TerminalDrawerProps`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TerminalPaneExtras<'a> {
+    /// Draws every screen in its own island ([`TerminalHost::terminal_pane_drawing`]) and reads
+    /// only the ids and the selection action from [`TerminalDrawerProps::panes`]. Without them the
+    /// screens are part of the drawer, which is how a screen reader gets them.
+    pub islands: Option<&'a PaneIslands>,
+    /// The active pane's cell where the input method composes, if it may.
+    pub ime_cell: Option<(u16, u16)>,
+}
+
 /// Renders the terminal drawer (`terminal-drawer.tsx`).
 pub fn terminal_drawer<H: TerminalHost>(props: TerminalDrawerProps<'_>, p: &Pal, t: &Type, m: &Motion) -> El {
+    terminal_drawer_with::<H>(props, TerminalPaneExtras::default(), p, t, m)
+}
+
+/// [`terminal_drawer`] with its panes drawn as `extras` say.
+pub fn terminal_drawer_with<H: TerminalHost>(
+    props: TerminalDrawerProps<'_>,
+    extras: TerminalPaneExtras<'_>,
+    p: &Pal,
+    t: &Type,
+    m: &Motion,
+) -> El {
     let closing = props.closing;
     let can_split = props.can_open && props.panes.len() < MAX_TERMINAL_PANES && !props.tabs.is_empty();
     let has_active = props.active_pane_id.is_some();
@@ -468,76 +597,7 @@ pub fn terminal_drawer<H: TerminalHost>(props: TerminalDrawerProps<'_>, p: &Pal,
         for pane in props.panes {
             let pane_id = pane.id;
             let is_active = props.active_pane_id == Some(pane_id);
-            let mut screen_el = grid(pane.cols, DEFAULT_CELL_W, DEFAULT_CELL_H, pane.rows)
-                .key(format!("terminal-screen-{pane_id}"))
-                .w_full()
-                .h_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .fill(colors.background)
-                .on_layout_tx(move |h: &mut H, [_, _, w, hgt], tx| h.terminal_resize_pane(pane_id, w, hgt, tx))
-                .on_pointer_move_local(move |h: &mut H, ev, tx| {
-                    let col = (ev.x.max(0.0) / DEFAULT_CELL_W).floor() as usize;
-                    let row = (ev.y.max(0.0) / DEFAULT_CELL_H).floor() as usize;
-                    h.terminal_hover_cell(pane_id, Some((col, row)), tx.mods());
-                })
-                .on_hover_change(move |h: &mut H, inside, tx| {
-                    if !inside {
-                        h.terminal_hover_cell(pane_id, None, tx.mods());
-                    }
-                })
-                .on_drag(move |h: &mut H, drag: &mut Drag, tx: &mut Tx| {
-                    let cell = |at: f32, size: f32| (at.max(0.0) / size).floor() as usize;
-                    let pointer = DragPointer {
-                        col: cell(drag.x, DEFAULT_CELL_W),
-                        row: cell(drag.y, DEFAULT_CELL_H),
-                        y: drag.y,
-                        height: drag.h,
-                    };
-                    h.terminal_select_drag(
-                        pane_id,
-                        match drag.phase {
-                            Phase::Down => TerminalSelectDrag::Begin { pointer, clicks: drag.clicks },
-                            Phase::Move => TerminalSelectDrag::Move(pointer),
-                            Phase::Up => TerminalSelectDrag::End,
-                        },
-                        tx,
-                    );
-                })
-                .on_any_press(move |h: &mut H, btn: PointerButton, ev, tx| match btn {
-                    PointerButton::Primary => {
-                        h.terminal_close_context_menu(tx);
-                        h.terminal_select_pane(pane_id, tx);
-                        let col = (ev.x.max(0.0) / DEFAULT_CELL_W).floor() as usize;
-                        let row = (ev.y.max(0.0) / DEFAULT_CELL_H).floor() as usize;
-                        h.terminal_click_cell(pane_id, col, row, tx.mods(), tx);
-                    }
-                    PointerButton::Secondary => {
-                        h.terminal_select_pane(pane_id, tx);
-                        let pos = ev.window();
-                        h.terminal_open_context_menu(pane_id, pos.x, pos.y, tx);
-                    }
-                    _ => {}
-                });
-            if pane.hovered_link_cursor {
-                screen_el = screen_el.cursor(Cursor::Pointer);
-            }
-            if let Some((col, row)) = pane.visible_cursor {
-                screen_el = screen_el.grid_caret(col, row);
-            }
-
-            // Zero-size accessible log node so `role("log", "Terminal output")` exposes the exact
-            // visible screen text without altering the grid's flush edge geometry.
-            let log_el = text(pane.visible_text)
-                .key(format!("terminal-output-{pane_id}"))
-                .role("log")
-                .label("Terminal output")
-                .absolute(0.0, 0.0)
-                .w(0.0)
-                .h(0.0)
-                .opacity(0.0);
-
+            let selection_action = pane.selection_action_visible;
             let mut pane_box = el()
                 .key(format!("terminal-pane-{pane_id}"))
                 .grow(1.0)
@@ -546,26 +606,11 @@ pub fn terminal_drawer<H: TerminalHost>(props: TerminalDrawerProps<'_>, p: &Pal,
                 .h_full()
                 .w_full()
                 .fill(colors.background)
-                .child(screen_el)
-                .child(log_el);
+                .children(match extras.islands {
+                    Some(islands) => vec![islands.view::<H>(pane_id)],
+                    None => pane_screen::<H>(pane, &colors),
+                });
 
-            // Subtle 2 px semantic gutter bar on rows with OSC 133 prompt marks.
-            for (row_idx, kind) in pane.visible_marks {
-                let color = match kind {
-                    PromptMarkKind::CommandEnd { exit_code: Some(0) } => colors.ansi[2],
-                    PromptMarkKind::CommandEnd { exit_code: Some(_) } => colors.ansi[1],
-                    PromptMarkKind::PromptStart => colors.cursor,
-                    _ => continue,
-                };
-                pane_box = pane_box.child(
-                    el().key(format!("terminal-mark-{pane_id}-{row_idx}"))
-                        .absolute(0.0, (row_idx as f32) * DEFAULT_CELL_H)
-                        .w(2.0)
-                        .h(DEFAULT_CELL_H)
-                        .fill(color)
-                        .a11y_hidden(),
-                );
-            }
             // With more than one pane, the active one shows a 2 px focus-ring bar along its top.
             if multi && is_active {
                 pane_box = pane_box.child(
@@ -590,10 +635,10 @@ pub fn terminal_drawer<H: TerminalHost>(props: TerminalDrawerProps<'_>, p: &Pal,
                     .fill(CLEAR)
                     .focus_default(p)
                     .on_key(|h: &mut H, ev, tx| h.terminal_handle_key(ev, tx));
-                pane_box = pane_box.child(input);
+                pane_box = pane_box.child(input).children(extras.ime_cell.map(ime_caret));
             }
 
-            if pane.selection_action_visible {
+            if selection_action {
                 let add_btn = Button::<H>::new(TERMINAL_ADD_TO_CHAT_KEY, "Add to chat")
                     .icon(&lucide::MESSAGE_SQUARE_PLUS)
                     .variant(Variant::Filled)

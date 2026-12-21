@@ -832,7 +832,7 @@ fn disclosure<H: SettingsHost + 'static>(
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
-    let chevron = icon(&aiden_icons::lucide::CHEVRON_RIGHT, 14.0).color(p.text).a11y_hidden().rotate(if open {
+    let chevron = icon(&aiden_icons::lucide::CHEVRON_RIGHT, 14.0).color(p.text).a11y_hidden().icon_rotation(if open {
         std::f32::consts::FRAC_PI_2
     } else {
         0.0

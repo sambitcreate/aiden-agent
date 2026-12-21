@@ -10,7 +10,6 @@
 //! live reasoning lines and the keys handed over, forgets state of rows that left, and returns
 //! when it needs to run again. The host calls it after every snapshot change and at that time.
 
-use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
@@ -28,8 +27,7 @@ use aiden_transcript_core::reveal::RevealGateInput;
 use aiden_transcript_core::steps::reasoning_activity_label;
 use aiden_transcript_core::timeline::{has_active_thinking_step, is_tool_step, questionnaire};
 use aiden_transcript_core::work_details::latest_work_details_start;
-use aiden_ui::components::button::{Button, Size, Variant};
-use rune::{Cx, El, GrowthSpec, ScrollSpec, col, row};
+use rune::{Cx, El, GrowthSpec, ScrollSpec, col};
 
 use aiden_transcript_core::activity::{
     AgentActivity, live_presentation_activity_visibility, resolve_visible_agent_activity,
@@ -45,8 +43,10 @@ use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
 use crate::reveal::reveal_source;
 use crate::stamp_cache::{hash_attachments, hash_el_text, hash_find_ui_state, hash_json, hash_timeline};
-use crate::strings::SCROLL_TO_BOTTOM;
 use crate::ui::TranscriptUi;
+
+mod row_heights;
+pub use row_heights::RowHeightRecall;
 
 /// The transcript's root key.
 pub const TRANSCRIPT_KEY: &str = "transcript";
@@ -67,11 +67,7 @@ pub const ROWS_KEY: &str = "transcript-rows";
 /// A row's height before it is measured: `.transcript-settled-contained`'s
 /// `contain-intrinsic-size: auto 200px`, the size Chromium gives a deferred row it skipped.
 ///
-/// The mounted window keeps Rune's default overscan (2 viewports) with its 32-row floor at the
-/// end, which is TS's `deferOffscreenLayout` rule (all but the last 32 messages deferred).
-/// Chromium lays a deferred row out only within 150% of the viewport, but Rune 4742921's
-/// `El::virtual_overscan` drops the pinned 32-row floor and never refills a pinned window, so a
-/// long chat mounts a few more offscreen rows than React does.
+/// It stands only for a row whose height is neither recalled nor guessed (`row_heights`).
 pub const ESTIMATED_ROW_HEIGHT: f32 = 200.0;
 
 /// `clamp(1rem, 50% - cap / 2 + 6rem, 6rem)`: the column's inline padding at `width`.
@@ -1258,6 +1254,10 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     ui.sticky_top.set(toolbar_h);
     // What every settled row's memo stamp shares, hashed once for the pass (after `sticky_top`).
     let row_ctx = Rc::new(crate::stamp_cache::TimelineRowCtx::new(host, &theme));
+    let size = cx.layout_size(TRANSCRIPT_KEY);
+    let gutter = insets.scrollbar_gutter.max(0.0);
+    let (width, max_width) = (size.map_or(1024.0, |s| s[0]), host.chat_max_width());
+    let inset = column_gutter_for(width - gutter, max_width);
     // Rows are built by index for the mounted window only; both closures read this commit's
     // plan, so a row's key and its content always come from the same slot.
     let (keys, built) = (plan.clone(), plan.clone());
@@ -1272,16 +1272,16 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         // Whole-point row heights, as TanStack Virtual measures them: rows never overlap
         // mid-frame by a fraction while one grows.
         .whole_rows()
-        .virtual_rows(
+        .virtual_rows_key_with(
             plan.rows.len(),
             ESTIMATED_ROW_HEIGHT,
-            move |_: &H, i| keys.rows.get(i).map_or(Cow::Borrowed(""), |slot| Cow::Owned(slot.key().to_owned())),
+            move |_: &H, i, emit| emit(keys.rows.get(i).map_or("", RowSlot::key)),
             move |h: &H, i| match built.rows.get(i) {
                 Some(RowSlot::Message { index, key }) => {
                     let build = || {
                         let find = row_painter(h, key, &theme.pal);
-                        settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_rows())
-                            .animated_changes()
+                        let row = settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_rows());
+                        row_heights::marked(h, *index, key, row).animated_changes()
                     };
                     // A settled row reuses its subtree while nothing it reads changes; a row
                     // whose inputs a stamp cannot see builds every pass, as before.
@@ -1300,20 +1300,18 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         .virtual_rows_version(plan_version)
         // Rows only append within one version: a new prompt, the live reply appearing.
         .virtual_rows_append_only();
-    let size = cx.layout_size(TRANSCRIPT_KEY);
-    let width = size.map_or(1024.0, |s| s[0]);
+    let column = max_width.map_or(width - gutter, |max| max.min(width - gutter)) - 2.0 * inset;
+    let rows = row_heights::seeded(rows, host, &plan, column, &theme);
     let footer_h = measured(chrome.footer.is_some(), FOOTER_KEY).max(insets.composer_height.max(0.0));
     // The viewport's `padding-top`/`padding-bottom`: it scrolls with the rows, so they run
     // under the toolbar and the composer and rest clear of both at either end.
     let padding = ScrollPadding::new(toolbar_h, footer_h, insets.content_bottom_offset.max(0.0));
-    let gutter = insets.scrollbar_gutter.max(0.0);
-    let max_width = host.chat_max_width();
     let mut stack = col()
         .key(STACK_KEY)
         .w_full()
         // `.chat-content-column` is border-box (Tailwind preflight): the gutter sits inside the
         // configured cap, so at Default (`52rem`) the text column is 832 - 2 * gutter wide.
-        .px(column_gutter_for(width - gutter, max_width))
+        .px(inset)
         .pt(STACK_PADDING_Y + padding.top)
         .pb(STACK_PADDING_Y + padding.bottom)
         .gap(20.0);
@@ -1465,14 +1463,9 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         }
         root = root.child(layer.child(footer));
     }
-    if !covered && ui.jump_visible(host.now_ms()) {
-        root = root.child(jump_layer::<H>(
-            &theme,
-            width - gutter,
-            gutter,
-            max_width,
-            footer_h + insets.jump_button_offset.max(0.0),
-        ));
+    if !covered && ui.far {
+        let lift = footer_h + insets.jump_button_offset.max(0.0);
+        root = root.child(crate::jump_button::jump_layer(host, &theme, width - gutter, gutter, max_width, lift));
     }
     if let Some(replacement) = replacement {
         root = root.child(
@@ -1542,54 +1535,6 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         root = root.child(ctx_menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     root
-}
-
-/// The jump button floats over the scrollport like the footer, centred on the same chat column
-/// as the composer (`.aiden-dock-inset.chat-content-column`), so a classic scrollbar's gutter
-/// moves both alike.
-fn jump_layer<H: TranscriptHost + 'static>(
-    theme: &MarkdownTheme,
-    layer_width: f32,
-    gutter: f32,
-    max_width: Option<f32>,
-    lift: f32,
-) -> El {
-    let p = &theme.pal;
-    let reduced = theme.reduced_motion;
-    // `bg-popover/95 shadow-popover hover:bg-popover` (`ui.tsx` ScrollToBottomButton).
-    let mut jump = Button::<H>::new("transcript-jump", SCROLL_TO_BOTTOM)
-        .variant(Variant::Filled)
-        .size(Size::Medium)
-        .icon(&aiden_icons::lucide::ARROW_DOWN_TO_LINE)
-        .icon_only()
-        .reduced(reduced)
-        .on_press(move |h, tx| {
-            if reduced {
-                tx.scroll_to_bottom_instant(SCROLL_KEY);
-            } else {
-                tx.scroll_to_bottom(SCROLL_KEY);
-            }
-            let now = h.now_ms();
-            h.transcript_ui_mut().set_far(false, now);
-        })
-        .build(p, &theme.ty)
-        .help(SCROLL_TO_BOTTOM)
-        .fill(p.popover.alpha(0.95))
-        .hover_fill(p.popover);
-    for shadow in aiden_ui::Pal::shadows(p.elevation.popover) {
-        jump = jump.box_shadow(shadow);
-    }
-    let mut column = col()
-        .key(JUMP_COLUMN_KEY)
-        .w_full()
-        .px(column_gutter_for(layer_width, max_width))
-        .pb(lift + JUMP_BUTTON_GAP)
-        .items_center()
-        .child(jump);
-    if let Some(max_w) = max_width {
-        column = column.max_w(max_w);
-    }
-    row().key(JUMP_LAYER_KEY).pin(Some(0.0), None, Some(gutter), Some(0.0)).justify_center().child(column)
 }
 
 /// `resolveVisibleAgentActivity` over the live presentation rows: the activity line steps aside

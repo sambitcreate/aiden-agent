@@ -378,6 +378,15 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn settings_ui_mut(&mut self) -> &mut SettingsUi;
     /// The palette, type scale and motion Settings renders with.
     fn settings_look(&self) -> Look;
+    /// Look adapted directly for the active frame's `Cx::system_contrast()` and `Cx::render_tier()`,
+    /// so forced-colors `Some(sc) -> None` transitions update on the same frame without waiting for `poll`.
+    fn settings_look_for_cx(
+        &self,
+        system_contrast: Option<rune::SystemContrast>,
+        render_tier: Option<rune::RenderTier>,
+    ) -> Look {
+        self.settings_look().with_system_and_tier(system_contrast, render_tier)
+    }
     /// What this host offers (`ported` hides unported pages, D10).
     fn settings_capabilities(&self) -> SettingsCapabilities;
     /// The window width (the split view's compact breakpoint).
@@ -601,6 +610,18 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn uses_system_title_bar_chrome(&self) -> bool {
         self.platform() != Platform::MacOs
     }
+
+    /// Optional dev/experimental Windfoil text renderer selector (`W5B-4`).
+    ///
+    /// Returns `None` by default so production and parity Appearance pages stay unchanged; hosts
+    /// that opt in (via `AIDEN_DEV_TEXT_RENDERER=1` / `AIDEN_EXPERIMENTAL_TEXT_RENDERER`) return
+    /// `Some(current_pref)`.
+    fn experimental_text_renderer(&self) -> Option<aiden_ui::platform::TextRendererPref> {
+        None
+    }
+
+    /// Updates the optional dev/experimental Windfoil text renderer selection (`W5B-4`).
+    fn set_experimental_text_renderer(&mut self, _pref: aiden_ui::platform::TextRendererPref) {}
 
     // ---- Remote Access (Settings → Connections) ----
 

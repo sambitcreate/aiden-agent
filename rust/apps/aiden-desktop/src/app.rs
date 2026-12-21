@@ -2263,8 +2263,8 @@ impl App {
     pub(crate) fn system_appearance(&self) -> SystemAppearance {
         SystemAppearance {
             dark: self.env.dark,
+            high_contrast: crate::kernel_features::system_high_contrast(self),
             reduced_motion: self.system_reduced_motion,
-            ..SystemAppearance::default()
         }
     }
 
@@ -4491,11 +4491,11 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     if s.transcript_ui.subagent_groups_on_screen.version() != cards_on_screen_before {
         changed = true;
     }
-    // A deadline that came due redraws: the view reads the clock (the jump button's show delay)
-    // without any state changing. Only a due deadline does, so an idle window stays idle.
+    // A deadline that came due redraws: the view reads the clock without any state changing. The
+    // jump button's show delay redraws the button alone. An idle window stays idle.
     let due = s.kernel.slots.get_mut(&TRANSCRIPT_POLL).and_then(|poll| poll.due.take());
-    if due.is_some_and(|due| s.now() as f64 >= due) {
-        changed = true;
+    if let Some(due) = due.filter(|due| s.now() as f64 >= *due) {
+        changed |= s.transcript_ui.redraw_due(due, tx);
     }
     if !s
         .transcript_ui
@@ -4541,7 +4541,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     let was_closing = s.terminal.is_closing();
     // The cursor blinks only while the terminal input has focus (`shouldBlinkTerminalCursor`).
     s.terminal.input_focused = tx.focus_within(crate::terminal::TERMINAL_INPUT_KEY);
-    if crate::terminal::poll(s) {
+    if crate::terminal::poll(s, tx) {
         changed = true;
     }
     changed |= crate::browser_servers::poll(s);

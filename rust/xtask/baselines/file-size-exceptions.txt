@@ -18,8 +18,8 @@ rust/apps/aiden-desktop/src/dictation.rs 4143
 rust/apps/aiden-desktop/src/environment_ui.rs 3427
 rust/apps/aiden-desktop/src/git_review_ui.rs 1928
 rust/apps/aiden-desktop/src/github_pr.rs 1656
-rust/apps/aiden-desktop/src/hosts/settings.rs 3233
-rust/apps/aiden-desktop/src/live.rs 2119
+rust/apps/aiden-desktop/src/hosts/settings.rs 3214
+rust/apps/aiden-desktop/src/live.rs 2109
 rust/apps/aiden-desktop/src/peers.rs 2783
 rust/apps/aiden-desktop/src/providers/mod.rs 1591
 rust/apps/aiden-desktop/src/quick_chat/state.rs 1573
@@ -125,7 +125,7 @@ rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats
 rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs 1820
 rust/crates/aiden-chat-orchestration/tests/parity/prompt_prefix_stability.rs 3298
 rust/crates/aiden-chats/src/application/mod.rs 1642
-rust/crates/aiden-chats/src/store.rs 3122
+rust/crates/aiden-chats/src/store.rs 3115
 rust/crates/aiden-chats/tests/parity/chat_application_service.rs 2922
 rust/crates/aiden-chats/tests/parity/chat_store_core.rs 2661
 rust/crates/aiden-compaction/src/coordinator.rs 1519
@@ -299,13 +299,13 @@ rust/features/design-mode/tests/canvas_shell/unification_fixes.rs 1720
 rust/features/design-mode/tests/canvas_shell/use_design_canvas.rs 2708
 rust/features/design-mode/tests/inspect/design_inspect.rs 2509
 rust/features/design-mode/tests/nodes/app_node.rs 2838
-rust/features/live/src/live_ribbon.rs 1907
+rust/features/live/src/live_ribbon.rs 1890
 rust/features/models/src/slider_settings.rs 1529
 rust/features/providers/src/dialogs.rs 1904
 rust/features/scheduled/src/editor.rs 2409
 rust/features/scheduled/src/task_view.rs 1665
 rust/features/settings/src/image_generation.rs 1623
-rust/features/settings/src/mcp/view.rs 3070
+rust/features/settings/src/mcp/view.rs 3068
 rust/features/settings/src/remote_access/view.rs 1884
 rust/features/settings/src/subagents.rs 3113
 rust/features/settings/src/web_search/view.rs 2370
@@ -313,6 +313,6 @@ rust/features/settings/tests/parity/mcp_settings.rs 2043
 rust/features/subagents/src/helper_chat.rs 1762
 rust/features/subagents/tests/parity/subagents_panel.rs 2941
 rust/features/transcript/src/artifacts_panel.rs 1583
-rust/features/transcript/src/list.rs 2037
+rust/features/transcript/src/list.rs 1982
 rust/features/transcript/src/visuals.rs 2603
 rust/xtask/src/aiden_rules/rules.rs 1932

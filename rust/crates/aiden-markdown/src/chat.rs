@@ -18,9 +18,10 @@ use rune_kit::Markdown;
 use rune_kit::syntax::{Highlighter, Paint};
 
 use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
-use crate::highlight::highlight_fence;
+use crate::highlight::highlight_fence_packed;
 use crate::images::{ImageRef, Inline, Segment, segment};
 use crate::math::MathTypesetter;
+use crate::mermaid::{self, DiagramAction, diagram_title};
 use crate::strings::{EXTERNAL_IMAGE, LOAD_IMAGE, LOADING_IMAGE};
 use crate::theme::MarkdownTheme;
 
@@ -39,6 +40,8 @@ pub enum MarkdownEvent {
     TogglePreview(usize),
     /// The reader asked to load an external image (exact source as written).
     LoadImage(String),
+    /// The reader asked to expand a native Mermaid diagram into the zoom lightbox.
+    OpenDiagram { block: usize, source: String, title: String, trigger_key: String },
 }
 
 /// What the host has for one external image source in this document's scope.
@@ -115,12 +118,17 @@ fn scan_fences(src: &str) -> (usize, bool) {
     (n, ends_in_fence)
 }
 
-/// The Highlighter every Aiden code card paints with (hljs classes onto the six tokens).
+/// The Highlighter every Aiden code card and diff view paints with (hljs classes onto the six
+/// tokens), backed by the incremental [`crate::highlight::AidenSyntaxPool`] and 12-byte
+/// [`crate::highlight::PackedSpan`]s.
 pub fn aiden_highlighter() -> Highlighter {
     Highlighter::new(|lang, code| {
-        highlight_fence(lang, code).into_iter().map(|(range, token)| (range, Paint::Kind(token.kind()))).collect()
+        highlight_fence_packed(lang, code)
+            .into_iter()
+            .filter_map(|span| Some((span.range(), Paint::Kind(span.token()?.kind()))))
+            .collect()
     })
-    .key("aiden-hljs-v1")
+    .key("aiden-hljs-v2-pooled")
 }
 
 impl<S: 'static> ChatMarkdown<S> {
@@ -226,6 +234,7 @@ impl<S: 'static> ChatMarkdown<S> {
         let mut md = Markdown::new(src)
             .style(style.clone())
             .streaming(self.streaming)
+            .streaming_motion(!theme.reduced_motion)
             .highlighter(aiden_highlighter())
             .selectable(true)
             .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| {
@@ -245,27 +254,60 @@ impl<S: 'static> ChatMarkdown<S> {
         let svg = self.svg.clone();
         let on_event = self.on_event.clone();
         let theme_copy = *theme;
-        md = md.code_frame(move |card, frame| {
-            let index = fence_offset + frame.index;
-            let model = CodeBlockModel::new(frame.source, frame.language, frame.open, previewable);
-            let previewing = previews.contains(&index);
-            let drawing = if previewing { model.preview.as_deref().map(|s| svg(s)) } else { None };
-            let on_event = on_event.clone();
-            code_block::frame::<S>(
-                &format!("{key}-code-{index}"),
-                &model,
-                frame.source,
-                card,
-                previewing,
-                drawing,
-                copied == Some(index),
-                move |s, action, tx| match action {
-                    CodeAction::TogglePreview => on_event(s, MarkdownEvent::TogglePreview(index), tx),
-                    CodeAction::Copy(text) => on_event(s, MarkdownEvent::Copy { block: index, text }, tx),
-                },
-                &theme_copy,
-            )
-        });
+        let diag_key = key.clone();
+        let diag_event = self.on_event.clone();
+        let diag_theme = *theme;
+        md = md
+            .diagram_frame_key((copied, previewable, diag_theme.pal.dark, diag_theme.reduced_motion))
+            .diagram_frame(move |card, frame| {
+                let index = fence_offset + frame.index;
+                let title = diagram_title(frame.source);
+                let source = frame.source.to_owned();
+                let on_event = diag_event.clone();
+                mermaid::frame::<S>(
+                    &format!("{diag_key}-diagram-{index}"),
+                    title,
+                    frame.source,
+                    card,
+                    copied == Some(index),
+                    previewable && !frame.open,
+                    move |s, action, tx| match action {
+                        DiagramAction::Expand { trigger_key } => on_event(
+                            s,
+                            MarkdownEvent::OpenDiagram {
+                                block: index,
+                                source: source.clone(),
+                                title: title.to_owned(),
+                                trigger_key,
+                            },
+                            tx,
+                        ),
+                        DiagramAction::Copy(text) => on_event(s, MarkdownEvent::Copy { block: index, text }, tx),
+                    },
+                    &diag_theme,
+                )
+            })
+            .code_frame(move |card, frame| {
+                let index = fence_offset + frame.index;
+                let model = CodeBlockModel::new(frame.source, frame.language, frame.open, previewable);
+                let previewing = previews.contains(&index);
+                let drawing = if previewing { model.preview.as_deref().map(|s| svg(s)) } else { None };
+                let on_event = on_event.clone();
+                code_block::frame::<S>(
+                    &format!("{key}-code-{index}"),
+                    &model,
+                    frame.source,
+                    card,
+                    previewing,
+                    drawing,
+                    copied == Some(index),
+                    move |s, action, tx| match action {
+                        CodeAction::TogglePreview => on_event(s, MarkdownEvent::TogglePreview(index), tx),
+                        CodeAction::Copy(text) => on_event(s, MarkdownEvent::Copy { block: index, text }, tx),
+                    },
+                    &theme_copy,
+                )
+            });
         md.render(&style)
     }
 

@@ -2,16 +2,24 @@
 //! `--syntax-*` token colours of `styles.css`.
 //!
 //! The TS build loads highlight.js grammars on demand; here every grammar is compiled in
-//! (rune-kit's built-in Highlights lexers), so loading is a registration step with the same
-//! observable contract: nothing highlights before its grammar registers, concurrent loads of
-//! one grammar notify subscribers once, and the version counter moves. Lexer kinds map onto
-//! the hljs classes `styles.css` colours (transcript.md 2.4); `ini` (and `toml`, which the TS
-//! table aliases to it) has no Highlights lexer and uses the small line highlighter below.
+//! (rune-kit's built-in Highlights lexers), driven incrementally through
+//! `rune_kit::syntax::SyntaxSessionPool` with 12-byte [`PackedSpan`] storage (see
+//! [`crate::syntax_pool`]). Loading is a registration step with the same observable contract:
+//! nothing highlights before its grammar registers, concurrent loads of one grammar notify
+//! subscribers once, and the version counter moves. Lexer kinds map onto the hljs classes
+//! `styles.css` colours (transcript.md 2.4); `ini` (and `toml`, which the TS table aliases to it)
+//! has no Highlights lexer and uses the small line highlighter below.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use rune_kit::syntax::{Paint, Syntax};
+use rune_kit::syntax::Syntax;
+
+pub use crate::syntax_pool::{
+    AidenSyntaxPool, DEFAULT_SYNTAX_POOL_BYTES, DEFAULT_SYNTAX_POOL_SESSIONS, PACKED_SPAN_CUSTOM_FLAG, PackedSpan,
+    UI_STEP_BUDGET_BYTES, UI_STEP_BUDGET_LINES, UpdateKind, clear_syntax_pool, highlight_fence_packed,
+    highlight_grammar_packed, pack_spans, trim_syntax_pool, ui_step_budget, unpack_spans,
+};
 
 /// The grammars the TS table registers, sorted.
 pub const GRAMMARS: [&str; 39] = [
@@ -202,7 +210,7 @@ impl SyntaxToken {
 pub type TokenSpan = (Range<usize>, SyntaxToken);
 
 /// The Highlights lexer a grammar runs on.
-fn lexer(grammar: &'static str) -> Option<&'static str> {
+pub(crate) fn lexer_for_grammar(grammar: &'static str) -> Option<&'static str> {
     Some(match grammar {
         "plaintext" | "ini" => return None,
         "objectivec" => "objective-c",
@@ -224,7 +232,7 @@ fn is_word(s: &str) -> bool {
 
 /// The hljs token of one Highlights kind in `grammar`.
 /// `tag` is true for a keyword that names an element (`<div`, `</div`): hljs `name`.
-fn token_of(grammar: &str, kind: Syntax, text: &str, tag: bool) -> Option<SyntaxToken> {
+pub(crate) fn map_syntax_token(grammar: &str, kind: Syntax, text: &str, tag: bool) -> Option<SyntaxToken> {
     let shell = matches!(grammar, "bash" | "shell" | "powershell" | "makefile" | "dockerfile");
     let sigil = matches!(grammar, "bash" | "shell" | "php" | "perl" | "powershell" | "makefile");
     let data = matches!(grammar, "json" | "yaml" | "ini");
@@ -246,23 +254,25 @@ fn token_of(grammar: &str, kind: Syntax, text: &str, tag: bool) -> Option<Syntax
     }
 }
 
-/// Pushes `span`, merging it into the previous span of the same token when they touch.
-fn push(out: &mut Vec<TokenSpan>, range: Range<usize>, token: SyntaxToken) {
+/// Pushes a packed span, merging it into the previous span of the same token when they touch.
+pub(crate) fn push_packed(out: &mut Vec<PackedSpan>, range: Range<usize>, token: SyntaxToken) {
     if range.is_empty() {
         return;
     }
-    if let Some((last, prev)) = out.last_mut()
-        && *prev == token
-        && last.end == range.start
+    if let Some(last) = out.last_mut()
+        && last.token() == Some(token)
+        && last.end() == range.start
+        && last.extend_end(range.end)
     {
-        last.end = range.end;
         return;
     }
-    out.push((range, token));
+    if let Some(packed) = PackedSpan::new(range, token) {
+        out.push(packed);
+    }
 }
 
 /// Trims surrounding whitespace off a range of `code` (hljs spans never carry it).
-fn trimmed(code: &str, range: Range<usize>) -> Range<usize> {
+pub(crate) fn trimmed_range(code: &str, range: Range<usize>) -> Range<usize> {
     let Some(slice) = code.get(range.clone()) else { return range.start..range.start };
     let lead = slice.len() - slice.trim_start().len();
     let trail = slice.len() - slice.trim_end().len();
@@ -270,21 +280,20 @@ fn trimmed(code: &str, range: Range<usize>) -> Range<usize> {
     start..(range.end - trail).max(start)
 }
 
-fn highlight_ini(code: &str) -> Vec<TokenSpan> {
-    let mut out = Vec::new();
-    let mut offset = 0;
+pub(crate) fn highlight_ini_into(code: &str, base_offset: usize, out: &mut Vec<PackedSpan>) {
+    let mut offset = base_offset;
     for line in code.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let lead = body.len() - body.trim_start().len();
         let rest = body.trim();
         let at = offset + lead;
         if rest.starts_with([';', '#']) {
-            push(&mut out, at..at + rest.len(), SyntaxToken::Comment);
+            push_packed(out, at..at + rest.len(), SyntaxToken::Comment);
         } else if rest.starts_with('[') && rest.ends_with(']') {
-            push(&mut out, at..at + rest.len(), SyntaxToken::Title);
+            push_packed(out, at..at + rest.len(), SyntaxToken::Title);
         } else if let Some(eq) = rest.find('=') {
             let key = rest[..eq].trim_end();
-            push(&mut out, at..at + key.len(), SyntaxToken::String);
+            push_packed(out, at..at + key.len(), SyntaxToken::String);
             let value = rest[eq + 1..].trim();
             let value_at = at + rest.len() - rest[eq + 1..].trim_start().len();
             let token = if value.starts_with(['"', '\'']) {
@@ -297,57 +306,19 @@ fn highlight_ini(code: &str) -> Vec<TokenSpan> {
                 None
             };
             if let Some(token) = token {
-                push(&mut out, value_at..value_at + value.len(), token);
+                push_packed(out, value_at..value_at + value.len(), token);
             }
         }
         offset += line.len();
     }
-    out
 }
 
 /// Every highlighted range of `code` in `grammar` (a name [`resolve_highlight_language`]
 /// returned), in order and not overlapping. Empty for `plaintext`.
+///
+/// Backed by the incremental [`AidenSyntaxPool`] and 12-byte [`PackedSpan`] representation.
 pub fn highlight_grammar(grammar: &'static str, code: &str) -> Vec<TokenSpan> {
-    if grammar == "ini" {
-        return highlight_ini(code);
-    }
-    let Some(lexer) = lexer(grammar) else { return Vec::new() };
-    let mut out: Vec<TokenSpan> = Vec::new();
-    for (range, paint) in rune_kit::syntax::Highlighter::builtin().highlight(Some(lexer), code).iter().cloned() {
-        let Paint::Kind(kind) = paint else { continue };
-        let range = trimmed(code, range);
-        let text = code.get(range.clone()).unwrap_or_default();
-        let token = if grammar == "diff" && kind == Syntax::Keyword {
-            match text {
-                "+" => Some(SyntaxToken::String),
-                "-" => Some(SyntaxToken::Deletion),
-                _ => None,
-            }
-        } else {
-            let before = code.get(..range.start).unwrap_or_default().trim_end();
-            let tag = grammar == "xml" && (before.ends_with('<') || before.ends_with("</"));
-            token_of(grammar, kind, text, tag)
-        };
-        if let Some(token) = token {
-            push(&mut out, range, token);
-        }
-    }
-    if grammar == "diff" {
-        // hljs colours the whole changed line, marker and text, as one span.
-        let mut merged: Vec<TokenSpan> = Vec::new();
-        for (range, token) in out {
-            match merged.last_mut() {
-                Some((last, prev))
-                    if *prev == token && code.get(last.end..range.start).is_some_and(|gap| !gap.contains('\n')) =>
-                {
-                    last.end = range.end;
-                }
-                _ => merged.push((range, token)),
-            }
-        }
-        return merged;
-    }
-    out
+    unpack_spans(&highlight_grammar_packed(grammar, code))
 }
 
 /// Escapes text for HTML, as hljs does.

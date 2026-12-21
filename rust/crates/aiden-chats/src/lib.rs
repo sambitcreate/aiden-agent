@@ -52,7 +52,7 @@ pub use renderer::{
 };
 pub use store::{
     AppendMeta, ChatStore, ChatStoreError, ChatStoreIo, ChatStoreOptions, CopyForkSummary, CopyVisibleHistory,
-    DEFAULT_WORKSPACE_ID, FirstMessageChat, ForkSummaryUpdate, MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS,
+    DEFAULT_WORKSPACE_ID, FileStamp, FirstMessageChat, ForkSummaryUpdate, MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS,
     MAX_VISIBLE_COPY_MESSAGES, NewChat, RealChatIo, Subscription, is_safe_chat_id, is_valid_meta, meta_of,
 };
 pub use summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};

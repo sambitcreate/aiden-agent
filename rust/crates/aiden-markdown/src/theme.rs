@@ -134,6 +134,13 @@ impl MarkdownTheme {
     pub fn style(&self) -> MarkdownStyle {
         let p = &self.pal;
         let body = self.prose_font();
+        // Flatten diagram surfaces over the opaque window base so overlapping Mermaid edges never
+        // brighten at intersections (`MarkdownStyle::diagram_surface` contract).
+        let diagram_surface = flatten_over(p.window_base, p.well);
+        let diagram_node = flatten_over(diagram_surface, p.popover);
+        let diagram_cluster = flatten_over(diagram_surface, p.control);
+        let diagram_note = flatten_over(diagram_surface, p.support[2].fill.alpha(if p.dark { 0.18 } else { 0.14 }));
+        let diagram_note_border = p.support[2].fill.alpha(if p.dark { 0.45 } else { 0.35 });
         let mut style = MarkdownStyle::neutral(p.dark)
             .text(p.text)
             .muted(p.text2)
@@ -167,6 +174,12 @@ impl MarkdownTheme {
             .heading_color(p.text)
             .strong_weight(600.0)
             .prose_width(body.size * PROSE_MEASURE_EM)
+            .diagram(diagram_node, p.separator, p.text2)
+            .diagram_surface(diagram_surface, p.separator, diagram_cluster)
+            .diagram_note(diagram_note, diagram_note_border)
+            .diagram_font(self.ty.small)
+            .diagram_hover(p.accent_text, true)
+            .diagram_max_width(body.size * PROSE_MEASURE_EM)
             .syntax(Syntax::Comment, self.syntax.comment)
             .syntax(Syntax::Keyword, self.syntax.keyword)
             .syntax(Syntax::String, self.syntax.string)
@@ -189,4 +202,11 @@ impl MarkdownTheme {
     pub fn restricted_style(&self) -> MarkdownStyle {
         self.style()
     }
+}
+
+/// Source-over composite of a translucent surface `top` onto an opaque `base`.
+pub(crate) fn flatten_over(base: Color, top: Color) -> Color {
+    let a = top.a.clamp(0.0, 1.0);
+    let mix = |under: f32, above: f32| under + (above - under) * a;
+    Color { r: mix(base.r, top.r), g: mix(base.g, top.g), b: mix(base.b, top.b), a: 1.0 }
 }

@@ -10,7 +10,7 @@ use crate::components::overlay::{
     DialogActions, DialogLayer, DialogSize, DialogState, PopupMotion, dialog_footer, popup_motion,
 };
 use crate::motion::Motion;
-use crate::pal::{CLEAR, Pal, to_shadow};
+use crate::pal::{CLEAR, Pal};
 use crate::typo::Type;
 
 /// Props for [`usage_data_sheet`].
@@ -169,7 +169,7 @@ pub fn usage_data_sheet<S: 'static>(
         t,
     );
     let title = "What’s sent";
-    let mut card = col()
+    let card = col()
         .key(props.dialog_key.to_owned())
         .role("dialog")
         .label(title)
@@ -206,9 +206,7 @@ pub fn usage_data_sheet<S: 'static>(
                 .child(body),
         )
         .child(row().mt(20.0).gap(8.0).justify_end().child(footer));
-    for s in props.layer.elevation(p) {
-        card = card.box_shadow(to_shadow(s));
-    }
+    let card = p.apply_shadows(card, props.layer.elevation(p));
     let backdrop = el()
         .key(format!("{}-outside", props.dialog_key))
         .a11y_hidden()

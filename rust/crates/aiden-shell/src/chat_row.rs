@@ -255,7 +255,13 @@ impl<S: 'static> ChatRow<S> {
         let title_ink = if self.remote.as_ref().is_some_and(|(_, stale)| *stale) { p.text2 } else { p.text };
         let title_el = if let Some(reveal) = &self.reveal {
             // TS plays `GeneratedTitleReveal` in the renamed chat's sidebar row, not the header.
-            crate::top_bar_presence::title_reveal_text(reveal, look.t.regular, title_ink, look.reduced)
+            // Skip staggered character/word fade animation on reduced motion OR settled software fallback.
+            crate::top_bar_presence::title_reveal_text(
+                reveal,
+                look.t.regular,
+                title_ink,
+                look.reduced || look.p.skip_word_fade_masks(),
+            )
         } else if self.draft {
             text("New chat").font(rune::TextStyle { italic: true, ..look.t.regular }).color(title_ink).truncate()
         } else {
@@ -454,5 +460,53 @@ mod tests {
 
         assert_eq!(rest_rect, selected_rect, "active selection must not shift title geometry or font weight");
         assert_eq!(rest_rect, multi_rect, "multi-selection must not shift title geometry or font weight");
+    }
+
+    #[test]
+    fn settled_software_tier_skips_staggered_word_fade_title_reveal() {
+        use crate::top_bar_presence::{TITLE_REVEAL_KEY, TitleReveal};
+
+        struct RevealHost {
+            tier: Option<rune::RenderTier>,
+        }
+        fn reveal_view(s: &RevealHost, _cx: &mut rune::Cx<RevealHost>) -> El {
+            let look = Look::of(None, false, Host::MacOs, false, false).with_system_and_tier(None, s.tier);
+            let mut row = ChatRow::<RevealHost>::new("chat-reveal", "Build report", Rc::new(|_, _| {}));
+            row.reveal = Some(TitleReveal {
+                chat_id: "c1".into(),
+                previous_title: "New chat".into(),
+                title: "Build report".into(),
+            });
+            rune::col().w(260.0).child(row.build(&look))
+        }
+
+        let gpu_char_key = format!("{TITLE_REVEAL_KEY}-0");
+        let mut rt_gpu = Runtime::new(
+            RevealHost { tier: Some(rune::RenderTier::HardwareGpu) },
+            reveal_view,
+            (260.0, 80.0),
+            Env::new(false, 1.0),
+        );
+        rt_gpu.frame(0.0);
+        assert!(
+            rt_gpu.elements().iter().any(|e| e.key.as_deref() == Some(gpu_char_key.as_str())),
+            "hardware GPU with motion enabled should run staggered character reveal"
+        );
+
+        let mut rt_cpu = Runtime::new(
+            RevealHost { tier: Some(rune::RenderTier::SoftwareCpu) },
+            reveal_view,
+            (260.0, 80.0),
+            Env::new(false, 1.0),
+        );
+        rt_cpu.frame(0.0);
+        assert!(
+            !rt_cpu.elements().iter().any(|e| e.key.as_deref() == Some(gpu_char_key.as_str())),
+            "settled software tier must skip staggered word/character fade reveal"
+        );
+        assert!(
+            rt_cpu.elements().iter().any(|e| e.text.as_deref() == Some("Build report")),
+            "settled software tier must still render the complete title"
+        );
     }
 }

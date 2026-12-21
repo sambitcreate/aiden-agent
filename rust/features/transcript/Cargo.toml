@@ -11,7 +11,7 @@ aiden-image-generation.workspace = true
 aiden-json.workspace = true
 aiden-chats.workspace = true
 rune.workspace = true
-rune-kit.workspace = true
+rune-kit = { workspace = true, features = ["mermaid"] }
 rune-core.workspace = true
 aiden-ui.workspace = true
 aiden-icons.workspace = true

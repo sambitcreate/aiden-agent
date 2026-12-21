@@ -1,20 +1,28 @@
-//! Privacy-safe, export-only memory breakdown for local diagnostics and `manual` perf runs (`W4-3`).
+//! Privacy-safe, export-only memory breakdown for local diagnostics and `manual` perf runs
+//! (`W4-3`, extended with Rune's GPU residency ledger in `W5B-4`).
 //!
 //! Design invariants:
 //! - **Export-only / zero steady-state cost:** nothing here runs in `poll()` or `view()`. Callers
 //!   invoke [`collect_memory_breakdown`] or [`export_memory_breakdown_json`] explicitly on demand.
 //! - **Closed `&'static str` keys only:** zero file paths, chat IDs, workspace names, prompts,
 //!   URLs, or user-identifying strings can ever enter [`MemoryBreakdown`].
+//! - **Domain separation (`MemoryDomain::GpuLogical`):** logical GPU texture/buffer residency from
+//!   `rune::render::residency::residency_ledger_snapshot()` is reported in its own [`GpuResidencyLedger`]
+//!   section and is NEVER summed into `total_accounted_bytes` (CPU/app/SQLite).
+//! - **`procwatch` note:** `procwatch` is an internal Rune crate not re-exported by `rune` and not
+//!   a direct dependency in `rust/apps/aiden-desktop/Cargo.toml` (manifest edits excluded in
+//!   `W5B-4`); OS `phys_footprint`/`procwatch::Snapshot` remains a documented optional follow-up.
 
 use std::path::Path;
 
 use aiden_memory::MEMORY_DATABASE_FILENAME;
 use aiden_protocol::{Attachment, ChatMessage};
+use rune::render::residency::{LedgerSummary, OwnerResidency, ResourceOwner};
 
 use crate::app::App;
 
-/// Schema version for exported [`MemoryBreakdown`] payloads.
-pub const MEMORY_BREAKDOWN_SCHEMA_VERSION: u32 = 1;
+/// Schema version for exported [`MemoryBreakdown`] payloads (`2` adds `gpu_residency`).
+pub const MEMORY_BREAKDOWN_SCHEMA_VERSION: u32 = 2;
 
 /// Closed `&'static str` row keys emitted by [`collect_memory_breakdown`].
 pub const KEY_APP_TRANSCRIPTS: &str = "app.transcripts";
@@ -23,9 +31,22 @@ pub const KEY_APP_IMAGES: &str = "app.images";
 pub const KEY_APP_TERMINALS: &str = "app.terminals";
 pub const KEY_NATIVE_STORAGE_SQLITE: &str = "native.storage.sqlite";
 
-/// All closed row keys in canonical order.
+/// All closed CPU/storage row keys in canonical order.
 pub const ALLOWED_KEYS: [&str; 5] =
     [KEY_APP_TRANSCRIPTS, KEY_APP_CHATS, KEY_APP_IMAGES, KEY_APP_TERMINALS, KEY_NATIVE_STORAGE_SQLITE];
+
+/// Closed `&'static str` owner keys emitted inside [`GpuResidencyLedger::owners`], matching
+/// `rune::render::residency::ResourceOwner::ALL` verbatim (zero paths/IDs/prompts).
+pub const ALLOWED_GPU_RESIDENCY_KEYS: [&str; ResourceOwner::COUNT] = [
+    "gpu_glyph_atlas",
+    "cpu_glyph_atlas",
+    "image_atlas",
+    "layer_surfaces",
+    "blur_surfaces",
+    "native_surface_imports",
+    "staging_rings",
+    "instance_buffers",
+];
 
 /// Conservative per-cell estimate for terminal grid/scrollback rows when computing on-demand totals.
 const BYTES_PER_TERMINAL_CELL: u64 = 16;
@@ -38,20 +59,109 @@ pub struct MemoryBreakdownRow {
     pub items: u64,
 }
 
-/// On-demand reconciled memory breakdown across Aiden's major desktop subsystems.
+/// Numeric byte counters mirrored from Rune's `OwnerResidency`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ResidencyCounters {
+    pub allocated_bytes: u64,
+    pub used_bytes: u64,
+    pub pinned_bytes: u64,
+    pub evictable_bytes: u64,
+    pub in_flight_bytes: u64,
+    pub allocations: u32,
+}
+
+impl From<OwnerResidency> for ResidencyCounters {
+    fn from(o: OwnerResidency) -> Self {
+        Self {
+            allocated_bytes: o.allocated_bytes,
+            used_bytes: o.used_bytes,
+            pinned_bytes: o.pinned_bytes,
+            evictable_bytes: o.evictable_bytes,
+            in_flight_bytes: o.in_flight_bytes,
+            allocations: o.allocations,
+        }
+    }
+}
+
+/// One closed-key owner row inside [`GpuResidencyLedger`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct GpuResidencyOwnerRow {
+    pub key: &'static str,
+    pub domain: &'static str,
+    pub counters: ResidencyCounters,
+}
+
+/// On-demand snapshot of Rune's process-wide GPU/CPU resource residency ledger (`W5B-4`).
+///
+/// Always kept separate from [`MemoryBreakdown::total_accounted_bytes`] so logical GPU texture
+/// sizes are never mixed with CPU heap or OS private RSS.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GpuResidencyLedger {
+    pub tracking_enabled: bool,
+    pub window_count: usize,
+    pub shared_handle_count: usize,
+    pub device_epoch: Option<u64>,
+    pub gpu_logical: ResidencyCounters,
+    pub cpu_heap: ResidencyCounters,
+    pub owners: Vec<GpuResidencyOwnerRow>,
+}
+
+impl GpuResidencyLedger {
+    /// Converts a Rune [`LedgerSummary`] into a closed-key, privacy-safe export struct.
+    #[must_use]
+    pub fn from_ledger_summary(summary: &LedgerSummary, tracking_enabled: bool) -> Self {
+        let owners = ResourceOwner::ALL
+            .into_iter()
+            .map(|owner| GpuResidencyOwnerRow {
+                key: owner.as_str(),
+                domain: owner.domain().as_str(),
+                counters: ResidencyCounters::from(summary.owner(owner)),
+            })
+            .collect();
+        Self {
+            tracking_enabled,
+            window_count: summary.window_count,
+            shared_handle_count: summary.shared_handle_count,
+            device_epoch: summary.device_epoch,
+            gpu_logical: ResidencyCounters::from(summary.gpu_logical),
+            cpu_heap: ResidencyCounters::from(summary.cpu_heap),
+            owners,
+        }
+    }
+
+    /// Reads Rune's current process-wide residency ledger on demand (zero background threads or
+    /// per-frame overhead when tracking is disabled).
+    #[must_use]
+    pub fn capture() -> Self {
+        let tracking_enabled = rune::render::residency::residency_tracking_enabled();
+        let summary = rune::render::residency::residency_ledger_snapshot();
+        Self::from_ledger_summary(&summary, tracking_enabled)
+    }
+}
+
+/// On-demand reconciled memory breakdown across Aiden's major desktop subsystems plus Rune's
+/// GPU/CPU residency ledger.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MemoryBreakdown {
     pub schema_version: u32,
     pub total_accounted_bytes: u64,
     pub rows: Vec<MemoryBreakdownRow>,
+    pub gpu_residency: GpuResidencyLedger,
 }
 
 impl MemoryBreakdown {
-    /// Constructs a reconciled breakdown whose `total_accounted_bytes` equals the sum of its rows.
+    /// Constructs a reconciled breakdown whose `total_accounted_bytes` equals the sum of its CPU
+    /// / storage `rows` (never including `gpu_residency.gpu_logical`).
     #[must_use]
     pub fn from_rows(rows: Vec<MemoryBreakdownRow>) -> Self {
+        Self::from_rows_with_gpu_residency(rows, GpuResidencyLedger::capture())
+    }
+
+    /// Constructs a reconciled breakdown with an explicit [`GpuResidencyLedger`] snapshot.
+    #[must_use]
+    pub fn from_rows_with_gpu_residency(rows: Vec<MemoryBreakdownRow>, gpu_residency: GpuResidencyLedger) -> Self {
         let total_accounted_bytes = rows.iter().fold(0u64, |acc, row| acc.saturating_add(row.bytes));
-        Self { schema_version: MEMORY_BREAKDOWN_SCHEMA_VERSION, total_accounted_bytes, rows }
+        Self { schema_version: MEMORY_BREAKDOWN_SCHEMA_VERSION, total_accounted_bytes, rows, gpu_residency }
     }
 
     /// Looks up a row by its exact closed static key.
@@ -254,9 +364,11 @@ mod tests {
         let sum: u64 = breakdown.rows.iter().map(|r| r.bytes).sum();
         assert_eq!(breakdown.total_accounted_bytes, sum);
 
-        // Keys match exact closed &'static str allowlist.
+        // Keys match exact closed &'static str allowlist (CPU/storage + GPU residency ledger).
         let keys: Vec<&str> = breakdown.rows.iter().map(|r| r.key).collect();
         assert_eq!(keys, ALLOWED_KEYS);
+        let gpu_keys: Vec<&str> = breakdown.gpu_residency.owners.iter().map(|r| r.key).collect();
+        assert_eq!(gpu_keys, ALLOWED_GPU_RESIDENCY_KEYS);
 
         // Serialized JSON leaks zero paths, chat IDs, workspace names, or prompt strings.
         let json = breakdown.to_json();
@@ -272,5 +384,37 @@ mod tests {
         ] {
             assert!(!json.contains(forbidden), "exported memory breakdown leaked `{forbidden}`:\n{json}");
         }
+    }
+
+    #[test]
+    fn gpu_residency_ledger_maps_closed_owners_without_mixing_gpu_logical_into_cpu_total() {
+        let mut ledger = rune::render::residency::ResidencyLedger::new();
+        let mut win = rune::render::residency::WindowResidency::new(3, 7);
+        win.owners[ResourceOwner::GpuGlyphAtlas.index()].add_pinned(2 * 1024 * 1024, 1024 * 1024, 2);
+        win.owners[ResourceOwner::ImageAtlas.index()].add_evictable(4 * 1024 * 1024, 3 * 1024 * 1024, 1);
+        win.owners[ResourceOwner::CpuGlyphAtlas.index()].add_pinned(512 * 1024, 256 * 1024, 1);
+        ledger.record_window(win);
+
+        let summary = ledger.aggregate();
+        assert!(summary.check_invariants());
+        let gpu_ledger = GpuResidencyLedger::from_ledger_summary(&summary, true);
+        assert!(gpu_ledger.tracking_enabled);
+        assert_eq!(gpu_ledger.window_count, 1);
+        assert_eq!(gpu_ledger.device_epoch, Some(3));
+        assert_eq!(gpu_ledger.gpu_logical.allocated_bytes, 6 * 1024 * 1024);
+        assert_eq!(gpu_ledger.gpu_logical.evictable_bytes, 4 * 1024 * 1024);
+        assert_eq!(gpu_ledger.cpu_heap.allocated_bytes, 512 * 1024);
+
+        let gpu_keys: Vec<&str> = gpu_ledger.owners.iter().map(|o| o.key).collect();
+        assert_eq!(gpu_keys, ALLOWED_GPU_RESIDENCY_KEYS);
+
+        // Domain separation: `total_accounted_bytes` MUST equal only CPU/app/SQLite rows, never GPU logical bytes.
+        let breakdown = MemoryBreakdown::from_rows_with_gpu_residency(
+            vec![MemoryBreakdownRow { key: KEY_APP_IMAGES, bytes: 1024, items: 1 }],
+            gpu_ledger,
+        );
+        assert_eq!(breakdown.schema_version, MEMORY_BREAKDOWN_SCHEMA_VERSION);
+        assert_eq!(breakdown.total_accounted_bytes, 1024);
+        assert_eq!(breakdown.gpu_residency.gpu_logical.allocated_bytes, 6 * 1024 * 1024);
     }
 }

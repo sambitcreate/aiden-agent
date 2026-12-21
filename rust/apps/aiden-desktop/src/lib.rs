@@ -236,6 +236,13 @@ pub fn window_chrome(options: &core::window_options::MainWindowOptions) -> Optio
     }
 }
 
+/// How long the window stays minimized before its GPU memory is freed.
+const GPU_RELEASE_WHEN_MINIMIZED: std::time::Duration = std::time::Duration::from_secs(30);
+/// The bytes and count of rows scrolled out of a long list that Rune keeps built, so scrolling
+/// back through a chat reuses them (Rune's default: 512 KiB, 256 rows). They drain when idle.
+const COLD_ROW_BYTES: u64 = 4 << 20;
+const COLD_ROWS: usize = 2_048;
+
 /// The Rune app over `init`, opening with the saved window `state`: macOS keeps running with
 /// no window and reopens on the Dock icon. Tab visits every control, as Chromium does.
 /// Registers Quick Chat as its own secondary `WindowOptions::launcher_panel()` Rune window
@@ -264,6 +271,8 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .maximized(state.maximized)
         .prewarm_effects(rune::PrewarmEffects::NONE)
         .release_gpu_when_closed()
+        .release_gpu_when_minimized(GPU_RELEASE_WHEN_MINIMIZED)
+        .virtual_row_cold_budget(COLD_ROW_BYTES, COLD_ROWS)
         .trim_c_heap_at_rest(true);
     if let Some((titlebar, chrome)) = window_chrome(&options) {
         app = app.titlebar(titlebar).chrome(chrome);
@@ -290,6 +299,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .modifier_keys()
         .on_modifiers(on_modifiers)
         .on_focus(on_focus)
+        .on_ime(terminal::on_ime)
         .on_visibility(|s, visible, _| {
             s.devices.set_document_visible(visible);
             memory_reclaim::on_visibility(s, visible);

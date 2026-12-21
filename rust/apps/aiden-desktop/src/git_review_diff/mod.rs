@@ -113,9 +113,12 @@ impl ReviewDiffView {
 
     /// Review is hidden: let one kept parse go, the oldest. `FileDiff` holds `Rc`s, so they
     /// can't drop on another thread; one per poll keeps any single frame from paying for all
-    /// eight. The shown diff stays, so reopening Review draws it at once.
+    /// eight. The shown diff stays, so reopening Review draws it at once. Once kept parses finish
+    /// draining, soft-trim the shared incremental syntax pool so settled sessions compact.
     fn release_one(&mut self) {
-        drop(self.parsed.pop_back());
+        if self.parsed.pop_back().is_some() && self.parsed.is_empty() {
+            aiden_markdown::highlight::trim_syntax_pool();
+        }
     }
 }
 
@@ -277,4 +280,40 @@ fn diff_kit(p: &Pal, t: &Type, docked: bool) -> rune_kit::Kit {
 fn over(base: Color, top: Color) -> Color {
     let mix = |under: f32, above: f32| under + (above - under) * top.a.clamp(0.0, 1.0);
     Color { r: mix(base.r, top.r), g: mix(base.g, top.g), b: mix(base.b, top.b), a: 1.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_diff_view_shares_pooled_packed_highlighter_and_trims_when_hidden() {
+        let mut view = ReviewDiffView::default();
+        let rs_diff = GitFileDiff {
+            path: "src/lib.rs".to_owned(),
+            patch: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,3 @@\n fn alpha() -> usize {\n-    1\n+    let x = 2;\n+    x\n }\n".to_owned(),
+            binary: false,
+            truncated: false,
+        };
+        let py_diff = GitFileDiff {
+            path: "scripts/check.py".to_owned(),
+            patch: "--- a/scripts/check.py\n+++ b/scripts/check.py\n@@ -1 +1,2 @@\n def run():\n+    return 42\n"
+                .to_owned(),
+            binary: false,
+            truncated: false,
+        };
+        view.show(&rs_diff);
+        assert_eq!(view.parsed_count(), 1);
+        assert_eq!(view.state().files().len(), 1);
+        view.show(&py_diff);
+        assert_eq!(view.parsed_count(), 2);
+        // Shared highlighter produces non-empty packed highlights for both languages.
+        let hl = aiden_markdown::chat::aiden_highlighter();
+        assert!(!hl.highlight(Some("rust"), "fn alpha() -> usize { 2 }").is_empty());
+        assert!(!hl.highlight(Some("python"), "def run():\n    return 42").is_empty());
+        // Draining when Review hides trims the shared syntax pool cleanly.
+        view.release_one();
+        view.release_one();
+        assert_eq!(view.parsed_count(), 0);
+    }
 }

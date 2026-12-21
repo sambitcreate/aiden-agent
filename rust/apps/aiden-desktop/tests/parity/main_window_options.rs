@@ -3,11 +3,13 @@
 //! Electron's `webPreferences.sandbox` has no Rune counterpart (there is no renderer process), so
 //! the two sandbox assertions have nothing to check; every other assertion is ported.
 
-use aiden_core::Platform;
+use aiden_core::{EnvSnapshot, Platform};
+use aiden_desktop::app::App;
 use aiden_desktop::core::window_options::{
     LINUX_DARK_BACKGROUND, LINUX_LIGHT_BACKGROUND, TitleBarStyle, Vibrancy, VibrancyTarget, main_window_options,
     resolve_main_window_translucent_sidebar, resolve_main_window_vibrancy, sync_main_window_vibrancy,
 };
+use aiden_desktop::launch::{bootstrap, launch_env, test_profile};
 use aiden_shared::window_chrome::{WindowChrome, window_chrome_from_argv};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
 
@@ -169,4 +171,18 @@ fn the_window_opens_at_the_saved_size_or_the_default() {
     assert_eq!(aiden_desktop::initial_window_size(&saved), (1440.0, 900.0));
     let tiny = MainWindowState { bounds: Some(WindowBounds { x: 0, y: 0, width: 10, height: 10 }), ..saved };
     assert_eq!(aiden_desktop::initial_window_size(&tiny), (390.0, 456.0));
+}
+
+/// The app's window keeps enough of a long chat's scrolled-out rows built (Rune-only: its default
+/// holds 256 rows).
+#[test]
+fn the_main_window_keeps_a_long_chats_rows_warm() {
+    let root = tempfile::tempdir().expect("profile");
+    let paths = test_profile(root.path());
+    bootstrap(&paths).expect("bootstrap the profile");
+    let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+    let state = aiden_desktop::ui_state::load_window_state(&paths.user_data);
+    let window = aiden_desktop::rune_app(move || App::new(paths, env), &state)
+        .headless_runtime((1280.0, 800.0), rune::Env::default());
+    assert_eq!(window.virtual_row_cold_budget(), (4 << 20, 2_048));
 }

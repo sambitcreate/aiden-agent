@@ -51,7 +51,20 @@ impl SettingsHost for App {
         &mut self.settings_ui
     }
     fn settings_look(&self) -> aiden_feature_settings::Look {
-        aiden_feature_settings::Look::applied(&self.applied, self.applied.reduce_motion)
+        crate::kernel_features::settings_look(self)
+    }
+    fn settings_look_for_cx(
+        &self,
+        system_contrast: Option<rune::SystemContrast>,
+        render_tier: Option<rune::RenderTier>,
+    ) -> aiden_feature_settings::Look {
+        crate::kernel_features::settings_look_for(self, system_contrast, render_tier)
+    }
+    fn experimental_text_renderer(&self) -> Option<aiden_ui::platform::TextRendererPref> {
+        crate::kernel_features::settings_experimental_text_renderer(self)
+    }
+    fn set_experimental_text_renderer(&mut self, pref: aiden_ui::platform::TextRendererPref) {
+        crate::kernel_features::set_text_renderer_pref(self, pref);
     }
     fn app_icon(&self) -> Option<rune::Pixels> {
         crate::hosts::shell::app_icon_pixels()
@@ -1872,39 +1885,7 @@ fn hooks_supported() -> bool {
 /// The v0.1..v0.4 ported Settings sections for `platform`, hiding unported pages (D10).
 pub fn settings_capabilities_for(platform: aiden_core::Platform) -> SettingsCapabilities {
     SettingsCapabilities {
-        ported: aiden_settings_core::SectionSet::of(&[
-            aiden_settings_core::SettingsSection::Providers,
-            aiden_settings_core::SettingsSection::AgentSlider,
-            aiden_settings_core::SettingsSection::SubagentModels,
-            aiden_settings_core::SettingsSection::Subagents,
-            aiden_settings_core::SettingsSection::SubagentWatchdog,
-            aiden_settings_core::SettingsSection::Limits,
-            aiden_settings_core::SettingsSection::Skills,
-            aiden_settings_core::SettingsSection::Mcp,
-            aiden_settings_core::SettingsSection::Hooks,
-            aiden_settings_core::SettingsSection::Websearch,
-            aiden_settings_core::SettingsSection::RemoteAccess,
-            aiden_settings_core::SettingsSection::PeerHosts,
-            aiden_settings_core::SettingsSection::Approvals,
-            aiden_settings_core::SettingsSection::AppControls,
-            aiden_settings_core::SettingsSection::Bots,
-            aiden_settings_core::SettingsSection::Telegram,
-            aiden_settings_core::SettingsSection::Appearance,
-            aiden_settings_core::SettingsSection::Links,
-            aiden_settings_core::SettingsSection::Shortcut,
-            aiden_settings_core::SettingsSection::About,
-            aiden_settings_core::SettingsSection::Memory,
-            aiden_settings_core::SettingsSection::Voice,
-            aiden_settings_core::SettingsSection::Tts,
-            // NOTE Fix-H1-live: Settings -> Voice & Speech -> Aiden Live.
-            aiden_settings_core::SettingsSection::GeminiLive,
-            aiden_settings_core::SettingsSection::ScheduledTasks,
-            aiden_settings_core::SettingsSection::ComputerUse,
-            aiden_settings_core::SettingsSection::BotComputers,
-            aiden_settings_core::SettingsSection::Simulator,
-            aiden_settings_core::SettingsSection::Storage,
-            aiden_settings_core::SettingsSection::OtherApps,
-        ]),
+        ported: aiden_settings_core::SectionSet::of(crate::kernel_features::PORTED_SETTINGS_SECTIONS),
         // NOTE R-sched-B: `hostPlatformCapabilities().mcpServer` (macOS and Linux only).
         mcp_server: crate::hosts::apps_mcp::mcp_server_supported(),
         // NOTE R-hooksgoals: `hostPlatformCapabilities().hooks` (macOS and Linux); the page was

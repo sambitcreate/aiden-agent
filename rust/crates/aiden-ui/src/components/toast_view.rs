@@ -9,7 +9,7 @@ use rune::{Curve, Easing, El, Transition, col, el, icon, row, text};
 
 use crate::components::button::{Button, Size, Variant};
 use crate::motion::Motion;
-use crate::pal::{Pal, to_shadow};
+use crate::pal::Pal;
 use crate::toast::{ToastKind, ToastStack};
 use crate::typo::Type;
 
@@ -135,9 +135,7 @@ pub fn toaster_at<S: 'static>(
                 Transition::offset(0.0, enter_dy).combined(Transition::opacity())
             })
             .transition_motion(sonner, sonner);
-        for s in p.elevation.toast {
-            card = card.box_shadow(to_shadow(s));
-        }
+        card = p.apply_shadows(card, p.elevation.toast);
         if let Some(glyph) = kind_icon(spec.kind) {
             card = card.child(el().size(16.0, 16.0).opacity(content).child(icon(glyph, 16.0).color(p.text)));
         }

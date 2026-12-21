@@ -230,17 +230,20 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
         })
         .collect();
 
-    let mut list = row()
-        .key(keys.tablist.clone())
-        .role("tablist")
-        .label(strip.label)
-        .focus_group()
-        .grow(1.0)
-        .min_w(0.0)
-        .items_center()
-        .gap(4.0)
-        .scroll_x()
-        .scroll_edge_fade(TAB_FADE)
+    let mut list = p
+        .apply_scroll_edge_fade(
+            row()
+                .key(keys.tablist.clone())
+                .role("tablist")
+                .label(strip.label)
+                .focus_group()
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .gap(4.0)
+                .scroll_x(),
+            TAB_FADE,
+        )
         .scroll_margin(TAB_FADE);
     for (index, tab) in tabs.into_iter().enumerate() {
         let [key, wrap_key, close_key] = tab.keys(&prefix);
@@ -507,15 +510,12 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
     surface = if inline {
         surface.h_full()
     } else {
-        let mut sheet = surface
+        let sheet = surface
             .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(FLOATING_EDGE))
             .radius(RADII.sheet)
             .clip_rounded(RADII.sheet)
             .paint_order(55);
-        for shadow in Pal::shadows(p.elevation.dialog) {
-            sheet = sheet.box_shadow(shadow);
-        }
-        sheet
+        p.apply_shadows(sheet, p.elevation.dialog)
     };
     if panel.state == WorkbenchState::Open { surface } else { surface.opacity(0.0).inert().a11y_hidden() }
 }

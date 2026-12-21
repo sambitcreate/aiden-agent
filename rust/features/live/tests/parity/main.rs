@@ -19,6 +19,7 @@ mod live_ribbon;
 mod live_screen_source_picker;
 mod live_settings_page;
 mod live_voice_approval_settings;
+mod wave_island;
 
 use aiden_feature_live::live_guard::{LiveGuard, picked_guard};
 use aiden_rune_test::{Harness, Node};

@@ -17,7 +17,6 @@ use std::rc::Rc;
 
 use aiden_shared::chat_row_state::ChatRowState;
 use aiden_theme::generated::RADII;
-use aiden_ui::pal::to_shadow;
 use aiden_ui::space::{S1, S2, S3};
 use rune::{Cx, El, ScrollPos, Tx, col, row, text};
 
@@ -421,9 +420,7 @@ pub fn overlay<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El> {
             .child(text(last_active).font(t.mini).color(p.text3)),
     );
 
-    for shadow in p.elevation.popover {
-        card = card.box_shadow(to_shadow(shadow));
-    }
+    let card = p.apply_shadows(card, p.elevation.popover);
 
     Some(card)
 }
