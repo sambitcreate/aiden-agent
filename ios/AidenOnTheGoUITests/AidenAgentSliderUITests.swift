@@ -141,10 +141,14 @@ final class AidenAgentSliderUITests: XCTestCase {
         let search = app.searchFields["Search models"].firstMatch
         // A folded iPhone Duo keeps search behind a button in its side rail.
         let searchButton = app.buttons["Search"].firstMatch
-        if !search.waitForExistence(timeout: 2), searchButton.exists {
+        if !search.wait(for: \.isHittable, toEqual: true, timeout: 2) {
+            XCTAssertTrue(
+                searchButton.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                "Other models has no search"
+            )
             searchButton.tap()
         }
-        XCTAssertTrue(search.waitForExistence(timeout: 5), "Other models can't be searched")
+        XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5), "Other models can't be searched")
         search.tap()
         search.typeText("large")
         XCTAssertTrue(small.waitForNonExistence(timeout: 5), "The search kept a model it doesn't match")
