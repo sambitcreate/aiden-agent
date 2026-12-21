@@ -161,3 +161,27 @@ These are informational baselines, not PR CI gates.
   AGX blit-slab delta; live-window measurement remains unavailable under the no-host-window policy.
   The `chat-history` scene seeds only 2 short messages, so this is a launch/footprint baseline, not
   a steady-state multi-chat live-window memory measurement.
+
+---
+
+## Wave 2 & Wave 3 Results (2026-12-21, debug unless noted)
+
+Measurements below were captured on the shared host while other workers compiled, so they are
+indicative (debug profile) rather than quiescent Release gates.
+
+### Wave 2 (rendering, navigation, shell isolation)
+
+| Task | Result | Notes |
+| --- | --- | --- |
+| W2-1 (re-scoped) | Reveal-gate samples `100 → 5`; code-heavy stream total `~1,386 → ~1,257 ms` (`-9%`); late-stream p95 `4.48–4.68 → 3.76–3.90 ms` (`-17%`); late/early p95 slope `~1.27× → ~1.08×` | `stream_prefix` split dropped after profiling: rune-kit `15041b21` already grows parses from the last block and memoizes settled blocks, and `render/code.rs:334-337` ties word-reveal/selection to `NodeId`; the un-cached `StreamingRevealParser` reveal gate was fixed instead (bounded LRU pool of 4, append-proof only, exact fresh-parse fallback) |
+| W2-2 | Heavy-code streaming `971 ms` total (vs `1,601 ms` Wave 0, `~1,250 ms` after W2-1); resize medians `1.4–2.8 ms` (vs `2.1–3.6 ms` Wave 0) | `.whole_rows()`, `.virtual_rows_version`, `.virtual_rows_append_only()`, per-row `rune::memo` with complete per-row stamp; lib 19/19, parity 333/333; transcript golden suite remains pre-existing report-only drift (identical at HEAD swap) |
+| W2-3 | Held-key repeats coalesce to one final route flush; 300-worktree lookups O(1) via `workspaces_by_id`/`managed_worktree_ids` | Manual `aiden-desktop` bench was not re-run (disk floor); Wave 0 baseline remains `1185–1468 ms` warm switch at 300 worktrees (debug). Release `<15 ms` target remains informational/unmeasured |
+| W2-4 | `rune::memo::region_warnings()` empty across e2e; 0 sidebar/top-bar rebuilds during typing/streaming; Remote Access / Inbox clock ticks no longer invalidate stamp | `shell_regions` e2e 1/1, `inbox_sidebar` 8/8; separate pre-existing `composer_dictation::up_cannot_abandon_capture` race (`focusable` vs `busy(true)`) |
+| W2-5 | 1,801-line patch parse+state `0.79–0.98 ms` dev; scroll-to-end 40 wheels + 60 frames `371.5–465.5 ms`; `55` rows mounted | Release `<20 ms` end-to-end not verified; unmodified hunk gaps cannot expand until `aiden-git` supplies full-context patches/blob text (follow-up) |
+
+### Wave 3 (UX) notes
+
+- W3-1/2/3/4/5 landing: settings row search/reveal, `⌘K` modes/snippets/focus origin, update toast/pill and local What's New, recovery cards/F6/hold, hover preview/type-to-compose/GenUI polish.
+- `⌘K` debug timing after W3-2 fix (median): per key `27.8–28.0 ms` at 0 worktrees (`W0-1`: `24.4 ms`), `47.2–48.3 ms` at 300 worktrees (`W0-1`: `43.8 ms`); open `~5–8 ms` slower than `W0-1`. Short profile attributed only a few percent to palette code; app-wide polling/frame work dominates. Release `<16 ms` p95 target remains unmeasured (Owner Q5 informational).
+- Expected golden diff: `settings_search_result` (query `"theme"`) now lists matching Theme rows; parity references were left untouched (settings golden suite was already report-only failing). Known pre-existing unrelated failures: `accessibility::core_surfaces` (extra Profile button), `peers_end_to_end::lan_discovery` (`"Connect"` vs `"Connect to <computer>"`), `aiden-shell --test golden` 2/14 pixel differences.
+- Deferred for disk/quiescent window: full workspace `cargo xtask ci`/`e2e`/`clippy`, cold A/B profile comparison, `release-thin`/`perf` smoke builds, and Release timings for Wave 1–3 targets.
