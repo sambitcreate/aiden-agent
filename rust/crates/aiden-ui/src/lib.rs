@@ -9,10 +9,12 @@
 #![forbid(unsafe_code)]
 
 pub mod activity_mark;
+pub mod bg_drop;
 pub mod components;
 pub mod dialog_enter;
 pub mod focus;
 pub mod focus_return;
+pub mod image_budget;
 pub mod info_hint;
 pub mod layers;
 pub mod modality;

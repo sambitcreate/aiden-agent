@@ -29,6 +29,8 @@ use rune::{Cx, El, col};
 
 use crate::app::{App, DOCUMENT_ID};
 
+pub mod memory_breakdown;
+
 /// `MAIN_RATE_WINDOW_MS`.
 pub const MAIN_RATE_WINDOW_MS: f64 = 60_000.0;
 /// `MAIN_MAX_PER_KEY`.

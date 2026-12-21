@@ -1,8 +1,8 @@
 # Down-only file-size baseline (> 1,500 lines).
 # Format: <repo-relative-path> <max_lines>
-rust/apps/aiden-browser-engine/src/engine.rs 2337
-rust/apps/aiden-browser-engine/src/handlers.rs 1742
-rust/apps/aiden-desktop/src/app.rs 5130
+rust/apps/aiden-browser-engine/src/engine.rs 2315
+rust/apps/aiden-browser-engine/src/handlers.rs 1741
+rust/apps/aiden-desktop/src/app.rs 5054
 rust/apps/aiden-desktop/src/bots/bubbles.rs 2049
 rust/apps/aiden-desktop/src/bots/handlers.rs 2145
 rust/apps/aiden-desktop/src/bots/remote.rs 3164
@@ -13,7 +13,7 @@ rust/apps/aiden-desktop/src/bots/tools.rs 6153
 rust/apps/aiden-desktop/src/bots/ui.rs 8417
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
-rust/apps/aiden-desktop/src/devices.rs 4934
+rust/apps/aiden-desktop/src/devices.rs 4931
 rust/apps/aiden-desktop/src/dictation.rs 4143
 rust/apps/aiden-desktop/src/environment_ui.rs 3427
 rust/apps/aiden-desktop/src/git_review_ui.rs 1928
@@ -34,9 +34,9 @@ rust/apps/aiden-desktop/src/turns/generation.rs 3053
 rust/apps/aiden-desktop/src/turns/mod.rs 3414
 rust/apps/aiden-desktop/src/turns/tools.rs 3113
 rust/apps/aiden-desktop/src/worktree_send.rs 1916
-rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs 2345
+rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs 2342
 rust/apps/aiden-desktop/tests/e2e/design_canvas.rs 1877
-rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs 1991
+rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs 1989
 rust/apps/aiden-server/src/cli.rs 1524
 rust/apps/aiden-server/src/daemon_turns.rs 7840
 rust/apps/aiden-server/src/reachability.rs 1729
@@ -56,7 +56,7 @@ rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs 1951
 rust/apps/aiden-server/tests/serve_parity/mcp_and_oauth.rs 1626
 rust/apps/aiden-server/tests/serve_service/reachability_cases.rs 1621
 rust/apps/aiden-server/tests/serve_service/service_cases.rs 2751
-rust/crates/aiden-acp/src/runtime.rs 2108
+rust/crates/aiden-acp/src/runtime.rs 2105
 rust/crates/aiden-acp/tests/parity/runtime.rs 1913
 rust/crates/aiden-agent-runtime/src/effects.rs 1713
 rust/crates/aiden-agent-runtime/src/harness.rs 4410
@@ -113,7 +113,7 @@ rust/crates/aiden-bots/tests/parity/bot_issues_service.rs 1522
 rust/crates/aiden-bots/tests/parity/bot_messages_courier.rs 2322
 rust/crates/aiden-bots/tests/parity/bot_plans_plans.rs 1536
 rust/crates/aiden-bots/tests/parity/scheduled_bot_routines.rs 3117
-rust/crates/aiden-browser/src/engine.rs 5545
+rust/crates/aiden-browser/src/engine.rs 5466
 rust/crates/aiden-browser/src/files.rs 2001
 rust/crates/aiden-chat-orchestration/src/background_jobs.rs 1968
 rust/crates/aiden-chat-orchestration/src/generation/context.rs 2033
@@ -259,8 +259,8 @@ rust/crates/aiden-subagents/tests/parity/subagent_run_store_core.rs 2480
 rust/crates/aiden-subagents/tests/parity/subagent_supervisor.rs 5558
 rust/crates/aiden-telegram/src/telegram_service.rs 2487
 rust/crates/aiden-telegram/tests/parity/telegram_service_core.rs 3252
-rust/crates/aiden-terminal/src/pty.rs 1536
-rust/crates/aiden-terminal/src/vt.rs 2310
+rust/crates/aiden-terminal/src/pty.rs 1518
+rust/crates/aiden-terminal/src/vt.rs 2112
 rust/crates/aiden-tools/src/coding.rs 2440
 rust/crates/aiden-tools/tests/parity/coding_tools.rs 2628
 rust/crates/aiden-tts/src/service.rs 1572
@@ -304,7 +304,7 @@ rust/features/models/src/slider_settings.rs 1529
 rust/features/providers/src/dialogs.rs 1904
 rust/features/scheduled/src/editor.rs 2409
 rust/features/scheduled/src/task_view.rs 1665
-rust/features/settings/src/image_generation.rs 1628
+rust/features/settings/src/image_generation.rs 1623
 rust/features/settings/src/mcp/view.rs 3070
 rust/features/settings/src/remote_access/view.rs 1884
 rust/features/settings/src/subagents.rs 3113

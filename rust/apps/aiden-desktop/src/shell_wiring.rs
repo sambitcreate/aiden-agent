@@ -23,6 +23,11 @@ use aiden_shell_core::storage::{KeyValueStorage, MemoryStorage};
 use aiden_shell_core::window_controls::{
     ControlledWindow, WINDOW_STATE_NOTIFICATION_CHANNEL, WindowControlsTracker, handle_window_control,
 };
+use aiden_ui::bg_drop;
+use aiden_ui::image_budget::{
+    BudgetTier, ImageBucket, ImageBudget, MAX_ENCODED_IMAGE_BYTES, cache_key_for_source, estimated_decoded_bytes,
+    safe_decode_limits,
+};
 
 use crate::app::{App, AppEvent, LaunchEnv, UiEvent, WakeSlot};
 use crate::core::native_ipc::{BroadcastReceiver, BroadcastReceivers};
@@ -218,6 +223,11 @@ pub struct ShellCores {
     pub document_id_num: u64,
     pub document_id: String,
     pub image_cache: Arc<rune::ImageCache>,
+    pub image_budget: Arc<ImageBudget>,
+    /// Last synced composer image-attachment pin keys (skips redundant per-poll budget locks).
+    composer_pin_keys: RefCell<Vec<String>>,
+    /// Last synced live device framebuffer size (skips redundant per-poll budget locks).
+    device_frame_size: std::cell::Cell<Option<(u32, u32)>>,
     /// Pictures last drawn as pending, so the window redraws once they are decoded.
     pub decoding: Rc<RefCell<Vec<rune::Image>>>,
     pub svg_previews: Rc<RefCell<HashMap<String, rune::Image>>>,
@@ -250,9 +260,79 @@ impl ShellCores {
         let ready = decoding.iter().any(rune::Image::is_ready);
         if ready {
             // The redraw asks again for any that still isn't.
-            decoding.clear();
+            let old = std::mem::take(&mut *decoding);
+            bg_drop::drop_if_nonempty_off_ui(old);
         }
         ready
+    }
+
+    /// Pins every unsubmitted composer image attachment key in the shared [`ImageBudget`] so
+    /// tab-switch and rest trims never evict staged composer attachments. Skips locking when the
+    /// staged image attachment set has not changed since the last poll.
+    pub fn sync_composer_pins(&self, attachments: &[aiden_protocol::Attachment]) {
+        let mut prev = self.composer_pin_keys.borrow_mut();
+        let any_image = attachments.iter().any(|a| a.kind == aiden_protocol::AttachmentKind::Image);
+        if !any_image && prev.is_empty() {
+            return;
+        }
+        let next: Vec<String> = attachments
+            .iter()
+            .filter_map(|a| {
+                if a.kind != aiden_protocol::AttachmentKind::Image {
+                    return None;
+                }
+                a.url
+                    .as_deref()
+                    .or(a.sha256.as_deref())
+                    .or(a.data.as_deref())
+                    .map(cache_key_for_source)
+                    .or_else(|| Some(a.id.clone()))
+            })
+            .collect();
+        if *prev == next {
+            return;
+        }
+        self.image_budget.set_composer_attachments(&next);
+        *prev = next;
+    }
+
+    /// Accounts the live device viewer's active framebuffer in the shared [`ImageBudget`] in a
+    /// single lock acquisition, skipping redundant per-poll locks while `frame_size` is unchanged.
+    pub(crate) fn sync_device_frame_budget(&self, frame_size: Option<(u32, u32)>) {
+        const DEVICE_FRAME_KEY: &str = "device-live-frame";
+        if self.device_frame_size.get() == frame_size {
+            return;
+        }
+        self.device_frame_size.set(frame_size);
+        if let Some((w, h)) = frame_size {
+            self.image_budget.record_and_protect(
+                ImageBucket::Devices,
+                DEVICE_FRAME_KEY,
+                estimated_decoded_bytes(w, h),
+                None,
+            );
+        } else {
+            self.image_budget.remove(ImageBucket::Devices, DEVICE_FRAME_KEY);
+        }
+    }
+
+    /// Trims budgeted decoded images to `tier`'s ceiling and drops any evicted SVG preview mirrors
+    /// off the UI thread.
+    pub fn trim_images(&self, tier: BudgetTier) {
+        let report = self.image_budget.enforce(tier);
+        if report.evicted.is_empty() {
+            return;
+        }
+        let mut previews = self.svg_previews.borrow_mut();
+        let mut evicted_images = Vec::new();
+        for (bucket, key) in report.evicted {
+            if bucket == ImageBucket::Shell
+                && let Some(img) = previews.remove(&key)
+            {
+                evicted_images.push(img);
+            }
+        }
+        bg_drop::drop_if_nonempty_off_ui(evicted_images);
     }
 
     /// Initializes all wired pure cores for a window launch.
@@ -276,6 +356,7 @@ impl ShellCores {
         let document_id = env.ids.uuid();
         let document_owner = Arc::new(SafeDocumentOwner::new(1, document_id.clone()));
         let image_cache = Arc::new(rune::ImageCache::new(Arc::new(move || wake.wake())));
+        let image_budget = Arc::new(ImageBudget::new(Arc::clone(&env.clock)));
         Self {
             lifecycle_check,
             lifecycle_errors,
@@ -297,6 +378,9 @@ impl ShellCores {
             document_id_num: 1,
             document_id,
             image_cache,
+            image_budget,
+            composer_pin_keys: RefCell::new(Vec::new()),
+            device_frame_size: std::cell::Cell::new(None),
             decoding: Rc::default(),
             svg_previews: Rc::new(RefCell::new(HashMap::new())),
         }
@@ -774,19 +858,22 @@ impl App {
     }
 
     /// Loads an external transcript Markdown image after the reader clicked "Load image",
-    /// enforcing per-document/total limits and abort-on-invalidation via `core::transcript_images`.
+    /// enforcing per-document/total limits, decompression-bomb caps, shared pixel budgets, and
+    /// abort-on-invalidation via `core::transcript_images`.
     pub fn load_transcript_image(&mut self, src: &str) {
         let src = src.to_owned();
         let handler = Arc::clone(&self.shell_cores.transcript_images);
         let owner = Arc::clone(&self.shell_cores.document_owner);
         let ui = self.services.ui.clone();
         let cache = Arc::clone(&self.shell_cores.image_cache);
+        let budget = Arc::clone(&self.shell_cores.image_budget);
         let allow_address = self.env.transcript_image_allow_address.clone();
         let spawn = move || {
-            let result = load_image_blocking(&handler, &*owner, &src, &cache, allow_address);
+            let result = load_image_blocking(&handler, &*owner, &src, &cache, &budget, allow_address);
             ui.send(UiEvent::App(AppEvent::TranscriptImageLoaded { src, result }));
         };
         if let Some(bg) = &self.services.background {
+            install_bg_drop_pool(bg.runtime.handle().clone());
             bg.runtime.spawn_blocking(spawn);
         } else {
             std::thread::spawn(spawn);
@@ -794,11 +881,26 @@ impl App {
     }
 }
 
+/// Installs the desktop's existing Tokio blocking pool as [`aiden_ui::bg_drop`]'s dispatcher so
+/// evicted image buffers, diffs, and transcripts free off the UI thread with zero extra idle threads.
+pub(crate) fn install_bg_drop_pool(handle: tokio::runtime::Handle) {
+    let _installed = bg_drop::install_dispatcher(Arc::new(move |item| {
+        drop(handle.spawn_blocking(move || drop(item)));
+    }));
+}
+
+/// Accounts the live device viewer's active framebuffer in the shared [`ImageBudget`] and protects
+/// it from eviction while visible (delegating to [`ShellCores::sync_device_frame_budget`]).
+pub(crate) fn sync_device_frame_budget(cores: &ShellCores, frame_size: Option<(u32, u32)>) {
+    cores.sync_device_frame_budget(frame_size);
+}
+
 fn load_image_blocking(
     handler: &TranscriptImageHandler,
     owner: &dyn DocumentOwner,
     src: &str,
     cache: &rune::ImageCache,
+    budget: &ImageBudget,
     allow_address: Option<aiden_web::transport::AllowAddress>,
 ) -> Result<rune::Image, Option<String>> {
     let bytes = handler
@@ -813,11 +915,19 @@ fn load_image_blocking(
             };
             let (_, bytes) =
                 aiden_web::image::fetch_transcript_image_bytes(src, &options).map_err(|e| e.to_string())?;
+            if bytes.len() > MAX_ENCODED_IMAGE_BYTES {
+                return Err("Image exceeds the maximum allowed payload size.".to_owned());
+            }
             Ok(bytes)
         })
         .map_err(Some)?;
-    let image = cache.load(bytes);
-    image.wait().map_err(|e| Some(e.0.clone()))?;
+    let image = cache.load_with_limits(bytes, safe_decode_limits());
+    let [w, h] = image.wait().map_err(|e| Some(e.0.clone()))?;
+    // Rune 15041b2 `ImageCache` holds `Weak<State>` internally (decoded pixels free as soon as all
+    // strong `rune::Image` handles drop), so accounting records `handle: None` here while strong
+    // mirror caches (`svg_previews`, `create_images.pictures`) drop evicted handles off-UI.
+    budget.record(ImageBucket::Shell, src, estimated_decoded_bytes(w, h), None);
+    let _ = budget.enforce(BudgetTier::Active);
     Ok(image)
 }
 

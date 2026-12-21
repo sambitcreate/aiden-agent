@@ -282,9 +282,11 @@ impl Canvas {
         Self { cache, image, idle }
     }
 
-    /// Starts showing `frame`; `false` while the one before it is still decoding.
+    /// Starts showing `frame`; `false` while decoding or if dimensions exceed decode limits.
     fn present(&self, frame: &LiveFrame) -> bool {
-        if !self.idle.swap(false, Ordering::SeqCst) {
+        if !aiden_ui::image_budget::validate_raw_rgba(frame.width, frame.height, frame.rgba.len())
+            || !self.idle.swap(false, Ordering::SeqCst)
+        {
             return false;
         }
         self.cache.rgba_into(self.image.pixels(), frame.width, frame.height, Arc::clone(&frame.rgba));
@@ -1649,25 +1651,21 @@ impl DesktopDevicesState {
             && self.ensure_3d_viewer(key)
     }
 
-    /// Draws the selected session's newest frame, flat or in its 3D body. Returns whether the
-    /// picture changed.
+    /// Draws the selected session's newest frame, flat or in its 3D body.
     fn present_frame(&mut self) -> bool {
         let selected = self.ui.selected_session.clone().filter(|key| self.streams.contains_key(key));
         if self.canvas.as_ref().map(|(key, _)| key) != selected.as_ref() {
-            self.canvas = None;
-            self.ui.frame = None;
-            self.ui.frame_size = None;
-            self.frame_due = true;
+            if let Some((_, old)) = self.canvas.take() {
+                aiden_ui::bg_drop::drop_off_ui(old);
+            }
+            (self.ui.frame, self.ui.frame_size, self.frame_due) = (None, None, true);
         }
         self.ui.frame_blocker = selected.as_ref().and_then(|key| self.frame_blocker(key));
         let in_3d = selected.as_ref().is_some_and(|key| self.shows_3d(key));
         let mut changed = false;
         if self.ui.frame_3d_ready != in_3d {
-            self.ui.frame_3d_ready = in_3d;
-            self.ui.screen_rect = None;
+            (self.ui.frame_3d_ready, self.ui.screen_rect, self.frame_due, changed) = (in_3d, None, true, true);
             self.ui.touch_dots.clear();
-            self.frame_due = true;
-            changed = true;
         }
         if !in_3d {
             self.unmount_3d_viewer();
@@ -1734,9 +1732,7 @@ impl DesktopDevicesState {
         if !canvas.present(picture) {
             return false;
         }
-        self.frame_due = false;
-        self.ui.frame = Some(canvas.image.clone());
-        self.ui.frame_size = Some(size);
+        (self.frame_due, self.ui.frame, self.ui.frame_size) = (false, Some(canvas.image.clone()), Some(size));
         true
     }
 
@@ -2892,6 +2888,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         app.devices.reduced_motion = motion.reduced;
     }
     changed |= app.devices.present_frame();
+    crate::shell_wiring::sync_device_frame_budget(&app.shell_cores, app.devices.ui.frame_size);
     if std::mem::take(&mut app.devices.frame_failed_notice) {
         app.toast_now(
             aiden_ui::toast::ToastKind::Normal,

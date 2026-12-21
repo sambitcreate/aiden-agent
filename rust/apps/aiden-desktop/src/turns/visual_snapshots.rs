@@ -31,18 +31,70 @@ const WIDE_COLUMN_WIDTH: u32 = 1024;
 /// Outer canvas padding on each side in CSS pixels (`16px`).
 const CANVAS_PADDING: u32 = 16;
 
+/// Exact upper bound on base64 bytes for [`aiden_ui::image_budget::MAX_ENCODED_IMAGE_BYTES`]
+/// (`4/3` expansion rounded up to a 4-byte quantum).
+const MAX_ENCODED_BASE64_BYTES: usize = (aiden_ui::image_budget::MAX_ENCODED_IMAGE_BYTES / 3 + 1) * 4;
+
+/// Decodes `bytes` to RGBA8 only after verifying image header dimensions and decoder allocation
+/// limits against decompression-bomb caps (`MAX_DECODE_SIDE_PX`, `MAX_DECODE_PIXELS`,
+/// `MAX_DECODE_ALLOC_BYTES`) **before** allocating any raster pixel buffer.
+fn decode_bounded_rgba(bytes: &[u8], remaining_budget_bytes: usize) -> Option<(u32, u32, Vec<u8>)> {
+    use aiden_ui::image_budget::{
+        MAX_DECODE_ALLOC_BYTES, MAX_DECODE_PIXELS, MAX_DECODE_SIDE_PX, MAX_ENCODED_IMAGE_BYTES,
+        estimated_decoded_bytes, validate_raw_rgba,
+    };
+    if bytes.is_empty() || bytes.len() > MAX_ENCODED_IMAGE_BYTES {
+        return None;
+    }
+    let header = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let (width, height) = header.into_dimensions().ok()?;
+    if width == 0 || height == 0 || width > MAX_DECODE_SIDE_PX || height > MAX_DECODE_SIDE_PX {
+        return None;
+    }
+    if (u64::from(width)).saturating_mul(u64::from(height)) > MAX_DECODE_PIXELS {
+        return None;
+    }
+    if estimated_decoded_bytes(width, height) > remaining_budget_bytes {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_SIDE_PX);
+    limits.max_image_height = Some(MAX_DECODE_SIDE_PX);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.to_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    let raw = rgba.into_raw();
+    if !validate_raw_rgba(w, h, raw.len()) {
+        aiden_ui::bg_drop::drop_off_ui(raw);
+        return None;
+    }
+    Some((w, h, raw))
+}
+
 /// The message images a snapshot may show, decoded for drawing (`attachments` in the TS job, which
-/// the snapshot page turns into `<img>` sources). An image that does not decode is left out, so its
-/// `<Image>` falls back to its alt text as in the chat.
+/// the snapshot page turns into `<img>` sources). Rejects decompression-bomb headers before raster
+/// allocation and keeps total decoded pixels bounded under
+/// [`aiden_ui::image_budget::ACTIVE_PIXEL_BUDGET_BYTES`].
 fn snapshot_pictures(attachments: &[SnapshotAttachment]) -> Vec<(aiden_protocol::Attachment, rune::Image)> {
+    use aiden_ui::image_budget::{ACTIVE_PIXEL_BUDGET_BYTES, estimated_decoded_bytes};
     use base64::Engine as _;
     let cache = rune::ImageCache::new(Arc::new(|| {}));
+    let mut accounted_bytes = 0usize;
     attachments
         .iter()
         .filter_map(|a| {
-            let bytes = base64::engine::general_purpose::STANDARD.decode(a.data.as_deref()?).ok()?;
-            let rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
-            let picture = cache.rgba(rgba.width(), rgba.height(), rgba.into_raw());
+            let raw_b64 = a.data.as_deref()?;
+            if raw_b64.len() > MAX_ENCODED_BASE64_BYTES {
+                return None;
+            }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(raw_b64).ok()?;
+            let remaining = ACTIVE_PIXEL_BUDGET_BYTES.saturating_sub(accounted_bytes);
+            let (width, height, raw) = decode_bounded_rgba(&bytes, remaining)?;
+            let est = estimated_decoded_bytes(width, height);
+            accounted_bytes = accounted_bytes.saturating_add(est);
+            let picture = cache.rgba(width, height, raw);
             picture.wait().ok()?;
             let attachment = aiden_protocol::Attachment {
                 id: a.id.clone(),
@@ -166,4 +218,31 @@ pub fn queue(
         },
         VISUAL_SNAPSHOT_TIMEOUT_MS,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds a minimal valid PNG header claiming `width × height` (without needing gigabytes of
+    /// compressed payload) to prove header-first decompression-bomb rejection happens before decode.
+    fn png_header_only(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::from([0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(b"IHDR");
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&[8, 6, 0, 0, 0]);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn decode_bounded_rgba_rejects_oversized_header_before_allocating() {
+        let bomb = png_header_only(16_384, 16_384);
+        assert!(decode_bounded_rgba(&bomb, aiden_ui::image_budget::ACTIVE_PIXEL_BUDGET_BYTES).is_none());
+
+        let too_large_for_remaining_budget = png_header_only(1_024, 1_024);
+        assert!(decode_bounded_rgba(&too_large_for_remaining_budget, 1024).is_none());
+    }
 }

@@ -20,6 +20,7 @@ mod opener;
 mod platform;
 pub mod spawn_lock;
 mod utf16;
+pub mod warmth;
 
 pub use capabilities::{HostCapabilities, HostIntegrations};
 pub use clock::{Clock, FakeClock, SystemClock};
@@ -28,3 +29,7 @@ pub use ids::{IdSource, RandomIds, SequentialIds};
 pub use opener::{OpenRequest, Opener, RecordingOpener};
 pub use platform::Platform;
 pub use utf16::{Utf16Index, utf16_len, utf16_prefix};
+pub use warmth::{
+    COLD_TIMEOUT_MS, IDLE_TIMEOUT_MS, MAX_EVICT_PER_SWEEP, PING_PONG_COOLDOWN_INITIAL_MS, PING_PONG_COOLDOWN_MAX_MS,
+    SWEEP_CADENCE_MS, SweepOutcome, SweepPhase, Warmth, WarmthConfig, WarmthTracker,
+};

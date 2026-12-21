@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_core::{Clock, SystemClock};
+use aiden_core::{Clock, SWEEP_CADENCE_MS, SweepPhase, SystemClock, Warmth, WarmthConfig, WarmthTracker};
 use aiden_json::{Value, json};
 use aiden_pi_ai::{
     Content, EventStream, Message, Model, SimpleStreamOptions, StopReason, ToolResultMessage, TranscriptContext,
@@ -185,7 +185,6 @@ struct BindingMutable {
     last_plan: Option<String>,
     turn: Option<Arc<Mutex<TurnState>>>,
     last_used: i64,
-    idle_handle: Option<tokio::task::JoinHandle<()>>,
     closed: bool,
     session_write_grant: bool,
 }
@@ -213,6 +212,8 @@ pub struct AcpHarnessRuntime {
     next_inflight_id: AtomicU64,
     on_sign_in_lost: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     self_weak: Mutex<Option<std::sync::Weak<AcpHarnessRuntime>>>,
+    warmth: Mutex<WarmthTracker>,
+    sweep_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl AcpHarnessRuntime {
@@ -223,6 +224,12 @@ impl AcpHarnessRuntime {
         sessions: Arc<AcpSessionStore>,
         options: AcpRuntimeOptions,
     ) -> Arc<Self> {
+        let idle_ms = options.idle_timeout_ms.min(i64::MAX as u64) as i64;
+        let warmth = WarmthTracker::new(WarmthConfig {
+            idle_timeout_ms: idle_ms,
+            sweep_cadence_ms: SWEEP_CADENCE_MS.min(idle_ms.max(1)),
+            ..WarmthConfig::default()
+        });
         let rt = Arc::new(Self {
             definition,
             launcher,
@@ -240,6 +247,8 @@ impl AcpHarnessRuntime {
             next_inflight_id: AtomicU64::new(1),
             on_sign_in_lost: Mutex::new(None),
             self_weak: Mutex::new(None),
+            warmth: Mutex::new(warmth),
+            sweep_handle: Mutex::new(None),
         });
         *rt.self_weak.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&rt));
         rt
@@ -402,9 +411,7 @@ impl AcpHarnessRuntime {
         self.sessions.clear();
     }
 
-    pub async fn close_admission(&self) -> AdmissionGuard<'_> {
-        self.admission_closed.store(true, Ordering::SeqCst);
-        self.close_all().await;
+    async fn dispose_inflight(&self, wait: Option<Duration>) {
         let pending: Vec<Arc<InflightRecord>> =
             self.inflight.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         for rec in &pending {
@@ -415,9 +422,18 @@ impl AcpHarnessRuntime {
         }
         for rec in &pending {
             if !rec.finished.load(Ordering::SeqCst) {
-                rec.done.notified().await;
+                match wait {
+                    Some(d) => drop(tokio::time::timeout(d, rec.done.notified()).await),
+                    None => rec.done.notified().await,
+                }
             }
         }
+    }
+
+    pub async fn close_admission(&self) -> AdmissionGuard<'_> {
+        self.admission_closed.store(true, Ordering::SeqCst);
+        self.close_all().await;
+        self.dispose_inflight(None).await;
         self.close_all().await;
         self.sessions.clear();
         AdmissionGuard { runtime: self, reopened: false }
@@ -431,19 +447,7 @@ impl AcpHarnessRuntime {
         if self.disposed.swap(true, Ordering::SeqCst) {
             return;
         }
-        let pending: Vec<Arc<InflightRecord>> =
-            self.inflight.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
-        for rec in &pending {
-            let launched = rec.launched.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(l) = launched {
-                l.dispose().await;
-            }
-        }
-        for rec in &pending {
-            if !rec.finished.load(Ordering::SeqCst) {
-                drop(tokio::time::timeout(Duration::from_secs(2), rec.done.notified()).await);
-            }
-        }
+        self.dispose_inflight(Some(Duration::from_secs(2))).await;
         self.close_all().await;
     }
 
@@ -540,12 +544,12 @@ impl AcpHarnessRuntime {
                 return self.run(model, context, options, writer, cancel).await;
             }
 
-            // Cancel idle timer.
+            // Mark binding hot & busy; disarm stale idle sweep if no idle bindings remain.
+            let busy_now = self.clock.now_ms();
+            if self.warmth.lock().unwrap_or_else(|e| e.into_inner()).set_busy(&binding.chat_id, true, busy_now)
+                == SweepPhase::Idle
             {
-                let mut st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(h) = st.idle_handle.take() {
-                    h.abort();
-                }
+                self.abort_sweep_if_other_task();
             }
             if let Some(bridge) = &binding.bridge {
                 bridge.set_tools(&host.bridgeable_tools(&transcript::current_tools(&context.messages)));
@@ -892,10 +896,8 @@ impl AcpHarnessRuntime {
             conn.cancel(&sid).await;
         });
 
-        let rt = Arc::clone(self);
-        let b = Arc::clone(binding);
-        let t_ref = Arc::clone(turn);
-        let grace = self.options.cancel_grace_ms;
+        let (rt, b, t_ref, grace) =
+            (Arc::clone(self), Arc::clone(binding), Arc::clone(turn), self.options.cancel_grace_ms);
         tokio::spawn(async move {
             tokio::select! {
                 _ = turn_done.notified() => {}
@@ -914,10 +916,7 @@ impl AcpHarnessRuntime {
             self.request_cancel(binding, turn);
             return;
         }
-        let rt = Arc::clone(self);
-        let b = Arc::clone(binding);
-        let t = Arc::clone(turn);
-        let tok = cancel.clone();
+        let (rt, b, t, tok) = (Arc::clone(self), Arc::clone(binding), Arc::clone(turn), cancel.clone());
         let done = Arc::clone(&turn.lock().unwrap_or_else(|e| e.into_inner()).done);
         tokio::spawn(async move {
             tokio::select! {
@@ -969,9 +968,7 @@ impl AcpHarnessRuntime {
                     .min_by_key(|b| b.state.lock().unwrap_or_else(|e| e.into_inner()).last_used)
                     .cloned()
             };
-            let Some(victim) = oldest else {
-                break;
-            };
+            let Some(victim) = oldest else { break };
             self.drop_binding(&victim).await;
         }
         self.starting_sessions.fetch_add(1, Ordering::SeqCst);
@@ -1140,11 +1137,11 @@ impl AcpHarnessRuntime {
                     last_plan: None,
                     turn: None,
                     last_used: self.clock.now_ms(),
-                    idle_handle: None,
                     closed: false,
                     session_write_grant: false,
                 }),
             });
+            self.warmth.lock().unwrap_or_else(|e| e.into_inner()).record_use(host.chat_id(), self.clock.now_ms());
 
             *binding_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&binding));
             self.live.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::clone(&binding));
@@ -1182,9 +1179,7 @@ impl AcpHarnessRuntime {
         host: &Arc<dyn AcpTurnHost>,
         cancel: Option<&CancellationToken>,
     ) -> Result<(), AcpHarnessError> {
-        let Some(desired) = self.definition.native_mode_for(host.permission()) else {
-            return Ok(());
-        };
+        let Some(desired) = self.definition.native_mode_for(host.permission()) else { return Ok(()) };
         let (current_mode, mode_opt_id, has_available_mode) = {
             let st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.current_mode.as_deref() == Some(desired.as_str()) {
@@ -1283,9 +1278,7 @@ impl AcpHarnessRuntime {
                     if self.definition.is_subagent_call(&update) {
                         st.tracker.mark(&id, Some(true), None);
                     }
-                    let Some(next) = st.tracker.get_state(&id).cloned() else {
-                        return;
-                    };
+                    let Some(next) = st.tracker.get_state(&id).cloned() else { return };
                     let skipped = st.tool_updates_skipped.get(&id).copied().unwrap_or(0);
                     let report = should_report_tool_update(previous.as_ref(), &next, update.status, skipped);
                     if matches!(update.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed)) {
@@ -1350,11 +1343,8 @@ impl AcpHarnessRuntime {
             let mut st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
             let active =
                 st.writer.as_ref().filter(|w| !w.lock().unwrap_or_else(|e| e.into_inner()).finished()).cloned();
-            if active.is_none() {
-                if st.turn.is_some() {
-                    st.buffered.push((kind, delta.to_owned()));
-                }
-                return;
+            if active.is_none() && st.turn.is_some() {
+                st.buffered.push((kind, delta.to_owned()));
             }
             active
         };
@@ -1370,14 +1360,11 @@ impl AcpHarnessRuntime {
     fn flush_buffered(&self, binding: &Arc<Binding>) {
         let (writer, items) = {
             let mut st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(w) = st.writer.clone() else {
-                return;
-            };
+            let Some(w) = st.writer.clone() else { return };
             if w.lock().unwrap_or_else(|e| e.into_inner()).finished() || st.buffered.is_empty() {
                 return;
             }
-            let drained = std::mem::take(&mut st.buffered);
-            (w, drained)
+            (w, std::mem::take(&mut st.buffered))
         };
         let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
         for (kind, delta) in items {
@@ -1394,15 +1381,11 @@ impl AcpHarnessRuntime {
         }
         let (host, turn) = {
             let st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(host) = st.host.clone() else {
-                return;
-            };
+            let Some(host) = st.host.clone() else { return };
             (host, st.turn.clone())
         };
         let id = format!("acp:{}:{}", binding.session_id, activity.id);
-        let Some(mut step) = timeline_step_for(activity, &host.roots()) else {
-            return;
-        };
+        let Some(mut step) = timeline_step_for(activity, &host.roots()) else { return };
         let target_path = step.args.get("path").and_then(Value::as_str).map(str::to_owned);
         let writes = matches!(step.tool_name.as_str(), "write_file" | "edit_file") && target_path.is_some();
         let finished = matches!(activity.status, AcpActivityStatus::Completed | AcpActivityStatus::Failed);
@@ -1595,10 +1578,8 @@ impl AcpHarnessRuntime {
             return McpCallToolResult::error("Aiden cannot run this tool right now.");
         }
         let (tx, rx) = oneshot::channel();
-        let inv_id = invocation.id.clone();
-        let b_timeout = Arc::clone(binding);
-        let rt_timeout = Arc::clone(self);
-        let timeout_ms = self.options.tool_timeout_ms;
+        let (inv_id, b_timeout, rt_timeout, timeout_ms) =
+            (invocation.id.clone(), Arc::clone(binding), Arc::clone(self), self.options.tool_timeout_ms);
         let timeout_handle = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
             let (removed, turn_opt) = {
@@ -1626,56 +1607,45 @@ impl AcpHarnessRuntime {
     }
 
     fn announce_pending(&self, binding: &Arc<Binding>) {
-        let writer = {
-            let mut st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(w) = st.writer.clone() else {
-                return;
+        let mut st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = st.writer.clone() else { return };
+        if w.lock().unwrap_or_else(|e| e.into_inner()).finished() {
+            return;
+        }
+        let mut announced = false;
+        for pending in st.pending_tools.values_mut().filter(|p| !p.announced) {
+            (pending.announced, announced) = (true, true);
+            let inv = &pending.invocation;
+            w.lock().unwrap_or_else(|e| e.into_inner()).tool_call(
+                inv.id.clone(),
+                inv.name.clone(),
+                inv.arguments.clone(),
+            );
+        }
+        if !announced {
+            return;
+        }
+        if let Some(old) = st.tool_batch_handle.take() {
+            old.abort();
+        }
+        let (b_clone, w_clone) = (Arc::clone(binding), Arc::clone(&w));
+        st.tool_batch_handle = Some(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(TOOL_BATCH_MS)).await;
+            let notify = {
+                let mut guard = b_clone.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.tool_batch_handle = None;
+                if guard.writer.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &w_clone)) {
+                    w_clone.lock().unwrap_or_else(|e| e.into_inner()).done(StopReason::ToolUse);
+                    guard.writer = None;
+                    guard.writer_done.clone()
+                } else {
+                    None
+                }
             };
-            if w.lock().unwrap_or_else(|e| e.into_inner()).finished() {
-                return;
+            if let Some(n) = notify {
+                n.notify_waiters();
             }
-            let mut announced = false;
-            for pending in st.pending_tools.values_mut() {
-                if pending.announced {
-                    continue;
-                }
-                pending.announced = true;
-                announced = true;
-                w.lock().unwrap_or_else(|e| e.into_inner()).tool_call(
-                    pending.invocation.id.clone(),
-                    pending.invocation.name.clone(),
-                    pending.invocation.arguments.clone(),
-                );
-            }
-            if !announced {
-                return;
-            }
-            if let Some(old) = st.tool_batch_handle.take() {
-                old.abort();
-            }
-            let b_clone = Arc::clone(binding);
-            let w_clone = Arc::clone(&w);
-            st.tool_batch_handle = Some(tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(TOOL_BATCH_MS)).await;
-                let notify = {
-                    let mut guard = b_clone.state.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.tool_batch_handle = None;
-                    let matches = guard.writer.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &w_clone));
-                    if matches {
-                        w_clone.lock().unwrap_or_else(|e| e.into_inner()).done(StopReason::ToolUse);
-                        guard.writer = None;
-                        guard.writer_done.clone()
-                    } else {
-                        None
-                    }
-                };
-                if let Some(n) = notify {
-                    n.notify_waiters();
-                }
-            }));
-            w
-        };
-        drop(writer);
+        }));
     }
 
     fn persist(&self, binding: &Arc<Binding>) {
@@ -1694,46 +1664,113 @@ impl AcpHarnessRuntime {
         self.sessions.save(input);
     }
 
-    fn schedule_idle(self: &Arc<Self>, binding: &Arc<Binding>) {
-        let mut st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.closed {
-            return;
+    /// Current warmth sweep phase (`SweepPhase::Idle` when zero idle bindings are live).
+    pub fn sweep_phase(&self) -> SweepPhase {
+        self.warmth.lock().unwrap_or_else(|e| e.into_inner()).phase(self.clock.now_ms())
+    }
+
+    /// Current warmth tier for `chat_id`, or `None` if no live session exists.
+    pub fn binding_warmth(&self, chat_id: &str) -> Option<Warmth> {
+        self.warmth.lock().unwrap_or_else(|e| e.into_inner()).warmth(chat_id, self.clock.now_ms())
+    }
+
+    /// Runs one warmth-governed idle sweep (at most `MAX_EVICT_PER_SWEEP = 1` per sweep).
+    pub async fn sweep_idle_now(&self) -> Vec<String> {
+        self.sweep_idle_inner(false).await
+    }
+
+    async fn sweep_idle_inner(&self, from_sweep: bool) -> Vec<String> {
+        let now = self.clock.now_ms();
+        let victims = self.warmth.lock().unwrap_or_else(|e| e.into_inner()).sweep(now).evict;
+        let mut evicted = Vec::with_capacity(victims.len());
+        for chat_id in victims {
+            let Some(b) = self.bindings.lock().unwrap_or_else(|e| e.into_inner()).get(&chat_id).cloned() else {
+                continue;
+            };
+            let (closed, busy) = {
+                let g = b.state.lock().unwrap_or_else(|e| e.into_inner());
+                (g.closed, g.turn.is_some() || !g.pending_tools.is_empty())
+            };
+            if !closed && !busy {
+                self.drop_binding_inner(&b, from_sweep).await;
+                evicted.push(chat_id);
+            } else if !closed {
+                self.warmth.lock().unwrap_or_else(|e| e.into_inner()).cancel_eviction_and_mark_busy(&chat_id, now);
+            }
         }
-        if let Some(old) = st.idle_handle.take() {
+        evicted
+    }
+
+    fn abort_sweep_if_other_task(&self) {
+        let cur = tokio::task::try_id();
+        let mut slot = self.sweep_handle.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|h| cur != Some(h.id()))
+            && let Some(old) = slot.take()
+        {
             old.abort();
         }
-        let rt = Arc::clone(self);
-        let b = Arc::clone(binding);
-        let ms = self.options.idle_timeout_ms;
-        st.idle_handle = Some(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(ms)).await;
-            let should_drop = {
-                let guard = b.state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.turn.is_none() && guard.pending_tools.is_empty()
-            };
-            if should_drop {
-                rt.drop_binding(&b).await;
+    }
+
+    fn schedule_idle(self: &Arc<Self>, binding: &Arc<Binding>) {
+        if binding.state.lock().unwrap_or_else(|e| e.into_inner()).closed {
+            return;
+        }
+        let now = self.clock.now_ms();
+        let phase = self.warmth.lock().unwrap_or_else(|e| e.into_inner()).set_busy(&binding.chat_id, false, now);
+        self.arm_sweep(phase, now);
+    }
+
+    fn arm_sweep(self: &Arc<Self>, initial: SweepPhase, now_ms: i64) {
+        self.abort_sweep_if_other_task();
+        if initial == SweepPhase::Idle {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        *self.sweep_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(tokio::spawn(async move {
+            let (mut phase, mut now) = (initial, now_ms);
+            loop {
+                let target = match phase {
+                    SweepPhase::Idle => break,
+                    SweepPhase::Scheduled { next_sweep_at_ms } => next_sweep_at_ms,
+                    SweepPhase::Cooldown { until_ms } => until_ms,
+                };
+                tokio::time::sleep(Duration::from_millis(target.saturating_sub(now).max(1) as u64)).await;
+                let Some(rt) = weak.upgrade() else { break };
+                let _ = rt.sweep_idle_inner(true).await;
+                now = rt.clock.now_ms();
+                phase = rt.warmth.lock().unwrap_or_else(|e| e.into_inner()).phase(now);
+                if phase == SweepPhase::Idle {
+                    let mut guard = rt.sweep_handle.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.as_ref().is_some_and(|h| tokio::task::try_id() == Some(h.id())) {
+                        *guard = None;
+                    }
+                    break;
+                }
             }
         }));
     }
 
     async fn drop_binding(&self, binding: &Arc<Binding>) {
-        let (was_in_turn, turn_opt) = {
+        self.drop_binding_inner(binding, false).await;
+    }
+
+    async fn drop_binding_inner(&self, binding: &Arc<Binding>, from_sweep: bool) {
+        let turn_opt = {
             let mut st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.closed {
                 return;
             }
             st.closed = true;
-            if let Some(h) = st.idle_handle.take() {
-                h.abort();
-            }
-            let in_turn = st.turn.is_some();
-            let t = st.turn.clone();
             cancel_tools_locked(&mut st, "The agent session closed.");
             st.buffered.clear();
-            (in_turn, t)
+            st.turn.clone()
         };
-
+        if !from_sweep
+            && self.warmth.lock().unwrap_or_else(|e| e.into_inner()).remove(&binding.chat_id, self.clock.now_ms())
+                == SweepPhase::Idle
+        {
+            self.abort_sweep_if_other_task();
+        }
         self.live.lock().unwrap_or_else(|e| e.into_inner()).remove(&binding.id);
         {
             let mut map = self.bindings.lock().unwrap_or_else(|e| e.into_inner());
@@ -1741,10 +1778,8 @@ impl AcpHarnessRuntime {
                 map.remove(&binding.chat_id);
             }
         }
-        if was_in_turn {
-            self.sessions.remove(&binding.chat_id);
-        }
         if let Some(turn) = turn_opt {
+            self.sessions.remove(&binding.chat_id);
             turn.lock().unwrap_or_else(|e| e.into_inner()).cancel.cancel();
         }
         if let Some(bridge) = &binding.bridge {
@@ -1754,6 +1789,8 @@ impl AcpHarnessRuntime {
     }
 
     async fn close_all(&self) {
+        self.abort_sweep_if_other_task();
+        self.warmth.lock().unwrap_or_else(|e| e.into_inner()).clear_live();
         let all: Vec<Arc<Binding>> = {
             let mut bindings = self.bindings.lock().unwrap_or_else(|e| e.into_inner());
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -1778,19 +1815,14 @@ impl AcpHarnessRuntime {
     }
 
     fn assert_active(&self) -> Result<(), AcpHarnessError> {
-        if self.disposed.load(Ordering::SeqCst) {
-            return Err(AcpHarnessError::new(
-                AcpHarnessErrorCode::Unavailable,
-                format!("{} is shutting down.", self.definition.label()),
-            ));
-        }
-        if self.admission_closed.load(Ordering::SeqCst) {
-            return Err(AcpHarnessError::new(
-                AcpHarnessErrorCode::Unavailable,
-                format!("{} is signing out.", self.definition.label()),
-            ));
-        }
-        Ok(())
+        let reason = if self.disposed.load(Ordering::SeqCst) {
+            "is shutting down."
+        } else if self.admission_closed.load(Ordering::SeqCst) {
+            "is signing out."
+        } else {
+            return Ok(());
+        };
+        Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, format!("{} {reason}", self.definition.label())))
     }
 }
 
@@ -1822,58 +1854,42 @@ struct RuntimeClientHandlers {
 #[async_trait]
 impl AcpClientHandlers for RuntimeClientHandlers {
     fn on_update(&self, notification: SessionNotification) {
-        let Some(rt) = self.runtime.upgrade() else {
-            return;
-        };
-        let Some(binding) = self.binding_slot.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-            return;
-        };
+        let Some(rt) = self.runtime.upgrade() else { return };
+        let Some(binding) = self.binding_slot.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         rt.on_update(&binding, notification);
     }
 
     async fn on_permission(&self, request: RequestPermissionRequest) -> RequestPermissionResponse {
-        let Some(rt) = self.runtime.upgrade() else {
-            return RequestPermissionResponse { outcome: RequestPermissionOutcome::Cancelled };
-        };
+        let cancelled = RequestPermissionResponse { outcome: RequestPermissionOutcome::Cancelled };
+        let Some(rt) = self.runtime.upgrade() else { return cancelled };
         let Some(binding) = self.binding_slot.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-            return RequestPermissionResponse { outcome: RequestPermissionOutcome::Cancelled };
+            return cancelled;
         };
         rt.on_permission(&binding, request).await
     }
 
     async fn read_text_file(&self, request: ReadTextFileRequest) -> Result<ReadTextFileResponse, AcpHarnessError> {
-        let Some(binding) = self.binding_slot.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-            return Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "No response is running."));
-        };
+        let err = || AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "No response is running.");
+        let binding = self.binding_slot.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(err)?;
         let host = {
             let st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.turn.is_none() {
-                return Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "No response is running."));
-            }
-            st.host.clone()
+            st.turn.as_ref().and(st.host.clone())
         }
-        .ok_or_else(|| AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "No response is running."))?;
-
+        .ok_or_else(err)?;
         let roots = host.roots();
         let mut can_write = || false;
         let policy =
             AcpClientFilePolicy { roots: &roots, can_write: &mut can_write, on_write: None, before_create: None };
-        let content = read_client_text_file(
-            &ReadTextFileParams { path: request.path, line: request.line, limit: request.limit },
-            &policy,
-        )?;
-        Ok(ReadTextFileResponse { content })
+        let params = ReadTextFileParams { path: request.path, line: request.line, limit: request.limit };
+        Ok(ReadTextFileResponse { content: read_client_text_file(&params, &policy)? })
     }
 
     async fn write_text_file(&self, request: WriteTextFileRequest) -> Result<(), AcpHarnessError> {
-        let Some(binding) = self.binding_slot.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-            return Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "No response is running."));
-        };
+        let err = || AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "No response is running.");
+        let binding = self.binding_slot.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(err)?;
         let (host, turn, session_grant) = {
             let st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
-            let (Some(h), Some(t)) = (st.host.clone(), st.turn.clone()) else {
-                return Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "No response is running."));
-            };
+            let (Some(h), Some(t)) = (st.host.clone(), st.turn.clone()) else { return Err(err()) };
             (h, t, st.session_write_grant)
         };
         let allowed = write_allowed(session_grant, &turn, host.as_ref(), &request.path);
@@ -1970,27 +1986,20 @@ fn note_open_write_activity(turn: &mut TurnState, activity_id: &str, relative_pa
 
 fn open_write_activity_for(turn: &TurnState, relative_path: &str) -> Option<String> {
     let queue = turn.written_files.get(relative_path);
-    for (activity_id, target) in &turn.open_write_activities {
-        if target == relative_path {
-            let claimed =
-                queue.is_some_and(|q| q.iter().any(|e| e.activity_id.as_deref() == Some(activity_id.as_str())));
-            if !claimed {
-                return Some(activity_id.clone());
-            }
-        }
-    }
-    None
+    turn.open_write_activities.iter().find_map(|(activity_id, target)| {
+        let unclaimed = target == relative_path
+            && !queue.is_some_and(|q| q.iter().any(|e| e.activity_id.as_deref() == Some(activity_id.as_str())));
+        unclaimed.then(|| activity_id.clone())
+    })
 }
 
 fn take_written_file(turn: &mut TurnState, relative_path: &str, activity_id: &str) -> Option<WrittenFileEntry> {
     let open_keys: HashSet<String> = turn.open_write_activities.keys().cloned().collect();
     let queue = turn.written_files.get_mut(relative_path)?;
-    let idx = queue.iter().position(|e| e.activity_id.as_deref() == Some(activity_id)).or_else(|| {
-        queue.iter().position(|e| match &e.activity_id {
-            None => true,
-            Some(owner) => !open_keys.contains(owner),
-        })
-    })?;
+    let idx = queue
+        .iter()
+        .position(|e| e.activity_id.as_deref() == Some(activity_id))
+        .or_else(|| queue.iter().position(|e| e.activity_id.as_ref().is_none_or(|o| !open_keys.contains(o))))?;
     let entry = queue.remove(idx);
     if queue.is_empty() {
         turn.written_files.shift_remove(relative_path);
@@ -2008,15 +2017,11 @@ fn drop_written_files(turn: &mut TurnState, relative_path: &str, activity_id: &s
 }
 
 fn write_allowed(session_grant: bool, turn: &Arc<Mutex<TurnState>>, host: &dyn AcpTurnHost, requested: &str) -> bool {
-    let permission = host.permission();
-    if permission == AcpHostPermission::Full {
-        return true;
-    }
-    if permission != AcpHostPermission::Ask {
-        return false;
-    }
-    if session_grant {
-        return true;
+    match host.permission() {
+        AcpHostPermission::Full => return true,
+        AcpHostPermission::Ask if session_grant => return true,
+        AcpHostPermission::Ask => {}
+        _ => return false,
     }
     let key = canonical_display_path(requested)
         .map(|p| p.to_string_lossy().into_owned())
@@ -2040,11 +2045,7 @@ fn select_values(option: &SessionConfigOption) -> Vec<String> {
     for entry in &option.options {
         match entry {
             SessionConfigSelectEntry::Option(opt) => out.push(opt.value.clone()),
-            SessionConfigSelectEntry::Group { options, .. } => {
-                for nested in options {
-                    out.push(nested.value.clone());
-                }
-            }
+            SessionConfigSelectEntry::Group { options, .. } => out.extend(options.iter().map(|n| n.value.clone())),
         }
     }
     out
@@ -2058,15 +2059,14 @@ fn current_config_value(options: &[SessionConfigOption], category: &str) -> Opti
 }
 
 fn find_tool_result_index(messages: &[Message], id: &str, name: &str) -> usize {
-    for (idx, msg) in messages.iter().enumerate().rev() {
-        if let Message::ToolResult(tr) = msg
-            && tr.tool_call_id == id
-            && tr.tool_name == name
-        {
-            return idx;
-        }
-    }
-    usize::MAX
+    messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, m)| {
+            matches!(m, Message::ToolResult(tr) if tr.tool_call_id == id && tr.tool_name == name).then_some(i)
+        })
+        .unwrap_or(usize::MAX)
 }
 
 async fn wait_turn_done(turn: &Arc<Mutex<TurnState>>, timeout_ms: u64) -> bool {
@@ -2074,10 +2074,7 @@ async fn wait_turn_done(turn: &Arc<Mutex<TurnState>>, timeout_ms: u64) -> bool {
         let t = turn.lock().unwrap_or_else(|e| e.into_inner());
         (t.completed.load(Ordering::SeqCst), Arc::clone(&t.done))
     };
-    if completed {
-        return true;
-    }
-    tokio::time::timeout(Duration::from_millis(timeout_ms), notify.notified()).await.is_ok()
+    completed || tokio::time::timeout(Duration::from_millis(timeout_ms), notify.notified()).await.is_ok()
 }
 
 fn to_mcp_result(message: &ToolResultMessage) -> McpCallToolResult {

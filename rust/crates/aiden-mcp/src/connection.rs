@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use aiden_core::{Clock, SweepPhase, SystemClock, Warmth, WarmthConfig, WarmthTracker};
 use futures_util::future::BoxFuture;
 use tokio::sync::watch;
 
@@ -210,6 +211,7 @@ struct CacheState<T, E> {
     generations: GenerationCounters,
     connected: BTreeMap<String, Arc<Attempt<T, E>>>,
     pending: BTreeMap<String, Arc<Attempt<T, E>>>,
+    warmth: WarmthTracker,
     closed: bool,
 }
 
@@ -232,6 +234,7 @@ impl<T, E> CacheState<T, E> {
 struct CacheInner<T, E> {
     bounds: ConnectionBounds,
     on_lifecycle: Option<LifecycleListener>,
+    clock: Arc<dyn Clock>,
     state: Mutex<CacheState<T, E>>,
 }
 
@@ -278,18 +281,83 @@ enum Admission<T, E> {
 impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCache<T, E> {
     /// A cache with `options`.
     pub fn new(options: ConnectionCacheOptions) -> Self {
+        Self::with_warmth(options, Arc::new(SystemClock::new()), WarmthConfig::default())
+    }
+
+    /// A cache with explicit `clock` and [`WarmthConfig`] (used by tests and custom sweep policies).
+    pub fn with_warmth(options: ConnectionCacheOptions, clock: Arc<dyn Clock>, warmth: WarmthConfig) -> Self {
         Self {
             inner: Arc::new(CacheInner {
                 bounds: options.bounds,
                 on_lifecycle: options.on_lifecycle,
+                clock,
                 state: Mutex::new(CacheState {
                     generations: GenerationCounters::default(),
                     connected: BTreeMap::new(),
                     pending: BTreeMap::new(),
+                    warmth: WarmthTracker::new(warmth),
                     closed: false,
                 }),
             }),
         }
+    }
+
+    /// Records usage of a connected server id, refreshing its warmth and updating ping-pong backoff.
+    pub fn touch(&self, id: &str) -> SweepPhase {
+        let now = self.inner.clock.now_ms();
+        let mut state = self.inner.state();
+        if state.connected.contains_key(id) { state.warmth.record_use(id, now) } else { state.warmth.phase(now) }
+    }
+
+    /// Marks `id` busy (in-flight tool/RPC call — shielded from idle eviction) or idle again.
+    pub fn set_busy(&self, id: &str, busy: bool) -> SweepPhase {
+        let now = self.inner.clock.now_ms();
+        let mut state = self.inner.state();
+        if state.connected.contains_key(id) { state.warmth.set_busy(id, busy, now) } else { state.warmth.phase(now) }
+    }
+
+    /// Current warmth tier of `id`, or `None` when not connected.
+    pub fn warmth(&self, id: &str) -> Option<Warmth> {
+        let now = self.inner.clock.now_ms();
+        self.inner.state().warmth.warmth(id, now)
+    }
+
+    /// Next idle-sweep scheduling phase (`SweepPhase::Idle` when empty -> zero idle wake timers).
+    pub fn sweep_phase(&self) -> SweepPhase {
+        let now = self.inner.clock.now_ms();
+        self.inner.state().warmth.phase(now)
+    }
+
+    /// Runs one warmth-governed idle sweep (respecting the `20 s` cadence, `10 min` idle timeout,
+    /// `15 s..=960 s` ping-pong cooldown, and `MAX_EVICT_PER_SWEEP = 1`), atomically selecting and
+    /// removing idle victims under the state lock without superseding their generations.
+    ///
+    /// Note: live MCP idle-sweep scheduling in `aiden-chat-orchestration/src/mcp.rs` will adopt
+    /// `sweep_idle` / `set_busy` in its follow-up wiring pass (outside W4-3's owned files).
+    pub async fn sweep_idle(&self) -> Vec<String> {
+        let now = self.inner.clock.now_ms();
+        let to_close: Vec<(String, Arc<Attempt<T, E>>)> = {
+            let mut state = self.inner.state();
+            let victims = state.warmth.sweep(now).evict;
+            let mut out = Vec::with_capacity(victims.len());
+            for id in victims {
+                if state.pending.contains_key(&id) {
+                    state.warmth.cancel_eviction_and_mark_busy(&id, now);
+                    continue;
+                }
+                if let Some(record) = state.connected.remove(&id) {
+                    out.push((id, record));
+                }
+            }
+            out
+        };
+        let mut closed = Vec::with_capacity(to_close.len());
+        for (id, record) in to_close {
+            self.inner.lifecycle(&id, ConnectionLifecycleEvent::Closed);
+            record.close_once().await;
+            closed.push(id);
+        }
+        closed
     }
 
     /// The id's current generation.
@@ -348,7 +416,9 @@ impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCach
             if generation != current {
                 return Err(E::superseded());
             }
-            if let Some(ready) = state.connected.get(id) {
+            if let Some(ready) = state.connected.get(id).cloned() {
+                let now = self.inner.clock.now_ms();
+                state.warmth.record_use(id, now);
                 Admission::Ready(ready.value.clone())
             } else if let Some(in_flight) =
                 state.pending.get(id).filter(|attempt| attempt.generation == generation).cloned()
@@ -382,8 +452,10 @@ impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCach
     /// leave a half-open transport behind.
     pub async fn disconnect(&self, id: &str) {
         let (pending, connected) = {
+            let now = self.inner.clock.now_ms();
             let mut state = self.inner.state();
             state.generations.advance(id);
+            state.warmth.remove(id, now);
             (state.pending.remove(id), state.connected.remove(id))
         };
         if pending.is_some() || connected.is_some() {
@@ -418,6 +490,7 @@ impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCach
         let ids = {
             let mut state = self.inner.state();
             state.closed = true;
+            state.warmth.clear_live();
             let ids: BTreeSet<String> = state.pending.keys().chain(state.connected.keys()).cloned().collect();
             ids
         };
@@ -436,6 +509,8 @@ impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCach
             let Some(record) = state.connected.remove(id) else {
                 return false;
             };
+            let now = self.inner.clock.now_ms();
+            state.warmth.remove(id, now);
             record
         };
         self.inner.lifecycle(id, ConnectionLifecycleEvent::Closed);
@@ -449,6 +524,7 @@ impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCach
         let mut state = self.inner.state();
         if !state.pending.contains_key(id) && !state.connected.contains_key(id) {
             state.generations.forget(id);
+            state.warmth.forget(id);
         }
     }
 }
@@ -514,6 +590,8 @@ async fn run_cache_attempt<T, E>(
                 let current = !attempt.cancelled.load(Ordering::SeqCst) && state.owns(&id, &attempt);
                 if current {
                     state.connected.insert(id.clone(), attempt.clone());
+                    let now = inner.clock.now_ms();
+                    state.warmth.record_use(&id, now);
                     if state.pending_is(&id, &attempt) {
                         state.pending.remove(&id);
                     }
@@ -553,6 +631,8 @@ fn on_transport_closed<T, E>(inner: &Weak<CacheInner<T, E>>, attempt: &Weak<Atte
         }
         if connected {
             state.connected.remove(id);
+            let now = inner.clock.now_ms();
+            state.warmth.remove(id, now);
         }
         pending || connected
     };
@@ -816,5 +896,75 @@ impl<T: Send + Sync + 'static> GenerationBoundConnectionAttempts<T> {
     /// Number of ids with generation bookkeeping.
     pub fn tracked_id_count(&self) -> usize {
         self.inner.state().generations.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_core::{FakeClock, IDLE_TIMEOUT_MS, PING_PONG_COOLDOWN_INITIAL_MS, SWEEP_CADENCE_MS};
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn warmth_sweep_enforces_one_per_sweep_and_ping_pong_backoff_with_zero_idle_timers() {
+        let clock = Arc::new(FakeClock::new(0));
+        let cache: GenerationBoundConnectionCache<usize> = GenerationBoundConnectionCache::with_warmth(
+            ConnectionCacheOptions::default(),
+            clock.clone(),
+            WarmthConfig::default(),
+        );
+        assert_eq!(cache.sweep_phase(), SweepPhase::Idle);
+
+        let closed = Arc::new(AtomicUsize::new(0));
+        let connect_id = |id: &'static str| {
+            let cache = cache.clone();
+            let closed = closed.clone();
+            async move {
+                cache
+                    .get_or_connect(
+                        id,
+                        || 1usize,
+                        |_, _, _| Box::pin(async { Ok(()) }),
+                        move |_| {
+                            let closed = closed.clone();
+                            Box::pin(async move {
+                                closed.fetch_add(1, Ordering::SeqCst);
+                            })
+                        },
+                        None,
+                    )
+                    .await
+                    .expect("connected")
+            }
+        };
+
+        connect_id("alpha").await;
+        clock.advance(1_000);
+        connect_id("beta").await;
+        assert!(matches!(cache.sweep_phase(), SweepPhase::Scheduled { .. }));
+
+        // Advance past 10-min idle: MAX_EVICT_PER_SWEEP == 1 evicts only `alpha`.
+        clock.advance((IDLE_TIMEOUT_MS + 1_000) as u64);
+        let first = cache.sweep_idle().await;
+        assert_eq!(first, vec!["alpha".to_owned()]);
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+
+        // Rapid reconnect of `alpha` triggers 15s ping-pong cooldown.
+        clock.advance(2_000);
+        connect_id("alpha").await;
+        assert_eq!(cache.warmth("alpha"), Some(Warmth::Hot));
+
+        // After 20s cadence, `beta` is evicted while `alpha` stays live.
+        clock.advance(SWEEP_CADENCE_MS as u64);
+        let second = cache.sweep_idle().await;
+        assert_eq!(second, vec!["beta".to_owned()]);
+        assert!(cache.peek_connected("alpha").is_some());
+        assert!(cache.peek_connected("beta").is_none());
+
+        // Advance past idle + ping-pong cooldown -> `alpha` evicts and phase returns to Idle.
+        clock.advance((IDLE_TIMEOUT_MS + PING_PONG_COOLDOWN_INITIAL_MS + SWEEP_CADENCE_MS) as u64);
+        let third = cache.sweep_idle().await;
+        assert_eq!(third, vec!["alpha".to_owned()]);
+        assert_eq!(cache.sweep_phase(), SweepPhase::Idle);
     }
 }

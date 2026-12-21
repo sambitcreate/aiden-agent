@@ -5,7 +5,7 @@
 //! Requests run on the tokio runtime; what they answer, and the dialogs and clipboard they need,
 //! come back over a channel that [`poll`] drains on the UI thread.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -25,7 +25,7 @@ use aiden_create_images::quit_confirm::image_run_quit_confirmation;
 use aiden_create_images::run_types::{ImageMediaType, RunSnapshot};
 use aiden_create_images::runtime::{CreateImagesRuntime, CreateImagesRuntimeOptions};
 use aiden_feature_images::host::{
-    Ctx, ImagesEffect, ImagesHost, ImagesReply, ImagesRequest, ImagesRoute, Look, Picture, act,
+    Ctx, HomeView, ImagesEffect, ImagesHost, ImagesReply, ImagesRequest, ImagesRoute, Look, Picture, act,
 };
 use aiden_feature_images::state::ImagesUi;
 use aiden_image_generation::runtime::ImageGenerationRuntime;
@@ -36,8 +36,13 @@ use aiden_shell_core::close_guard_prompt::{
 use aiden_shell_core::lifecycle_guard::{GuardPatch, LifecycleGuard};
 use aiden_shell_core::route::{Route, StudioFeature};
 use aiden_studio::{StudioAssetGrantOwner, StudioAssetRequest};
+use aiden_ui::bg_drop;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
+};
+use aiden_ui::image_budget::{
+    BudgetTier, GALLERY_SINGLE_MAX_PT, GALLERY_THUMB_MAX_PT, ImageBucket, MAX_ENCODED_IMAGE_BYTES,
+    cache_key_for_source, estimated_decoded_bytes, gallery_thumbnail_pt, safe_decode_limits, thumbnail_decode_limits,
 };
 use aiden_ui::layers::LayerStack;
 use aiden_ui::toast::{ToastAction, ToastKind, ToastSpec};
@@ -175,6 +180,9 @@ pub struct DesktopImages {
     services: Option<Services>,
     owner: Arc<SafeDocumentOwner>,
     pictures: RefCell<HashMap<String, PictureSlot>>,
+    /// Set at the end of `poll` so the first `images_picture` call of the next rendered frame
+    /// resets `ImageBucket::CreateImages` protection without clearing visible tiles across polls.
+    frame_boundary: Cell<bool>,
     /// Focus asked for outside an event.
     focus: Vec<(String, bool)>,
     leaving: Option<Leaving>,
@@ -195,6 +203,7 @@ impl DesktopImages {
             services: None,
             owner: Arc::new(SafeDocumentOwner::new(DOCUMENT_ID, document_id)),
             pictures: RefCell::default(),
+            frame_boundary: Cell::new(true),
             focus: Vec::new(),
             leaving: None,
             guard: Guard::default(),
@@ -315,7 +324,7 @@ impl CreateImagesFileActions for Files {
             if let Some(png) = rune::ClipboardImage::from_png(bytes.clone()) {
                 return Some(Copied::Png(png));
             }
-            let image = images.load(bytes);
+            let image = images.load_with_limits(bytes, safe_decode_limits());
             image.wait().is_ok().then_some(Copied::Decoded(image))
         })
         .await;
@@ -341,6 +350,7 @@ impl CreateImagesFileActions for Files {
 
 /// Builds the services on `handle`. Runs once the studio asset store is open.
 pub(crate) fn start(s: &mut App, handle: Handle) {
+    crate::shell_wiring::install_bg_drop_pool(handle.clone());
     let image_generation = crate::image_generation::runtime(s, s.create_images.open_router_redirect.clone());
     let studio = s.create_images_enabled().then(|| studio(s, &handle, &image_generation));
     s.create_images.services = Some(Services { handle, image_generation, studio });
@@ -470,9 +480,14 @@ impl ImagesHost for App {
     }
 
     fn images_picture(&self, url: &str) -> Picture {
+        let key = cache_key_for_source(url);
+        if self.create_images.frame_boundary.replace(false) {
+            self.shell_cores.image_budget.begin_bucket_frame(ImageBucket::CreateImages);
+        }
+        self.shell_cores.image_budget.protect_frame(ImageBucket::CreateImages, &key);
         let mut pictures = self.create_images.pictures.borrow_mut();
         let now = self.now();
-        if let Some(slot) = pictures.get_mut(url) {
+        if let Some(slot) = pictures.get_mut(&key) {
             slot.drawn_at = now;
             return match &slot.state {
                 PictureState::Reading => Picture::Loading,
@@ -480,7 +495,17 @@ impl ImagesHost for App {
                 PictureState::Read(image) => {
                     use aiden_feature_transcript::AttachmentImage;
                     match self.shell_cores.picture(image.clone()) {
-                        AttachmentImage::Ready(image) => Picture::Ready(image.pixels().clone()),
+                        AttachmentImage::Ready(image) => {
+                            if let Some([w, h]) = image.size() {
+                                self.shell_cores.image_budget.record(
+                                    ImageBucket::CreateImages,
+                                    &key,
+                                    estimated_decoded_bytes(w, h),
+                                    None,
+                                );
+                            }
+                            Picture::Ready(image.pixels().clone())
+                        }
                         AttachmentImage::Pending => Picture::Loading,
                         _ => Picture::Broken,
                     }
@@ -492,10 +517,12 @@ impl ImagesHost for App {
         let (events, asked) = (self.create_images.events(self), url.to_owned());
         handle.spawn_blocking(move || {
             let response = read(&StudioAssetRequest::get(asked.as_str()));
-            let bytes = (response.status == 200 && !response.body.is_empty()).then_some(response.body);
+            let bytes =
+                (response.status == 200 && !response.body.is_empty() && response.body.len() <= MAX_ENCODED_IMAGE_BYTES)
+                    .then_some(response.body);
             events.send(Event::Picture { url: asked, bytes });
         });
-        pictures.insert(url.to_owned(), PictureSlot { state: PictureState::Reading, drawn_at: now });
+        pictures.insert(key, PictureSlot { state: PictureState::Reading, drawn_at: now });
         Picture::Loading
     }
 
@@ -606,7 +633,10 @@ pub(crate) fn sync_route(s: &mut App) {
     }
     change(s, |ui, cx| ui.open(route.as_ref(), cx));
     if route.is_none() {
-        s.create_images.pictures.borrow_mut().clear();
+        let evicted: Vec<PictureSlot> = s.create_images.pictures.borrow_mut().drain().map(|(_, v)| v).collect();
+        bg_drop::drop_if_nonempty_off_ui(evicted);
+        s.shell_cores.image_budget.clear_bucket(ImageBucket::CreateImages);
+        s.shell_cores.trim_images(BudgetTier::TabSwitch);
     }
 }
 
@@ -640,10 +670,32 @@ fn received(s: &mut App, event: Event, tx: &mut Tx) {
         Event::Settings { id, result } => aiden_feature_settings::image_generation::deliver(s, id, result, tx),
         Event::RunChanged(snapshot) => act(s, tx, |ui, cx| ui.run_changed(&snapshot, cx)),
         Event::Picture { url, bytes } => {
-            let state =
-                bytes.map_or(PictureState::Broken, |bytes| PictureState::Read(s.shell_cores.image_cache.load(bytes)));
-            if let Some(slot) = s.create_images.pictures.borrow_mut().get_mut(&url) {
-                slot.state = state;
+            let key = cache_key_for_source(&url);
+            let route = s.create_images.ui.route();
+            let state = bytes.filter(|b| b.len() <= MAX_ENCODED_IMAGE_BYTES).map_or(PictureState::Broken, |bytes| {
+                let est = bytes.len();
+                let image = match route {
+                    Some(ImagesRoute::Home(HomeView::Workflows)) => s.shell_cores.image_cache.load_scaled_with_limits(
+                        bytes,
+                        gallery_thumbnail_pt(true, GALLERY_SINGLE_MAX_PT),
+                        2.0,
+                        thumbnail_decode_limits(),
+                    ),
+                    Some(ImagesRoute::Home(HomeView::Images)) => s.shell_cores.image_cache.load_scaled_with_limits(
+                        bytes,
+                        gallery_thumbnail_pt(false, GALLERY_THUMB_MAX_PT),
+                        2.0,
+                        thumbnail_decode_limits(),
+                    ),
+                    _ => s.shell_cores.image_cache.load_with_limits(bytes, safe_decode_limits()),
+                };
+                let bytes_est = image.size().map_or(est, |[w, h]| estimated_decoded_bytes(w, h));
+                s.shell_cores.image_budget.record(ImageBucket::CreateImages, &key, bytes_est, None);
+                PictureState::Read(image)
+            });
+            if let Some(slot) = s.create_images.pictures.borrow_mut().get_mut(&key) {
+                let prev = std::mem::replace(&mut slot.state, state);
+                bg_drop::drop_off_ui(prev);
             }
         }
         Event::Dialog { kind, options, reply } => open_dialog(kind, options, reply, tx),
@@ -652,15 +704,31 @@ fn received(s: &mut App, event: Event, tx: &mut Tx) {
     }
 }
 
-fn trim_pictures(pictures: &mut HashMap<String, PictureSlot>) {
-    if pictures.len() <= PICTURE_LIMIT {
-        return;
+fn trim_pictures(pictures: &mut HashMap<String, PictureSlot>, budget: &aiden_ui::image_budget::ImageBudget) {
+    let mut evicted: Vec<PictureSlot> = Vec::new();
+    let report = budget.enforce(BudgetTier::Active);
+    for (bucket, key) in report.evicted {
+        if bucket == ImageBucket::CreateImages
+            && let Some(slot) = pictures.remove(&key)
+        {
+            evicted.push(slot);
+        }
     }
-    let mut drawn: Vec<i64> = pictures.values().map(|slot| slot.drawn_at).collect();
-    drawn.sort_unstable_by(|a, b| b.cmp(a));
-    if let Some(oldest) = drawn.get(PICTURE_LIMIT - 1).copied() {
-        pictures.retain(|_, slot| slot.drawn_at >= oldest);
+    if pictures.len() > PICTURE_LIMIT {
+        let mut drawn: Vec<i64> = pictures.values().map(|slot| slot.drawn_at).collect();
+        drawn.sort_unstable_by(|a, b| b.cmp(a));
+        if let Some(oldest) = drawn.get(PICTURE_LIMIT - 1).copied() {
+            let drop_keys: Vec<String> =
+                pictures.iter().filter(|(_, slot)| slot.drawn_at < oldest).map(|(k, _)| k.clone()).collect();
+            for key in drop_keys {
+                budget.remove(ImageBucket::CreateImages, &key);
+                if let Some(slot) = pictures.remove(&key) {
+                    evicted.push(slot);
+                }
+            }
+        }
     }
+    bg_drop::drop_if_nonempty_off_ui(evicted);
 }
 
 /// Lands what background work answered, saves an edit whose pause ended, and moves a close on.
@@ -670,7 +738,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         // A new document: the old one's image URLs and consents are gone with it.
         let id = s.env.ids.uuid();
         s.create_images.owner = Arc::new(SafeDocumentOwner::new(DOCUMENT_ID, id));
-        s.create_images.pictures.borrow_mut().clear();
+        let evicted: Vec<PictureSlot> = s.create_images.pictures.borrow_mut().drain().map(|(_, v)| v).collect();
+        bg_drop::drop_if_nonempty_off_ui(evicted);
+        s.shell_cores.image_budget.clear_bucket(ImageBucket::CreateImages);
         change(s, |ui, cx| ui.open(None, cx));
         changed = true;
     }
@@ -683,7 +753,11 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         tx.focus(key, ring);
         changed = true;
     }
-    trim_pictures(s.create_images.pictures.get_mut());
+    s.shell_cores.sync_composer_pins(&s.composer.attachments);
+    trim_pictures(s.create_images.pictures.get_mut(), &s.shell_cores.image_budget);
+    // Mark next view build as a fresh frame boundary so scrolled-off tiles unprotect on the next
+    // render pass while currently visible tiles remain protected across consecutive polls.
+    s.create_images.frame_boundary.set(true);
     changed |= poll_closing(s, tx);
     if let Some(due) = s.create_images.ui.next_due() {
         let now = s.now();
