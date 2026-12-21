@@ -39,11 +39,12 @@ use crate::activity_feed::{self, FeedModel};
 use crate::bubble::{self, ForkOffer};
 use crate::callouts;
 use crate::follow::ScrollPadding;
-use crate::host::{AttachmentImage, TranscriptHost, TranscriptSnapshot, TranscriptSource};
+use crate::host::{TranscriptHost, TranscriptSnapshot, TranscriptSource};
 use crate::image_generation::ImageGenerationSlot;
 use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
 use crate::reveal::reveal_source;
+use crate::stamp_cache::{hash_attachments, hash_el_text, hash_find_ui_state, hash_json, hash_timeline};
 use crate::strings::SCROLL_TO_BOTTOM;
 use crate::ui::TranscriptUi;
 
@@ -707,7 +708,7 @@ fn reply_view<H: TranscriptHost + 'static>(
     out
 }
 
-fn fork_offer(
+pub(crate) fn fork_offer(
     snap: &TranscriptSnapshot,
     message: &ChatMessage,
     summary_rows: Option<&std::collections::HashSet<String>>,
@@ -730,7 +731,8 @@ fn fork_offer(
     })
 }
 
-/// One saved message's row.
+/// One saved message's row. `summary_rows` is `forkSummaryRows` of the chat's messages when it
+/// offers a fork with a summary (computed once per pass, not once per row).
 fn settled_row<H: TranscriptHost + 'static>(
     host: &H,
     plan: &RowPlan,
@@ -738,13 +740,12 @@ fn settled_row<H: TranscriptHost + 'static>(
     key: &str,
     theme: &MarkdownTheme,
     find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+    summary_rows: Option<&std::collections::HashSet<String>>,
 ) -> El {
     let snap = host.transcript();
     let message = &snap.messages[index];
     let scope = format!("{}:{key}", snap.chat_id);
-    let summary_rows =
-        snap.can_fork_with_summary.then(|| aiden_transcript_core::chat_copy_view::fork_summary_rows(&snap.messages));
-    let offer = fork_offer(snap, message, summary_rows.as_ref());
+    let offer = fork_offer(snap, message, summary_rows);
     let mut row_el = col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0);
     match message.role {
         ChatRole::Assistant => {
@@ -912,135 +913,9 @@ fn row_painter<'a, H: TranscriptHost>(
 
 /// Element key for the empty-chat view inside the transcript scrollport.
 pub const EMPTY_STATE_SLOT_KEY: &str = "transcript-empty-state";
-fn hash_el_text(el: El, hasher: &mut DefaultHasher) {
-    let cell = std::cell::RefCell::new(hasher);
-    let _ = el.highlight_texts(move |s| {
-        s.hash(&mut **cell.borrow_mut());
-        Vec::new()
-    });
-}
-
-/// Directly hashes a JSON value without serializing it to formatted UTF-8 text.
-fn hash_json_value(value: &aiden_protocol::Value, hasher: &mut DefaultHasher) {
-    match value {
-        aiden_protocol::Value::Null => 0u8.hash(hasher),
-        aiden_protocol::Value::Bool(b) => {
-            1u8.hash(hasher);
-            b.hash(hasher);
-        }
-        aiden_protocol::Value::Number(n) => {
-            2u8.hash(hasher);
-            n.to_bits().hash(hasher);
-        }
-        aiden_protocol::Value::String(s) => {
-            3u8.hash(hasher);
-            s.hash(hasher);
-        }
-        aiden_protocol::Value::Array(items) => {
-            4u8.hash(hasher);
-            items.len().hash(hasher);
-            for item in items {
-                hash_json_value(item, hasher);
-            }
-        }
-        aiden_protocol::Value::Object(map) => {
-            5u8.hash(hasher);
-            map.len().hash(hasher);
-            for (k, v) in map {
-                k.hash(hasher);
-                hash_json_value(v, hasher);
-            }
-        }
-    }
-}
-
-fn hash_json(value: Option<&aiden_protocol::Value>, hasher: &mut DefaultHasher) {
-    match value {
-        Some(v) => {
-            1u8.hash(hasher);
-            hash_json_value(v, hasher);
-        }
-        None => 0u8.hash(hasher),
-    }
-}
-
-/// An attachment's name and, for one that draws inline, whether its image decoded: a failed
-/// decode turns the picture into a file card whose name Find counts.
-fn hash_attachments<H: TranscriptHost>(host: &H, attachments: &[Attachment], hasher: &mut DefaultHasher) {
-    attachments.len().hash(hasher);
-    for a in attachments {
-        a.id.hash(hasher);
-        a.name.hash(hasher);
-        if crate::attachments::shows_inline(a) {
-            let state: u8 = match host.attachment_image(a) {
-                AttachmentImage::Pending => 0,
-                AttachmentImage::Ready(_) => 1,
-                AttachmentImage::Failed => 2,
-            };
-            state.hash(hasher);
-        }
-    }
-}
-
-fn hash_timeline(tl: &GenerationTimeline, hasher: &mut DefaultHasher) {
-    std::mem::discriminant(&tl.status).hash(hasher);
-    tl.claim_check.is_some().hash(hasher);
-    tl.steps.len().hash(hasher);
-    for step in &tl.steps {
-        match step {
-            AgentStep::Tool(t) => {
-                0u8.hash(hasher);
-                t.id.hash(hasher);
-                t.tool_name.hash(hasher);
-                t.label.hash(hasher);
-                t.target.hash(hasher);
-                std::mem::discriminant(&t.status).hash(hasher);
-                t.finished_at.is_some().hash(hasher);
-                if let Some(lc) = &t.line_changes {
-                    lc.additions.to_bits().hash(hasher);
-                    lc.deletions.to_bits().hash(hasher);
-                }
-                t.detail.hash(hasher);
-                hash_json(t.extra.get("producedFile"), hasher);
-                hash_json(t.extra.get("questionnaire"), hasher);
-            }
-            AgentStep::Thinking(t) => {
-                1u8.hash(hasher);
-                t.id.hash(hasher);
-                t.finished_at.is_some().hash(hasher);
-                t.reasoning_start_offset.map(f64::to_bits).hash(hasher);
-                t.reasoning_end_offset.map(f64::to_bits).hash(hasher);
-                t.duration_ms.map(f64::to_bits).hash(hasher);
-            }
-        }
-    }
-}
 
 /// Sentinel fingerprint when the find query is blank (matches are always empty).
 const EMPTY_FIND_FINGERPRINT: u64 = 0x454d_5054_595f_4650;
-
-fn hash_find_ui_state(ui: &TranscriptUi, hasher: &mut DefaultHasher) {
-    for (k, r) in &ui.reasoning {
-        k.hash(hasher);
-        std::mem::discriminant(&r.phase).hash(hasher);
-    }
-    ui.activity_choice.hash(hasher);
-    for (k, r) in &ui.reveal {
-        k.hash(hasher);
-        r.gate.text.len().hash(hasher);
-    }
-    ui.unfolded.hash(hasher);
-    ui.copied.as_ref().map(|(k, _)| k).hash(hasher);
-    for ((scope, src), entry) in &ui.images {
-        scope.hash(hasher);
-        src.hash(hasher);
-        (entry.consent.loading, entry.consent.loaded, &entry.consent.error).hash(hasher);
-        entry.image.as_ref().map(|i| (i.is_ready(), i.error().is_some())).hash(hasher);
-    }
-    ui.fork_summary_open.hash(hasher);
-    ui.fork_summary_busy.hash(hasher);
-    ui.code_previews.hash(hasher);
-}
 
 /// Cheap content fingerprint of everything that affects Find-in-chat matches, so [`sync_with_tx`]
 /// rescans only when the transcript or query actually changed (mirroring React's `MutationObserver`).
@@ -1196,7 +1071,7 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
     let now = host.now_ms();
     let snap = host.transcript().clone();
     let live_tl = resolved_live_timeline(host).cloned();
-    let plan = plan_rows_with_timeline(&snap, live_tl.as_ref(), host.transcript_ui());
+    let (plan, _) = crate::stamp_cache::plan_rows_cached(&snap, live_tl.as_ref(), host.transcript_ui());
     let fp = match precomputed_fp {
         Some(fp) => fp,
         None => {
@@ -1236,13 +1111,18 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
             }
         }
     } else {
+        let summary_rows = snap
+            .can_fork_with_summary
+            .then(|| aiden_transcript_core::chat_copy_view::fork_summary_rows(&snap.messages));
         for slot in &plan.rows {
             if total >= limit {
                 break;
             }
             let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
             let _ = match slot {
-                RowSlot::Message { index, key } => settled_row(host, &plan, *index, key, &theme, painter.as_ref()),
+                RowSlot::Message { index, key } => {
+                    settled_row(host, &plan, *index, key, &theme, painter.as_ref(), summary_rows.as_ref())
+                }
                 RowSlot::Live { key } => live_row(host, &plan, key, live_tl.as_ref(), &theme, painter.as_ref()),
             };
             let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
@@ -1368,31 +1248,60 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     let theme = host.markdown_theme();
     let insets = host.chrome_insets();
     let live_tl = resolved_live_timeline(host);
-    let plan = Rc::new(plan_rows_with_timeline(snap, live_tl, ui));
-    // Rows are built by index for the mounted window only; both closures read this commit's
-    // plan, so a row's key and its content always come from the same slot.
-    let (keys, built) = (plan.clone(), plan.clone());
-    let rows = col().key(ROWS_KEY).w_full().gap(20.0).growth(GrowthSpec::default()).virtual_rows(
-        plan.rows.len(),
-        ESTIMATED_ROW_HEIGHT,
-        move |_: &H, i| keys.rows.get(i).map_or(Cow::Borrowed(""), |slot| Cow::Owned(slot.key().to_owned())),
-        move |h: &H, i| match built.rows.get(i) {
-            Some(RowSlot::Message { index, key }) => {
-                settled_row(h, &built, *index, key, &theme, row_painter(h, key, &theme.pal).as_ref())
-            }
-            Some(RowSlot::Live { key }) => {
-                live_row(h, &built, key, resolved_live_timeline(h), &theme, row_painter(h, key, &theme.pal).as_ref())
-            }
-            None => col(),
-        },
-    );
-    let size = cx.layout_size(TRANSCRIPT_KEY);
-    let width = size.map_or(1024.0, |s| s[0]);
+    // The plan is reused while its inputs hold; `plan_version` moves only when an existing
+    // row's key changes, never on a streamed token (see `stamp_cache::plan_rows_cached`).
+    let (plan, plan_version) = crate::stamp_cache::plan_rows_cached(snap, live_tl, ui);
     // The chrome's measured heights (`ResizeObserver` in `ScrollArea`): a layout read settles
     // in the commit that changed it, so the room kept never lags a frame behind the chrome.
     let measured = |present: bool, key: &str| if present { cx.layout_size(key).map_or(0.0, |s| s[1]) } else { 0.0 };
     let toolbar_h = measured(chrome.toolbar.is_some(), TOOLBAR_KEY).max(insets.toolbar_height.max(0.0));
     ui.sticky_top.set(toolbar_h);
+    // What every settled row's memo stamp shares, hashed once for the pass (after `sticky_top`).
+    let row_ctx = Rc::new(crate::stamp_cache::TimelineRowCtx::new(host, &theme));
+    // Rows are built by index for the mounted window only; both closures read this commit's
+    // plan, so a row's key and its content always come from the same slot.
+    let (keys, built) = (plan.clone(), plan.clone());
+    let rows = col()
+        .key(ROWS_KEY)
+        .w_full()
+        .gap(20.0)
+        .growth(GrowthSpec::default())
+        // Whole-point row heights, as TanStack Virtual measures them: rows never overlap
+        // mid-frame by a fraction while one grows.
+        .whole_rows()
+        .virtual_rows(
+            plan.rows.len(),
+            ESTIMATED_ROW_HEIGHT,
+            move |_: &H, i| keys.rows.get(i).map_or(Cow::Borrowed(""), |slot| Cow::Owned(slot.key().to_owned())),
+            move |h: &H, i| match built.rows.get(i) {
+                Some(RowSlot::Message { index, key }) => {
+                    let build = || {
+                        let find = row_painter(h, key, &theme.pal);
+                        settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_rows())
+                    };
+                    // A settled row reuses its subtree while nothing it reads changes; a row
+                    // whose inputs a stamp cannot see builds every pass, as before.
+                    match crate::stamp_cache::settled_row_stamp(h, &row_ctx, &built, *index, key) {
+                        Some(stamp) => rune::memo(key.clone(), stamp, build),
+                        None => build(),
+                    }
+                }
+                Some(RowSlot::Live { key }) => live_row(
+                    h,
+                    &built,
+                    key,
+                    resolved_live_timeline(h),
+                    &theme,
+                    row_painter(h, key, &theme.pal).as_ref(),
+                ),
+                None => col(),
+            },
+        )
+        .virtual_rows_version(plan_version)
+        // Rows only append within one version: a new prompt, the live reply appearing.
+        .virtual_rows_append_only();
+    let size = cx.layout_size(TRANSCRIPT_KEY);
+    let width = size.map_or(1024.0, |s| s[0]);
     let footer_h = measured(chrome.footer.is_some(), FOOTER_KEY).max(insets.composer_height.max(0.0));
     // The viewport's `padding-top`/`padding-bottom`: it scrolls with the rows, so they run
     // under the toolbar and the composer and rest clear of both at either end.
@@ -1844,7 +1753,7 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
         host.subagent_group_visibility_changed(&group_key, &slot_id, false);
         host.transcript_ui_mut().forget_subagent_group_card(&group_key, &slot_id);
     }
-    let plan = plan_rows_with_timeline(&snap, live_tl.as_ref(), host.transcript_ui());
+    let (plan, _) = crate::stamp_cache::plan_rows_cached(&snap, live_tl.as_ref(), host.transcript_ui());
     let live_key = plan.live_key.as_ref().map(|(_, k)| k.clone());
     let reasoning_live = live_key.as_ref().map(|key| {
         let reasoning = snap.streaming_reasoning.clone().unwrap_or_default();

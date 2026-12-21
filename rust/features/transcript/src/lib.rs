@@ -31,6 +31,7 @@ pub mod recap;
 pub mod reveal;
 pub mod rich_links;
 pub mod shimmer;
+mod stamp_cache;
 pub mod sticky;
 pub mod strings;
 pub mod subagent_chips;

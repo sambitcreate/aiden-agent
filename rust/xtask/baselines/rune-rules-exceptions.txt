@@ -11,7 +11,6 @@ dialog-size rust/features/voice/src/voice_settings.rs 2
 motion-check rust/crates/aiden-shell/src/sidebar.rs 1
 motion-check rust/crates/aiden-ui/src/components/command.rs 1
 motion-check rust/crates/aiden-ui/src/components/shell.rs 2
-motion-check rust/features/transcript/src/list.rs 1
 no-persistent-backdrop-blur rust/features/composer/src/views/history.rs 1
 no-persistent-backdrop-blur rust/features/composer/src/views/mentions.rs 1
 no-persistent-backdrop-blur rust/features/composer/src/views/shell.rs 1
