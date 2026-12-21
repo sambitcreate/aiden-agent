@@ -2,10 +2,22 @@ import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import * as React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ChatFindBar, useChatFind } from "./chat-find-bar";
+import { TurnDeck } from "./turn-deck";
 import { ScrollArea } from "./ui";
+import {
+  advanceTurnDeckLiveGrouping,
+  buildTurnCards,
+  buildTurnCardsWithLiveGrouping,
+  createInitialTurnDeckLiveGrouping,
+  type TurnDeckLiveGroupingState,
+} from "../lib/turn-deck";
+import { LiveTurnStore } from "../lib/live-turn-store";
+import { jumpToLocalWindowMessage } from "../lib/chat-window-paging";
+import { queryKeys } from "../lib/queries";
+import type { Chat, ChatMessage } from "../lib/types";
 import { chatFindStatus, findChatMatches } from "../lib/chat-find";
 import { CommandSystemProvider, useCommandSystem } from "../lib/command-system";
 import type { CommandId } from "../shared/keybindings";
@@ -210,6 +222,210 @@ test("⌘F's bar closes on leaving the chat and stays closed on coming back", as
   }
 });
 
+test("⌘F in TurnDeck mode waits for the target card to mount before revealing and skips peek/rail chrome", async () => {
+  const messages: ChatMessage[] = [
+    { id: "u1", role: "user", content: "needle in first turn", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "first reply", createdAt: 2 },
+    { id: "u2", role: "user", content: "second turn prompt", createdAt: 3 },
+    { id: "a2", role: "assistant", content: "needle in second turn", createdAt: 4 },
+  ];
+
+  function TurnDeckFindHarness() {
+    const [jump, setJump] = React.useState<{ chatId: string; index: number; nonce: number } | null>(
+      null,
+    );
+    const adapter = React.useMemo(
+      () => ({
+        getCards: () => buildTurnCards(messages),
+        onSelectTurnIndex: (index: number) =>
+          setJump((curr) => ({ chatId: "chat-find-deck", index, nonce: (curr?.nonce ?? 0) + 1 })),
+      }),
+      [],
+    );
+    return (
+      <ScrollArea
+        lockViewport
+        focusRegion="chat"
+        overlay={<ChatFindBar request={1} onClose={() => undefined} turnDeck={adapter} />}
+      >
+        <TurnDeck
+          chatId="chat-find-deck"
+          messages={messages}
+          jumpToTurn={jump}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+        />
+      </ScrollArea>
+    );
+  }
+
+  render(<TurnDeckFindHarness />);
+  const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+  const barStatus = () => within(screen.getByRole("search")).getByRole("status").textContent;
+  assert.equal(deck.dataset.activeTurnIndex, "1");
+
+  // Searching "needle" finds both turns (not inflated by the previous-turn peek text!) and jumps to turn 0.
+  fireEvent.change(search(), { target: { value: "needle" } });
+  await waitFor(() => {
+    assert.equal(barStatus(), "1 of 2");
+    assert.equal(deck.dataset.activeTurnIndex, "0");
+  });
+
+  // Pressing Enter steps cleanly to turn 1.
+  fireEvent.keyDown(search(), { key: "Enter" });
+  await waitFor(() => {
+    assert.equal(barStatus(), "2 of 2");
+    assert.equal(deck.dataset.activeTurnIndex, "1");
+  });
+});
+
+test("⌘F in TurnDeck mode shares live steering grouping so steered prompts match the mounted card index", async () => {
+  const store = new LiveTurnStore();
+  store.update({
+    streamingText: "Updating chart colors",
+    isStartingGeneration: false,
+    persistedHandoffMessageId: null,
+  });
+  const initialMessages: ChatMessage[] = [
+    { id: "u1", role: "user", content: "Build the chart", createdAt: 1 },
+  ];
+  const steeredMessages: ChatMessage[] = [
+    ...initialMessages,
+    { id: "u2", role: "user", content: "Steered needle blue bars", createdAt: 2 },
+  ];
+
+  function SteeredTurnDeckFindHarness({ messages }: { messages: ChatMessage[] }) {
+    const liveGroupingRef = React.useRef<TurnDeckLiveGroupingState | null>(null);
+    const [jump, setJump] = React.useState<{ chatId: string; index: number; nonce: number } | null>(
+      null,
+    );
+    const adapter = React.useMemo(
+      () => ({
+        getCards: () => {
+          const grouping = advanceTurnDeckLiveGrouping(
+            liveGroupingRef.current ?? createInitialTurnDeckLiveGrouping("chat-steer"),
+            {
+              chatId: "chat-steer",
+              messages,
+              liveActive: true,
+              handoffMessageId: null,
+            },
+          );
+          return buildTurnCardsWithLiveGrouping(messages, grouping, {
+            liveActive: true,
+            handoffMessageId: null,
+            liveSearch: { content: store.getSnapshot().streamingText ?? "" },
+          });
+        },
+        onSelectTurnIndex: (index: number) =>
+          setJump((curr) => ({ chatId: "chat-steer", index, nonce: (curr?.nonce ?? 0) + 1 })),
+      }),
+      [messages],
+    );
+    return (
+      <ScrollArea
+        lockViewport
+        focusRegion="chat"
+        overlay={<ChatFindBar request={1} onClose={() => undefined} turnDeck={adapter} />}
+      >
+        <TurnDeck
+          chatId="chat-steer"
+          messages={messages}
+          liveTurnStore={store}
+          liveGroupingRef={liveGroupingRef}
+          jumpToTurn={jump}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+        />
+      </ScrollArea>
+    );
+  }
+
+  const { rerender } = render(<SteeredTurnDeckFindHarness messages={initialMessages} />);
+  rerender(<SteeredTurnDeckFindHarness messages={steeredMessages} />);
+  const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+  const barStatus = () => within(screen.getByRole("search")).getByRole("status").textContent;
+  assert.equal(deck.dataset.activeTurnIndex, "0");
+
+  fireEvent.change(search(), { target: { value: "Steered needle" } });
+  await waitFor(() => {
+    assert.equal(barStatus(), "1 of 1");
+    assert.equal(deck.dataset.activeTurnIndex, "0");
+    assert.ok(findChatMatches(deck, "Steered needle").length === 1);
+  });
+});
+
+test("⌘F in TurnDeck mode reconciles phantom index hits against mounted DOM ranges", async () => {
+  const messages: ChatMessage[] = [
+    { id: "u1", role: "user", content: "First turn without visible match", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "Clean reply", createdAt: 2 },
+    { id: "u2", role: "user", content: "Second turn with phantom-needle visible", createdAt: 3 },
+    { id: "a2", role: "assistant", content: "Second reply", createdAt: 4 },
+  ];
+
+  function ReconcileTurnDeckFindHarness() {
+    const [jump, setJump] = React.useState<{ chatId: string; index: number; nonce: number } | null>(
+      null,
+    );
+    const adapter = React.useMemo(
+      () => ({
+        // Inject a synthetic title match on card 0 that is not rendered in the DOM,
+        // plus a real visible match on card 1.
+        getCards: () => {
+          const cards = buildTurnCards(messages);
+          cards[0] = {
+            ...cards[0]!,
+            assistantMessage: {
+              ...cards[0]!.assistantMessage!,
+              uiVisuals: [
+                {
+                  version: 1,
+                  kind: "ui",
+                  catalogVersion: 1,
+                  id: "v-phantom",
+                  title: "phantom-needle",
+                  tree: { k: "root", t: "Stack" },
+                  fallbackText: "phantom-needle",
+                },
+              ],
+            },
+          };
+          return cards;
+        },
+        onSelectTurnIndex: (index: number) =>
+          setJump((curr) => ({ chatId: "chat-reconcile", index, nonce: (curr?.nonce ?? 0) + 1 })),
+      }),
+      [],
+    );
+    return (
+      <ScrollArea
+        lockViewport
+        focusRegion="chat"
+        overlay={<ChatFindBar request={1} onClose={() => undefined} turnDeck={adapter} />}
+      >
+        <TurnDeck
+          chatId="chat-reconcile"
+          messages={messages}
+          jumpToTurn={jump}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+        />
+      </ScrollArea>
+    );
+  }
+
+  render(<ReconcileTurnDeckFindHarness />);
+  const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+  const barStatus = () => within(screen.getByRole("search")).getByRole("status").textContent;
+
+  fireEvent.change(search(), { target: { value: "phantom-needle" } });
+  await waitFor(() => {
+    assert.equal(barStatus(), "1 of 1");
+    assert.equal(deck.dataset.activeTurnIndex, "1");
+    assert.equal(findChatMatches(deck, "phantom-needle").length, 1);
+  });
+});
+
 test("ChatFindBar with localSearch queries main, jumps to unloaded older turns, and does not dispatch flush event", async () => {
   installBotTestIpc({
     "settings:get": () => null,
@@ -365,4 +581,240 @@ test("ChatFindBar debounces rapid keystrokes in localSearch and reconciles mount
     cleanup();
     queryClient.clear();
   }
+});
+
+test("ChatFindBar ignores stale remoteMatches during debounce and gates in-flight jumps by search sequence", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+  const jumpedIds: string[] = [];
+  const resolveAlphaJump: { current: (() => void) | null } = { current: null };
+
+  const localSearch = {
+    search: async (q: string) => {
+      if (q === "alpha") {
+        return {
+          totalMatches: 2,
+          truncated: false,
+          matches: [
+            { messageId: "msg-a1", messageIndex: 1, matchIndexInMessage: 0 },
+            { messageId: "msg-a2", messageIndex: 2, matchIndexInMessage: 0 },
+          ],
+        };
+      }
+      if (q === "beta") {
+        return {
+          totalMatches: 1,
+          truncated: false,
+          matches: [{ messageId: "msg-b1", messageIndex: 10, matchIndexInMessage: 0 }],
+        };
+      }
+      return { totalMatches: 0, truncated: false, matches: [] };
+    },
+    onJumpToMessage: async (messageId: string) => {
+      jumpedIds.push(messageId);
+      if (messageId === "msg-a1") {
+        await new Promise<void>((resolve) => {
+          resolveAlphaJump.current = resolve;
+        });
+      }
+    },
+  };
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <ScrollArea
+            overlay={
+              <ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />
+            }
+          >
+            <div data-message-id="msg-b1">
+              <p>Visible beta turn</p>
+            </div>
+          </ScrollArea>
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+    fireEvent.change(searchbox, { target: { value: "alpha" } });
+    await waitFor(() => {
+      assert.deepEqual(jumpedIds, ["msg-a1"]);
+    });
+
+    // Change query to "beta" and press Enter immediately during the 120ms debounce window:
+    // must NOT index alpha's stale remoteMatches[1] (msg-a2).
+    fireEvent.change(searchbox, { target: { value: "beta" } });
+    fireEvent.keyDown(searchbox, { key: "Enter" });
+    assert.deepEqual(
+      jumpedIds,
+      ["msg-a1"],
+      "pressing Enter during debounce never navigates stale previous-query matches",
+    );
+
+    // Resolving the superseded alpha jump must not clobber the newer beta search.
+    resolveAlphaJump.current?.();
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "1 of 1");
+    });
+    assert.deepEqual(jumpedIds, ["msg-a1"]);
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("ChatFindBar with localSearch jumps to an unloaded older turn in TurnDeck via messageId", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+  const olderPage: ChatMessage[] = [
+    { id: "u-old", role: "user", content: "Archived needle question", createdAt: 1 },
+    { id: "a-old", role: "assistant", content: "Archived reply", createdAt: 2 },
+  ];
+  const newerPage: ChatMessage[] = [
+    { id: "u-new", role: "user", content: "Recent question", createdAt: 10 },
+    { id: "a-new", role: "assistant", content: "Recent reply", createdAt: 11 },
+  ];
+
+  function PagedTurnDeckFindHost() {
+    const [messages, setMessages] = React.useState<ChatMessage[]>(newerPage);
+    const [jump, setJump] = React.useState<{
+      chatId: string;
+      messageId?: string;
+      nonce: number;
+    } | null>(null);
+    const localSearch = React.useMemo(
+      () => ({
+        search: async (q: string) =>
+          q === "needle"
+            ? {
+                totalMatches: 1,
+                truncated: false,
+                matches: [{ messageId: "u-old", messageIndex: 0, matchIndexInMessage: 0 }],
+              }
+            : { totalMatches: 0, truncated: false, matches: [] },
+        onJumpToMessage: async (messageId: string) => {
+          if (messageId === "u-old") setMessages(olderPage);
+          setJump((curr) => ({
+            chatId: "chat-paged-find",
+            messageId,
+            nonce: (curr?.nonce ?? 0) + 1,
+          }));
+        },
+      }),
+      [],
+    );
+    return (
+      <ScrollArea
+        lockViewport
+        focusRegion="chat"
+        overlay={<ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />}
+      >
+        <TurnDeck
+          chatId="chat-paged-find"
+          messages={messages}
+          hasOlder={messages === newerPage}
+          hasNewer={messages === olderPage}
+          jumpToTurn={jump}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+        />
+      </ScrollArea>
+    );
+  }
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <PagedTurnDeckFindHost />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+    fireEvent.change(searchbox, { target: { value: "needle" } });
+    await waitFor(() => {
+      assert.equal(within(screen.getByRole("search")).getByRole("status").textContent, "1 of 1");
+      assert.ok(screen.getByText("Archived needle question"));
+    });
+    const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+    assert.equal(findChatMatches(deck, "needle").length, 1);
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("jumpToLocalWindowMessage reports false for superseded or cross-chat responses and supersedes in-flight jumps on fast path", async () => {
+  const pendingResolvers = new Map<string, (chat: Chat) => void>();
+  installBotTestIpc({
+    "chats:getWindow": (chatId: unknown, options: unknown) => {
+      const id = String(chatId);
+      const around = (options as { around?: string })?.around ?? "";
+      return new Promise((resolve) => {
+        pendingResolvers.set(`${id}:${around}`, (chat) =>
+          resolve({
+            chat,
+            hasOlder: false,
+            hasNewer: false,
+            totalMessageCount: chat.messages.length,
+            windowStartIndex: 0,
+            revision: `${chat.updatedAt}:${chat.messages.length}`,
+            cursorFound: true,
+            imageArtifactRecoveryPending: false,
+            imageArtifactRecoveryUnavailable: false,
+            reconciliation: null,
+          }),
+        );
+      });
+    },
+  });
+  const qc = createTestQueryClient();
+  const baseChat = (id: string, msgId: string): Chat => ({
+    id,
+    title: id,
+    workspaceId: "ws-1",
+    createdAt: 1,
+    updatedAt: 1,
+    messages: [{ id: msgId, role: "user", content: msgId, createdAt: 1 }],
+  });
+  qc.setQueryData(queryKeys.chat("chat-1"), baseChat("chat-1", "m-current"));
+  const ctx = {
+    qc,
+    chatIdRef: { current: "chat-1" },
+    windowLoadInFlightRef: { current: null as string | null },
+    windowEpochRef: { current: 0 },
+    windowRequestSeqRef: { current: 0 },
+  };
+
+  // Start an async jump to m-old, then supersede it with a fast-path jump to m-current.
+  const staleJump = jumpToLocalWindowMessage(ctx, "m-old");
+  const fastJumpApplied = await jumpToLocalWindowMessage(ctx, "m-current");
+  assert.equal(fastJumpApplied, true);
+
+  pendingResolvers.get("chat-1:m-old")?.(baseChat("chat-1", "m-old"));
+  assert.equal(
+    await staleJump,
+    false,
+    "superseded async jump returns false instead of overwriting selection",
+  );
+  assert.equal(qc.getQueryData<Chat>(queryKeys.chat("chat-1"))?.messages[0]?.id, "m-current");
+
+  // Start another async jump on chat-1, switch to chat-2 before it resolves: must return false.
+  const crossChatJump = jumpToLocalWindowMessage(ctx, "m-other");
+  ctx.chatIdRef.current = "chat-2";
+  ctx.windowEpochRef.current += 1;
+  pendingResolvers.get("chat-1:m-other")?.(baseChat("chat-1", "m-other"));
+  assert.equal(await crossChatJump, false, "cross-chat jump returns false after chat switch");
+
+  qc.clear();
 });
