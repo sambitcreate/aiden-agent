@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessage,
+  ToolCall,
+  ToolResultMessage,
+  UserMessage,
+} from "@earendil-works/pi-ai";
 import {
   createInitialSystemMessage,
   getCurrentSystemPrompt,
@@ -1748,4 +1753,814 @@ test("UI context pressure meter triggers against provider and tier capped workin
   assert.ok(azurePressure);
   assert.equal(azurePressure.contextWindow, 272_000);
   assert.equal(azurePressure.shouldCompact, true);
+});
+
+test("ignores pre-compaction provider usage carried in a split-turn retained tail while anchoring post-compaction usage", () => {
+  const preCompaction = assistant("pre-call", "write_file");
+  preCompaction.timestamp = 1_000;
+  preCompaction.usage.input = 14_919;
+  preCompaction.usage.output = 109_464;
+  preCompaction.usage.totalTokens = 124_383;
+  const checkpoint = {
+    role: "compactionSummary",
+    summary: "Split-turn checkpoint",
+    tokensBefore: 124_392,
+    timestamp: 2_000,
+  } as AgentMessage;
+
+  const afterSplit: AgentMessage[] = [
+    checkpoint,
+    preCompaction,
+    toolResult("pre-call", "Wrote 100 chars to app.html.", "write_file"),
+  ];
+  const projected = projectNextContextUsage(afterSplit, options);
+  assert.equal(projected.usageAnchorIndex, null);
+  assert.equal(projected.providerUsageTokens, 0);
+  assert.equal(projected.shouldCompact, false);
+  const compacted = compactGenerationContext(afterSplit, options);
+  assert.equal(compacted.compacted, false);
+  assert.equal(compacted.usedContextFallback, false);
+
+  const postCompaction = assistant("post-call", "browser_open");
+  postCompaction.timestamp = 3_000;
+  postCompaction.usage.input = 20_000;
+  postCompaction.usage.totalTokens = 20_500;
+  const withPost = projectNextContextUsage([...afterSplit, postCompaction], options);
+  assert.equal(withPost.usageAnchorIndex, 3);
+  assert.equal(withPost.providerUsageTokens, 20_500);
+});
+
+test("post-compaction split turn strips oversized reasoning instead of wiping context with fallback notice", () => {
+  const largeSystem = "system guidance ".repeat(3_600);
+  const preCompaction: AssistantMessage = {
+    ...assistant("write-1", "write_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "r".repeat(290_000),
+        thinkingSignature: "reasoning_content",
+      },
+      { type: "text", text: "I'll write the single-file game to inkline.html." },
+      {
+        type: "toolCall",
+        id: "write-1",
+        name: "write_file",
+        arguments: { path: "inkline.html", content: `<html>${"g".repeat(80_000)}</html>` },
+      },
+    ],
+    usage: {
+      input: 14_919,
+      output: 109_464,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 124_383,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    timestamp: 1_000,
+  };
+  const messages: AgentMessage[] = [
+    createInitialSystemMessage(largeSystem, []) as AgentMessage,
+    {
+      role: "compactionSummary",
+      summary: "Split-turn checkpoint: create inkline.html and open in browser.",
+      tokensBefore: 124_392,
+      timestamp: 2_000,
+    },
+    preCompaction,
+    toolResult("write-1", "Wrote 80013 chars to inkline.html.", "write_file"),
+  ];
+  const snapshot = structuredClone(messages);
+
+  const result = compactGenerationContext(messages, {
+    ...options,
+    systemPrompt: largeSystem,
+    contextWindow: 128_000,
+  });
+
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, false);
+  assert.equal(result.emergencyProjection.kind, "active_payload_reduced");
+  assert.ok(result.estimatedTokensAfter <= result.inputBudgetTokens);
+  assertToolProtocolIsPaired(result.messages);
+  assert.ok(result.messages.some((message) => message.role === "compactionSummary"));
+  const transformedAssistant = result.messages.find(
+    (message): message is AssistantMessage => message.role === "assistant",
+  );
+  assert.ok(transformedAssistant);
+  assert.equal(
+    transformedAssistant.content.some((part) => part.type === "thinking"),
+    false,
+  );
+  assert.equal(
+    transformedAssistant.content.some(
+      (part) => part.type === "toolCall" && part.name === "write_file",
+    ),
+    true,
+  );
+  assert.deepEqual(messages, snapshot);
+});
+
+test("post-compaction split turn without a user message still compacts tool results and batches", () => {
+  const messages: AgentMessage[] = [
+    {
+      role: "compactionSummary",
+      summary: "Split-turn checkpoint",
+      tokensBefore: 100_000,
+      timestamp: 1,
+    },
+  ];
+  for (let index = 0; index < 8; index += 1) {
+    const id = `split-read-${index}`;
+    messages.push(assistant(id), toolResult(id, `${id}\n${"x".repeat(20_000)}`));
+  }
+
+  const result = compactGenerationContext(messages, {
+    ...options,
+    contextWindow: 24_000,
+  });
+
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, false);
+  assert.ok(result.compactedToolResults > 0);
+  assert.ok(result.estimatedTokensAfter <= result.inputBudgetTokens);
+  assert.equal(result.messages[0]?.role, "compactionSummary");
+  assertToolProtocolIsPaired(result.messages);
+});
+
+test("compacts oversized completed tool-call arguments before falling back to the context notice", () => {
+  const writeCall: AssistantMessage = {
+    ...assistant("write-big", "write_file"),
+    content: [
+      {
+        type: "toolCall",
+        id: "write-big",
+        name: "write_file",
+        arguments: {
+          path: "inkline.html",
+          content: `<!doctype html>${"x".repeat(80_000)}</html>`,
+        },
+      },
+    ],
+    timestamp: 10,
+  };
+  const messages: AgentMessage[] = [
+    user("Write inkline.html then verify it."),
+    writeCall,
+    toolResult("write-big", "Wrote 80022 chars to inkline.html.", "write_file"),
+  ];
+  const snapshot = structuredClone(messages);
+
+  const result = compactGenerationContext(messages, {
+    ...options,
+    contextWindow: 16_000,
+  });
+
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, false);
+  assert.equal(result.compactedToolResults, 0);
+  assert.equal(result.reducedAssistantPayloads, 1);
+  assert.equal(result.removedCurrentTurnMessages, 0);
+  assert.equal(result.emergencyProjection.kind, "active_payload_reduced");
+  assert.equal(result.emergencyProjection.reducedAssistantPayloads, 1);
+  assert.ok(result.estimatedTokensAfter <= result.inputBudgetTokens);
+  assertToolProtocolIsPaired(result.messages);
+  const transformedCall = result.messages.find(
+    (message): message is AssistantMessage => message.role === "assistant",
+  );
+  const toolPart = transformedCall?.content.find((part) => part.type === "toolCall");
+  assert.ok(toolPart && toolPart.type === "toolCall");
+  assert.equal(toolPart.arguments.path, "inkline.html");
+  assert.equal(typeof toolPart.arguments.content, "string");
+  assert.match(String(toolPart.arguments.content), /characters compacted/u);
+  assert.ok(String(toolPart.arguments.content).length <= 2_100);
+  const survivingResult = result.messages.find(
+    (message): message is ToolResultMessage => message.role === "toolResult",
+  );
+  assert.ok(survivingResult);
+  assert.equal(
+    survivingResult.content[0]?.type === "text" ? survivingResult.content[0].text : "",
+    "Wrote 80022 chars to inkline.html.",
+  );
+  assert.deepEqual(messages, snapshot);
+});
+
+test("strips plain-text and prior-turn thinking before touching cryptographically signed current-turn thinking", () => {
+  const priorAssistant: AssistantMessage = {
+    ...assistant("prior", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "p".repeat(16_000),
+        thinkingSignature: "signed-prior-opaque",
+      },
+      { type: "text", text: "Prior answer." },
+    ],
+    stopReason: "stop",
+    timestamp: 10,
+  };
+  const currentPlain: AssistantMessage = {
+    ...assistant("curr-1", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "q".repeat(16_000),
+        thinkingSignature: "reasoning_content",
+      },
+      { type: "toolCall", id: "curr-1", name: "read_file", arguments: { path: "a.ts" } },
+    ],
+    timestamp: 20,
+  };
+  const currentSigned: AssistantMessage = {
+    ...assistant("curr-2", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "Keep this signed block",
+        thinkingSignature: "EqoBCkYICxgCKk...",
+      },
+      { type: "toolCall", id: "curr-2", name: "read_file", arguments: { path: "b.ts" } },
+    ],
+    timestamp: 30,
+  };
+  const messages: AgentMessage[] = [
+    user("First turn"),
+    priorAssistant,
+    user("Current turn"),
+    currentPlain,
+    toolResult("curr-1", "ok"),
+    currentSigned,
+    toolResult("curr-2", "ok"),
+  ];
+
+  const result = compactGenerationContext(messages, {
+    ...options,
+    contextWindow: 8_000,
+  });
+
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, false);
+  const keptSigned = result.messages.find(
+    (message): message is AssistantMessage =>
+      message.role === "assistant" &&
+      message.content.some((part) => part.type === "toolCall" && part.id === "curr-2"),
+  );
+  assert.ok(keptSigned);
+  assert.equal(
+    keptSigned.content.some(
+      (part) => part.type === "thinking" && part.thinking === "Keep this signed block",
+    ),
+    true,
+  );
+  assertToolProtocolIsPaired(result.messages);
+});
+
+test("preserves usageAnchor identity and providerPrefixRatio when rewriting the anchor message", () => {
+  // ~55k heuristic tokens billed at 110,001 provider tokens (providerPrefixRatio ≈ 2.0).
+  const denseUser = user("d".repeat(220_000));
+  const anchorCall: AssistantMessage = {
+    ...assistant("anchor-call", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "small thought",
+        thinkingSignature: "reasoning_content",
+      },
+      { type: "toolCall", id: "anchor-call", name: "read_file", arguments: { path: "a.ts" } },
+    ],
+    usage: {
+      input: 110_001,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 110_001,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    timestamp: 100,
+  };
+  const result = compactGenerationContext(
+    [denseUser, anchorCall, toolResult("anchor-call", "ok")],
+    options,
+  );
+
+  // Stripping a 13-char thought saves only ~6 scaled tokens, so the context is
+  // still over budget and must fall back instead of suffering a phantom 55k drop.
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, true);
+  assert.ok(result.estimatedTokensBefore >= 110_000);
+  assert.ok(result.estimatedTokensAfter <= result.inputBudgetTokens);
+
+  // When rewriting the anchor's oversized completed tool arg actually brings the
+  // provider-scaled prefix under budget, the anchor ratio is still preserved.
+  const largeArgAnchor: AssistantMessage = {
+    ...assistant("anchor-write", "write_file"),
+    content: [
+      {
+        type: "toolCall",
+        id: "anchor-write",
+        name: "write_file",
+        arguments: { path: "out.html", content: "x".repeat(120_000) },
+      },
+    ],
+    usage: {
+      input: 120_000,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120_000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    timestamp: 100,
+  };
+  const mediumUser = user("u".repeat(120_000));
+  const shrunk = compactGenerationContext(
+    [mediumUser, largeArgAnchor, toolResult("anchor-write", "Wrote 120000 chars.")],
+    options,
+  );
+  assert.equal(shrunk.compacted, true);
+  assert.equal(shrunk.usedContextFallback, false);
+  assert.equal(shrunk.reducedAssistantPayloads, 1);
+  // Remaining heuristic prefix is ~30.5k tokens, scaled by providerPrefixRatio (~2.0) -> ~61k.
+  assert.ok(shrunk.estimatedTokensAfter > 50_000);
+  assert.ok(shrunk.estimatedTokensAfter <= shrunk.inputBudgetTokens);
+});
+
+test("never strips cryptographically signed thinking from current-turn tool-call messages, but strips it on non-toolCall messages", () => {
+  const signedToolCall: AssistantMessage = {
+    ...assistant("signed-call", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "s".repeat(80_000),
+        thinkingSignature: "EqoBCkYICxgCKkSignedBlock",
+      },
+      { type: "toolCall", id: "signed-call", name: "read_file", arguments: { path: "a.ts" } },
+    ],
+    timestamp: 20,
+  };
+  const withToolCall = compactGenerationContext(
+    [user("Inspect"), signedToolCall, toolResult("signed-call", "ok")],
+    { ...options, contextWindow: 16_000 },
+  );
+  // Must fall back rather than emitting a tool_use-first assistant message without its signed thinking.
+  assert.equal(withToolCall.compacted, true);
+  assert.equal(withToolCall.usedContextFallback, true);
+  assert.equal(
+    withToolCall.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.content.some((part) => part.type === "toolCall") &&
+        !message.content.some((part) => part.type === "thinking"),
+    ),
+    false,
+  );
+
+  // Current-turn assistant without tool calls can drop signed thinking on the last pass.
+  const signedTextOnly: AssistantMessage = {
+    ...assistant("signed-text", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "s".repeat(80_000),
+        thinkingSignature: "EqoBCkYICxgCKkSignedBlock",
+      },
+      { type: "text", text: "Final answer preserved." },
+    ],
+    stopReason: "stop",
+    timestamp: 30,
+  };
+  const withoutToolCall = compactGenerationContext([user("Summarize"), signedTextOnly], {
+    ...options,
+    contextWindow: 16_000,
+  });
+  assert.equal(withoutToolCall.compacted, true);
+  assert.equal(withoutToolCall.usedContextFallback, false);
+  assert.equal(withoutToolCall.reducedAssistantPayloads, 1);
+  assert.equal(withoutToolCall.emergencyProjection.kind, "active_payload_reduced");
+  assert.equal(withoutToolCall.emergencyProjection.reducedAssistantPayloads, 1);
+  const keptAssistant = withoutToolCall.messages.find(
+    (message): message is AssistantMessage => message.role === "assistant",
+  );
+  assert.ok(keptAssistant);
+  assert.equal(
+    keptAssistant.content.some((part) => part.type === "thinking"),
+    false,
+  );
+  assert.equal(
+    keptAssistant.content.some(
+      (part) => part.type === "text" && part.text === "Final answer preserved.",
+    ),
+    true,
+  );
+});
+
+test("compacts oversized write_file args in earlier current-turn batches before deleting batches or wiping tool results", () => {
+  const batchOneWrite: AssistantMessage = {
+    ...assistant("write-batch-1", "write_file"),
+    content: [
+      {
+        type: "toolCall",
+        id: "write-batch-1",
+        name: "write_file",
+        arguments: {
+          path: "app.html",
+          content: `<html>${"g".repeat(80_000)}</html>`,
+        },
+      },
+    ],
+    timestamp: 10,
+  };
+  const batchTwoBrowser = assistant("browser-batch-2", "browser_open");
+  batchTwoBrowser.timestamp = 20;
+  const messages: AgentMessage[] = [
+    user("Build app.html and verify it in the browser."),
+    batchOneWrite,
+    toolResult("write-batch-1", "Wrote 80013 chars to app.html.", "write_file"),
+    batchTwoBrowser,
+    toolResult("browser-batch-2", "DOM OK", "browser_open"),
+  ];
+
+  const result = compactGenerationContext(messages, {
+    ...options,
+    contextWindow: 16_000,
+  });
+
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, false);
+  assert.equal(result.removedCurrentTurnMessages, 0);
+  assert.equal(result.compactedToolResults, 0);
+  assert.equal(result.reducedAssistantPayloads, 1);
+  assert.equal(result.messages.length, 5);
+  assertToolProtocolIsPaired(result.messages);
+  const writePart = (result.messages[1] as AssistantMessage).content.find(
+    (part) => part.type === "toolCall",
+  );
+  assert.ok(writePart && writePart.type === "toolCall");
+  assert.equal(writePart.arguments.path, "app.html");
+  assert.match(String(writePart.arguments.content), /characters compacted/u);
+  const writeResultPart = (result.messages[2] as ToolResultMessage).content[0];
+  assert.equal(
+    writeResultPart?.type === "text" ? writeResultPart.text : "",
+    "Wrote 80013 chars to app.html.",
+  );
+  const browserResultPart = (result.messages[4] as ToolResultMessage).content[0];
+  assert.equal(browserResultPart?.type === "text" ? browserResultPart.text : "", "DOM OK");
+});
+
+test("hasCompactionAtOrAfterAnchor fails closed on NaN/missing timestamps and rejects checkpoints after anchor", () => {
+  const highUsageAssistant = (ts: number): AssistantMessage => {
+    const msg = assistant("call", "read_file");
+    msg.timestamp = ts;
+    msg.usage.input = 120_000;
+    msg.usage.totalTokens = 120_000;
+    return msg;
+  };
+
+  // Preceding compactionSummary with NaN timestamp fails closed.
+  const nanSummary: AgentMessage = {
+    role: "compactionSummary",
+    summary: "Checkpoint",
+    tokensBefore: 120_000,
+    timestamp: Number.NaN,
+  };
+  const projNanSummary = projectNextContextUsage([nanSummary, highUsageAssistant(2_000)], options);
+  assert.equal(projNanSummary.usageAnchorIndex, null);
+  assert.equal(projNanSummary.providerUsageTokens, 0);
+
+  // Preceding compactionSummary with finite timestamp + anchor with NaN timestamp fails closed.
+  const validSummary: AgentMessage = {
+    role: "compactionSummary",
+    summary: "Checkpoint",
+    tokensBefore: 120_000,
+    timestamp: 1_000,
+  };
+  const projNanAnchor = projectNextContextUsage(
+    [validSummary, highUsageAssistant(Number.NaN)],
+    options,
+  );
+  assert.equal(projNanAnchor.usageAnchorIndex, null);
+  assert.equal(projNanAnchor.providerUsageTokens, 0);
+
+  // compactionSummary placed AFTER the anchor rejects the anchor regardless of timestamps.
+  const projPostAnchorSummary = projectNextContextUsage(
+    [highUsageAssistant(5_000), validSummary],
+    options,
+  );
+  assert.equal(projPostAnchorSummary.usageAnchorIndex, null);
+  assert.equal(projPostAnchorSummary.providerUsageTokens, 0);
+});
+
+test("compacts non-string large arrays, many small keys, depth > 8 subtrees, and cyclic args while guarding raw string args", () => {
+  // Non-string large arrays keep scalar path intact.
+  const arrayCall: AssistantMessage = {
+    ...assistant("arr-call", "batch_edit"),
+    content: [
+      {
+        type: "toolCall",
+        id: "arr-call",
+        name: "batch_edit",
+        arguments: {
+          path: "src/data.ts",
+          lines: Array.from({ length: 5_000 }, (_, i) => `line_${i}_hello_world`),
+          offsets: Array.from({ length: 10_000 }, (_, i) => i),
+        },
+      },
+    ],
+    timestamp: 10,
+  };
+  const arrayRes = compactGenerationContext(
+    [user("Apply edits."), arrayCall, toolResult("arr-call", "Applied.", "batch_edit")],
+    { ...options, contextWindow: 16_000 },
+  );
+  assert.equal(arrayRes.compacted, true);
+  assert.equal(arrayRes.usedContextFallback, false);
+  assert.equal(arrayRes.compactedToolResults, 0);
+  assert.equal(arrayRes.reducedAssistantPayloads, 1);
+  const arrTool = (arrayRes.messages[1] as AssistantMessage).content[0];
+  assert.ok(arrTool && arrTool.type === "toolCall");
+  assert.equal(arrTool.arguments.path, "src/data.ts");
+  assert.match(String(arrTool.arguments.lines), /array of 5,000 items/u);
+  assert.match(String(arrTool.arguments.offsets), /array of 10,000 items/u);
+
+  // Many small top-level keys exceeding aggregate budget.
+  const manyKeysArgs: ToolCall["arguments"] = { path: "config.json" };
+  for (let i = 0; i < 4_000; i += 1) manyKeysArgs[`key_${i}`] = i;
+  const manyKeysCall: AssistantMessage = {
+    ...assistant("many-keys", "write_config"),
+    content: [{ type: "toolCall", id: "many-keys", name: "write_config", arguments: manyKeysArgs }],
+    timestamp: 11,
+  };
+  const manyKeysRes = compactGenerationContext(
+    [user("Write config."), manyKeysCall, toolResult("many-keys", "Saved.", "write_config")],
+    { ...options, contextWindow: 16_000 },
+  );
+  assert.equal(manyKeysRes.compacted, true);
+  assert.equal(manyKeysRes.usedContextFallback, false);
+  assert.equal(manyKeysRes.reducedAssistantPayloads, 1);
+  const manyTool = (manyKeysRes.messages[1] as AssistantMessage).content[0];
+  assert.ok(manyTool && manyTool.type === "toolCall");
+  assert.equal(manyTool.arguments.path, "config.json");
+  assert.match(String(manyTool.arguments._compactedArgs), /additional argument keys compacted/u);
+
+  // Payload nested past depth 8 is compacted instead of left untouched.
+  let deep: ToolCall["arguments"] = { payload: "z".repeat(80_000) };
+  for (let depth = 0; depth < 9; depth += 1) deep = { child: deep };
+  const deepCall: AssistantMessage = {
+    ...assistant("deep-call", "custom_tool"),
+    content: [
+      {
+        type: "toolCall",
+        id: "deep-call",
+        name: "custom_tool",
+        arguments: { path: "deep.json", nested: deep },
+      },
+    ],
+    timestamp: 12,
+  };
+  const deepRes = compactGenerationContext(
+    [user("Run custom tool."), deepCall, toolResult("deep-call", "Done.", "custom_tool")],
+    { ...options, contextWindow: 16_000 },
+  );
+  assert.equal(deepRes.compacted, true);
+  assert.equal(deepRes.usedContextFallback, false);
+  assert.equal(deepRes.reducedAssistantPayloads, 1);
+  const deepTool = (deepRes.messages[1] as AssistantMessage).content[0];
+  assert.ok(deepTool && deepTool.type === "toolCall");
+  assert.equal(deepTool.arguments.path, "deep.json");
+  assert.match(JSON.stringify(deepTool.arguments), /deeply nested|compacted/u);
+
+  // Cyclic and shared-reference arguments do not throw or hang.
+  const cyclicPayload: ToolCall["arguments"] = { body: "c".repeat(80_000) };
+  cyclicPayload.self = cyclicPayload;
+  const cyclicCall: AssistantMessage = {
+    ...assistant("cyclic-call", "custom_tool"),
+    content: [
+      {
+        type: "toolCall",
+        id: "cyclic-call",
+        name: "custom_tool",
+        arguments: { path: "cycle.json", a: cyclicPayload, b: cyclicPayload },
+      },
+    ],
+    timestamp: 13,
+  };
+  const bigSibling: AssistantMessage = {
+    ...assistant("sibling-call", "write_file"),
+    content: [
+      {
+        type: "toolCall",
+        id: "sibling-call",
+        name: "write_file",
+        arguments: { path: "big.txt", content: "p".repeat(80_000) },
+      },
+    ],
+    timestamp: 14,
+  };
+  const cyclicRes = compactGenerationContext(
+    [
+      user("Run cyclic."),
+      cyclicCall,
+      toolResult("cyclic-call", "Done.", "custom_tool"),
+      bigSibling,
+      toolResult("sibling-call", "Saved.", "write_file"),
+    ],
+    { ...options, contextWindow: 16_000 },
+  );
+  assert.equal(cyclicRes.compacted, true);
+  assert.equal(cyclicRes.usedContextFallback, false);
+  assert.equal(cyclicRes.reducedAssistantPayloads, 2);
+  assert.match(JSON.stringify(cyclicRes.messages), /cyclic argument compacted/u);
+
+  // Top-level raw string arguments must not be sliced mid-JSON.
+  const rawJsonString = JSON.stringify({ path: "raw.ts", content: "r".repeat(80_000) });
+  const rawCall: AssistantMessage = {
+    ...assistant("raw-call", "write_file"),
+    content: [
+      {
+        type: "toolCall",
+        id: "raw-call",
+        name: "write_file",
+        arguments: rawJsonString as unknown as ToolCall["arguments"],
+      },
+    ],
+    timestamp: 15,
+  };
+  const rawRes = compactGenerationContext(
+    [user("Raw args."), rawCall, toolResult("raw-call", "Done.", "write_file")],
+    { ...options, contextWindow: 16_000 },
+  );
+  assert.equal(rawRes.compacted, true);
+  assert.equal(rawRes.usedContextFallback, true);
+  assert.doesNotMatch(JSON.stringify(rawRes.messages), /characters compacted/u);
+});
+
+test("does not inflate short thinking-only assistant messages with synthetic omission text, but still strips large signatures", () => {
+  const shortThinkingOnly: AssistantMessage = {
+    ...assistant("short-thought", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "ok",
+        thinkingSignature: "reasoning_content",
+      },
+    ],
+    stopReason: "stop",
+    timestamp: 10,
+  };
+  const largeThinking: AssistantMessage = {
+    ...assistant("big-thought", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "r".repeat(40_000),
+        thinkingSignature: "reasoning_content",
+      },
+      { type: "toolCall", id: "big-thought", name: "read_file", arguments: { path: "a.ts" } },
+    ],
+    timestamp: 20,
+  };
+  const result = compactGenerationContext(
+    [user("Inspect"), shortThinkingOnly, largeThinking, toolResult("big-thought", "done")],
+    { ...options, contextWindow: 8_000 },
+  );
+
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, false);
+  assert.equal(result.reducedAssistantPayloads, 1);
+  const firstAssistant = result.messages[1] as AssistantMessage;
+  assert.deepEqual(firstAssistant.content, shortThinkingOnly.content);
+  assert.doesNotMatch(JSON.stringify(firstAssistant), /Prior reasoning omitted/u);
+
+  // Prior-turn empty thinking with a large signature blob is still stripped.
+  const largeSigPrior: AssistantMessage = {
+    ...assistant("large-sig-prior", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "",
+        thinkingSignature: "E".repeat(1_024),
+      },
+      { type: "text", text: "Prior done." },
+    ],
+    stopReason: "stop",
+    timestamp: 5,
+  };
+  const sigResult = compactGenerationContext(
+    [
+      user("First"),
+      largeSigPrior,
+      {
+        role: "compactionSummary",
+        summary: "Checkpoint",
+        tokensBefore: 10_000,
+        timestamp: 10,
+      },
+      largeThinking,
+      toolResult("big-thought", "done"),
+    ],
+    { ...options, contextWindow: 8_000 },
+  );
+  assert.equal(sigResult.compacted, true);
+  assert.equal(sigResult.usedContextFallback, false);
+  assert.equal(sigResult.reducedAssistantPayloads, 2);
+  const strippedPrior = sigResult.messages.find(
+    (message): message is AssistantMessage =>
+      message.role === "assistant" &&
+      message.content.some((part) => part.type === "text" && part.text === "Prior done."),
+  );
+  assert.ok(strippedPrior);
+  assert.equal(
+    strippedPrior.content.some((part) => part.type === "thinking"),
+    false,
+  );
+});
+
+test("anchors activeTurnBoundaryIndex on the latest summary so batch removal never splices across compactionSummary", () => {
+  const priorSigned: AssistantMessage = {
+    ...assistant("prior-signed", "read_file"),
+    content: [
+      {
+        type: "thinking",
+        thinking: "p".repeat(16_000),
+        thinkingSignature: "EqoBCkYPriorSigned",
+      },
+      { type: "text", text: "Before checkpoint." },
+    ],
+    stopReason: "stop",
+    timestamp: 10,
+  };
+  const checkpoint: AgentMessage = {
+    role: "compactionSummary",
+    summary: "Keep checkpoint intact.",
+    tokensBefore: 80_000,
+    timestamp: 20,
+  };
+  // Each post-summary batch has large assistant text so removing oldest current-turn
+  // batches is required even after stripping priorSigned and compacting old results.
+  const batchOne: AssistantMessage = {
+    ...assistant("after-1", "read_file"),
+    content: [
+      { type: "text", text: "b".repeat(20_000) },
+      { type: "toolCall", id: "after-1", name: "read_file", arguments: { path: "1.ts" } },
+    ],
+    timestamp: 30,
+  };
+  const batchTwo: AssistantMessage = {
+    ...assistant("after-2", "read_file"),
+    content: [
+      { type: "text", text: "c".repeat(20_000) },
+      { type: "toolCall", id: "after-2", name: "read_file", arguments: { path: "2.ts" } },
+    ],
+    timestamp: 40,
+  };
+  const batchThree = assistant("after-3", "read_file");
+  batchThree.timestamp = 50;
+
+  const messages: AgentMessage[] = [
+    user("Earlier user"),
+    priorSigned,
+    checkpoint,
+    batchOne,
+    toolResult("after-1", "r1"),
+    batchTwo,
+    toolResult("after-2", "r2"),
+    batchThree,
+    toolResult("after-3", "r3"),
+  ];
+  const result = compactGenerationContext(messages, {
+    ...options,
+    contextWindow: 12_000,
+  });
+
+  assert.equal(result.compacted, true);
+  assert.equal(result.usedContextFallback, false);
+  assert.ok(result.removedCurrentTurnMessages > 0);
+  assertToolProtocolIsPaired(result.messages);
+  assert.ok(result.messages.some((message) => message.role === "compactionSummary"));
+  const keptPrior = result.messages.find(
+    (message): message is AssistantMessage =>
+      message.role === "assistant" &&
+      message.content.some((part) => part.type === "text" && part.text === "Before checkpoint."),
+  );
+  assert.ok(keptPrior);
+  assert.equal(
+    keptPrior.content.some((part) => part.type === "thinking"),
+    false,
+  );
+  // Batch 1 was dropped after the summary while batch 3 survived.
+  assert.equal(
+    result.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.content.some((part) => part.type === "toolCall" && part.id === "after-1"),
+    ),
+    false,
+  );
+  assert.equal(
+    result.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.content.some((part) => part.type === "toolCall" && part.id === "after-3"),
+    ),
+    true,
+  );
 });
