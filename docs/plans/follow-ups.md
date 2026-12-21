@@ -89,7 +89,3 @@ Remaining narrow deltas from mostly-shipped plans that were retired so `docs/pla
   - A pinned Linux x64 release with a sha256, holding Node and the three runtime dependencies `npm pack` leaves out. The native helpers need glibc 2.34, so file edits fail on older images such as Ubuntu 20.04.
   - The board's manifest and logo. Its profile must turn web search off in `web-search.json`, because an answer found online counts as a fail.
   - A local Harbor baseline, then the submission.
-- **Smaller gaps:**
-  - A signal while a slow MCP server connects can take the 10-second forced exit, with no `aiden_result` line.
-  - A finished answer over the compaction threshold still pays for a summary nobody will read.
-  - `render_artifact` tells the model a person sees the picture, and no one does.
