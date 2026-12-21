@@ -16,7 +16,7 @@ rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4934
 rust/apps/aiden-desktop/src/dictation.rs 4144
 rust/apps/aiden-desktop/src/environment_ui.rs 3427
-rust/apps/aiden-desktop/src/git_review_ui.rs 1967
+rust/apps/aiden-desktop/src/git_review_ui.rs 1928
 rust/apps/aiden-desktop/src/github_pr.rs 1656
 rust/apps/aiden-desktop/src/hosts/settings.rs 3233
 rust/apps/aiden-desktop/src/live.rs 2119
@@ -313,6 +313,6 @@ rust/features/settings/tests/parity/mcp_settings.rs 2043
 rust/features/subagents/src/helper_chat.rs 1762
 rust/features/subagents/tests/parity/subagents_panel.rs 2941
 rust/features/transcript/src/artifacts_panel.rs 1583
-rust/features/transcript/src/list.rs 2128
+rust/features/transcript/src/list.rs 2037
 rust/features/transcript/src/visuals.rs 2610
 rust/xtask/src/aiden_rules/rules.rs 1932

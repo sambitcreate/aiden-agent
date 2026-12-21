@@ -34,6 +34,10 @@ use rune::{El, TextEdit, Tx, col, el, row, text, text_input};
 use crate::app::App;
 use crate::hosts::kit;
 
+#[path = "git_review_diff/mod.rs"]
+mod review_diff;
+pub use review_diff::{PARSED_DIFF_CAPACITY, REVIEW_DIFF_MODE_KEY, REVIEW_DIFF_VIEW_KEY, ReviewDiffView};
+
 pub const REVIEW_LIST_KEY: &str = "git-review-list";
 pub const REVIEW_REFRESH_KEY: &str = "git-review-refresh";
 pub const REVIEW_COMMIT_KEY: &str = "git-review-commit";
@@ -92,6 +96,8 @@ pub struct GitPanel {
     pub review_error: Option<String>,
     pub selected_path: Option<String>,
     pub diff: Option<FileDiff>,
+    /// The drawn diff and its kept parses; set `diff` through `set_diff` to keep it in step.
+    pub diff_view: ReviewDiffView,
     pub diff_error: Option<String>,
     pub commit_dialog: DialogState,
     pub commit_message: TextEdit,
@@ -303,7 +309,7 @@ impl App {
                 target_ref: comparison.target_ref,
             };
             match service.comparison_diff(&folder, &input, None) {
-                Ok(diff) => self.git.diff = Some(diff),
+                Ok(diff) => self.git.set_diff(Some(diff)),
                 Err(error) => self.git.diff_error = Some(error.message),
             }
             return;
@@ -313,7 +319,7 @@ impl App {
             return;
         };
         match service.diff(&folder, &DiffInput { expected_snapshot: snapshot, path: path.to_owned() }, None) {
-            Ok(diff) => self.git.diff = Some(diff),
+            Ok(diff) => self.git.set_diff(Some(diff)),
             Err(error) => self.git.diff_error = Some(error.message),
         }
     }
@@ -818,6 +824,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let review_visible =
         s.environment_ui.tools_open && s.environment_ui.active_tab == crate::environment_ui::EnvironmentTab::Review;
     let dialog_visible = s.git.commit_dialog.open || s.git.push_dialog.open;
+    review_diff::release_when_hidden(s, review_visible);
     if (!review_visible && !dialog_visible) || s.git.job.is_some() {
         return changed;
     }
@@ -973,55 +980,9 @@ pub fn review_body(s: &App) -> El {
         body = body.child(text(error.clone()).font(t.small).color(p.support[2].fill));
     }
     if s.git.selected_path.is_some() {
-        body = body.child(diff_pane(s));
+        body = body.child(review_diff::diff_pane(s));
     }
     body
-}
-
-fn diff_pane(s: &App) -> El {
-    let (p, t, _) = kit(s);
-    let mut pane = col()
-        .key(REVIEW_DIFF_KEY)
-        .role("region")
-        .label("File diff")
-        .w_full()
-        .gap(0.0)
-        .radius(RADII.control)
-        .fill(p.control)
-        .padding(8.0);
-    if let Some(error) = &s.git.diff_error {
-        return pane.child(text(error.clone()).font(t.small).color(p.support[2].fill));
-    }
-    let Some(diff) = &s.git.diff else {
-        return pane.child(text("Loading diff\u{2026}").font(t.small).color(p.text2));
-    };
-    if diff.binary {
-        return pane
-            .child(text("Binary file").font(t.small_strong).color(p.text))
-            .child(text(diff.path.clone()).font(t.small).color(p.text2));
-    }
-    for (lines, line) in diff.patch.lines().enumerate() {
-        if lines >= 220 {
-            pane = pane.child(text("\u{2026}").font(t.mini).color(p.text3));
-            break;
-        }
-        let (color, weight) = if line.starts_with("+++") || line.starts_with("---") {
-            (p.text3, t.mini)
-        } else if line.starts_with('+') {
-            (p.support[1].fill, t.mini)
-        } else if line.starts_with('-') {
-            (p.support[0].fill, t.mini)
-        } else if line.starts_with("@@") {
-            (p.text2, t.mini)
-        } else {
-            (p.text3, t.mini)
-        };
-        pane = pane.child(text(line.to_owned()).font(weight).color(color));
-    }
-    if diff.truncated {
-        pane = pane.child(text("Diff truncated by Aiden.").font(t.mini).color(p.text3));
-    }
-    pane
 }
 
 fn compare_body(s: &App, p: &Pal, t: &Type) -> El {
@@ -1099,7 +1060,7 @@ fn compare_body(s: &App, p: &Pal, t: &Type) -> El {
     }
     body = body.child(files);
     if s.git.selected_path.is_some() {
-        body = body.child(diff_pane(s));
+        body = body.child(review_diff::diff_pane(s));
     }
     body
 }

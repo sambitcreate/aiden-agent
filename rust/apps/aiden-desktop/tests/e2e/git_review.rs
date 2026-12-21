@@ -6,11 +6,14 @@
 use std::path::Path;
 use std::process::Command;
 
+use aiden_core::{Clock as _, SystemClock};
 use aiden_desktop::git_review_ui::{
-    COMMIT_CONFIRM_KEY, COMMIT_DIALOG_KEY, COMMIT_MESSAGE_KEY, PUSH_CONFIRM_KEY, PUSH_DESTINATION_KEY, PUSH_DIALOG_KEY,
-    REVIEW_COMMIT_KEY, REVIEW_DIFF_KEY, REVIEW_FILE_ROW_PREFIX, REVIEW_PUSH_KEY,
+    COMMIT_CONFIRM_KEY, COMMIT_DIALOG_KEY, COMMIT_MESSAGE_KEY, PARSED_DIFF_CAPACITY, PUSH_CONFIRM_KEY,
+    PUSH_DESTINATION_KEY, PUSH_DIALOG_KEY, REVIEW_COMMIT_KEY, REVIEW_DIFF_KEY, REVIEW_DIFF_MODE_KEY,
+    REVIEW_DIFF_VIEW_KEY, REVIEW_FILE_ROW_PREFIX, REVIEW_PUSH_KEY,
 };
 use aiden_e2e::{AppHarness, Options};
+use rune_kit::diff::DiffMode;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
@@ -111,6 +114,218 @@ fn review_panel_snapshot_for_visual_review() {
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
         std::fs::create_dir_all(&dir).unwrap();
         drop(app.h.snap_to(Path::new(&dir).join("review-panel-dirty.png")));
+    }
+}
+
+/// Lines in the long fixture file, and how often one is edited: 200 hunks, a ~1,800-line patch.
+const LONG_LINES: usize = 2_000;
+const LONG_EVERY: usize = 10;
+/// Rows the review's diff may mount at once: the view and a little either side, never the file.
+const MOUNTED_ROWS_MAX: usize = 120;
+
+fn long_line(i: usize, edited: bool) -> String {
+    if edited { format!("let value_{i} = compute({i}) + 1;\n") } else { format!("let value_{i} = compute({i});\n") }
+}
+
+/// The fixture workspace with a committed 2,000-line `long.rs` whose every tenth line is now
+/// edited, Review open and `long.rs` selected.
+fn launched_with_long_change() -> AppHarness {
+    let mut app = launched();
+    let ws = app.workspace_dir().to_path_buf();
+    std::fs::write(ws.join("long.rs"), (1..=LONG_LINES).map(|i| long_line(i, false)).collect::<String>()).unwrap();
+    git(&ws, &["add", "long.rs"]);
+    git(&ws, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "Long file"]);
+    let edited: String = (1..=LONG_LINES).map(|i| long_line(i, i % LONG_EVERY == 0)).collect();
+    std::fs::write(ws.join("long.rs"), edited).unwrap();
+    open_review(&mut app);
+    let long_row = format!("{REVIEW_FILE_ROW_PREFIX}long.rs");
+    app.wait_until("the long file in the change list", |app| app.h.by_key(&long_row).is_some());
+    app.h.click(&long_row);
+    app.pump();
+    app.wait_until("the long diff", |app| app.state().git.diff.as_ref().is_some_and(|d| d.path == "long.rs"));
+    app.pump();
+    app
+}
+
+/// The keys of the review diff's rows mounted right now (`df{file}`, `df{file}.{c|o|n|g}{line}`).
+fn mounted_diff_rows(app: &AppHarness) -> Vec<String> {
+    app.h
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains(REVIEW_DIFF_VIEW_KEY))
+        .filter_map(|e| e.key.and_then(|k| k.rsplit('/').next().map(str::to_owned)))
+        .filter(|k| k.starts_with("df"))
+        .collect()
+}
+
+fn row_mounted(app: &AppHarness, key: &str) -> bool {
+    mounted_diff_rows(app).iter().any(|k| k == key)
+}
+
+/// A diff far past the old 220-line cut renders whole: every hunk is parsed and reachable by
+/// scrolling to the end, while only the rows in view are ever mounted.
+#[test]
+fn a_long_diff_renders_every_hunk_and_mounts_only_the_rows_in_view() {
+    let mut app = launched_with_long_change();
+    let diff = app.state().git.diff.clone().expect("the long diff");
+    let patch_lines = diff.patch.lines().count();
+    assert!(patch_lines > 500, "a long patch: {patch_lines} lines");
+    assert!(!diff.truncated, "the fixture stays under Aiden's output bound");
+    assert!(app.h.by_key(REVIEW_DIFF_KEY).is_some(), "the File diff region");
+    assert!(app.h.by_role("region", "File diff").is_some());
+    assert!(app.h.by_key(REVIEW_DIFF_VIEW_KEY).is_some(), "the virtualised diff view");
+
+    let view = &app.state().git.diff_view;
+    let files = view.state().files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].hunks.len(), LONG_LINES / LONG_EVERY, "every hunk parsed, none cut");
+    assert_eq!(files[0].additions(), LONG_LINES / LONG_EVERY);
+    assert_eq!(files[0].deletions(), LONG_LINES / LONG_EVERY);
+
+    let clock = SystemClock::new();
+    let start = clock.monotonic();
+    let parsed = rune_kit::diff::parse(&diff.patch);
+    let state = rune_kit::diff::DiffState::new(parsed);
+    let parse_ms = clock.monotonic().saturating_sub(start).as_secs_f64() * 1_000.0;
+    drop(state);
+
+    let mounted = mounted_diff_rows(&app);
+    assert!(row_mounted(&app, "df0.n10"), "the first change is on screen: {mounted:?}");
+    assert!(mounted.len() < MOUNTED_ROWS_MAX, "{} rows mounted for a {patch_lines}-line patch", mounted.len());
+    assert!(!row_mounted(&app, "df0.n2000"), "the last change is not built until it scrolls in");
+
+    let start = clock.monotonic();
+    for _ in 0..40 {
+        app.h.wheel(REVIEW_DIFF_VIEW_KEY, -100_000.0);
+    }
+    for _ in 0..60 {
+        app.pump();
+    }
+    let scroll_ms = clock.monotonic().saturating_sub(start).as_secs_f64() * 1_000.0;
+    let mounted = mounted_diff_rows(&app);
+    assert!(row_mounted(&app, "df0.n2000"), "the last change renders at the end: {mounted:?}");
+    assert!(!row_mounted(&app, "df0.n10"), "the first change left the view");
+    assert!(mounted.len() < MOUNTED_ROWS_MAX, "{} rows mounted at the end", mounted.len());
+    eprintln!(
+        "[perf:git-review-diff-open] patch {patch_lines} lines, parse+state {parse_ms:.2} ms (dev profile), \
+         scroll-to-end 40 wheels + 60 frames {scroll_ms:.1} ms, mounted rows {}",
+        mounted.len()
+    );
+}
+
+/// Unified and Split switch from the toggle above the diff, the choice stays when another file
+/// opens, and reopening a file shown before reuses its kept parse.
+#[test]
+fn the_diff_switches_between_unified_and_split_and_keeps_the_choice() {
+    let mut app = launched_with_long_change();
+    assert_eq!(app.state().git.diff_view.mode(), DiffMode::Unified);
+    assert!(app.h.by_role("radiogroup", "Diff layout").is_some(), "the layout choice is labelled");
+    assert!(row_mounted(&app, "df0.n10") && row_mounted(&app, "df0.o10"), "unified: removed and added rows");
+
+    app.h.click(&format!("{REVIEW_DIFF_MODE_KEY}-split"));
+    app.pump();
+    assert_eq!(app.state().git.diff_view.mode(), DiffMode::Split);
+    assert!(row_mounted(&app, "df0.o10"), "split: the pair shares one row");
+    assert!(!row_mounted(&app, "df0.n10"), "split: no separate added row");
+
+    // Another file and back: still split, and the long patch comes from the kept parse.
+    app.h.click(&format!("{REVIEW_FILE_ROW_PREFIX}reviewed.txt"));
+    app.pump();
+    app.wait_until("the other diff", |app| app.state().git.diff.as_ref().is_some_and(|d| d.path == "reviewed.txt"));
+    app.pump();
+    assert_eq!(app.state().git.diff_view.mode(), DiffMode::Split);
+    assert_eq!(app.state().git.diff_view.parsed_count(), 2);
+    app.h.click(&format!("{REVIEW_FILE_ROW_PREFIX}long.rs"));
+    app.pump();
+    app.wait_until("the long diff again", |app| app.state().git.diff.as_ref().is_some_and(|d| d.path == "long.rs"));
+    app.pump();
+    assert_eq!(app.state().git.diff_view.parsed_count(), 2, "the long patch was not parsed again");
+    assert!(app.state().git.diff_view.parsed_count() <= PARSED_DIFF_CAPACITY);
+    assert!(row_mounted(&app, "df0.o10"));
+
+    app.h.click(&format!("{REVIEW_DIFF_MODE_KEY}-unified"));
+    app.pump();
+    assert_eq!(app.state().git.diff_view.mode(), DiffMode::Unified);
+    assert!(row_mounted(&app, "df0.n10"), "unified again");
+
+    // Leaving Review lets the kept parses go (one a poll); the shown diff stays drawn.
+    app.h.update(|s, _| s.environment_ui.tools_open = false);
+    for _ in 0..(PARSED_DIFF_CAPACITY + 2) {
+        app.pump();
+    }
+    assert_eq!(app.state().git.diff_view.parsed_count(), 0, "hidden Review keeps no parses");
+    assert_eq!(app.state().git.diff_view.state().files().len(), 1, "the shown diff is kept");
+}
+
+/// With the diff focused, `j` walks hunks down the file (scrolling rows in), and a line picked
+/// from the gutter copies with Cmd-C (Ctrl-C off macOS) as the file's text.
+#[test]
+fn the_diff_scrolls_by_hunk_from_the_keyboard_and_copies_a_selected_line() {
+    let mut app = launched_with_long_change();
+    let clipboard = rune::clipboard::memory();
+    app.h.rt.use_clipboard(&clipboard);
+    assert!(!row_mounted(&app, "df0.n500"), "hunk 50 starts off screen");
+    app.h.focus("git-review-diff-body");
+    for _ in 0..50 {
+        app.h.press("j");
+    }
+    for _ in 0..60 {
+        app.pump();
+    }
+    assert!(row_mounted(&app, "df0.n500"), "j walked to hunk 50: {:?}", mounted_diff_rows(&app));
+    assert!(!row_mounted(&app, "df0.n10"), "the first hunk scrolled away");
+    for _ in 0..50 {
+        app.h.press("k");
+    }
+    for _ in 0..60 {
+        app.pump();
+    }
+    assert!(row_mounted(&app, "df0.n10"), "k walked back to the top");
+
+    let number = app
+        .h
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.path.contains("/df0.n10/") && e.key.as_deref().is_some_and(|k| k.ends_with("nn")))
+        .expect("line 10's new-side number");
+    let (x, y) = (number.rect[0] + number.rect[2] / 2.0, number.rect[1] + number.rect[3] / 2.0);
+    app.h.click_at(x, y);
+    app.pump();
+    assert!(app.state().git.diff_view.state().selection().is_some(), "the gutter click picks the line");
+    app.h.focus("git-review-diff-body");
+    app.h.press("mod+c");
+    app.pump();
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("let value_10 = compute(10) + 1;"));
+    app.h.press("Escape");
+    app.pump();
+    assert!(app.state().git.diff_view.state().selection().is_none(), "Escape clears the picked line");
+    assert!(app.state().environment_ui.tools_open, "Escape with a picked line does not close the panel");
+}
+
+/// The long diff in both layouts, light and dark, captured offscreen when `AIDEN_SNAP_DIR` is
+/// set (the visual check that the diff's tints, gutters and header come from Aiden's tokens).
+#[test]
+fn long_diff_snapshots_for_visual_review() {
+    let mut app = launched_with_long_change();
+    let dir = crate::snap_env("AIDEN_SNAP_DIR");
+    for mode in [aiden_theme::AppearanceMode::Light, aiden_theme::AppearanceMode::Dark] {
+        app.h.update(move |s, _| {
+            let mut next = s.appearance.clone();
+            next.mode = mode;
+            aiden_feature_settings::SettingsHost::preview_appearance(s, &next);
+            s.sync();
+        });
+        for layout in ["unified", "split"] {
+            app.h.click(&format!("{REVIEW_DIFF_MODE_KEY}-{layout}"));
+            for _ in 0..60 {
+                app.pump();
+            }
+            assert!(row_mounted(&app, "df0.o10"), "{mode:?} {layout}: the diff draws");
+            if let Some(dir) = &dir {
+                std::fs::create_dir_all(dir).unwrap();
+                drop(app.h.snap_to(Path::new(dir).join(format!("review-diff-{layout}-{mode:?}.png").to_lowercase())));
+            }
+        }
     }
 }
 
