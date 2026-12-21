@@ -2484,8 +2484,10 @@ export interface CodingToolOptions {
   /** Main-owned canonical read fence, checked for direct reads and each search entry. */
   assertReadPath?: (canonicalPath: string) => void | Promise<void>;
   pathPrefix?: string | (() => string | null | undefined);
-  /** A shorter deadline for process-lifecycle tests; production uses the fixed limit. */
+  /** `run_command`'s limit when a host sets its own; the model is then told it. Unset, the fixed limit applies. */
   commandTimeoutMs?: number;
+  /** Kill a command still running when this process exits, for a host that can be made to exit at once. */
+  killCommandsOnExit?: boolean;
   /** Trusted native helper from the application installation, if packaged outside Electron. */
   fileMutatorBinary?: string;
   /** Tracks what a command leaves running; without it, leftovers run untracked as before. */
@@ -2549,13 +2551,20 @@ function untrackedLeftoversNote(group: number): string {
 export const RUN_COMMAND_DESCRIPTION_GUIDANCE =
   'Required. One short, plain-language sentence for someone who does not read code, saying what the command will do and naming the files, folders and websites it touches, e.g. "Runs the unit tests" or "Makes a bf-out folder, points fetch.py at it and runs it". Be accurate and complete: the person approves the command from this line, and Aiden shows the exact command beside it.';
 
+function commandLimitNote(timeoutMs: number | undefined): string {
+  if (timeoutMs === undefined) return "";
+  const seconds = Math.round(timeoutMs / 1000);
+  return ` A command is stopped after ${seconds} second${seconds === 1 ? "" : "s"}.`;
+}
+
 function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOptions = {}): AgentTool {
   const root = workspace.lexical;
   return {
     name: "run_command",
     label: "Run Command",
     description:
-      "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc.",
+      "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc." +
+      commandLimitNote(options.commandTimeoutMs),
     // `description` is what the activity feed shows and what the approval
     // card says in plain words; the command itself is never written to the
     // timeline or to chat history. It is required so every card can explain
@@ -2656,6 +2665,7 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
               }
             : {}),
           ...(leftovers ? { releaseLeftoversAfterMs: LEFTOVER_RELEASE_MS } : {}),
+          killOnExit: options.killCommandsOnExit,
         });
         if (result.aborted) {
           throw signal?.reason instanceof Error ? signal.reason : new Error("Command cancelled.");
