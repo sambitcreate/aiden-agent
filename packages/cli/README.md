@@ -107,7 +107,7 @@ Each lease holds an OS lock on a permanent `*.lease.lock` guard. Process death r
 aiden run --provider <id> --model <id> --thinking high < task.md
 ```
 
-`aiden run` reads a task from standard input, does it in the current folder, prints the answer and exits. It runs the same turn as a chat on `aiden serve`: same tools, instructions, hooks, MCP servers and compaction. It needs no running server and works beside one.
+`aiden run` reads a task from standard input, does it in the current folder, prints the answer and exits. It runs the same turn as a chat on `aiden serve`: same tools, instructions, hooks, MCP servers and compaction. Only the tools that draw a visual for a person are left out. It needs no running server and works beside one.
 
 - **It has Full access.** It edits files and runs commands without asking, and a command can reach anything your user can. Run it in a container or a throwaway checkout when the task isn't yours. The access is for that run only and is never added to your workspaces.
 - **It leaves your profile alone.** Providers, credentials, MCP servers, web search and settings are read from the profile, and a refreshed sign-in is saved there. The chat, its journal and its usage go to a temporary folder that is deleted at the end, so `usage.json` doesn't count the run.
@@ -143,7 +143,7 @@ Only the finished answer goes to standard output; errors and hook messages go to
 | 1               | Anything else: bad options, a provider error, no answer, an answer cut off at the output limit, a refusing hook, a time limit, or a reader that closed early |
 | 129 / 130 / 143 | Stopped by SIGHUP, SIGINT or SIGTERM                                                                                                                         |
 
-A signal stops the model and the running command, and cleans up before exiting. A second signal, or 10 seconds, exits at once; a command that ignores SIGTERM can then outlive the run. A server the task started in the background with its output redirected always outlives it.
+A signal stops the model and the running command, and cleans up before exiting. A second signal, or 10 seconds, kills the command and exits at once. A server the task started in the background with its output redirected always outlives it.
 
 To keep a key out of `models.json` and out of the agent's shell, set `"apiKey": "$AIDEN_RUN_API_KEY"` and pass that variable: commands never see `AIDEN_*` variables that name a key.
 
