@@ -139,6 +139,11 @@ final class AidenAgentSliderUITests: XCTestCase {
         XCTAssertTrue(small.exists, "Other models has no Demo Small")
         shoot("other-models")
         let search = app.searchFields["Search models"].firstMatch
+        // A folded iPhone Duo keeps search behind a button in its side rail.
+        let searchButton = app.buttons["Search"].firstMatch
+        if !search.waitForExistence(timeout: 2), searchButton.exists {
+            searchButton.tap()
+        }
         XCTAssertTrue(search.waitForExistence(timeout: 5), "Other models can't be searched")
         search.tap()
         search.typeText("large")
