@@ -1,0 +1,495 @@
+//! The browser service's side of [`crate::residency`]: gathering what goes on in each tab, taking
+//! the steps the state machine proposes, and opening a hibernated tab's page again when it is next
+//! wanted.
+//!
+//! The host calls [`BrowserService::sweep_tabs`] as it polls. The sweep never waits for the engine:
+//! the steps that do ([`TabStep`]) are handed back for [`BrowserService::take_tab_step`] on another
+//! thread. A command that needs the page calls [`BrowserService::wake_tab`] first.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::{BrowserEngine, BrowserEngineError, BrowserService, EnginePageInfo, SidecarBrowserEngine, UserAction};
+use crate::residency::{ResidencyBlocker, ResidencyStep, TabResidency, is_sign_in_url};
+use crate::scheduling::lock;
+use crate::types::{BrowserAppearance, BrowserProfileKind, BrowserTab, BrowserViewportMode};
+
+/// How often a sweep looks at the tabs. The first step is a minute away.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
+
+/// A step for [`BrowserService::take_tab_step`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabStep {
+    /// The tab.
+    pub tab_id: String,
+    /// What to do to its page.
+    pub step: ResidencyStep,
+}
+
+/// What one sweep decided.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabSweep {
+    /// Steps that wait for the engine.
+    pub steps: Vec<TabStep>,
+    /// Tabs whose last painted frame the engine just forgot: the host drops its copy too.
+    pub dropped_frames: Vec<String>,
+    /// Look again no later than this, even if nothing else happens.
+    pub next: Option<Duration>,
+}
+
+#[derive(Default)]
+struct Entry {
+    state: TabResidency,
+    /// A step is with the engine.
+    in_flight: bool,
+    /// What kept the tab from its last refused step.
+    blockers: Vec<ResidencyBlocker>,
+    /// Held while the page is being closed or opened.
+    gate: Arc<Mutex<()>>,
+}
+
+struct Popup {
+    opener: String,
+    /// It showed a sign-in page: its opener waits for the outcome.
+    signs_in: bool,
+}
+
+/// Every tab's residency.
+pub(super) struct TabResidencies {
+    clock: Mutex<Arc<dyn aiden_core::Clock>>,
+    swept: Mutex<Option<Duration>>,
+    tabs: Mutex<HashMap<String, Entry>>,
+    /// Popups still open, by tab.
+    popups: Mutex<HashMap<String, Popup>>,
+    /// The size of each tab's slot, for the page that replaces a closed one.
+    slots: Mutex<HashMap<String, (f32, f32, f32)>>,
+}
+
+impl Default for TabResidencies {
+    fn default() -> Self {
+        Self {
+            clock: Mutex::new(Arc::new(aiden_core::SystemClock::new())),
+            swept: Mutex::default(),
+            tabs: Mutex::default(),
+            popups: Mutex::default(),
+            slots: Mutex::default(),
+        }
+    }
+}
+
+impl TabResidencies {
+    fn now(&self) -> Duration {
+        let clock = Arc::clone(&lock(&self.clock));
+        clock.monotonic()
+    }
+
+    fn state(&self, tab_id: &str) -> TabResidency {
+        lock(&self.tabs).get(tab_id).map(|entry| entry.state).unwrap_or_default()
+    }
+
+    /// Whether `tab_id` has no page: what the engine still says about it is about the closed one.
+    pub(super) fn is_hibernated(&self, tab_id: &str) -> bool {
+        self.state(tab_id).is_hibernated()
+    }
+
+    /// `tab_id` opened from `opener` as a popup at `url`.
+    pub(super) fn popup_opened(&self, tab_id: &str, opener: &str, url: &str) {
+        let popup = Popup { opener: opener.to_owned(), signs_in: is_sign_in_url(url) };
+        lock(&self.popups).insert(tab_id.to_owned(), popup);
+    }
+
+    /// The tab closed.
+    pub(super) fn forget(&self, tab_id: &str) {
+        lock(&self.tabs).remove(tab_id);
+        lock(&self.slots).remove(tab_id);
+        lock(&self.popups).remove(tab_id);
+    }
+
+    fn in_sign_in(&self, tab: &BrowserTab) -> bool {
+        let here = is_sign_in_url(&tab.url);
+        let mut popups = lock(&self.popups);
+        if let Some(popup) = popups.get_mut(&tab.id) {
+            popup.signs_in |= here;
+        }
+        here || popups.iter().any(|(id, popup)| popup.signs_in && (*id == tab.id || popup.opener == tab.id))
+    }
+}
+
+/// One tab as a sweep sees it.
+struct Facts {
+    awake: bool,
+    blockers: Vec<ResidencyBlocker>,
+}
+
+impl BrowserService {
+    /// The clock tab residency reads; tests drive a fake one.
+    pub fn set_residency_clock(&self, clock: Arc<dyn aiden_core::Clock>) {
+        *lock(&self.residency.clock) = clock;
+    }
+
+    /// Where `tab_id` is between shown and hibernated.
+    pub fn tab_residency(&self, tab_id: &str) -> TabResidency {
+        self.residency.state(tab_id)
+    }
+
+    /// What the engine or the tab's own state gave for its last refused step.
+    pub fn tab_residency_blockers(&self, tab_id: &str) -> Vec<ResidencyBlocker> {
+        lock(&self.residency.tabs).get(tab_id).map(|entry| entry.blockers.clone()).unwrap_or_default()
+    }
+
+    fn facts(&self, workspace_id: &str, tab: &BrowserTab) -> Facts {
+        use ResidencyBlocker as B;
+        let bot = crate::bot_workspaces::bot_id_for_browser_workspace(workspace_id).is_some();
+        let guards_credentials =
+            lock(&self.bot_tabs).get(&tab.id).is_some_and(|b| b.hold_id.is_some() || b.held_fields_observation_lost);
+        let checks = [
+            (B::Loading, tab.loading || lock(&self.load_waiters).contains_key(&tab.id)),
+            (B::Loading, lock(&self.preview_navigations).contains_key(&tab.id)),
+            (B::Audio, tab.audible),
+            (B::SignIn, self.residency.in_sign_in(tab)),
+            (B::PageTool, tab.grabbing == Some(true)),
+            (B::CredentialHold, tab.held_for_person.is_some() || guards_credentials),
+            (B::Recording, tab.recording || lock(&self.recording_leases).contains_key(&tab.id)),
+            (B::AgentWork, tab.agent_controlling),
+            (B::Crashed, tab.crashed || self.crash_recovery.scheduled(&tab.id)),
+            (B::Private, tab.profile_id == "incognito"),
+            (B::BotTab, bot),
+            (B::NoAddress, tab.url.is_empty() || tab.url == "about:blank"),
+        ];
+        Facts {
+            awake: tab.visible == Some(true)
+                || tab.floating
+                || tab.picture_in_picture == Some(true)
+                || !self.background_throttling(&tab.id),
+            blockers: checks.into_iter().filter_map(|(blocker, holds)| holds.then_some(blocker)).collect(),
+        }
+    }
+
+    /// Every tab with its workspace.
+    fn all_tabs(&self) -> Vec<(String, BrowserTab)> {
+        let guard = lock(&self.inner);
+        guard
+            .workspaces
+            .iter()
+            .flat_map(|(ws, workspace)| {
+                workspace.tabs.iter().map(|tab| {
+                    let mut tab = tab.clone();
+                    let private = |p: &crate::types::BrowserProfile| p.kind == BrowserProfileKind::Incognito;
+                    if guard.profiles.iter().any(|p| p.id == tab.profile_id && private(p)) {
+                        tab.profile_id = "incognito".to_owned();
+                    }
+                    (ws.clone(), tab)
+                })
+            })
+            .collect()
+    }
+
+    fn find_tab(&self, tab_id: &str) -> Option<(String, BrowserTab)> {
+        self.all_tabs().into_iter().find(|(_, tab)| tab.id == tab_id)
+    }
+
+    /// Look at every tab: hidden ones move toward hibernation, one that is shown again comes back.
+    /// `held` names tabs the host itself is working on (Element Grab, an open annotation). Never
+    /// starts the engine and never waits for it.
+    pub fn sweep_tabs(&self, held: &[(String, ResidencyBlocker)]) -> TabSweep {
+        let now = self.residency.now();
+        let shown_without_page = |(_, tab): &(String, BrowserTab)| {
+            tab.visible == Some(true) && self.residency.state(&tab.id) == TabResidency::Hibernated { failed: false }
+        };
+        let tabs = self.all_tabs();
+        {
+            let mut swept = lock(&self.residency.swept);
+            if swept.is_some_and(|at| now.saturating_sub(at) < SWEEP_EVERY) && !tabs.iter().any(shown_without_page) {
+                return TabSweep { next: (!tabs.is_empty()).then_some(SWEEP_EVERY), ..TabSweep::default() };
+            }
+            *swept = Some(now);
+        }
+        // A sweep that ran beside a close may have entered the closed tab again.
+        lock(&self.residency.tabs).retain(|id, _| tabs.iter().any(|(_, tab)| tab.id == *id));
+        let engine = self.engine();
+        let running = engine.is_running();
+        let mut sweep = TabSweep::default();
+        for (workspace_id, tab) in tabs {
+            let mut facts = self.facts(&workspace_id, &tab);
+            facts.blockers.extend(held.iter().filter(|(id, _)| *id == tab.id).map(|(_, blocker)| *blocker));
+            let step = {
+                let mut entries = lock(&self.residency.tabs);
+                let entry = entries.entry(tab.id.clone()).or_default();
+                if entry.in_flight || !(running || entry.state.is_hibernated()) {
+                    continue;
+                }
+                let step = entry.state.step(now, facts.awake, &facts.blockers);
+                entry.in_flight =
+                    matches!(step, Some(ResidencyStep::Freeze | ResidencyStep::Hibernate | ResidencyStep::Wake));
+                let next = entry.state.next_step_in(now).map(|wait| wait.max(SWEEP_EVERY));
+                sweep.next = [sweep.next, next].into_iter().flatten().min();
+                step
+            };
+            match step {
+                None => {}
+                Some(step @ (ResidencyStep::DropSnapshot | ResidencyStep::Thaw)) => {
+                    // Neither has a reply: a stopped engine has nothing left to do it to.
+                    drop(engine.tab_step(&tab.id, step));
+                    if step == ResidencyStep::DropSnapshot {
+                        sweep.dropped_frames.push(tab.id);
+                    }
+                }
+                Some(step) => {
+                    if step == ResidencyStep::Wake {
+                        self.show_loading(&workspace_id, &tab.id);
+                    }
+                    sweep.steps.push(TabStep { tab_id: tab.id, step });
+                }
+            }
+        }
+        sweep
+    }
+
+    fn show_loading(&self, workspace_id: &str, tab_id: &str) {
+        self.change_tab(workspace_id, tab_id, |tab| {
+            tab.loading = true;
+            tab.error = None;
+        });
+    }
+
+    fn change_tab(&self, workspace_id: &str, tab_id: &str, change: impl FnOnce(&mut BrowserTab)) {
+        self.with_tab_state(workspace_id, tab_id, change);
+        if let Some(workspace) = lock(&self.inner).workspaces.get_mut(workspace_id) {
+            workspace.revision += 1;
+        }
+        self.state_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Carry out a step [`Self::sweep_tabs`] proposed. Waits for the engine. Returns whether the
+    /// tab moved: it stays when it is wanted again, busy, or the engine sees a reason to keep it.
+    pub fn take_tab_step(&self, step: &TabStep) -> bool {
+        let gate = lock(&self.residency.tabs).get(&step.tab_id).map(|entry| Arc::clone(&entry.gate));
+        let Some(gate) = gate else { return false };
+        let _held = lock(&gate);
+        if step.step == ResidencyStep::Wake {
+            // A command may have opened it while this step waited.
+            return !self.residency.is_hibernated(&step.tab_id) || self.open_hibernated(&step.tab_id, false).is_ok();
+        }
+        let closing = step.step == ResidencyStep::Hibernate;
+        let Some((workspace_id, tab)) = self.find_tab(&step.tab_id) else { return false };
+        let facts = self.facts(&workspace_id, &tab);
+        let stopped = |blockers: &[ResidencyBlocker]| blockers.iter().any(|b| closing || b.stops_freezing());
+        let blockers = if facts.awake {
+            vec![ResidencyBlocker::Visible]
+        } else if stopped(&facts.blockers) {
+            facts.blockers
+        } else {
+            match self.engine().tab_step(&step.tab_id, step.step) {
+                Ok(reasons) => reasons.iter().map(|reason| ResidencyBlocker::from_engine(reason)).collect(),
+                Err(_) => vec![ResidencyBlocker::Unknown],
+            }
+        };
+        let done = blockers.is_empty();
+        let now = self.residency.now();
+        if let Some(entry) = lock(&self.residency.tabs).get_mut(&step.tab_id) {
+            entry.in_flight = false;
+            if done {
+                entry.state.done(step.step);
+            } else {
+                entry.state.refused(step.step, now);
+            }
+            entry.blockers = blockers;
+        }
+        if done && closing {
+            self.page_closed(&workspace_id, &step.tab_id);
+        }
+        done
+    }
+
+    /// The tab's page is gone; the tab is not.
+    fn page_closed(&self, workspace_id: &str, tab_id: &str) {
+        self.crash_recovery.forget(tab_id);
+        self.navigation.forget(tab_id);
+        if let Some(workspace) = lock(&self.inner).workspaces.get_mut(workspace_id) {
+            workspace.applied_page_seq.remove(tab_id);
+            // The next page counts its navigations from one: fold the old counts in, so an approval
+            // given for this page never matches the next one.
+            let revision = workspace.document_revisions.entry(tab_id.to_owned()).or_default();
+            revision.local_started += revision.engine_started + 1;
+            revision.engine_started = 0;
+            revision.engine_committed = 0;
+        }
+        self.change_tab(workspace_id, tab_id, |tab| {
+            tab.can_go_back = false;
+            tab.can_go_forward = false;
+        });
+    }
+
+    /// Make sure `tab_id` has a running page before a command reaches into it, and start its idle
+    /// time over. With `wait` a page that has to be opened again has loaded when this returns.
+    /// Waits for the engine only when the tab was hibernated.
+    pub fn wake_tab(&self, tab_id: &str, wait: bool) -> Result<(), BrowserEngineError> {
+        let gate = {
+            let mut entries = lock(&self.residency.tabs);
+            let Some(entry) = entries.get_mut(tab_id) else { return Ok(()) };
+            if !entry.in_flight && !entry.state.is_hibernated() {
+                // The engine thaws a frozen page itself when the command arrives.
+                entry.state = TabResidency::Active;
+                return Ok(());
+            }
+            Arc::clone(&entry.gate)
+        };
+        let _held = lock(&gate);
+        if self.residency.is_hibernated(tab_id) {
+            return self.open_hibernated(tab_id, wait);
+        }
+        if let Some(entry) = lock(&self.residency.tabs).get_mut(tab_id) {
+            entry.state = TabResidency::Active;
+        }
+        Ok(())
+    }
+
+    /// [`Self::wake_tab`] for an async caller: a hibernated tab opens on another thread.
+    pub(super) async fn wake_tab_off_thread(self: &Arc<Self>, tab_id: &str) -> Result<(), String> {
+        let (service, tab) = (Arc::clone(self), tab_id.to_owned());
+        if !self.residency.is_hibernated(tab_id) {
+            return self.wake_tab(tab_id, false).map_err(|error| error.to_string());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || drop(tx.send(service.wake_tab(&tab, false))));
+        rx.await.map_err(|_| "Browser action failed.".to_owned())?.map_err(|error| error.to_string())
+    }
+
+    /// Open the address of a hibernated tab in a new page. The caller holds the tab's gate.
+    fn open_hibernated(&self, tab_id: &str, wait: bool) -> Result<(), BrowserEngineError> {
+        let opened = match self.find_tab(tab_id) {
+            Some((workspace_id, tab)) => {
+                self.show_loading(&workspace_id, tab_id);
+                self.open_page_again(&workspace_id, &tab, wait).inspect_err(|error| {
+                    self.change_tab(&workspace_id, tab_id, |tab| {
+                        tab.loading = false;
+                        tab.error = Some(error.to_string());
+                    });
+                })
+            }
+            None => Err(BrowserEngineError::CommandFailed(format!("Browser tab {tab_id} not found."))),
+        };
+        let now = self.residency.now();
+        if let Some(entry) = lock(&self.residency.tabs).get_mut(tab_id) {
+            entry.in_flight = false;
+            match opened {
+                Ok(()) => entry.state.done(ResidencyStep::Wake),
+                Err(_) => entry.state.refused(ResidencyStep::Wake, now),
+            }
+        }
+        opened
+    }
+
+    fn open_page_again(&self, workspace_id: &str, tab: &BrowserTab, wait: bool) -> Result<(), BrowserEngineError> {
+        let preview = self.begin_preview_navigation(workspace_id, Some(&tab.url))?;
+        self.crash_recovery.navigation_started(&tab.id, &tab.url);
+        let engine = self.engine();
+        let info = engine.restore_page(UserAction::explicit(), workspace_id, &tab.id, &tab.profile_id, &tab.url, wait);
+        if let Some(preview) = preview {
+            preview.release();
+        }
+        let info = info?;
+        // The tab closed while its page opened.
+        let Some((_, tab)) = self.find_tab(&tab.id) else {
+            drop(engine.close_page(&tab.id));
+            return Err(BrowserEngineError::CommandFailed(format!("Browser tab {} not found.", tab.id)));
+        };
+        self.commit_preview_consumer(workspace_id, &tab.id, &info.url);
+        if let Some((width, height, scale)) = lock(&self.residency.slots).get(&tab.id).copied() {
+            drop(engine.resize(&tab.id, width, height, scale));
+        }
+        drop(engine.set_page_state(
+            &tab.id,
+            (tab.viewport.mode != BrowserViewportMode::Fill).then_some(&tab.viewport),
+            ((tab.zoom - 1.0).abs() > f64::EPSILON).then_some(tab.zoom),
+            (tab.appearance != BrowserAppearance::System).then_some(tab.appearance),
+            tab.muted.then_some(true),
+        ));
+        // The new page starts shown and throttled.
+        let throttled = self.background_throttling(&tab.id);
+        drop(engine.set_tab_scheduling(&tab.id, Some(tab.visible == Some(true)), Some(throttled)));
+        if wait {
+            self.change_tab(workspace_id, &tab.id, |tab| {
+                tab.loading = false;
+                if !info.title.trim().is_empty() {
+                    tab.title.clone_from(&info.title);
+                }
+            });
+            // Fold in what the load reported, so a caller that reads the tab next sees this page.
+            self.apply_engine_page_updates(workspace_id);
+        }
+        Ok(())
+    }
+
+    /// Resize the engine surface for `tab_id`.
+    pub fn resize_tab(&self, tab_id: &str, width: f32, height: f32, scale: f32) -> Result<(), BrowserEngineError> {
+        lock(&self.residency.slots).insert(tab_id.to_owned(), (width, height, scale));
+        if self.residency.is_hibernated(tab_id) {
+            return Ok(());
+        }
+        self.engine().resize(tab_id, width, height, scale)
+    }
+}
+
+impl SidecarBrowserEngine {
+    /// [`BrowserEngine::tab_step`] over the engine's `freeze_page`, `thaw_page`, `hibernate_page`
+    /// and `drop_frame`.
+    pub(super) fn sidecar_tab_step(
+        &self,
+        tab_id: &str,
+        step: ResidencyStep,
+    ) -> Result<Vec<String>, BrowserEngineError> {
+        let params = serde_json::json!({ "tabId": tab_id });
+        let method = match step {
+            ResidencyStep::DropSnapshot => {
+                lock(&self.frames).remove(tab_id);
+                return self.notify("drop_frame", params).map(|()| Vec::new());
+            }
+            ResidencyStep::Thaw => return self.notify("thaw_page", params).map(|()| Vec::new()),
+            ResidencyStep::Freeze => "freeze_page",
+            ResidencyStep::Hibernate => "hibernate_page",
+            ResidencyStep::Wake => {
+                return Err(BrowserEngineError::CommandFailed("A closed page is opened with its address.".to_owned()));
+            }
+        };
+        if !self.is_running() {
+            return Err(BrowserEngineError::CommandFailed("The browser engine is not running.".to_owned()));
+        }
+        let reply = self.rpc(method, params)?;
+        if reply.get("done").and_then(serde_json::Value::as_bool) == Some(true) {
+            if step == ResidencyStep::Hibernate {
+                self.forget_page(tab_id);
+            }
+            return Ok(Vec::new());
+        }
+        let reasons = reply.get("blockers").and_then(serde_json::Value::as_array);
+        let reasons: Vec<String> =
+            reasons.into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+        // Refused without a reason: not a yes.
+        Ok(if reasons.is_empty() { vec!["unknown".to_owned()] } else { reasons })
+    }
+
+    /// Everything the engine said about a page that is gone.
+    pub(super) fn forget_page(&self, tab_id: &str) {
+        lock(&self.frames).remove(tab_id);
+        lock(&self.find_states).remove(tab_id);
+        lock(&self.page_updates).remove(tab_id);
+        lock(&self.favicons).remove(tab_id);
+        lock(&self.guest_events).remove(tab_id);
+        lock(&self.nav_events).remove(tab_id);
+    }
+
+    /// [`BrowserEngine::restore_page`].
+    pub(super) fn sidecar_restore_page(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        profile_id: &str,
+        url: &str,
+        wait: bool,
+    ) -> Result<EnginePageInfo, BrowserEngineError> {
+        self.forget_page(tab_id);
+        self.open_page(workspace_id, tab_id, profile_id, Some(url), wait)
+    }
+}

@@ -141,6 +141,11 @@ impl<T: BackgroundThrottlingTarget + 'static> BrowserBackgroundThrottling<T> {
         if let Some(signal) = signal {
             let registered = signal.add_listener(Arc::clone(&release));
             *listener_id.lock().unwrap_or_else(PoisonError::into_inner) = Some(registered);
+            // An abort between the check above and the registration ran no listener: nobody else
+            // would ever release this lease.
+            if signal.is_aborted() {
+                release();
+            }
         }
         release
     }

@@ -258,6 +258,7 @@ impl App {
                 self.reveal_browser_surface(tx);
             }
         }
+        self.sweep_browser_tabs(tx);
         if self.browser.strip_state.is_none() {
             return false;
         }
@@ -289,11 +290,36 @@ impl App {
         changed |= crate::browser_import::tick(self, tx);
         // NOTE O-browser13: the tab strip's favicons load off the main thread.
         changed |= crate::browser_favicons::tick(self);
-        let has_tabs = self.browser.strip_state.as_ref().is_some_and(|state| !state.tabs.is_empty());
-        if has_tabs && self.services.browser.engine().is_running() {
-            tx.wake_after(std::time::Duration::from_millis(33));
+        let tabs = self.browser.strip_state.as_ref().map_or(&[][..], |state| state.tabs.as_slice());
+        if !tabs.is_empty() && self.services.browser.engine().is_running() {
+            // Frozen and hibernated pages paint nothing and say nothing.
+            let parked = |tab: &BrowserTab| {
+                use aiden_browser::residency::TabResidency::{Frozen, Hibernated};
+                matches!(self.services.browser.tab_residency(&tab.id), Frozen { .. } | Hibernated { .. })
+            };
+            let every = if tabs.iter().all(parked) { 1_000 } else { 33 };
+            tx.wake_after(std::time::Duration::from_millis(every));
         }
         changed
+    }
+
+    /// Move the tabs nobody looks at toward hibernation, and bring back one that is shown again.
+    /// Steps that wait for the engine run on their own thread; the tab's new state reaches this
+    /// window through the service's state epoch.
+    fn sweep_browser_tabs(&mut self, tx: &mut Tx) {
+        let grabbing = self.browser.grab.session.as_ref().map(|session| session.tab_id.as_str());
+        let held = aiden_feature_browser::residency::held_tabs(&self.browser.ui, grabbing);
+        let sweep = self.services.browser.sweep_tabs(&held);
+        for tab_id in &sweep.dropped_frames {
+            self.browser.surfaces.remove(tab_id);
+        }
+        for step in sweep.steps {
+            let service = Arc::clone(&self.services.browser);
+            std::thread::spawn(move || service.take_tab_step(&step));
+        }
+        if let Some(next) = sweep.next {
+            tx.wake_after(next);
+        }
     }
 
     /// Pull any new BGRA frames painted by the CEF browser engine into per-tab Rune

@@ -55,12 +55,18 @@ impl CefRuntime {
         #[cfg(not(target_os = "linux"))]
         let browser_subprocess_path = CefString::default();
 
+        // The verdict of the preflight `run()` made while it had one thread (`linux_sandbox`).
+        #[cfg(target_os = "linux")]
+        let no_sandbox = i32::from(!crate::linux_sandbox::mode().is_some_and(|mode| mode.is_enabled()));
+        #[cfg(not(target_os = "linux"))]
+        let no_sandbox = 0;
+
         let mut app = AidenCefApp::new(pump, host_resolver_rules());
         let settings = Settings {
             browser_subprocess_path,
             windowless_rendering_enabled: 1,
             external_message_pump: 1,
-            no_sandbox: if cfg!(target_os = "linux") { 1 } else { 0 },
+            no_sandbox,
             root_cache_path: CefString::from(profile.root.to_string_lossy().as_ref()),
             cache_path: CefString::from(profile.cache.to_string_lossy().as_ref()),
             persist_session_cookies: i32::from(!profile.temporary),
@@ -75,6 +81,15 @@ impl CefRuntime {
 
         let ok = cef::initialize(Some(&main_args), Some(&settings), Some(&mut app), std::ptr::null_mut());
         assert_eq!(ok, 1, "cef::initialize failed");
+        #[cfg(target_os = "linux")]
+        if let Some(mode) = crate::linux_sandbox::mode() {
+            use std::io::Write as _;
+            // Beside Chromium's own lines, where a support bundle looks; a full disk loses only it.
+            let line = mode.diagnostic();
+            eprintln!("{line}");
+            let log = std::fs::OpenOptions::new().create(true).append(true).open(profile.root.join("debug.log"));
+            log.and_then(|mut log| writeln!(log, "{line}")).ok();
+        }
 
         Self {
             profile,

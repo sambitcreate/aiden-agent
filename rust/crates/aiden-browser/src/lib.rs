@@ -44,6 +44,7 @@ pub mod policies;
 pub mod preferences;
 pub mod private_session;
 pub mod recordings;
+pub mod residency;
 pub mod scheduling;
 pub mod tools;
 pub mod types;

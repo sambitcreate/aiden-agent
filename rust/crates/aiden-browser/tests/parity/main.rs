@@ -45,4 +45,5 @@ mod engine_partitions;
 mod engine_rpc_lifecycle;
 mod generative_ui_containment;
 mod generative_ui_visual_viewer;
+mod tab_residency;
 mod visual_viewer_document;

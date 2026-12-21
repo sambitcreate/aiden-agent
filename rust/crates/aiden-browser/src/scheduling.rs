@@ -60,8 +60,8 @@ pub type TabBackgroundThrottling = BrowserBackgroundThrottling<EngineThrottlingT
 /// synchronously when the signal aborts.
 #[must_use = "dropping the lease releases it"]
 pub struct BrowserBackgroundLease {
-    release: Arc<dyn Fn() + Send + Sync>,
-    _abort: Option<BrowserAbortRegistration>,
+    release: Option<Arc<dyn Fn() + Send + Sync>>,
+    abort: Option<BrowserAbortRegistration>,
 }
 
 impl std::fmt::Debug for BrowserBackgroundLease {
@@ -73,7 +73,7 @@ impl std::fmt::Debug for BrowserBackgroundLease {
 impl BrowserBackgroundLease {
     pub(crate) fn acquire(throttling: &TabBackgroundThrottling, signal: Option<&BrowserAbortSignal>) -> Self {
         let Some(signal) = signal else {
-            return Self { release: throttling.acquire(None), _abort: None };
+            return Self { release: Some(throttling.acquire(None)), abort: None };
         };
         let abort = ThrottlingAbortSignal::new();
         if signal.is_aborted() {
@@ -81,25 +81,35 @@ impl BrowserBackgroundLease {
         }
         let release = throttling.acquire(Some(&abort));
         let registration = signal.on_abort(move || abort.abort());
-        Self { release, _abort: Some(registration) }
+        // An abort before the registration told nobody.
+        if signal.is_aborted() {
+            release();
+        }
+        Self { release: Some(release), abort: Some(registration) }
     }
 
     /// The release callback (idempotent).
     pub fn release(&self) {
-        (self.release)();
+        if let Some(release) = &self.release {
+            release();
+        }
     }
 
-    /// The release callback, to keep beyond this guard (a recording's owner).
-    pub fn into_release(self) -> Arc<dyn Fn() + Send + Sync> {
-        let release = Arc::clone(&self.release);
-        std::mem::forget(self);
-        release
+    /// The release callback, to keep beyond this guard (a recording's owner). An abort of the
+    /// signal still releases it.
+    pub fn into_release(mut self) -> Arc<dyn Fn() + Send + Sync> {
+        let release = self.release.take().unwrap_or_else(|| Arc::new(|| {}));
+        let abort = std::sync::Mutex::new(self.abort.take());
+        Arc::new(move || {
+            drop(lock(&abort).take());
+            release();
+        })
     }
 }
 
 impl Drop for BrowserBackgroundLease {
     fn drop(&mut self) {
-        (self.release)();
+        self.release();
     }
 }
 

@@ -152,7 +152,10 @@ impl DesktopBrowserToolPort {
                 let _lease = service.acquire_background_lease(&lease_tab, Some(signal));
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let op_check = Arc::clone(&check);
-                std::thread::spawn(move || drop(tx.send(op(op_check))));
+                std::thread::spawn(move || {
+                    let awake = service.wake_tab(&lease_tab, true).map_err(|e| e.to_string());
+                    drop(tx.send(awake.and_then(|()| op(op_check))));
+                });
                 let mut rx = rx;
                 let work = async { (&mut rx).await.map_err(|_| "Browser action failed.".to_owned())? };
                 let work = async {
@@ -543,6 +546,8 @@ pub fn prepare_browser_action_approval(
     let Some(tab_id) = tab_id else {
         return Err("No current browser tab is available. Call browser_open first.".to_owned());
     };
+    // The approval names the page: a hibernated tab opens its address first.
+    service.wake_tab(&tab_id, true).map_err(|e| e.to_string())?;
     let target = service.approval_target(&workspace_id, Some(&tab_id), Some(chat_id))?;
     let approval =
         aiden_browser::policies::prepare_browser_tool_approval(tool_name, &args, target).map_err(|e| e.to_string())?;

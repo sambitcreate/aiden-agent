@@ -18,6 +18,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+mod tab_residency;
+
+pub use tab_residency::{TabStep, TabSweep};
+
 pub use crate::bot_boundary::{
     BROWSER_BELONGS_TO_BOT, BROWSER_BOT_GRAB_REFUSED, BROWSER_BOUNDARY_ACTION_REFUSED,
     BROWSER_BOUNDARY_REFUSED_ACTIONS, BROWSER_HELD_FIELDS_UNAVAILABLE_TITLE, BROWSER_HELD_TAB_TITLE,
@@ -564,6 +568,29 @@ pub trait BrowserEngine: Send + Sync {
         Ok(())
     }
 
+    /// Take one step of [`crate::residency`] with a tab's page, or answer why not: the engine
+    /// alone hears a page play sound or download. No reasons means done. Never starts the engine.
+    fn tab_step(
+        &self,
+        _tab_id: &str,
+        _step: crate::residency::ResidencyStep,
+    ) -> Result<Vec<String>, BrowserEngineError> {
+        Err(BrowserEngineError::CommandFailed("This browser engine keeps every page running.".to_owned()))
+    }
+
+    /// Open the page of a hibernated tab again at `url`; with `wait` answer once it loaded.
+    fn restore_page(
+        &self,
+        action: UserAction,
+        workspace_id: &str,
+        tab_id: &str,
+        profile_id: &str,
+        url: &str,
+        _wait: bool,
+    ) -> Result<EnginePageInfo, BrowserEngineError> {
+        self.create_page(action, workspace_id, tab_id, profile_id, Some(url))
+    }
+
     /// The tab's scheduling as the engine applies it (`webContents.getBackgroundThrottling()`).
     fn tab_scheduling(&self, _tab_id: &str) -> Result<EngineScheduling, BrowserEngineError> {
         Err(BrowserEngineError::CommandFailed("This browser engine does not report scheduling.".to_owned()))
@@ -686,6 +713,9 @@ pub struct EngineScheduling {
     /// The page's `document.visibilityState`, when reported.
     #[serde(default)]
     pub visibility_state: Option<String>,
+    /// Chromium holds the page frozen: none of its script runs.
+    #[serde(default)]
+    pub frozen: bool,
 }
 
 type PendingWaiters = Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<serde_json::Value, BrowserEngineError>>>>>;
@@ -1157,6 +1187,50 @@ impl SidecarBrowserEngine {
             }
         }
     }
+
+    /// Create the page of a tab (`create_page`); with `wait` answer once it loaded.
+    fn open_page(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        profile_id: &str,
+        url: Option<&str>,
+        wait: bool,
+    ) -> Result<EnginePageInfo, BrowserEngineError> {
+        // The page that starts the engine: hand it the preview grants set while it was stopped.
+        if !self.is_running() {
+            let pending = self.preview_grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(params) = pending {
+                let _ = self.rpc("preview_grants_set", params)?;
+            }
+        }
+        // `session.fromPartition(browserPartition(profile.id, profile.kind === "incognito"))`.
+        let partition = crate::core_helpers::browser_partition(profile_id, profile_id == "incognito");
+        // NOTE O-browser12: `session.setUserAgent(browserGuestUserAgent(session.getUserAgent()))` and
+        // `applyBrowserGuestIdentityHeaders`: the engine reports its Chromium major (`hello`).
+        let chromium_major =
+            self.rpc("hello", serde_json::json!({}))?.get("chromiumMajor").and_then(serde_json::Value::as_u64);
+        let guest_identity = chromium_major.map(|major| guest_identity(major, node_platform()));
+        let result = self.rpc(
+            "create_page",
+            serde_json::json!({
+                "workspaceId": workspace_id,
+                "tabId": tab_id,
+                "profileId": profile_id,
+                "partition": partition,
+                "url": url,
+                "wait": wait,
+                // NOTE O-browser9: `applyBrowserGuestIdentityHeaders` gives `https://accounts.google.com`
+                // a current Firefox `User-Agent` and no client hints; the engine applies it.
+                "signInUserAgent": crate::core_helpers::browser_google_sign_in_user_agent(
+                    node_platform(),
+                    aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
+                ),
+                "guestIdentity": guest_identity,
+            }),
+        )?;
+        serde_json::from_value(result).map_err(|e| BrowserEngineError::Protocol(e.to_string()))
+    }
 }
 
 impl Drop for SidecarBrowserEngine {
@@ -1247,38 +1321,23 @@ impl BrowserEngine for SidecarBrowserEngine {
         profile_id: &str,
         url: Option<&str>,
     ) -> Result<EnginePageInfo, BrowserEngineError> {
-        // The page that starts the engine: hand it the preview grants set while it was stopped.
-        if !self.is_running() {
-            let pending = self.preview_grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(params) = pending {
-                let _ = self.rpc("preview_grants_set", params)?;
-            }
-        }
-        // `session.fromPartition(browserPartition(profile.id, profile.kind === "incognito"))`.
-        let partition = crate::core_helpers::browser_partition(profile_id, profile_id == "incognito");
-        // NOTE O-browser12: `session.setUserAgent(browserGuestUserAgent(session.getUserAgent()))` and
-        // `applyBrowserGuestIdentityHeaders`: the engine reports its Chromium major (`hello`).
-        let chromium_major =
-            self.rpc("hello", serde_json::json!({}))?.get("chromiumMajor").and_then(serde_json::Value::as_u64);
-        let guest_identity = chromium_major.map(|major| guest_identity(major, node_platform()));
-        let result = self.rpc(
-            "create_page",
-            serde_json::json!({
-                "workspaceId": workspace_id,
-                "tabId": tab_id,
-                "profileId": profile_id,
-                "partition": partition,
-                "url": url,
-                // NOTE O-browser9: `applyBrowserGuestIdentityHeaders` gives `https://accounts.google.com`
-                // a current Firefox `User-Agent` and no client hints; the engine applies it.
-                "signInUserAgent": crate::core_helpers::browser_google_sign_in_user_agent(
-                    node_platform(),
-                    aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
-                ),
-                "guestIdentity": guest_identity,
-            }),
-        )?;
-        serde_json::from_value(result).map_err(|e| BrowserEngineError::Protocol(e.to_string()))
+        self.open_page(workspace_id, tab_id, profile_id, url, true)
+    }
+
+    fn tab_step(&self, tab_id: &str, step: crate::residency::ResidencyStep) -> Result<Vec<String>, BrowserEngineError> {
+        self.sidecar_tab_step(tab_id, step)
+    }
+
+    fn restore_page(
+        &self,
+        _action: UserAction,
+        workspace_id: &str,
+        tab_id: &str,
+        profile_id: &str,
+        url: &str,
+        wait: bool,
+    ) -> Result<EnginePageInfo, BrowserEngineError> {
+        self.sidecar_restore_page(workspace_id, tab_id, profile_id, url, wait)
     }
 
     fn navigate(&self, tab_id: &str, url: &str) -> Result<EnginePageInfo, BrowserEngineError> {
@@ -1331,11 +1390,7 @@ impl BrowserEngine for SidecarBrowserEngine {
     }
 
     fn close_page(&self, tab_id: &str) -> Result<(), BrowserEngineError> {
-        self.frames.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
-        self.find_states.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
-        self.page_updates.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
-        self.favicons.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
-        self.guest_events.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
+        self.forget_page(tab_id);
         if !self.is_running() {
             return Ok(());
         }
@@ -1955,6 +2010,8 @@ pub struct BrowserService {
     /// Per-tab Bot credential-boundary state: remembered sensitive fields and held-tab coverage.
     /// Kept apart from the public tab state so credential memory never serializes into state events.
     bot_tabs: Mutex<HashMap<String, crate::bot_boundary::BotTabState>>,
+    /// How much of each tab nobody looks at stays in memory.
+    residency: tab_residency::TabResidencies,
 }
 
 /// NOTE O-browser14 (test seam): a held navigate command deadline
@@ -2150,6 +2207,7 @@ impl BrowserService {
             deadline_hold: Mutex::new(None),
             load_waiters: Mutex::new(HashMap::new()),
             bot_tabs: Mutex::new(HashMap::new()),
+            residency: tab_residency::TabResidencies::default(),
             throttling: Mutex::new(HashMap::new()),
             recording_leases: Mutex::new(HashMap::new()),
             recording_deadlines: Mutex::new(HashMap::new()),
@@ -2162,15 +2220,14 @@ impl BrowserService {
         }
     }
 
-    /// `tab.backgroundThrottling` (created with the tab; on first use for a tab this service did
-    /// not open).
+    /// `tab.backgroundThrottling`, created with the tab. A tab that is already closed gets one of
+    /// its own that nothing keeps: a late lease must not leave it unthrottled for good.
     fn tab_throttling(&self, tab_id: &str) -> Arc<crate::scheduling::TabBackgroundThrottling> {
-        let engine = self.engine();
-        Arc::clone(crate::scheduling::lock(&self.throttling).entry(tab_id.to_owned()).or_insert_with(|| {
-            Arc::new(crate::background_throttling::BrowserBackgroundThrottling::new(
-                crate::scheduling::EngineThrottlingTarget::new(engine, tab_id),
-            ))
-        }))
+        let known = crate::scheduling::lock(&self.throttling).get(tab_id).cloned();
+        known.unwrap_or_else(|| {
+            let target = crate::scheduling::EngineThrottlingTarget::new(self.engine(), tab_id);
+            Arc::new(crate::background_throttling::BrowserBackgroundThrottling::new(target))
+        })
     }
 
     /// `tab.backgroundThrottling.acquire(signal)`: the tab keeps full scheduling while hidden
@@ -2303,6 +2360,7 @@ impl BrowserService {
             ) {
                 Ok(result) => {
                     let tab_id = result.tab_id.unwrap_or_default();
+                    self.residency.popup_opened(&tab_id, &popup.tab_id, &popup.url);
                     let show_chat = crate::chat_presentation::resolve_browser_show_chat_id(
                         presentation.initiating_chat_id.as_deref(),
                         presentation.presentation_chat_id.as_deref(),
@@ -3209,11 +3267,11 @@ impl BrowserService {
         queue
             .run(crate::core_helpers::BrowserActionSource::User, None, |check, interrupted| async move {
                 let _lease = service.acquire_background_lease(&tab, None);
-                let engine = service.engine();
                 let (tx, mut rx) = tokio::sync::oneshot::channel();
                 let op_check = Arc::clone(&check);
                 std::thread::spawn(move || {
-                    drop(tx.send(crate::page_actions::run_page_action(&engine, &tab, &action, params, &op_check, false)));
+                    let run = |()| crate::page_actions::run_page_action(&service.engine(), &tab, &action, params, &op_check, false);
+                    drop(tx.send(service.wake_tab(&tab, true).map_err(|e| e.to_string()).and_then(run)));
                 });
                 let (outcome, settled) = tokio::select! {
                     res = &mut rx => (res.unwrap_or_else(|_| Err("Browser action failed.".to_owned())), true),
@@ -3392,7 +3450,8 @@ impl BrowserService {
             create()?
         };
         // `new BrowserBackgroundThrottling(view.webContents)`, then `this.hide(tab)` unless shown.
-        self.tab_throttling(&tab_id);
+        let throttling = self.tab_throttling(&tab_id);
+        crate::scheduling::lock(&self.throttling).insert(tab_id.clone(), throttling);
         let mut visibility = vec![(tab_id.clone(), show)];
 
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -3526,6 +3585,7 @@ impl BrowserService {
         self.crash_recovery.forget(tab_id);
         self.navigation.forget(tab_id);
         self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
+        self.residency.forget(tab_id);
         if let Some(preview) = self.preview_navigations.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id) {
             preview.release();
         }
@@ -3641,6 +3701,12 @@ impl BrowserService {
         tab_id: &str,
         step: BrowserHistoryStep,
     ) -> Result<BrowserCommandResult, BrowserEngineError> {
+        if self.residency.is_hibernated(tab_id) {
+            // Opening its address again is the reload, and a closed page has no history.
+            self.wake_tab(tab_id, false)?;
+            let state = self.get_state(workspace_id);
+            return Ok(BrowserCommandResult { state, tab_id: Some(tab_id.to_owned()), value: None });
+        }
         self.note_navigation_start(workspace_id, tab_id);
         // NOTE O-browser10: the person's reload (and a history step's `did-start-navigation`)
         // cancels a scheduled crash recovery; reload also clears the crash (`case "reload"`).
@@ -3695,6 +3761,7 @@ impl BrowserService {
         url: &str,
     ) -> Result<BrowserCommandResult, BrowserEngineError> {
         let url = crate::core_helpers::browser_url(url).map_err(BrowserEngineError::CommandFailed)?;
+        self.wake_tab(tab_id, false)?;
         let preview = self.begin_preview_navigation(workspace_id, Some(&url))?;
         self.note_navigation_start(workspace_id, tab_id);
         self.crash_recovery.navigation_started(tab_id, &url);
@@ -3842,6 +3909,7 @@ impl BrowserService {
                 .cloned()
                 .ok_or_else(|| BrowserEngineError::CommandFailed(format!("Browser tab {tab_id} not found.")))?
         };
+        self.wake_tab(tab_id, true)?;
         let _lease = self.acquire_background_lease(tab_id, None);
         let snapshot = self.engine().snapshot(tab_id, &tab, include_image)?;
         // NOTE O-browser13: `browserRedactPreviewUrls`: the page's URL (and the accessibility
@@ -3894,6 +3962,7 @@ impl BrowserService {
                 ws.revision += 1;
             }
         }
+        self.wake_tab(tab_id, true).map_err(|e| e.to_string())?;
         drop(self.engine().set_page_state(tab_id, Some(&viewport), None, None, None));
         // NOTE O-browser10: `fillMeasurements.store`: a fill viewport takes the page's measured CSS
         // size, read in the isolated world; an unusable reading keeps the requested size.
@@ -4117,6 +4186,7 @@ impl BrowserService {
             }
             // A new recording supersedes an unclaimed automatic stop; its file stays on disk.
             crate::scheduling::lock(&self.auto_stopped).remove(tab_id);
+            self.wake_tab(tab_id, true)?;
             // "Recording outlives its start command; the recorder owns both leases."
             let lease = self.acquire_background_lease(tab_id, None);
             let engine = self.engine();
@@ -4284,7 +4354,10 @@ impl BrowserService {
                     tab.favicon = Some(favicon);
                     changed = true;
                 }
-                let Some(update) = engine.latest_page_update(&tab.id) else {
+                // What a hibernated tab's closed page still reported is not about its next one.
+                let Some(update) =
+                    engine.latest_page_update(&tab.id).filter(|_| !self.residency.is_hibernated(&tab.id))
+                else {
                     continue;
                 };
                 // Each engine update is folded in once, so a later local navigation is not undone
@@ -4630,6 +4703,7 @@ impl BrowserService {
             .run(source, signal, |check, interrupted| async move {
                 check()?;
                 let url = crate::core_helpers::browser_url(&url)?;
+                service.wake_tab_off_thread(&tab).await?;
                 let events = service.engine().reports_navigation_events();
                 let preview = service.begin_preview_navigation(&ws, Some(&url)).map_err(|e| e.to_string())?;
                 if events {
@@ -4872,6 +4946,7 @@ impl BrowserService {
 
     /// Capture a PNG screenshot of `tab_id` (`action: "screenshot"`).
     pub fn capture_screenshot(&self, tab_id: &str) -> Result<BrowserImage, BrowserEngineError> {
+        self.wake_tab(tab_id, true)?;
         // `capture(tab)`: `const release = tab.backgroundThrottling.acquire(signal)` around it.
         let _lease = self.acquire_background_lease(tab_id, None);
         self.engine().screenshot(tab_id)
@@ -4898,6 +4973,7 @@ impl BrowserService {
             width: round(browser_bounded_number(Some(bounds.width), 1.0, 8_192.0, "Width").map_err(failed)?),
             height: round(browser_bounded_number(Some(bounds.height), 1.0, 8_192.0, "Height").map_err(failed)?),
         };
+        self.wake_tab(tab_id, true)?;
         let _lease = self.acquire_background_lease(tab_id, None);
         let measured = self.measure_isolated_viewport(tab_id);
         // Read the viewport and zoom after that read, as TS does after its await.
@@ -4985,11 +5061,6 @@ impl BrowserService {
             .ok()
             .and_then(|v| v.get("value").cloned())
             .unwrap_or(serde_json::Value::Null)
-    }
-
-    /// Resize the engine surface for `tab_id`.
-    pub fn resize_tab(&self, tab_id: &str, width: f32, height: f32, scale: f32) -> Result<(), BrowserEngineError> {
-        self.engine().resize(tab_id, width, height, scale)
     }
 
     /// Forward mouse input to `tab_id`.
@@ -5392,154 +5463,4 @@ fn node_platform() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::link_routing::BrowserLinkOpening;
-    use crate::types::BrowserAgentAccess;
-
-    /// An engine whose pages commit whatever the history step names, so the service's tab
-    /// bookkeeping can be checked without a renderer.
-    struct ScriptedEngine;
-
-    fn page(url: &str, back: bool, forward: bool) -> EnginePageInfo {
-        EnginePageInfo { url: url.to_owned(), title: String::new(), can_go_back: back, can_go_forward: forward }
-    }
-
-    impl BrowserEngine for ScriptedEngine {
-        fn is_running(&self) -> bool {
-            true
-        }
-        fn create_page(
-            &self,
-            _action: UserAction,
-            _workspace_id: &str,
-            _tab_id: &str,
-            _profile_id: &str,
-            url: Option<&str>,
-        ) -> Result<EnginePageInfo, BrowserEngineError> {
-            Ok(page(url.unwrap_or("about:blank"), false, false))
-        }
-        fn navigate(&self, _tab_id: &str, url: &str) -> Result<EnginePageInfo, BrowserEngineError> {
-            Ok(page(url, true, false))
-        }
-        fn reload(&self, _tab_id: &str, ignore_cache: bool) -> Result<EnginePageInfo, BrowserEngineError> {
-            Ok(page(if ignore_cache { "http://127.0.0.1/hard" } else { "http://127.0.0.1/soft" }, true, false))
-        }
-        fn go_back(&self, _tab_id: &str) -> Result<EnginePageInfo, BrowserEngineError> {
-            Ok(page("http://127.0.0.1/a", false, true))
-        }
-        fn go_forward(&self, _tab_id: &str) -> Result<EnginePageInfo, BrowserEngineError> {
-            Err(BrowserEngineError::CommandFailed("no forward entry".to_owned()))
-        }
-        fn close_page(&self, _tab_id: &str) -> Result<(), BrowserEngineError> {
-            Ok(())
-        }
-        fn snapshot(
-            &self,
-            _tab_id: &str,
-            _tab: &BrowserTab,
-            _include_image: bool,
-        ) -> Result<BrowserSnapshot, BrowserEngineError> {
-            Err(BrowserEngineError::CommandFailed("unused".to_owned()))
-        }
-        fn interact(
-            &self,
-            _tab_id: &str,
-            _action: &str,
-            _params: serde_json::Value,
-        ) -> Result<serde_json::Value, BrowserEngineError> {
-            Ok(serde_json::Value::Null)
-        }
-    }
-
-    #[test]
-    fn a_relative_engine_path_is_spawned_absolute_so_cef_finds_its_framework() {
-        // `Cargo.toml` exists relative to the crate dir that `cargo test` runs from.
-        let relative = PathBuf::from("Cargo.toml");
-        assert!(relative.is_file());
-        let engine = SidecarBrowserEngine::with_binary(relative);
-        let path = engine.binary_path().expect("path");
-        assert!(path.is_absolute(), "{}", path.display());
-        assert!(path.ends_with("Cargo.toml"));
-    }
-
-    #[test]
-    fn preferences_persist_in_state_json_and_reload_on_the_next_launch() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("browser").join("state.json");
-        let service = BrowserService::with_storage(Arc::new(ScriptedEngine), path.clone());
-        assert_eq!(service.defaults().link_opening, BrowserLinkOpening::Ask);
-        service.update_defaults(|d| {
-            d.link_opening = BrowserLinkOpening::External;
-            d.agent_access = BrowserAgentAccess::Off;
-        });
-        let profile = service.create_profile("Work").unwrap();
-        service.set_agent_access("ws-1", BrowserAgentAccessOverride::Allow);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        }
-
-        let reopened = BrowserService::with_storage(Arc::new(ScriptedEngine), path.clone());
-        assert_eq!(reopened.defaults().link_opening, BrowserLinkOpening::External);
-        assert_eq!(reopened.defaults().agent_access, BrowserAgentAccess::Off);
-        let state = reopened.get_state("ws-1");
-        assert!(state.profiles.iter().any(|p| p.id == profile.id && p.name == "Work"));
-        assert_eq!(state.agent_access_override, BrowserAgentAccessOverride::Allow);
-        assert!(state.agent_access_allowed);
-        // A new custom profile after a relaunch never reuses a saved id.
-        assert_ne!(reopened.create_profile("Home").unwrap().id, profile.id);
-
-        std::fs::write(&path, "{not json").unwrap();
-        let corrupt = BrowserService::with_storage(Arc::new(ScriptedEngine), path);
-        assert_eq!(corrupt.defaults(), BrowserDefaults::default());
-    }
-
-    #[test]
-    fn back_forward_and_reload_commit_the_engine_page_or_surface_its_error() {
-        let service = BrowserService::new(Arc::new(ScriptedEngine));
-        let created =
-            service.create_tab(UserAction::explicit(), "ws", Some("http://127.0.0.1/b"), None, None, true).unwrap();
-        let tab_id = created.tab_id.unwrap();
-        let back = service.history_tab("ws", &tab_id, BrowserHistoryStep::Back).unwrap();
-        let tab = back.state.tabs.iter().find(|t| t.id == tab_id).unwrap();
-        assert_eq!((tab.url.as_str(), tab.can_go_back, tab.can_go_forward), ("http://127.0.0.1/a", false, true));
-        let hard = service.history_tab("ws", &tab_id, BrowserHistoryStep::Reload { ignore_cache: true }).unwrap();
-        assert_eq!(hard.state.tabs[0].url, "http://127.0.0.1/hard");
-        assert!(hard.state.revision > back.state.revision);
-        let err = service.history_tab("ws", &tab_id, BrowserHistoryStep::Forward).unwrap_err();
-        assert_eq!(err, BrowserEngineError::CommandFailed("no forward entry".to_owned()));
-        assert_eq!(service.get_state("ws").tabs[0].url, "http://127.0.0.1/hard");
-    }
-
-    #[test]
-    fn a_sidecar_with_no_binary_reports_unavailable_without_starting() {
-        let engine = SidecarBrowserEngine {
-            binary_path: None,
-            next_id: AtomicU64::new(1),
-            process: Mutex::new(None),
-            frames: Arc::new(Mutex::new(HashMap::new())),
-            find_states: Arc::new(Mutex::new(HashMap::new())),
-            page_updates: Arc::new(Mutex::new(HashMap::new())),
-            favicons: Arc::new(Mutex::new(HashMap::new())),
-            popups: Arc::new(Mutex::new(Vec::new())),
-            guest_events: Arc::new(Mutex::new(HashMap::new())),
-            design_handler: Arc::default(),
-            nav_events: Arc::new(Mutex::new(HashMap::new())),
-            profile_dir: None,
-            ephemeral: false,
-            engine_args: Vec::new(),
-            preview_grants: Mutex::new(None),
-            rpc_timeout: RPC_TIMEOUT,
-            generation: AtomicU64::new(0),
-            os_keychain: false,
-        };
-        assert!(matches!(engine.availability(), Err(BrowserEngineError::SidecarUnavailable(_))));
-        assert!(!engine.is_running());
-        let service = BrowserService::new(Arc::new(engine));
-        let err = service.create_tab(UserAction::explicit(), "ws", Some("https://example.com"), None, None, true);
-        assert!(matches!(err, Err(BrowserEngineError::SidecarUnavailable(_))));
-        assert!(service.get_state("ws").tabs.is_empty(), "no tab is invented when the engine cannot start");
-    }
-}
+mod tests;

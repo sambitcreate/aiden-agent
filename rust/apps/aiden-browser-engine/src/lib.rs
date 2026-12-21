@@ -15,11 +15,15 @@
 mod cef_runtime;
 mod cookies;
 mod design_scheme;
+mod diagnostics;
 mod engine;
 mod handlers;
 pub mod helper;
 mod html_snapshot;
 mod keys;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "the verdict is tested on every platform"))]
+mod linux_sandbox;
 mod loopback_gate;
 #[cfg(target_os = "macos")]
 mod mac_app;
@@ -54,6 +58,10 @@ pub fn run() -> i32 {
         }
         return 0;
     }
+
+    // Forks, so it runs before anything here starts a thread (CEF, the channels below, a snapshot).
+    #[cfg(target_os = "linux")]
+    linux_sandbox::probe();
 
     if args.iter().any(|a| a == "--html-snapshot") {
         return html_snapshot::run_html_snapshot();

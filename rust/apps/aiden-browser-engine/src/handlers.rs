@@ -332,7 +332,9 @@ pub struct TabMeta {
     pub navigation_sequence: u64,
     /// Main-frame documents committed (`committedNavigation`).
     pub committed_navigation: u64,
-    pub console_entries: Vec<Value>,
+    pub console: crate::diagnostics::DiagnosticBuffer,
+    /// The document (`committed_navigation`) that last started to be heard.
+    pub sounded_in: Option<u64>,
     /// `page.route('**/*')` that fulfils one entry URL and aborts the rest: when set, every
     /// network request other than this URL (and `data:`/`about:`/`blob:`) is cancelled and
     /// recorded in `route_blocked`.
@@ -757,14 +759,7 @@ wrap_display_handler! {
                 return 1;
             }
             let mut m = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-            if m.console_entries.len() < 200 {
-                m.console_entries.push(json!({
-                    "level": format!("{:?}", level),
-                    "message": msg,
-                    "source": src,
-                    "line": line,
-                }));
-            }
+            m.console.push(json!({ "level": format!("{level:?}"), "message": msg, "source": src, "line": line }));
             0
         }
     }
@@ -1627,9 +1622,13 @@ wrap_client! {
         life_span: LifeSpanHandler,
         download: DownloadHandler,
         find: FindHandler,
+        audio: Option<cef::AudioHandler>,
     }
 
     impl Client {
+        fn audio_handler(&self) -> Option<cef::AudioHandler> {
+            self.audio.clone()
+        }
         fn render_handler(&self) -> Option<RenderHandler> {
             Some(self.render.clone())
         }

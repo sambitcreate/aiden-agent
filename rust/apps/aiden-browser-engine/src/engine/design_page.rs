@@ -873,6 +873,13 @@ pub struct DesignPages {
     context: Option<RequestContext>,
 }
 
+impl DesignPages {
+    /// Whether `tab_id` is a design frame.
+    pub(super) fn owns(&self, tab_id: &str) -> bool {
+        self.shared.contains_key(tab_id)
+    }
+}
+
 fn set_json_preference(context: &RequestContext, name: &str, json: &str) -> Result<(), String> {
     let mut value = cef::parse_json(Some(&CefString::from(json)), cef::JsonParserOptions::default())
         .ok_or("The preference is not JSON.")?;
@@ -996,6 +1003,7 @@ impl EngineManager {
                 Arc::new(AtomicU32::new(0)),
                 self.sink.clone(),
             ),
+            None,
         );
         let mut context = self.design_context()?;
         // Chromium asks before a page that is not on this machine loads one that is, and the host

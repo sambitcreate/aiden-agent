@@ -22,6 +22,7 @@ use crate::keys::{MenuEdit, cef_mods, menu_edit, send_key};
 use crate::protocol::{DownloadInfo, EnginePageInfo, WireCookie};
 
 mod design_page;
+mod lifecycle;
 
 const BASE_BG_COLOR: u32 = 0xFFFF_FFFF;
 
@@ -122,6 +123,7 @@ pub struct EngineManager {
     queued_loads: Vec<(String, String)>,
     /// The design canvas pages ([`design_page`]).
     design: design_page::DesignPages,
+    lifecycle: lifecycle::Lifecycle,
 }
 
 /// NOTE O-browser14: a navigation, reload or history step whose reply waits for its load.
@@ -200,6 +202,7 @@ impl EngineManager {
             cdp_scripts: HashMap::new(),
             queued_loads: Vec::new(),
             design: design_page::DesignPages::default(),
+            lifecycle: lifecycle::Lifecycle::default(),
         }
     }
 
@@ -499,6 +502,7 @@ impl EngineManager {
 
     /// Dispatch a single unified NDJSON RPC request. Returns `(response, should_continue)`.
     pub fn handle_rpc(&mut self, method: &str, params: Value) -> (Result<Value, String>, bool) {
+        self.before_request(method, &params);
         match method {
             "hello" => {
                 if let Some(sf) = params.get("softwareFrames").and_then(Value::as_bool) {
@@ -528,8 +532,11 @@ impl EngineManager {
             "close_page" => (self.cmd_close_page(params), true),
             "set_page_state" => (self.cmd_set_page_state(params), true),
             "resize" => (self.cmd_resize(params), true),
-            "set_scheduling" => (self.cmd_set_scheduling(params), true),
-            "scheduling" => (self.cmd_scheduling(params), true),
+            "set_scheduling" => (self.cmd_set_scheduling(&params), true),
+            "scheduling" => (self.cmd_scheduling(&params), true),
+            "freeze_page" | "thaw_page" | "hibernate_page" | "drop_frame" => {
+                (self.cmd_lifecycle(method, &params), true)
+            }
             "input_mouse" => (self.cmd_input_mouse(params), true),
             "input_wheel" => (self.cmd_input_wheel(params), true),
             "input_key" => (self.cmd_input_key(params), true),
@@ -808,7 +815,7 @@ impl EngineManager {
             tab_id.clone(),
             Arc::clone(&view_state),
             Arc::clone(&last_frame),
-            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(self.lifecycle.first_frame(&tab_id))),
             Arc::clone(&stream_frames),
             self.sink.clone(),
         );
@@ -841,8 +848,10 @@ impl EngineManager {
             self.sink.clone(),
         );
 
-        let mut client =
-            SidecarTabClient::new(render, display, load, request, permission, jsdialog, life_span, download, find);
+        let audio = Some(lifecycle::TabAudioHandler::new(Arc::clone(&meta)));
+        let mut client = SidecarTabClient::new(
+            render, display, load, request, permission, jsdialog, life_span, download, find, audio,
+        );
 
         let mut win_info = WindowInfo::default().set_as_windowless(Default::default());
         win_info.shared_texture_enabled = 0;
@@ -976,7 +985,8 @@ impl EngineManager {
             meta.lock().unwrap_or_else(|e| e.into_inner()).expected_starts = 1;
             frame.load_url(Some(&CefString::from(initial_url)));
         }
-        if initial_url != "about:blank" {
+        // A hibernated tab comes back while the person looks at it: nobody waits for its load.
+        if initial_url != "about:blank" && params.get("wait").and_then(Value::as_bool) != Some(false) {
             let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(10_000);
             self.wait_for_load(&meta, 0, Duration::from_millis(timeout_ms));
         } else {
@@ -995,38 +1005,6 @@ impl EngineManager {
         let info = Self::page_info(&meta);
         self.tabs.insert(tab_id, managed);
         serde_json::to_value(&info).map_err(|e| e.to_string())
-    }
-
-    /// `set_scheduling {tabId, visible?, backgroundThrottling?}`: the panel showing or hiding the
-    /// tab, and `webContents.setBackgroundThrottling(enabled)` from a throttling lease.
-    fn cmd_set_scheduling(&mut self, params: Value) -> Result<Value, String> {
-        let tab_id = params.get("tabId").and_then(Value::as_str).ok_or("missing tabId")?;
-        let tab = self.tabs.get_mut(tab_id).ok_or_else(|| format!("Tab {tab_id} not found"))?;
-        if let Some(visible) = params.get("visible").and_then(Value::as_bool) {
-            tab.presented = visible;
-        }
-        if let Some(enabled) = params.get("backgroundThrottling").and_then(Value::as_bool) {
-            tab.background_throttling = enabled;
-        }
-        tab.apply_scheduling();
-        Ok(json!({ "visible": tab.presented, "backgroundThrottling": tab.background_throttling, "hidden": tab.hidden }))
-    }
-
-    /// `scheduling {tabId}`: the tab's scheduling as Chromium sees it, with the page's own
-    /// `document.visibilityState` when the page answers. The scheduling is the engine's own
-    /// state (`webContents.getBackgroundThrottling()` never asks the renderer); a hidden tab's
-    /// renderer is backgrounded and may miss the deadline on a busy machine, and that must not
-    /// lose the rest of the answer.
-    fn cmd_scheduling(&mut self, params: Value) -> Result<Value, String> {
-        let tab_id = params.get("tabId").and_then(Value::as_str).ok_or("missing tabId")?;
-        let tab = self.tabs.get(tab_id).ok_or_else(|| format!("Tab {tab_id} not found"))?;
-        let visibility = self.cdp_eval(tab, "document.visibilityState", false, Duration::from_secs(3)).ok();
-        Ok(json!({
-            "visible": tab.presented,
-            "backgroundThrottling": tab.background_throttling,
-            "hidden": tab.hidden,
-            "visibilityState": visibility,
-        }))
     }
 
     fn cmd_navigate(&mut self, params: Value) -> Result<Value, String> {
@@ -1159,6 +1137,7 @@ impl EngineManager {
         self.slot_sizes.remove(tab_id);
         self.responsive_sizes.remove(tab_id);
         self.favicon_loads.remove(tab_id);
+        self.lifecycle.forget(tab_id);
         if let Some(tab) = self.tabs.remove(tab_id) {
             tab.host.close_browser(1);
             for _ in 0..8 {
@@ -1872,7 +1851,6 @@ impl EngineManager {
             .get("nodes")
             .and_then(Value::as_array)
             .map(|nodes| nodes.iter().take(1_000).cloned().collect::<Vec<_>>());
-        let console_entries = tab.meta.lock().unwrap_or_else(|e| e.into_inner()).console_entries.clone();
         Ok(json!({
             "text": text,
             "elements": elements,
@@ -1880,7 +1858,7 @@ impl EngineManager {
             "accessibilityTree": { "nodes": nodes },
             "viewport": dom.get("viewport").cloned(),
             "diagnostics": [],
-            "consoleEntries": console_entries,
+            "consoleEntries": tab.meta.lock().unwrap_or_else(|e| e.into_inner()).console.entries(),
             "networkEntries": [],
         }))
     }

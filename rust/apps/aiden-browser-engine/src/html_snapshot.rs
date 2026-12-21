@@ -183,7 +183,7 @@ fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) ->
     let find =
         TabFindHandler::new("html-snapshot".to_owned(), Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), sink);
     let mut client =
-        SidecarTabClient::new(render, display, load, request, permission, jsdialog, life_span, download, find);
+        SidecarTabClient::new(render, display, load, request, permission, jsdialog, life_span, download, find, None);
 
     let host_html = build_host_page(&req.guest_html, req.column_width, req.padding);
     let data_url =

@@ -17,6 +17,8 @@ use aiden_desktop::browser_pip::PipSession;
 use aiden_desktop::browser_tool_port::DesktopBrowserToolPort;
 use aiden_e2e::{AppHarness, Options};
 
+mod residency;
+
 fn bundled_browser_engine() -> std::path::PathBuf {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/Aiden Browser Engine.app/Contents/MacOS/aiden-browser-engine");
