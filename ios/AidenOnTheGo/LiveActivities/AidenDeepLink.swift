@@ -102,10 +102,13 @@ enum AidenDeepLink {
     private static func botChatRequest(from url: URL) -> AidenNavigationRequest? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         // Compare the encoded path so a percent-encoded separator or traversal
-        // segment can never decode into a different Bot ID.
+        // segment can never decode into a different Bot ID; allow only `%3A`/`%3a`
+        // for colons in Bot IDs.
         let segments = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
         guard segments.count == 3, segments[0].isEmpty, segments[2] == "chat" else { return nil }
         let botID = String(segments[1])
+            .replacingOccurrences(of: "%3A", with: ":")
+            .replacingOccurrences(of: "%3a", with: ":")
         guard safeID(botID) else { return nil }
         let items = components.queryItems ?? []
         guard items.count <= 1,

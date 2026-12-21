@@ -50,6 +50,11 @@ function foldCase(original: string): FoldedText {
   return { text, starts, ends };
 }
 
+/** Fold text using the same Unicode rules as `findChatMatches`. */
+export function foldChatFindText(original: string): string {
+  return foldCase(original).text;
+}
+
 export function findChatMatches(root: Node, query: string, limit = CHAT_FIND_MATCH_LIMIT): Range[] {
   const needle = foldCase(query).text;
   if (!needle.trim()) return [];
