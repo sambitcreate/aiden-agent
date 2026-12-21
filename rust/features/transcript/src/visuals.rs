@@ -56,8 +56,8 @@ pub const SEND_TO_CANVAS_FAILED: &str = "Aiden couldn't send that visual to the 
 
 /// Settles a `place_design_artifact` call: clears the busy guard, turns design mode on when
 /// placement succeeded and design mode was off, and stores the status/alert feedback.
-pub fn settle_place_design_artifact<H: TranscriptHost>(
-    h: &mut H,
+pub fn settle_place_design_artifact(
+    h: &mut dyn TranscriptHost,
     chat_id: &str,
     media_id: &str,
     design_mode_already_on: bool,
@@ -1100,8 +1100,8 @@ fn gap_steps(value: Option<serde_json::Value>, fallback: f64) -> f32 {
 }
 
 /// Saves a native visual's full state after a local change (`onStateChange(next)`).
-fn set_visual_state<H: TranscriptHost>(
-    h: &mut H,
+fn set_visual_state(
+    h: &mut dyn TranscriptHost,
     visual_id: &str,
     message_id: Option<&str>,
     initial: &BTreeMap<String, serde_json::Value>,

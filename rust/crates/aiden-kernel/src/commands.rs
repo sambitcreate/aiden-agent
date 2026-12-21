@@ -116,18 +116,18 @@ impl<S> CommandRegistry<S> {
         self.surface.dispatchable(id) && self.handlers.get(&id).is_some_and(|h| (h.enabled)(state))
     }
 
+    /// The handler for `id` when it would run now ([`Self::can_run`]). Handlers are `Copy`, so a
+    /// state that holds this registry can take one out and run it on itself.
+    #[must_use]
+    pub fn runnable(&self, id: CommandId, state: &S) -> Option<CommandHandler<S>> {
+        self.handlers.get(&id).copied().filter(|h| self.surface.dispatchable(id) && (h.enabled)(state))
+    }
+
     /// Run `id` if available and enabled; true when it ran.
     pub fn dispatch(&self, id: CommandId, state: &mut S, tx: &mut rune::Tx) -> bool {
-        if !self.can_run(id, state) {
-            return false;
-        }
-        match self.handlers.get(&id) {
-            Some(handler) => {
-                (handler.run)(state, tx);
-                true
-            }
-            None => false,
-        }
+        let Some(handler) = self.runnable(id, state) else { return false };
+        (handler.run)(state, tx);
+        true
     }
 
     /// Palette rows in catalog order: registered, on the surface, and shown in the palette.

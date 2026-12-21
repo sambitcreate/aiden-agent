@@ -1464,7 +1464,7 @@ pub fn platform<H: AppEnv + ?Sized>(host: &H) -> Platform {
 }
 
 /// Effective content width outside the Settings sidebar (0 when compact `<700` or collapsed).
-pub fn content_width<H: SettingsHost + ?Sized>(host: &H) -> f32 {
+pub fn content_width(host: &dyn SettingsHost) -> f32 {
     let vw = host.viewport_width();
     let ui = host.settings_ui();
     let reserved = if vw < 700.0 || ui.split.state().collapsed { 0.0 } else { ui.split.state().rendered_width() };
@@ -1472,6 +1472,6 @@ pub fn content_width<H: SettingsHost + ?Sized>(host: &H) -> f32 {
 }
 
 /// Whether Settings content sits at or below the `540px` responsive stack/reflow breakpoint.
-pub fn is_narrow_content<H: SettingsHost + ?Sized>(host: &H) -> bool {
+pub fn is_narrow_content(host: &dyn SettingsHost) -> bool {
     content_width(host) <= 540.0
 }

@@ -119,7 +119,7 @@ fn hash_payload(payload: Option<&str>, h: &mut DefaultHasher) {
 
 /// An attachment's fields and, for an image, what the host draws for it. `false` while the
 /// image still decodes: the host's answer changes when it finishes, with no state change.
-fn hash_attachment<H: TranscriptHost>(host: &H, a: &Attachment, h: &mut DefaultHasher) -> bool {
+fn hash_attachment(host: &dyn TranscriptHost, a: &Attachment, h: &mut DefaultHasher) -> bool {
     a.id.hash(h);
     a.name.hash(h);
     a.mime_type.hash(h);
@@ -156,7 +156,7 @@ fn has_recording(timeline: Option<&GenerationTimeline>) -> bool {
 }
 
 /// Everything a saved message contributes to its row. `false` when the row must build.
-fn hash_message<H: TranscriptHost>(host: &H, m: &ChatMessage, h: &mut DefaultHasher) -> bool {
+fn hash_message(host: &dyn TranscriptHost, m: &ChatMessage, h: &mut DefaultHasher) -> bool {
     m.id.hash(h);
     let role: u8 = match m.role {
         ChatRole::User => 0,
@@ -242,7 +242,7 @@ pub(crate) struct TimelineRowCtx {
 }
 
 impl TimelineRowCtx {
-    pub(crate) fn new<H: TranscriptHost>(host: &H, theme: &MarkdownTheme) -> Self {
+    pub(crate) fn new(host: &dyn TranscriptHost, theme: &MarkdownTheme) -> Self {
         let snap = host.transcript();
         let ui = host.transcript_ui();
         let mut h = DefaultHasher::new();
@@ -284,8 +284,8 @@ impl TimelineRowCtx {
 /// The memo stamp of the settled row `key` drawing `messages[index]`: it changes whenever
 /// anything the row's build reads does. `None` when the row must build every frame (see the
 /// module docs).
-pub(crate) fn settled_row_stamp<H: TranscriptHost>(
-    host: &H,
+pub(crate) fn settled_row_stamp(
+    host: &dyn TranscriptHost,
     ctx: &TimelineRowCtx,
     plan: &RowPlan,
     index: usize,
@@ -494,7 +494,7 @@ pub(crate) fn hash_json(value: Option<&aiden_protocol::Value>, hasher: &mut Defa
 
 /// An attachment's name and, for one that draws inline, whether its image decoded: a failed
 /// decode turns the picture into a file card whose name Find counts.
-pub(crate) fn hash_attachments<H: TranscriptHost>(host: &H, attachments: &[Attachment], hasher: &mut DefaultHasher) {
+pub(crate) fn hash_attachments(host: &dyn TranscriptHost, attachments: &[Attachment], hasher: &mut DefaultHasher) {
     attachments.len().hash(hasher);
     for a in attachments {
         a.id.hash(hasher);

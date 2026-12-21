@@ -221,7 +221,7 @@ fn bar(share: f32, height: f32, fill: Color, track: Color) -> El {
         .child(el().h(height).w_frac(share.clamp(0.0, 1.0)).radius(height / 2.0).fill(fill))
 }
 
-fn cancel_editing<H: ProfileHost>(h: &mut H, tx: &mut Tx) {
+fn cancel_editing(h: &mut dyn ProfileHost, tx: &mut Tx) {
     h.profile_page_mut().cancel_editing();
     tx.focus_when_shown(PROFILE_NAME_EDIT_KEY, tx.focus_visible());
 }
@@ -235,7 +235,7 @@ fn draft_access<H: ProfileHost>(h: &mut H) -> &mut TextEdit {
     draft
 }
 
-fn submit_name<H: ProfileHost>(h: &mut H, tx: &mut Tx) {
+fn submit_name(h: &mut dyn ProfileHost, tx: &mut Tx) {
     if !h.profile_page().draft.text.trim().is_empty() {
         h.profile_save_name(tx);
     }
@@ -287,7 +287,7 @@ fn identity<H: ProfileHost>(host: &H, look: &Look) -> El {
             "",
             (false, false),
             Focus { focused: st.draft_focused, set: |h, on| h.profile_page_mut().draft_focused = on },
-            Some(submit_name::<H>),
+            Some(|host: &mut H, tx: &mut Tx| submit_name(host, tx)),
             p,
             t,
         );
@@ -311,7 +311,7 @@ fn identity<H: ProfileHost>(host: &H, look: &Look) -> El {
                     .icon(&lucide::CHECK)
                     .icon_only()
                     .disabled(st.draft.text.trim().is_empty())
-                    .on_press(submit_name)
+                    .on_press(|host: &mut H, tx: &mut Tx| submit_name(host, tx))
                     .build(p, t),
             )
             .child(
@@ -319,7 +319,7 @@ fn identity<H: ProfileHost>(host: &H, look: &Look) -> El {
                     .variant(Variant::Transparent)
                     .icon(&lucide::X)
                     .icon_only()
-                    .on_press(cancel_editing)
+                    .on_press(|host: &mut H, tx: &mut Tx| cancel_editing(host, tx))
                     .build(p, t),
             )
     } else {
@@ -852,7 +852,7 @@ fn share_verb<H: ProfileHost>(host: &H) -> &'static str {
     if host.profile_native_share() { "Share" } else { "Save" }
 }
 
-fn open_share<H: ProfileHost>(h: &mut H) {
+fn open_share(h: &mut dyn ProfileHost) {
     let st = h.profile_page();
     let (Some(name), Some(summary)) = (st.name(), st.summary()) else { return };
     let (name, mut summary) = (h.profile_fold_label(name), summary.clone());
@@ -866,7 +866,7 @@ fn open_share<H: ProfileHost>(h: &mut H) {
     st.share_dialog.opener = Some(PROFILE_SHARE_KEY.to_owned());
 }
 
-fn close_share<H: ProfileHost>(h: &mut H) {
+fn close_share(h: &mut dyn ProfileHost) {
     let st = h.profile_page_mut();
     st.share_dialog.open = false;
     st.share = None;

@@ -159,7 +159,7 @@ fn update_in_progress(snapshot: &AppUpdateSnapshot) -> bool {
 }
 
 /// Show onboarding: reopen setup; a failure is a toast.
-pub fn show_onboarding<H: SettingsHost>(host: &mut H) {
+pub fn show_onboarding(host: &mut dyn SettingsHost) {
     if host.settings_ui().about.showing_onboarding {
         return;
     }
@@ -172,7 +172,7 @@ pub fn show_onboarding<H: SettingsHost>(host: &mut H) {
 }
 
 /// `checkForUpdates`.
-pub fn check_for_updates<H: SettingsHost>(host: &mut H) {
+pub fn check_for_updates(host: &mut dyn SettingsHost) {
     let snap = host.update_snapshot();
     let now = host.now_ms();
     let action = host.settings_ui_mut().update_watch.begin_manual_check(&snap, now);
@@ -189,7 +189,7 @@ pub fn check_for_updates<H: SettingsHost>(host: &mut H) {
 }
 
 /// Settle an asynchronous or synchronous manual update check in Settings → About.
-pub fn finish_update_check<H: SettingsHost>(host: &mut H, result: Result<AppUpdateCheckOutcome, String>) {
+pub fn finish_update_check(host: &mut dyn SettingsHost, result: Result<AppUpdateCheckOutcome, String>) {
     let version = match host.app_info() {
         AppInfoState::Ready(info) => Some(info.version),
         _ => None,
@@ -229,7 +229,7 @@ pub fn finish_update_check<H: SettingsHost>(host: &mut H, result: Result<AppUpda
 }
 
 /// `restartToUpdate`.
-pub fn restart_to_update<H: SettingsHost>(host: &mut H) {
+pub fn restart_to_update(host: &mut dyn SettingsHost) {
     if host.settings_ui().about.update_busy || !matches!(host.update_snapshot(), AppUpdateSnapshot::Ready { .. }) {
         return;
     }
@@ -240,8 +240,8 @@ pub fn restart_to_update<H: SettingsHost>(host: &mut H) {
 }
 
 /// Settle an asynchronous or synchronous `restartToUpdate` action in Settings → About.
-pub fn finish_restart_to_update<H: SettingsHost>(
-    host: &mut H,
+pub fn finish_restart_to_update(
+    host: &mut dyn SettingsHost,
     result: Result<aiden_updater::AppUpdateRestartResult, String>,
 ) {
     let message = match result {
@@ -255,14 +255,14 @@ pub fn finish_restart_to_update<H: SettingsHost>(
 }
 
 /// Opens a fixed URL through the Opener seam.
-pub fn open<H: SettingsHost>(host: &mut H, url: &str) {
+pub fn open(host: &mut dyn SettingsHost, url: &str) {
     if let Err(message) = host.open_external(url) {
         host.toast_error(&message, None);
     }
 }
 
 /// The usage-data switch: saves the choice; a failure leaves the saved one and says so once.
-pub fn set_usage_data<H: SettingsHost>(host: &mut H, enabled: bool) {
+pub fn set_usage_data(host: &mut dyn SettingsHost, enabled: bool) {
     let Some(status) = host.usage_data_status() else { return };
     if status.env_disabled {
         return;
@@ -318,7 +318,7 @@ fn crash_capture_description(status: Option<&DiagnosticsStatusView>) -> String {
 }
 
 /// `reveal`.
-pub fn reveal_diagnostics<H: SettingsHost>(host: &mut H) {
+pub fn reveal_diagnostics(host: &mut dyn SettingsHost) {
     if host.settings_ui().about.diagnostics_action.is_some() {
         return;
     }
@@ -356,7 +356,7 @@ pub fn export_diagnostics<H: SettingsHost + 'static>(host: &mut H, tx: &mut Tx) 
     });
 }
 
-fn open_delete<H: SettingsHost>(host: &mut H) {
+fn open_delete(host: &mut dyn SettingsHost) {
     if host.settings_ui().about.diagnostics_action.is_some() {
         return;
     }
@@ -364,13 +364,13 @@ fn open_delete<H: SettingsHost>(host: &mut H) {
     ui.about.diagnostics_delete.open(&mut ui.layers, Some(DELETE_KEY));
 }
 
-fn close_delete<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn close_delete(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.about.diagnostics_delete.close(&mut ui.layers);
     tx.focus(DELETE_KEY, true);
 }
 
-fn confirm_delete<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn confirm_delete(host: &mut dyn SettingsHost, tx: &mut Tx) {
     if host.settings_ui().about.diagnostics_action.is_some() {
         return;
     }
@@ -508,14 +508,14 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     crate::widgets::settings_group(DIAGNOSTICS_KEY, copy::DIAGNOSTICS, None, rows, look)
 }
 
-fn close_crash<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn close_crash(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.about.diagnostics_crash.close(&mut ui.layers);
     tx.focus(CRASH_ENABLE_KEY, true);
 }
 
 /// `enableMode`: a failure says so and leaves the question open.
-fn confirm_crash<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn confirm_crash(host: &mut dyn SettingsHost, tx: &mut Tx) {
     if host.settings_ui().about.diagnostics_action.is_some() {
         return;
     }
@@ -545,8 +545,8 @@ fn crash_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f3
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: false,
-            on_cancel: Box::new(close_crash::<H>),
-            on_confirm: Box::new(confirm_crash::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_crash(host, tx)),
+            on_confirm: Box::new(|host: &mut H, tx: &mut Tx| confirm_crash(host, tx)),
         },
         &state,
         &look.p,
@@ -563,7 +563,7 @@ fn crash_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f3
         &state,
         None,
         footer,
-        close_crash::<H>,
+        |host: &mut H, tx: &mut Tx| close_crash(host, tx),
         &look.m,
         &look.p,
         &look.t,
@@ -593,8 +593,8 @@ pub fn diagnostics_overlays<H: SettingsHost + 'static>(host: &H, look: &Look, vi
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,
-            on_cancel: Box::new(close_delete::<H>),
-            on_confirm: Box::new(confirm_delete::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_delete(host, tx)),
+            on_confirm: Box::new(|host: &mut H, tx: &mut Tx| confirm_delete(host, tx)),
         },
         &state,
         &look.p,
@@ -611,14 +611,14 @@ pub fn diagnostics_overlays<H: SettingsHost + 'static>(host: &H, look: &Look, vi
         &state,
         None,
         footer,
-        close_delete::<H>,
+        |host: &mut H, tx: &mut Tx| close_delete(host, tx),
         &look.m,
         &look.p,
         &look.t,
     )]
 }
 
-fn close_reset<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn close_reset(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.about.reset.close(&mut ui.layers);
     ui.about.reset_error = None;
@@ -626,7 +626,7 @@ fn close_reset<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
 }
 
 /// `resetOnboarding`: the question stays open while it runs, and says why when it fails.
-pub fn reset_onboarding<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+pub fn reset_onboarding(host: &mut dyn SettingsHost, tx: &mut Tx) {
     if host.settings_ui().about.resetting {
         return;
     }
@@ -643,7 +643,7 @@ pub fn reset_onboarding<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
 }
 
 /// A reset that did not restart the app: the button works again and the reason is shown.
-pub fn reset_failed<H: SettingsHost>(host: &mut H, message: String) {
+pub fn reset_failed(host: &mut dyn SettingsHost, message: String) {
     host.toast_error(&message, None);
     let about = &mut host.settings_ui_mut().about;
     about.reset_error = Some(message);
@@ -692,8 +692,8 @@ pub fn reset_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport:
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,
-            on_cancel: Box::new(close_reset::<H>),
-            on_confirm: Box::new(reset_onboarding::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_reset(host, tx)),
+            on_confirm: Box::new(|host: &mut H, tx: &mut Tx| reset_onboarding(host, tx)),
         },
         &state,
         p,
@@ -717,7 +717,7 @@ pub fn reset_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport:
         &state,
         Some(body),
         footer,
-        close_reset::<H>,
+        |host: &mut H, tx: &mut Tx| close_reset(host, tx),
         &look.m,
         p,
         t,
@@ -885,7 +885,7 @@ pub fn usage_data<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     crate::widgets::settings_group("about-usage-data", copy::USAGE_DATA, None, vec![row_el, whats_sent_row], look)
 }
 
-fn close_whats_sent<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn close_whats_sent(host: &mut dyn SettingsHost, tx: &mut Tx) {
     host.settings_ui_mut().about.usage_sheet_open = false;
     let ring = tx.by_keys();
     tx.focus(WHATS_SENT_VIEW_KEY, ring);
@@ -905,7 +905,7 @@ pub fn usage_sheet_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, vie
             viewport,
         },
         &registry,
-        close_whats_sent::<H>,
+        |host: &mut H, tx: &mut Tx| close_whats_sent(host, tx),
         None,
         &look.m,
         &look.p,

@@ -1,6 +1,7 @@
 //! Shell kernel: [`Feature`], [`StateSlots`]/[`Slot`], [`CommandRegistry`] bound to
-//! `aiden-keymap` command ids, the [`OverlayDispatcher`] with layer ids as data, and the host
-//! traits [`AppEnv`], [`AppFeedback`] and [`AppOverlays`].
+//! `aiden-keymap` command ids, the [`OverlayDispatcher`] with layer ids as data, the
+//! [`LifecycleScheduler`] behind a poll, and the host traits [`AppEnv`], [`AppFeedback`] and
+//! [`AppOverlays`].
 //!
 //! Adapted from opencode-rune's `opencode-kernel` (MIT, see `NOTICE`): registration conflicts
 //! are [`KernelError`]s returned at build time rather than panics.
@@ -11,17 +12,22 @@ pub mod commands;
 mod error;
 pub mod feature;
 pub mod host;
+mod kernel_host;
 pub mod overlay;
 pub mod rune_input;
+pub mod scheduler;
 pub mod slots;
 
+use std::any::type_name;
 use std::fmt;
 
 pub use commands::{CommandHandler, CommandRegistry, PaletteEntry};
 pub use error::KernelError;
 pub use feature::Feature;
 pub use host::{AppEnv, AppFeedback, AppOverlays};
+pub use kernel_host::KernelHost;
 pub use overlay::{Dismissed, LayerId, OverlayDismissFn, OverlayDispatcher, OverlayKeyFn, OverlayRegistration};
+pub use scheduler::{LifecycleScheduler, Phase, Stage, StageFn};
 pub use slots::{Slot, StateSlots};
 
 use aiden_keymap::CommandSurface;
@@ -34,6 +40,8 @@ pub struct Kernel<S> {
     pub commands: CommandRegistry<S>,
     /// Overlays.
     pub overlays: OverlayDispatcher<S>,
+    /// Poll stages.
+    pub lifecycle: LifecycleScheduler<S>,
     features: Vec<&'static str>,
 }
 
@@ -44,6 +52,7 @@ impl<S> fmt::Debug for Kernel<S> {
             .field("slots", &self.slots)
             .field("commands", &self.commands)
             .field("overlays", &self.overlays)
+            .field("lifecycle", &self.lifecycle)
             .finish()
     }
 }
@@ -65,6 +74,32 @@ impl<S> Kernel<S> {
     #[must_use]
     pub fn has_feature(&self, id: &str) -> bool {
         self.features.contains(&id)
+    }
+
+    /// Open overlay `id` with its state in `slot`. Neither changes when either is unregistered.
+    ///
+    /// # Errors
+    /// [`KernelError::NotRegistered`], or [`KernelError::SlotNotRegistered`].
+    pub fn open_with<T: 'static>(
+        &mut self,
+        id: &'static str,
+        slot: &'static Slot<Option<T>>,
+        value: T,
+        return_focus: Option<String>,
+    ) -> Result<(), KernelError> {
+        let state = self.slots.get_mut(slot).ok_or(KernelError::SlotNotRegistered(type_name::<T>()))?;
+        self.overlays.open(id, return_focus)?;
+        *state = Some(value);
+        Ok(())
+    }
+
+    /// Close overlay `id` and take its state. A closed overlay's slot is not written.
+    pub fn close_with<T: 'static>(&mut self, id: &str, slot: &'static Slot<Option<T>>) -> Option<T> {
+        self.overlays.close(id);
+        if self.slots.peek(slot)?.is_none() {
+            return None;
+        }
+        self.slots.get_mut(slot)?.take()
     }
 }
 
@@ -88,6 +123,7 @@ impl<S> KernelBuilder<S> {
                 slots: StateSlots::new(),
                 commands: CommandRegistry::new(surface),
                 overlays: OverlayDispatcher::new(),
+                lifecycle: LifecycleScheduler::new(),
                 features: Vec::new(),
             },
         }
@@ -155,12 +191,22 @@ impl<S> KernelBuilder<S> {
         Ok(self)
     }
 
-    /// Validate the overlay table and return the kernel.
+    /// Register a lifecycle stage.
     ///
     /// # Errors
-    /// An overlay table error from [`OverlayDispatcher::resolve`].
+    /// [`KernelError::DuplicateStage`].
+    pub fn add_stage(&mut self, stage: Stage<S>) -> Result<&mut Self, KernelError> {
+        self.kernel.lifecycle.register(stage)?;
+        Ok(self)
+    }
+
+    /// Validate the overlay and stage tables and return the kernel.
+    ///
+    /// # Errors
+    /// A table error from [`OverlayDispatcher::resolve`] or [`LifecycleScheduler::resolve`].
     pub fn build(mut self) -> Result<Kernel<S>, KernelError> {
         self.kernel.overlays.resolve()?;
+        self.kernel.lifecycle.resolve()?;
         Ok(self.kernel)
     }
 }

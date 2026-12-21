@@ -120,7 +120,7 @@ pub fn active_page(pages: &[SettingsPage], section: SettingsSection) -> Option<&
 
 /// `open(target)`: moves Settings to a section, replacing the history entry, and puts the
 /// content back at the top.
-pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx: &mut Tx) {
+pub fn open_section(host: &mut dyn SettingsHost, section: SettingsSection, tx: &mut Tx) {
     enter_section(host, section);
     // A page opens at its top. Anchored spots (Bot messaging on Approvals, Links on Appearance)
     // scroll themselves into view instead once mounted, and in one commit Rune's explicit offset
@@ -131,7 +131,7 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
 }
 
 /// [`open_section`] without moving the content, for a jump that scrolls to a row itself.
-pub(crate) fn enter_section<H: SettingsHost>(host: &mut H, section: SettingsSection) {
+pub(crate) fn enter_section(host: &mut dyn SettingsHost, section: SettingsSection) {
     let location: SettingsLocation = settings_location(section, true, host.now_ms());
     if host.settings_ui().section == SettingsSection::Appearance && section != SettingsSection::Appearance {
         // Leaving Appearance with unsaved edits saves them at once.
@@ -172,12 +172,12 @@ fn search_access<H: SettingsHost>(host: &mut H) -> &mut rune::TextEdit {
     &mut host.settings_ui_mut().search
 }
 
-fn set_search_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_search_focus(host: &mut dyn SettingsHost, on: bool) {
     host.settings_ui_mut().search_focused = on;
 }
 
 /// Applies a split event and its effects: persistence through the host, focus moves.
-pub fn split_event<H: SettingsHost>(s: &mut H, event: SplitEvent, tx: &mut Tx) {
+pub fn split_event(s: &mut dyn SettingsHost, event: SplitEvent, tx: &mut Tx) {
     let ui = s.settings_ui_mut();
     let effects = ui.split.step(&mut ui.layers, event);
     for effect in effects {
@@ -193,7 +193,7 @@ pub fn split_event<H: SettingsHost>(s: &mut H, event: SplitEvent, tx: &mut Tx) {
 }
 
 /// The window resized: updates the Settings split view's compact breakpoint.
-pub fn set_viewport<H: SettingsHost>(s: &mut H, viewport_w: f32, tx: &mut Tx) {
+pub fn set_viewport(s: &mut dyn SettingsHost, viewport_w: f32, tx: &mut Tx) {
     split_event(s, SplitEvent::Viewport(viewport_w), tx);
 }
 
@@ -405,7 +405,7 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         full_width: true,
         clearable: true,
         clear_label: None,
-        focus: Focus { focused: ui.search_focused, set: set_search_focus::<H> },
+        focus: Focus { focused: ui.search_focused, set: |host: &mut H, value: bool| set_search_focus(host, value) },
     }
     .build(p, t);
     // Escape inside the field clears the query and blurs it (`settings-view.tsx:323-334`); ↓ and

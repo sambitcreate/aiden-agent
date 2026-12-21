@@ -64,8 +64,8 @@ fn provider_row_key(provider_id: &str) -> String {
     format!("settings-web-search-provider-row-{provider_id}")
 }
 
-fn open_setup_dialog<H: SettingsHost>(
-    host: &mut H,
+fn open_setup_dialog(
+    host: &mut dyn SettingsHost,
     snapshot: &WebSearchSnapshot,
     provider: &WebSearchProviderView,
     opener_key: String,
@@ -110,7 +110,7 @@ fn open_setup_dialog<H: SettingsHost>(
     });
 }
 
-fn close_setup_dialog<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn close_setup_dialog(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let opener = host.settings_ui_mut().web_search.dialog.take().and_then(|d| d.opener);
     if let Some(key) = opener {
         tx.return_focus(key, tx.focus_visible());
@@ -118,7 +118,7 @@ fn close_setup_dialog<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
 }
 
 /// Ensures the initial snapshot is loaded into `WebSearchUi`.
-pub fn ensure_loaded<H: SettingsHost>(host: &mut H) {
+pub fn ensure_loaded(host: &mut dyn SettingsHost) {
     if host.settings_ui().web_search.initialized {
         return;
     }
@@ -1075,7 +1075,7 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
     field_set("web-search-routing-options", "Routing options", None, rows, Chrome::Settings, p, t)
 }
 
-fn apply_automatic_selection<H: SettingsHost>(host: &mut H, snapshot: &WebSearchSnapshot) {
+fn apply_automatic_selection(host: &mut dyn SettingsHost, snapshot: &WebSearchSnapshot) {
     let route = match &snapshot.selection {
         Selection::Automatic { route, .. } => route.clone(),
         Selection::Fixed { .. } => {
@@ -1120,7 +1120,7 @@ fn apply_automatic_selection<H: SettingsHost>(host: &mut H, snapshot: &WebSearch
     }
 }
 
-fn apply_fixed_selection<H: SettingsHost>(host: &mut H, snapshot: &WebSearchSnapshot, provider_id: &str) {
+fn apply_fixed_selection(host: &mut dyn SettingsHost, snapshot: &WebSearchSnapshot, provider_id: &str) {
     let Some(provider) = snapshot.shipped_providers().find(|pr| pr.id == provider_id) else {
         return;
     };
@@ -1145,7 +1145,7 @@ fn apply_fixed_selection<H: SettingsHost>(host: &mut H, snapshot: &WebSearchSnap
     }
 }
 
-fn add_provider_to_route<H: SettingsHost>(host: &mut H, active_route: &[RouteEntry], provider: &WebSearchProviderView) {
+fn add_provider_to_route(host: &mut dyn SettingsHost, active_route: &[RouteEntry], provider: &WebSearchProviderView) {
     let mut route = active_route.to_vec();
     if !route.iter().any(|e| e.provider_id == provider.id) {
         route.push(RouteEntry { provider_id: provider.id.clone(), credential_mode: default_credential_mode(provider) });
@@ -1166,7 +1166,7 @@ fn add_provider_to_route<H: SettingsHost>(host: &mut H, active_route: &[RouteEnt
     }
 }
 
-fn move_route_entry<H: SettingsHost>(host: &mut H, active_route: &[RouteEntry], index: usize, delta: i32) {
+fn move_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], index: usize, delta: i32) {
     let next_index = index as i32 + delta;
     if next_index < 0 || (next_index as usize) >= active_route.len() {
         return;
@@ -1189,7 +1189,7 @@ fn move_route_entry<H: SettingsHost>(host: &mut H, active_route: &[RouteEntry], 
     }
 }
 
-fn remove_route_entry<H: SettingsHost>(host: &mut H, active_route: &[RouteEntry], index: usize, provider_label: &str) {
+fn remove_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], index: usize, provider_label: &str) {
     if active_route.len() <= 1 || index >= active_route.len() {
         return;
     }

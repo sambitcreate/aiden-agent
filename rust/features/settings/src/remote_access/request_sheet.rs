@@ -243,7 +243,7 @@ pub fn accept_connection_requests_field<S: 'static>(
 
 /// Synchronizes the pairing-request sheet's arming timer and safe Deny-default focus:
 /// whenever a new request replaces the one on screen, focus returns to Deny immediately.
-pub fn sync_pairing_request_sheet<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+pub fn sync_pairing_request_sheet(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let prompts = host.remote_pairing_requests();
     let now = host.remote_now_ms();
     let (answered, pending) = {
@@ -283,7 +283,7 @@ pub fn sync_pairing_request_sheet<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
 /// `PairingRequestSheet`: the app-wide approval sheet for connection requests from other
 /// computers. Deny is the safe default: it takes focus when the sheet opens, and dismissing the
 /// sheet denies the request.
-fn respond_pairing_request<H: SettingsHost>(s: &mut H, tx: &mut Tx, request_id: &str, allow: bool) {
+fn respond_pairing_request(s: &mut dyn SettingsHost, tx: &mut Tx, request_id: &str, allow: bool) {
     if let Err(err) = s.remote_respond_pairing_request(request_id, allow) {
         s.toast_error(&err, None);
     }

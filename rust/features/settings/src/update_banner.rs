@@ -72,7 +72,7 @@ pub struct UpdateBannerUi {
 /// The React effect that resets the flags when the status moves on: `restarting` only while
 /// ready (and for at most [`RESTART_TIMEOUT_MS`]), `retrying` only while failed, and a dismissal
 /// forgotten once the banner has no key.
-pub fn sync_update_banner<H: SettingsHost>(host: &mut H) {
+pub fn sync_update_banner(host: &mut dyn SettingsHost) {
     let snapshot = host.update_snapshot();
     let now_ms = host.now_ms();
     let ui = &mut host.settings_ui_mut().update_banner;
@@ -101,20 +101,20 @@ pub fn sync_update_banner<H: SettingsHost>(host: &mut H) {
     }
 }
 
-fn open_key<H: SettingsHost>(host: &H) -> Option<String> {
+fn open_key(host: &dyn SettingsHost) -> Option<String> {
     let key = update_banner_key(&host.update_snapshot())?;
     (host.settings_ui().update_banner.dismissed_key.as_deref() != Some(key.as_str())).then_some(key)
 }
 
 /// "Later"/"Hide": dismiss the current key.
-pub fn dismiss<H: SettingsHost>(host: &mut H) {
+pub fn dismiss(host: &mut dyn SettingsHost) {
     if let Some(key) = open_key(host) {
         host.settings_ui_mut().update_banner.dismissed_key = Some(key);
     }
 }
 
 /// "Try again": a fresh update check.
-pub fn retry<H: SettingsHost>(host: &mut H) {
+pub fn retry(host: &mut dyn SettingsHost) {
     if open_key(host).is_none() || !matches!(host.update_snapshot(), AppUpdateSnapshot::Error { .. }) {
         return;
     }
@@ -126,7 +126,7 @@ pub fn retry<H: SettingsHost>(host: &mut H) {
 }
 
 /// Settle an asynchronous or synchronous sidebar banner "Try again" check.
-pub fn finish_retry<H: SettingsHost>(host: &mut H, result: Result<AppUpdateCheckOutcome, String>) {
+pub fn finish_retry(host: &mut dyn SettingsHost, result: Result<AppUpdateCheckOutcome, String>) {
     match result {
         Ok(AppUpdateCheckOutcome::Unavailable) => {
             host.settings_ui_mut().update_banner.retrying = false;
@@ -142,7 +142,7 @@ pub fn finish_retry<H: SettingsHost>(host: &mut H, result: Result<AppUpdateCheck
 }
 
 /// "Update and restart"; a blocked restart says why instead.
-pub fn restart<H: SettingsHost>(host: &mut H, blocked_reason: Option<&str>) {
+pub fn restart(host: &mut dyn SettingsHost, blocked_reason: Option<&str>) {
     if open_key(host).is_none() {
         return;
     }
@@ -159,7 +159,7 @@ pub fn restart<H: SettingsHost>(host: &mut H, blocked_reason: Option<&str>) {
 }
 
 /// Settle an asynchronous or synchronous sidebar banner "Update and restart" action.
-pub fn finish_restart<H: SettingsHost>(host: &mut H, result: Result<aiden_updater::AppUpdateRestartResult, String>) {
+pub fn finish_restart(host: &mut dyn SettingsHost, result: Result<aiden_updater::AppUpdateRestartResult, String>) {
     let message = match result {
         Ok(result) => update_restart_error(result).map(str::to_owned),
         Err(message) => Some(if message.is_empty() { copy::RESTART_FAILED.to_owned() } else { message }),

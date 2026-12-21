@@ -104,7 +104,7 @@ pub struct BotComputersSettingsUi {
     pub retried_status: Option<Result<BotComputersStatus, String>>,
 }
 
-fn on_set_up<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn on_set_up(host: &mut dyn SettingsHost, tx: &mut Tx) {
     if host.settings_ui().bot_computers.acting {
         return;
     }
@@ -121,7 +121,7 @@ fn on_set_up<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     }
 }
 
-fn on_cancel<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn on_cancel(host: &mut dyn SettingsHost, tx: &mut Tx) {
     if let Err(err) = host.bot_computers_cancel_set_up() {
         host.toast_error(&err, None);
     } else {
@@ -129,7 +129,7 @@ fn on_cancel<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     }
 }
 
-fn on_update_base<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn on_update_base(host: &mut dyn SettingsHost, tx: &mut Tx) {
     if host.settings_ui().bot_computers.acting {
         return;
     }
@@ -142,7 +142,7 @@ fn on_update_base<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     }
 }
 
-fn on_set_up_element_control<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn on_set_up_element_control(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     if host.settings_ui().bot_computers.acting {
         return;
     }
@@ -154,26 +154,26 @@ fn on_set_up_element_control<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
     }
 }
 
-fn on_check_permissions<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn on_check_permissions(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     if let Err(err) = host.bot_computers_check_permissions() {
         host.toast_error(&err, None);
     }
 }
 
-fn on_skip_permissions<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn on_skip_permissions(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     if let Err(err) = host.bot_computers_skip_permissions() {
         host.toast_error(&err, None);
     }
 }
 
-fn on_retry_base_screen<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn on_retry_base_screen(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     host.settings_ui_mut().bot_computers.base_screen_error = None;
     if let Err(err) = host.bot_computers_retry_base_screen() {
         host.settings_ui_mut().bot_computers.base_screen_error = Some(err);
     }
 }
 
-fn on_update_settings<H: SettingsHost>(host: &mut H, patch: BotComputersSettingsPatch) {
+fn on_update_settings(host: &mut dyn SettingsHost, patch: BotComputersSettingsPatch) {
     {
         let ui = &mut host.settings_ui_mut().bot_computers;
         ui.max_running_menu_open = false;
@@ -184,17 +184,17 @@ fn on_update_settings<H: SettingsHost>(host: &mut H, patch: BotComputersSettings
     }
 }
 
-fn open_remove_dialog<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn open_remove_dialog(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.bot_computers.confirm_remove.open(&mut ui.layers, Some(REMOVE_EVERYTHING_KEY));
 }
 
-fn close_remove_dialog<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn close_remove_dialog(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.bot_computers.confirm_remove.close(&mut ui.layers);
 }
 
-fn confirm_remove_everything<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn confirm_remove_everything(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     {
         let ui = host.settings_ui_mut();
         ui.bot_computers.confirm_remove.close(&mut ui.layers);
@@ -225,7 +225,7 @@ fn permission_row(name: &str, allowed: bool, look: &Look) -> El {
         .child(text(state_label).font(t.small).color(if allowed { p.text2 } else { p.text3 }))
 }
 
-fn on_retry_status<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn on_retry_status(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     host.bot_computers_retry_status();
 }
 
@@ -253,7 +253,7 @@ fn permissions_section<H: SettingsHost + 'static>(
                     .size(Size::Small)
                     .variant(Variant::Filled)
                     .icon(&lucide::REFRESH_CW)
-                    .on_press(on_retry_base_screen::<H>)
+                    .on_press(|host: &mut H, tx: &mut Tx| on_retry_base_screen(host, tx))
                     .build(p, t),
             ),
         (_, BotComputersBaseScreen::Live { host_id: _, device_id, surface }) => {
@@ -321,7 +321,7 @@ fn permissions_section<H: SettingsHost + 'static>(
                             .variant(Variant::Transparent)
                             .icon(&lucide::SKIP_FORWARD)
                             .disabled(acting)
-                            .on_press(on_skip_permissions::<H>)
+                            .on_press(|host: &mut H, tx: &mut Tx| on_skip_permissions(host, tx))
                             .build(p, t),
                     )
                     .child(
@@ -330,7 +330,7 @@ fn permissions_section<H: SettingsHost + 'static>(
                             .variant(Variant::Filled)
                             .icon(&lucide::REFRESH_CW)
                             .disabled(acting)
-                            .on_press(on_check_permissions::<H>)
+                            .on_press(|host: &mut H, tx: &mut Tx| on_check_permissions(host, tx))
                             .build(p, t),
                     ),
             ),
@@ -426,7 +426,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                 .variant(Variant::Accent)
                 .icon(if is_failed { &lucide::ROTATE_CCW } else { &lucide::DOWNLOAD })
                 .disabled(ui.acting)
-                .on_press(on_set_up::<H>)
+                .on_press(|host: &mut H, tx: &mut Tx| on_set_up(host, tx))
                 .build(p, t),
         );
     }
@@ -436,7 +436,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                 .size(Size::Small)
                 .variant(Variant::Transparent)
                 .icon(&lucide::X)
-                .on_press(on_cancel::<H>)
+                .on_press(|host: &mut H, tx: &mut Tx| on_cancel(host, tx))
                 .build(p, t),
         );
     }
@@ -447,7 +447,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                 .variant(Variant::Accent)
                 .icon(&lucide::DOWNLOAD)
                 .disabled(ui.acting)
-                .on_press(on_update_base::<H>)
+                .on_press(|host: &mut H, tx: &mut Tx| on_update_base(host, tx))
                 .build(p, t),
         );
     }
@@ -491,7 +491,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                 .variant(Variant::Filled)
                 .icon(&lucide::MOUSE_POINTER_CLICK)
                 .disabled(ui.acting)
-                .on_press(on_set_up_element_control::<H>)
+                .on_press(|host: &mut H, tx: &mut Tx| on_set_up_element_control(host, tx))
                 .build(p, t)
         };
         setup_fields.push(field(
@@ -663,7 +663,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                     .variant(Variant::Transparent)
                     .icon(&lucide::TRASH_2)
                     .disabled(!has_anything || busy || ui.acting)
-                    .on_press(open_remove_dialog::<H>)
+                    .on_press(|host: &mut H, tx: &mut Tx| open_remove_dialog(host, tx))
                     .build(p, t),
                 FieldLayout::Trailing,
                 look,
@@ -683,8 +683,8 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                 confirm_hidden: false,
                 confirm_disabled: ui.acting,
                 confirm_destructive: true,
-                on_cancel: Box::new(close_remove_dialog::<H>),
-                on_confirm: Box::new(confirm_remove_everything::<H>),
+                on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_remove_dialog(host, tx)),
+                on_confirm: Box::new(|host: &mut H, tx: &mut Tx| confirm_remove_everything(host, tx)),
             },
             &state,
             p,
@@ -704,7 +704,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
             &state,
             el(),
             Some(footer),
-            close_remove_dialog::<H>,
+            |host: &mut H, tx: &mut Tx| close_remove_dialog(host, tx),
             &look.m,
             p,
             t,
@@ -749,7 +749,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         .size(Size::Small)
                         .variant(Variant::Filled)
                         .icon(&lucide::REFRESH_CW)
-                        .on_press(on_retry_status::<H>)
+                        .on_press(|host: &mut H, tx: &mut Tx| on_retry_status(host, tx))
                         .build(p, t),
                 ),
             ),

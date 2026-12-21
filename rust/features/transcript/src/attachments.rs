@@ -370,7 +370,7 @@ pub const IMAGE_MENU_KEY: &str = "transcript-image-context-menu";
 pub const IMAGE_FULL_VIEW_KEY: &str = "transcript-image-full-view";
 
 /// Opens the full view of an image and closes its context menu.
-fn open_full_view<H: TranscriptHost>(h: &mut H, image: ExpandedImage) {
+fn open_full_view(h: &mut dyn TranscriptHost, image: ExpandedImage) {
     let ui = h.transcript_ui_mut();
     ui.image_context_menu = None;
     ui.expanded_image = Some(image);
@@ -387,7 +387,7 @@ fn image_menu_entries(stored: bool) -> Vec<MenuEntry> {
     entries
 }
 
-fn image_menu_select<H: TranscriptHost>(h: &mut H, id: &str, tx: &mut Tx) {
+fn image_menu_select(h: &mut dyn TranscriptHost, id: &str, tx: &mut Tx) {
     let Some(ctx) = h.transcript_ui_mut().image_context_menu.take() else { return };
     let image = ctx.image;
     let action = match id {
@@ -404,7 +404,7 @@ fn image_menu_select<H: TranscriptHost>(h: &mut H, id: &str, tx: &mut Tx) {
 }
 
 /// Arrow keys, Home/End move the highlight; Enter picks it; Escape closes.
-fn image_menu_key<H: TranscriptHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn image_menu_key(h: &mut dyn TranscriptHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(ctx) = h.transcript_ui().image_context_menu.as_ref() else { return false };
     let ids: Vec<String> =
         image_menu_entries(ctx.image.chat_id.is_some()).iter().map(|e| e.label().to_owned()).collect();

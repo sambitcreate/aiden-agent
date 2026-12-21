@@ -361,7 +361,7 @@ fn connectors_query_access<H: WorkspaceSettingsHost>(s: &mut H) -> &mut TextEdit
     &mut s.ws_ui_mut().connectors_query
 }
 
-fn commit_workspace_name<H: WorkspaceSettingsHost>(s: &mut H) {
+fn commit_workspace_name(s: &mut dyn WorkspaceSettingsHost) {
     let current = s.ws_name();
     let trimmed = s.ws_ui().name_edit.text.trim().to_owned();
     if trimmed.is_empty() {
@@ -725,11 +725,11 @@ fn next_message_note(look: &Look) -> El {
         .wrap()
 }
 
-fn toggle_skills_more<H: WorkspaceSettingsHost>(s: &mut H) {
+fn toggle_skills_more(s: &mut dyn WorkspaceSettingsHost) {
     s.ws_ui_mut().skills_more_open = !s.ws_ui().skills_more_open;
 }
 
-fn set_all_skills<H: WorkspaceSettingsHost>(s: &mut H, turn_off: bool) {
+fn set_all_skills(s: &mut dyn WorkspaceSettingsHost, turn_off: bool) {
     let keys: Vec<String> =
         s.ws_skill_choices().into_iter().filter(|sk| sk.available && !sk.user_only).map(|sk| sk.key).collect();
     let mut next = s.ws_disabled_skills();
@@ -786,8 +786,8 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             host.ws_ui().skills_more_open,
             switchable.is_empty(),
             "skills",
-            toggle_skills_more::<H>,
-            set_all_skills::<H>,
+            |host: &mut H| toggle_skills_more(host),
+            |host: &mut H, value: bool| set_all_skills(host, value),
             look,
         ))
         .child(
@@ -888,11 +888,11 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
         .child(next_message_note(look))
 }
 
-fn toggle_connectors_more<H: WorkspaceSettingsHost>(s: &mut H) {
+fn toggle_connectors_more(s: &mut dyn WorkspaceSettingsHost) {
     s.ws_ui_mut().connectors_more_open = !s.ws_ui().connectors_more_open;
 }
 
-fn set_all_connectors<H: WorkspaceSettingsHost>(s: &mut H, turn_off: bool) {
+fn set_all_connectors(s: &mut dyn WorkspaceSettingsHost, turn_off: bool) {
     let ids: Vec<String> = s
         .ws_connectors()
         .into_iter()
@@ -943,8 +943,8 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             host.ws_ui().connectors_more_open,
             switchable_count == 0,
             "connectors",
-            toggle_connectors_more::<H>,
-            set_all_connectors::<H>,
+            |host: &mut H| toggle_connectors_more(host),
+            |host: &mut H, value: bool| set_all_connectors(host, value),
             look,
         ))
         .child(

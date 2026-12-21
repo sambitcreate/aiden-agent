@@ -4,14 +4,16 @@
 
 use std::sync::Arc;
 
+use aiden_kernel::{Feature, KernelBuilder, KernelError, OverlayRegistration, Slot};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
 };
 use rune::{El, Tx};
 
 use crate::app::{App, ToastKind};
+use crate::kernel_features::{self, DIALOG_LAYER, slots};
 
-/// The confirmation's key (`AlertDialog`).
+/// The confirmation's key (`AlertDialog`) and its overlay id.
 pub const REMOVE_WORKSPACE_DIALOG_KEY: &str = "remove-workspace";
 /// The confirmation's title.
 pub const REMOVE_WORKSPACE_TITLE: &str = "Remove this workspace?";
@@ -25,22 +27,39 @@ pub struct RemoveTarget {
 }
 
 /// `removingWorkspace`.
-#[derive(Debug, Default)]
-pub struct WorkspaceRemoveState {
-    pub target: Option<RemoveTarget>,
+pub static REMOVE_TARGET: Slot<Option<RemoveTarget>> = Slot::new();
+
+/// The confirmation's slot and overlay.
+pub struct WorkspaceRemove;
+
+impl Feature<App> for WorkspaceRemove {
+    fn id(&self) -> &'static str {
+        "workspace-remove"
+    }
+    fn register(&self, builder: &mut KernelBuilder<App>) -> Result<(), KernelError> {
+        builder.register_slot(&REMOVE_TARGET)?;
+        // The alert dialog element hears its own Escape.
+        builder
+            .register_overlay(OverlayRegistration::new(REMOVE_WORKSPACE_DIALOG_KEY, DIALOG_LAYER).ignore_escape())?;
+        Ok(())
+    }
 }
 
 /// `setRemovingWorkspace(workspace)`.
 pub fn open(s: &mut App, workspace_id: &str, tx: &mut Tx) {
     let Some(w) = s.workspaces.iter().find(|w| w.id == workspace_id && !w.managed_worktree) else { return };
-    s.workspace_remove.target =
-        Some(RemoveTarget { id: w.id.clone(), name: w.name.clone(), folder: w.folder_path.clone() });
+    let target = RemoveTarget { id: w.id.clone(), name: w.name.clone(), folder: w.folder_path.clone() };
+    kernel_features::open(s, REMOVE_WORKSPACE_DIALOG_KEY, &REMOVE_TARGET, target);
     tx.focus_when_shown(format!("{REMOVE_WORKSPACE_DIALOG_KEY}-cancel"), tx.focus_visible());
     s.sync();
 }
 
+fn close(s: &mut App) {
+    drop(kernel_features::close(s, REMOVE_WORKSPACE_DIALOG_KEY, &REMOVE_TARGET));
+}
+
 fn dismiss(s: &mut App) {
-    s.workspace_remove.target = None;
+    close(s);
     s.sync();
 }
 
@@ -73,7 +92,7 @@ pub fn description(s: &App, target: &RemoveTarget) -> String {
 
 /// The open confirmation, if any.
 pub fn dialog(s: &App) -> Option<El> {
-    let target = s.workspace_remove.target.as_ref()?;
+    let target = slots(s).get(&REMOVE_TARGET)?.as_ref()?;
     let (p, t, m) = crate::hosts::kit(s);
     let mut state = DialogState::new();
     state.open = true;
@@ -114,7 +133,7 @@ pub fn dialog(s: &App) -> Option<El> {
 /// `commitRemoveWorkspace`: leave the workspace first when it is the active one, then remove it.
 /// The last workspace stays.
 fn commit(s: &mut App, tx: &mut Tx) {
-    let Some(target) = s.workspace_remove.target.clone() else { return };
+    let Some(target) = slots(s).peek(&REMOVE_TARGET).cloned().flatten() else { return };
     if s.environment_ui.git_busy {
         s.toast_now(
             ToastKind::Info,
@@ -138,7 +157,7 @@ fn commit(s: &mut App, tx: &mut Tx) {
     match service.remove(&target.id, Default::default()) {
         Ok(()) => {
             s.design_pane.discard_refused_canvas(&target.id);
-            s.workspace_remove.target = None;
+            close(s);
         }
         Err(error) => {
             let message = if error.is_empty() { "Couldn't remove that workspace." } else { error.as_str() };

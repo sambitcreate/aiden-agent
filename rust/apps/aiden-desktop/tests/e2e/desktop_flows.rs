@@ -426,8 +426,7 @@ fn e2e_two_chats_reply_independently() {
     // `chat.stop` in the second chat has nothing to stop there.
     let mut stopped = false;
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        stopped = kernel.commands.dispatch(aiden_keymap::CommandId::ChatStop, s, tx);
+        stopped = aiden_desktop::commands::run(s, aiden_keymap::CommandId::ChatStop, tx);
     });
     assert!(!stopped, "Stop ran in a chat that is not replying");
     assert!(app.state().turns.live.contains_key(&first_chat));

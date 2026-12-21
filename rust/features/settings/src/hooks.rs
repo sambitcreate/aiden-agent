@@ -108,7 +108,7 @@ pub struct HooksSettingsUi {
 }
 
 /// Keeps a failed page action's message on the page; a success clears it.
-fn report_action<H: SettingsHost>(h: &mut H, result: Result<(), String>) {
+fn report_action(h: &mut dyn SettingsHost, result: Result<(), String>) {
     h.settings_ui_mut().hooks.action_error = result.err();
 }
 

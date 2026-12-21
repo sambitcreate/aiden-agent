@@ -2,6 +2,11 @@
 //! (or `--profile-dir` for tests and offscreen renders), the lease, and the Rune app.
 
 fn main() {
+    // W4-4: cap glibc arenas (`mallopt(M_ARENA_MAX, 4)`) before worker threads spawn on Linux.
+    // macOS strictly keeps `std::alloc::System` (`libmalloc`/`xzone_malloc`).
+    #[cfg(target_os = "linux")]
+    let _ = aiden_desktop::memory_reclaim::linux_alloc::configure_process_allocator_at_startup();
+
     let argv: Vec<String> = std::env::args().collect();
     // NOTE R-voice2: the on-device speech worker (`local-speech-worker.ts`) is this executable
     // started by `dictation::LocalVoice` with the worker flag; it never opens a window.

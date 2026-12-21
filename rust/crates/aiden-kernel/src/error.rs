@@ -41,6 +41,26 @@ pub enum KernelError {
     Cycle(Vec<&'static str>),
     /// An overlay was opened that was never registered.
     NotRegistered(&'static str),
+    /// An overlay was opened with a slot that was never registered.
+    SlotNotRegistered(&'static str),
+    /// A lifecycle stage id was registered twice.
+    DuplicateStage(&'static str),
+    /// An `after` edge names a stage nobody registered.
+    UnknownStage {
+        /// The stage declaring the edge.
+        stage: &'static str,
+        /// The missing stage.
+        after: &'static str,
+    },
+    /// A stage asks to run after one in a later phase.
+    BackwardStage {
+        /// The stage declaring the edge.
+        stage: &'static str,
+        /// The stage in a later phase.
+        after: &'static str,
+    },
+    /// `after` edges form a cycle (the stages involved, in registration order).
+    StageCycle(Vec<&'static str>),
 }
 
 impl fmt::Display for KernelError {
@@ -61,6 +81,13 @@ impl fmt::Display for KernelError {
             }
             Self::Cycle(ids) => write!(f, "overlay ordering cycle among {}", ids.join(", ")),
             Self::NotRegistered(id) => write!(f, "overlay '{id}' is not registered"),
+            Self::SlotNotRegistered(ty) => write!(f, "state slot `{ty}` is not registered"),
+            Self::DuplicateStage(id) => write!(f, "duplicate lifecycle stage '{id}'"),
+            Self::UnknownStage { stage, after } => write!(f, "stage '{stage}' runs after unknown stage '{after}'"),
+            Self::BackwardStage { stage, after } => {
+                write!(f, "stage '{stage}' cannot run after '{after}', which is in a later phase")
+            }
+            Self::StageCycle(ids) => write!(f, "lifecycle stage cycle among {}", ids.join(", ")),
         }
     }
 }

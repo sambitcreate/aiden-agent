@@ -152,7 +152,7 @@ pub fn btw_slash_blocked_reason(
     None
 }
 
-fn submit_followup<H: BtwCardHost>(host: &mut H, running: bool) {
+fn submit_followup(host: &mut dyn BtwCardHost, running: bool) {
     if running {
         return;
     }

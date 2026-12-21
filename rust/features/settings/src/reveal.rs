@@ -114,14 +114,14 @@ impl Reveal {
     }
 }
 
-fn schedule<H: SettingsHost>(host: &H, tx: &mut Tx) {
+fn schedule(host: &dyn SettingsHost, tx: &mut Tx) {
     if let Some(due) = host.settings_ui().reveal.due_ms() {
         tx.wake_after(Duration::from_millis(u64::try_from(due - host.now_ms()).unwrap_or(0).max(1)));
     }
 }
 
 /// Steps the light from the app's poll. Returns whether the view changed.
-pub fn poll<H: SettingsHost>(host: &mut H, tx: &mut Tx) -> bool {
+pub fn poll(host: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     if host.settings_ui().reveal.is_idle() {
         return false;
     }
@@ -168,7 +168,7 @@ fn open_disclosure<H: SettingsHost>(host: &mut H, key: &str) {
 }
 
 /// The wash's key for the current jump.
-pub fn wash_key<H: SettingsHost>(host: &H) -> String {
+pub fn wash_key(host: &dyn SettingsHost) -> String {
     format!("settings-reveal-{}", host.settings_ui().reveal.serial)
 }
 

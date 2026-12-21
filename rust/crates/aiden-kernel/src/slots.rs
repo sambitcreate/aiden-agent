@@ -25,6 +25,7 @@ static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// ```
 pub struct Slot<T: 'static> {
     index: AtomicUsize,
+    untracked: bool,
     // `fn(T) -> T` keeps `Slot` invariant in `T` and `Send + Sync` even for `Rc` states.
     _marker: PhantomData<fn(T) -> T>,
 }
@@ -33,7 +34,20 @@ impl<T: 'static> Slot<T> {
     /// A new handle (store it in a `static`).
     #[must_use]
     pub const fn new() -> Self {
-        Self { index: AtomicUsize::new(UNASSIGNED), _marker: PhantomData }
+        Self { index: AtomicUsize::new(UNASSIGNED), untracked: false, _marker: PhantomData }
+    }
+
+    /// A new handle whose writes rebuild nothing: steady-state caches and poll bookkeeping that
+    /// change on every pass. Reads are not recorded either, so a view must not draw from one.
+    #[must_use]
+    pub const fn new_untracked_mut() -> Self {
+        Self { index: AtomicUsize::new(UNASSIGNED), untracked: true, _marker: PhantomData }
+    }
+
+    /// Whether writes to this slot rebuild the regions that read it.
+    #[must_use]
+    pub const fn is_tracked(&self) -> bool {
+        !self.untracked
     }
 
     /// The dense index, assigned on first use.
@@ -62,11 +76,18 @@ impl<T: 'static> fmt::Debug for Slot<T> {
         f.debug_struct("Slot")
             .field("type", &type_name::<T>())
             .field("index", &(index != UNASSIGNED).then_some(index))
+            .field("tracked", &self.is_tracked())
             .finish()
     }
 }
 
-/// A per-window table of tracked feature states.
+/// One registered value.
+enum Entry<T> {
+    Tracked(Tracked<T>),
+    Untracked(T),
+}
+
+/// A per-window table of feature states.
 #[derive(Default)]
 pub struct StateSlots {
     entries: Vec<Option<Box<dyn Any>>>,
@@ -98,37 +119,50 @@ impl StateSlots {
         if self.entries[index].is_some() {
             return Err(KernelError::DuplicateSlot(type_name::<T>()));
         }
-        self.entries[index] = Some(Box::new(Tracked::new(value)));
+        let entry = if slot.is_tracked() { Entry::Tracked(Tracked::new(value)) } else { Entry::Untracked(value) };
+        self.entries[index] = Some(Box::new(entry));
         self.count += 1;
         Ok(())
     }
 
-    fn cell<T: 'static>(&self, slot: &'static Slot<T>) -> Option<&Tracked<T>> {
-        self.entries.get(slot.index())?.as_deref()?.downcast_ref::<Tracked<T>>()
+    fn entry<T: 'static>(&self, slot: &'static Slot<T>) -> Option<&Entry<T>> {
+        self.entries.get(slot.index())?.as_deref()?.downcast_ref()
     }
 
     /// The value, recording a tracked read.
     #[must_use]
     pub fn get<T: 'static>(&self, slot: &'static Slot<T>) -> Option<&T> {
-        self.cell(slot).map(|cell| &**cell)
+        self.entry(slot).map(|entry| match entry {
+            Entry::Tracked(cell) => &**cell,
+            Entry::Untracked(value) => value,
+        })
     }
 
-    /// The value for writing (marks the slot changed).
+    /// The value for writing (marks a tracked slot changed).
     pub fn get_mut<T: 'static>(&mut self, slot: &'static Slot<T>) -> Option<&mut T> {
-        let cell = self.entries.get_mut(slot.index())?.as_deref_mut()?.downcast_mut::<Tracked<T>>()?;
-        Some(&mut **cell)
+        let entry = self.entries.get_mut(slot.index())?.as_deref_mut()?.downcast_mut::<Entry<T>>()?;
+        Some(match entry {
+            Entry::Tracked(cell) => &mut **cell,
+            Entry::Untracked(value) => value,
+        })
     }
 
     /// The value without recording a read (handlers, polls).
     #[must_use]
     pub fn peek<T: 'static>(&self, slot: &'static Slot<T>) -> Option<&T> {
-        self.cell(slot).map(Tracked::untracked)
+        self.entry(slot).map(|entry| match entry {
+            Entry::Tracked(cell) => Tracked::untracked(cell),
+            Entry::Untracked(value) => value,
+        })
     }
 
-    /// The slot's write count (for diagnosing rebuilds).
+    /// The slot's write count (for diagnosing rebuilds); an untracked slot stays at 0.
     #[must_use]
     pub fn version<T: 'static>(&self, slot: &'static Slot<T>) -> Option<u64> {
-        self.cell(slot).map(Tracked::version)
+        self.entry(slot).map(|entry| match entry {
+            Entry::Tracked(cell) => Tracked::version(cell),
+            Entry::Untracked(_) => 0,
+        })
     }
 
     /// Registered slot count.

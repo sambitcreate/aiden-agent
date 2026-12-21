@@ -67,7 +67,7 @@ pub(crate) fn search_field_key<H: SettingsHost + 'static>(host: &mut H, event: &
 }
 
 /// Clears the search and puts the cursor back in its field.
-fn clear_search<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn clear_search(host: &mut dyn SettingsHost, tx: &mut Tx) {
     host.settings_ui_mut().search.clear();
     tx.focus(input_key(), false);
 }

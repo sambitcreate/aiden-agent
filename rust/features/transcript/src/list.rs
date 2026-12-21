@@ -1962,7 +1962,7 @@ pub fn row_keys(snap: &TranscriptSnapshot, ui: &TranscriptUi) -> Vec<String> {
 
 /// [`row_keys`] as the view plans them, with the host's live timeline
 /// ([`TranscriptSource::live_timeline`]) deciding whether the live row shows.
-pub fn host_row_keys<H: TranscriptHost>(host: &H) -> Vec<String> {
+pub fn host_row_keys(host: &dyn TranscriptHost) -> Vec<String> {
     plan_rows_with_timeline(host.transcript(), resolved_live_timeline(host), host.transcript_ui())
         .rows
         .iter()

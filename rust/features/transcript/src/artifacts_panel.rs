@@ -303,7 +303,7 @@ pub fn import_preview_copy(
 /// - restores per-page visual state into `TranscriptUi::visual_states` when returning to a page;
 /// - triggers auto-refresh when the tab is active and data is missing, stale, for an older
 ///   revision, or newly approved.
-pub fn artifacts_panel_sync<H: ArtifactsPanelHost>(host: &mut H) {
+pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
     let ws = host.artifacts_workspace().cloned();
     let active = host.artifacts_active();
     let now_ms = host.now_ms().max(0.0) as u64;
@@ -414,7 +414,7 @@ pub fn artifacts_panel_sync<H: ArtifactsPanelHost>(host: &mut H) {
 
 /// Handles a `run()`, `compose()`, or `sendPrompt()` action originating from the active artifact
 /// page (`AidenUiBlock::onAction`).
-pub fn handle_artifact_page_action<H: ArtifactsPanelHost>(host: &mut H, action: AidenUiEvaluatedAction, tx: &mut Tx) {
+pub fn handle_artifact_page_action(host: &mut dyn ArtifactsPanelHost, action: AidenUiEvaluatedAction, tx: &mut Tx) {
     let Some(ws) = host.artifacts_workspace().cloned() else { return };
     let state = host.artifacts_state().clone();
     if state.workspace_id.as_deref() != Some(ws.id.as_str()) {
@@ -476,8 +476,8 @@ pub fn handle_artifact_page_action<H: ArtifactsPanelHost>(host: &mut H, action: 
 
 /// Shows what `importPreview` answered: a ready page opens the preview dialog (focus returns to
 /// `opener_key` when it closes), a cancelled file dialog does nothing, and a failure is shown.
-pub fn show_import_preview<H: ArtifactsPanelHost>(
-    host: &mut H,
+pub fn show_import_preview(
+    host: &mut dyn ArtifactsPanelHost,
     result: Result<WorkspaceArtifactImportPreview, String>,
     opener_key: Option<String>,
 ) {

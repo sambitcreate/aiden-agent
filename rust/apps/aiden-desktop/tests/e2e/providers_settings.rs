@@ -210,8 +210,7 @@ fn agent_slider_steps_are_registered_and_the_slider_persists() {
     // The two step commands are registered and enabled while a slider exists.
     let mut next = false;
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        next = kernel.commands.dispatch(CommandId::AgentSliderNext, s, tx);
+        next = aiden_desktop::commands::run(s, CommandId::AgentSliderNext, tx);
     });
     assert!(next, "agentSlider.next dispatched through the kernel");
 

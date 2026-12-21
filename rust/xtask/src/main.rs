@@ -14,7 +14,7 @@ use aiden_xtask::paths::Repo;
 use aiden_xtask::update_model_capabilities::{
     UpdateOptions, UreqFetch, default_destination, update_model_capabilities,
 };
-use aiden_xtask::{aiden_rules, arch, hygiene, ledger, packaging, runner, seed};
+use aiden_xtask::{aiden_rules, arch, hygiene, ledger, new_feature, packaging, runner, seed};
 
 /// The milestone `ci` gates on (master plan 8.1).
 const GATE_MILESTONE: &str = "v0.7";
@@ -34,6 +34,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   test --profile <p> [-p <crate>]... [--fallback]
   arch-check
   hygiene [--warnings|--verbose]        down-only ratchets (file-size, folder-shape, ceilings, private-strings, net-trust)
+  new-feature <id>                      scaffold features/<id> and add it to the workspace manifest
   aiden-rules [--staged]                the AGENTS.md/DESIGN.md source rules (TS/CSS + Rune UI)
   catalog [check|update] [--destination <path>]
                                         validate resources/model-capabilities.json (offline), or
@@ -64,6 +65,7 @@ fn main() -> ExitCode {
         Some("test") => test_cmd(&repo, &args[1..]),
         Some("arch-check") => arch_check(&repo),
         Some("hygiene") => hygiene_cmd(&repo, &args[1..]),
+        Some("new-feature") => new_feature_cmd(&repo, &args[1..]),
         Some("aiden-rules") => aiden_rules_cmd(&repo, &args[1..]),
         Some("catalog") => catalog_cmd(&repo, &args[1..]),
         Some("model-catalog-check") => model_catalog_check_cmd(&args[1..]),
@@ -382,6 +384,19 @@ fn arch_check(repo: &Repo) -> Result<(), u8> {
     }
     println!("arch-check: {} problems", errors.len());
     if errors.is_empty() { Ok(()) } else { Err(1) }
+}
+
+fn new_feature_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
+    let [id] = args else { return Err(fail(format!("new-feature takes one id\n{USAGE}"))) };
+    let scaffold = new_feature::run(repo, id).map_err(fail)?;
+    for file in &scaffold.files {
+        println!("wrote {file}");
+    }
+    println!("next:");
+    for step in &scaffold.next {
+        println!("  {step}");
+    }
+    Ok(())
 }
 
 fn hygiene_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {

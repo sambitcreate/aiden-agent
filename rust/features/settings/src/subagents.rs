@@ -390,11 +390,11 @@ const BUILTIN_ROLES: [(&str, &str, &str); 4] = [
 
 const DEFAULT_MID_RUN_EVERY_TOOL_CALLS: i64 = 8;
 
-fn current_subagent_models(host: &impl SettingsHost) -> Object {
+fn current_subagent_models(host: &dyn SettingsHost) -> Object {
     host.settings_raw().and_then(|v| v.get("subagentModels").and_then(Value::as_object).cloned()).unwrap_or_default()
 }
 
-fn current_subagent_watchdog(host: &impl SettingsHost) -> Object {
+fn current_subagent_watchdog(host: &dyn SettingsHost) -> Object {
     host.settings_raw().and_then(|v| v.get("subagentWatchdog").and_then(Value::as_object).cloned()).unwrap_or_default()
 }
 
@@ -526,7 +526,7 @@ fn effective_scope(current: &Object) -> (String, Vec<String>, bool) {
 }
 
 /// `commit(nextDraft, description, allowUndo)` (`subagent-models-settings.tsx`).
-fn commit_models_with<H: SettingsHost>(host: &mut H, draft: Option<Object>, summary: &str, allow_undo: bool) {
+fn commit_models_with(host: &mut dyn SettingsHost, draft: Option<Object>, summary: &str, allow_undo: bool) {
     let previous = host.settings_raw().and_then(|v| v.get("subagentModels").cloned()).filter(|v| !v.is_null());
     let payload = draft.as_ref().and_then(normalize_models_for_save);
     match host.set_subagent_models(payload) {
@@ -539,12 +539,12 @@ fn commit_models_with<H: SettingsHost>(host: &mut H, draft: Option<Object>, summ
     }
 }
 
-fn commit_models<H: SettingsHost>(host: &mut H, draft: Object, summary: &str) {
+fn commit_models(host: &mut dyn SettingsHost, draft: Object, summary: &str) {
     commit_models_with(host, Some(draft), summary, true);
 }
 
 /// `commit(nextDraft, summary)` (`subagent-watchdog-settings.tsx`).
-fn commit_watchdog<H: SettingsHost>(host: &mut H, draft: Object, summary: &str) {
+fn commit_watchdog(host: &mut dyn SettingsHost, draft: Object, summary: &str) {
     let previous = host.settings_raw().and_then(|v| v.get("subagentWatchdog").cloned()).filter(|v| !v.is_null());
     let payload = normalize_watchdog_for_save(&draft);
     host.settings_ui_mut().subagents.watchdog_error = None;
@@ -569,7 +569,7 @@ fn error_message(err: &str, fallback: &str) -> String {
 }
 
 /// The Undo button of the latest Settings → Subagents success toast (`action.onClick`).
-pub fn undo_from_toast<H: SettingsHost>(host: &mut H) {
+pub fn undo_from_toast(host: &mut dyn SettingsHost) {
     let Some(undo) = host.settings_ui_mut().subagents.pending_undo.take() else {
         return;
     };
@@ -612,7 +612,7 @@ pub fn undo_from_toast<H: SettingsHost>(host: &mut H) {
 }
 
 /// A toast action the Subagents pages own; `true` when handled.
-pub fn toast_action<H: SettingsHost>(host: &mut H, action_id: &str) -> bool {
+pub fn toast_action(host: &mut dyn SettingsHost, action_id: &str) -> bool {
     if action_id != SUBAGENT_UNDO_TOAST_ACTION {
         return false;
     }
@@ -742,8 +742,8 @@ fn effort_options() -> Vec<(String, String)> {
 }
 
 /// `updateRoleOverride` / `updateCustomAgentOverride`: merges `patch` into `map_key[name]`.
-fn update_override<H: SettingsHost>(
-    host: &mut H,
+fn update_override(
+    host: &mut dyn SettingsHost,
     map_key: &str,
     name: &str,
     model: Option<Option<String>>,
@@ -867,7 +867,7 @@ fn code_well(label: &str, body: &str, look: &Look) -> El {
     )
 }
 
-fn host_viewport(host: &impl SettingsHost) -> (f32, f32) {
+fn host_viewport(host: &dyn SettingsHost) -> (f32, f32) {
     (host.viewport_width().max(640.0), host.settings_viewport_height().max(600.0))
 }
 

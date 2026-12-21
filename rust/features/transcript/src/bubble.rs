@@ -57,7 +57,7 @@ pub fn hover_tip<H: TranscriptHost + 'static>(el: El, key: &str, tip: String, su
 }
 
 /// The hover surface `key` in the transcript's scope for `suppressed`.
-pub fn hover_visible<H: TranscriptHost>(host: &H, key: &str, suppressed: bool) -> bool {
+pub fn hover_visible(host: &dyn TranscriptHost, key: &str, suppressed: bool) -> bool {
     let ui = host.transcript_ui();
     ui.hover.visible(&format!("hover:{key}"), ui.hover.scope(suppressed))
 }

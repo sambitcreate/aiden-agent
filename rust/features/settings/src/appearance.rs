@@ -168,14 +168,14 @@ fn message_or(message: String, fallback: &str) -> String {
 }
 
 /// `update(updater)`: applies an edit to every window at once and schedules its save.
-pub fn update<H: SettingsHost>(host: &mut H, edit: impl FnOnce(&mut AppearanceConfig)) {
+pub fn update(host: &mut dyn SettingsHost, edit: impl FnOnce(&mut AppearanceConfig)) {
     let Some(mut config) = host.appearance_config().cloned() else { return };
     let revision = host.settings_ui_mut().appearance.begin();
     edit(&mut config);
     apply_revision(host, config, revision);
 }
 
-fn apply_revision<H: SettingsHost>(host: &mut H, config: AppearanceConfig, revision: u64) {
+fn apply_revision(host: &mut dyn SettingsHost, config: AppearanceConfig, revision: u64) {
     host.preview_appearance(&config);
     let due = host.now_ms() + SAVE_DEBOUNCE_MS;
     let ui = &mut host.settings_ui_mut().appearance;
@@ -184,7 +184,7 @@ fn apply_revision<H: SettingsHost>(host: &mut H, config: AppearanceConfig, revis
 }
 
 /// Runs a save whose quiet period has passed. The app calls it on its tick.
-pub fn tick<H: SettingsHost>(host: &mut H) {
+pub fn tick(host: &mut dyn SettingsHost) {
     let due = host.settings_ui().appearance.save_due_ms;
     if due.is_some_and(|due| host.now_ms() >= due) {
         flush(host);
@@ -192,7 +192,7 @@ pub fn tick<H: SettingsHost>(host: &mut H) {
 }
 
 /// Saves the pending config now (`queueSave`): Retry, and leaving the page with unsaved edits.
-pub fn flush<H: SettingsHost>(host: &mut H) {
+pub fn flush(host: &mut dyn SettingsHost) {
     let ui = &mut host.settings_ui_mut().appearance;
     ui.save_due_ms = None;
     let Some((config, revision)) = ui.pending_save.clone() else { return };
@@ -209,7 +209,7 @@ pub fn flush<H: SettingsHost>(host: &mut H) {
 }
 
 /// The banner's Retry.
-pub fn retry<H: SettingsHost>(host: &mut H) {
+pub fn retry(host: &mut dyn SettingsHost) {
     if host.settings_ui().appearance.pending_save.is_none() {
         return;
     }
@@ -218,12 +218,12 @@ pub fn retry<H: SettingsHost>(host: &mut H) {
 }
 
 /// A native theme-source change is running (the host owes [`theme_source_finished`]).
-pub fn mode_change_running<H: SettingsHost>(host: &H) -> bool {
+pub fn mode_change_running(host: &dyn SettingsHost) -> bool {
     host.settings_ui().appearance.running.is_some()
 }
 
 /// `changeMode`: claims the intent, shows the mode at once and queues the native change.
-pub fn change_mode<H: SettingsHost>(host: &mut H, mode: AppearanceMode) {
+pub fn change_mode(host: &mut dyn SettingsHost, mode: AppearanceMode) {
     let Some(config) = host.appearance_config() else { return };
     let saved = config.mode;
     let ui = &host.settings_ui().appearance;
@@ -238,7 +238,7 @@ pub fn change_mode<H: SettingsHost>(host: &mut H, mode: AppearanceMode) {
     start_next(host);
 }
 
-fn start_next<H: SettingsHost>(host: &mut H) {
+fn start_next(host: &mut dyn SettingsHost) {
     loop {
         let ui = &mut host.settings_ui_mut().appearance;
         if ui.running.is_some() {
@@ -263,7 +263,7 @@ fn settle(ui: &mut AppearanceUi, revision: u64) {
 }
 
 /// The host's report that the running `setThemeSource` finished (`Err` carries its message).
-pub fn theme_source_finished<H: SettingsHost>(host: &mut H, result: Result<(), String>) {
+pub fn theme_source_finished(host: &mut dyn SettingsHost, result: Result<(), String>) {
     let Some(job) = host.settings_ui_mut().appearance.running.take() else { return };
     let current = job.revision == host.settings_ui().appearance.revision;
     match (job.phase, result, current) {
@@ -289,7 +289,7 @@ pub fn theme_source_finished<H: SettingsHost>(host: &mut H, result: Result<(), S
 }
 
 /// `changeTheme`: both looks take the preset's variants.
-pub fn change_theme<H: SettingsHost>(host: &mut H, preset: PresetId) {
+pub fn change_theme(host: &mut dyn SettingsHost, preset: PresetId) {
     update(host, |c| {
         c.light = preset_variant(preset, Scheme::Light);
         c.dark = preset_variant(preset, Scheme::Dark);
@@ -297,7 +297,7 @@ pub fn change_theme<H: SettingsHost>(host: &mut H, preset: PresetId) {
 }
 
 /// `changeChatWidth`.
-pub fn change_chat_width<H: SettingsHost>(host: &mut H, width: ChatWidth) {
+pub fn change_chat_width(host: &mut dyn SettingsHost, width: ChatWidth) {
     if host.appearance_config().is_some_and(|c| c.chat_width == width) {
         return;
     }
@@ -305,13 +305,13 @@ pub fn change_chat_width<H: SettingsHost>(host: &mut H, width: ChatWidth) {
 }
 
 /// The mode the radios show: the pending choice, else the saved one.
-pub fn shown_mode<H: SettingsHost>(host: &H) -> Option<AppearanceMode> {
+pub fn shown_mode(host: &dyn SettingsHost) -> Option<AppearanceMode> {
     let saved = host.appearance_config()?.mode;
     Some(host.settings_ui().appearance.requested.map_or(saved, |(m, _)| m))
 }
 
 /// The scheme the tiles preview: a just-requested Light or Dark, else the applied scheme.
-pub fn tile_scheme<H: SettingsHost>(host: &H) -> Scheme {
+pub fn tile_scheme(host: &dyn SettingsHost) -> Scheme {
     match host.settings_ui().appearance.requested {
         Some((AppearanceMode::Light, _)) => Scheme::Light,
         Some((AppearanceMode::Dark, _)) => Scheme::Dark,
@@ -733,7 +733,7 @@ const ACCENT_DOT_SHADOW: [aiden_theme::ShadowSpec; 2] = [
 ];
 
 /// `showsBotToolActivity(config.showToolActivity, bots)`.
-pub fn shows_tool_activity<H: SettingsHost>(host: &H, config: &AppearanceConfig) -> bool {
+pub fn shows_tool_activity(host: &dyn SettingsHost, config: &AppearanceConfig) -> bool {
     config.show_tool_activity.unwrap_or_else(|| host.bots_detailed_activity())
 }
 
@@ -953,7 +953,7 @@ pub fn choose<H: SettingsHost>(host: &mut H, which: OpenSelect, value: &str) {
 
 /// The key of the marker that scrolls to the Links row, while Settings is open at the `links`
 /// anchor and the row is mounted. Each request has its own key, so a new jump scrolls again.
-pub(crate) fn links_anchor_key<H: SettingsHost>(host: &H) -> Option<String> {
+pub(crate) fn links_anchor_key(host: &dyn SettingsHost) -> Option<String> {
     let ui = host.settings_ui();
     let request = (ui.section == aiden_settings_core::SettingsSection::Links).then_some(ui.anchor).flatten()?;
     host.browser_link_opening().is_some().then(|| format!("appearance-links-anchor-{request}"))

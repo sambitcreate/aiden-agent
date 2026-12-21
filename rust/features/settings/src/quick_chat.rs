@@ -67,7 +67,7 @@ pub fn current_default_persistence<H: SettingsHost>(host: &H) -> &'static str {
 
 /// Stored `quickChatKeepOpenOnBlur` value, defaulting to `true`.
 #[must_use]
-pub fn current_keep_open_on_blur<H: SettingsHost>(host: &H) -> bool {
+pub fn current_keep_open_on_blur(host: &dyn SettingsHost) -> bool {
     host.app_settings().and_then(|s| s.extra.get("quickChatKeepOpenOnBlur")).and_then(|v| v.as_bool()) != Some(false)
 }
 
@@ -89,7 +89,7 @@ pub fn save_default_persistence<H: SettingsHost>(host: &mut H, value: &str) {
 }
 
 /// Persist a `quickChatKeepOpenOnBlur` toggle.
-pub fn save_keep_open_on_blur<H: SettingsHost>(host: &mut H, checked: bool) {
+pub fn save_keep_open_on_blur(host: &mut dyn SettingsHost, checked: bool) {
     if let Err(err) = host.save_settings(&json!({ "quickChatKeepOpenOnBlur": checked })) {
         let msg = if err.trim().is_empty() { copy::SAVE_ERROR } else { &err };
         host.toast_error(msg, None);
@@ -173,7 +173,8 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         keep_open,
         move |s: &mut H| {
             if s.app_settings().is_some() {
-                save_keep_open_on_blur(s, !current_keep_open_on_blur(s));
+                let next = !current_keep_open_on_blur(s);
+                save_keep_open_on_blur(s, next);
             }
         },
         p,

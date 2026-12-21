@@ -460,15 +460,13 @@ fn environment_keeps_its_tabs_width_and_open_state_across_a_relaunch_and_answers
 
     // Toggle closed then open via environment.toggle.
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        assert!(kernel.commands.dispatch(aiden_keymap::CommandId::EnvironmentToggle, s, tx));
+        assert!(aiden_desktop::commands::run(s, aiden_keymap::CommandId::EnvironmentToggle, tx));
     });
     app.pump();
     assert!(app.role("complementary", "Environment work surface").is_none());
 
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        assert!(kernel.commands.dispatch(aiden_keymap::CommandId::EnvironmentToggle, s, tx));
+        assert!(aiden_desktop::commands::run(s, aiden_keymap::CommandId::EnvironmentToggle, tx));
     });
     app.pump();
     let panel_node = app.role("complementary", "Environment work surface").expect("panel reopened");

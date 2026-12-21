@@ -232,7 +232,7 @@ pub fn friendly_tailscale_error(raw: &str, host_label: &str) -> String {
 }
 
 /// Closes any open pairing window when leaving Settings or unmounting Remote Access.
-pub fn close_open_pairing<H: SettingsHost>(host: &mut H) {
+pub fn close_open_pairing(host: &mut dyn SettingsHost) {
     let session_id = {
         let ui = &mut host.settings_ui_mut().remote;
         let id = ui.pairing.take().map(|p| p.pairing_session_id);
@@ -251,7 +251,7 @@ pub fn close_open_pairing<H: SettingsHost>(host: &mut H) {
 /// `AIDEN_REMOTE_LIVE_POLL_MS`; each fetch re-reads the host and re-runs
 /// [`sync_remote_snapshot`] so a finished, replaced or closed pairing window settles. Returns
 /// whether a fetch ran and when the next one is due (epoch ms).
-pub fn tick_live_poll<H: SettingsHost>(host: &mut H, on_page: bool, now_ms: u64) -> (bool, Option<u64>) {
+pub fn tick_live_poll(host: &mut dyn SettingsHost, on_page: bool, now_ms: u64) -> (bool, Option<u64>) {
     let activity = crate::remote_access::WindowActivity::active();
     let ui = &mut host.settings_ui_mut().remote;
     let before = ui.poller.fetches();
@@ -276,7 +276,7 @@ pub fn tick_live_poll<H: SettingsHost>(host: &mut H, on_page: bool, now_ms: u64)
 
 /// Synchronizes transient Remote Access UI state against the latest snapshot (mirrors the
 /// React `useEffect`s for `displayNameDraft`, `takeoverReview`, and `pairingLifecycle`).
-pub fn sync_remote_snapshot<H: SettingsHost>(host: &mut H) {
+pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
     let Some(Ok(snapshot)) = host.remote_access_snapshot() else {
         return;
     };
@@ -358,8 +358,8 @@ pub fn sync_remote_snapshot<H: SettingsHost>(host: &mut H) {
     }
 }
 
-fn begin_pairing<H: SettingsHost>(
-    host: &mut H,
+fn begin_pairing(
+    host: &mut dyn SettingsHost,
     transport: RemotePairingTransport,
     review: Option<RemoteSetupReview>,
 ) -> bool {
@@ -451,7 +451,7 @@ fn display_name_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut ui.display_name_draft
 }
 
-fn set_display_name_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_display_name_focus(host: &mut dyn SettingsHost, on: bool) {
     if on
         && host.settings_ui().remote.display_name_synced_from.is_none()
         && let Some(Ok(snap)) = host.remote_access_snapshot()
@@ -806,7 +806,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         display_name_access::<H>,
         "",
         (false, busy.is_some()),
-        Focus { focused: ui.display_name_focused, set: set_display_name_focus::<H> },
+        Focus { focused: ui.display_name_focused, set: |h: &mut H, on| set_display_name_focus(h, on) },
         p,
         t,
     )

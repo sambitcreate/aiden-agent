@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -27,7 +26,7 @@ use aiden_feature_transcript::{TranscriptSnapshot, TranscriptUi};
 use aiden_generation_core::contracts::{GenerationOwner, GenerationOwnerKind, MemoryFactsPort};
 use aiden_generation_core::prompt_cache::StableHeadRegistry;
 use aiden_json::{Object, Value};
-use aiden_kernel::Kernel;
+use aiden_kernel::{Kernel, KernelHost};
 use aiden_profile::WriteAllowlist;
 use aiden_providers::discovery::ModelDiscovery;
 use aiden_settings_core::{AppSettings, SettingsSection};
@@ -44,6 +43,7 @@ use crate::core::external_editors::{
     ExternalEditorsState, OpenFolderInEditor, PREFERRED_EDITOR_STORAGE_KEY, ResolvedExternalEditor,
     SystemEditorLauncher, discover_external_editors, open_folder_in_external_editor,
 };
+use crate::kernel_features::{FRAME_SEEN, TITLE_REVEAL_UNTIL, TRANSCRIPT_POLL, seen};
 use crate::providers::ProvidersState;
 use crate::turns::DesktopOwedTurnHost;
 use crate::turns::generation::{
@@ -484,7 +484,9 @@ pub struct App {
     pub paths: AppPaths,
     pub env: LaunchEnv,
     pub services: Services,
-    pub kernel: Rc<Kernel<App>>,
+    /// The feature registry: state slots, commands, overlays and poll stages
+    /// (`crate::kernel_features`). New window state goes in a slot, not in a field here.
+    pub kernel: Kernel<App>,
     // Navigation.
     pub history: Vec<Route>,
     /// Per-history-entry `aidenBotList` flag (`renderer/lib/bot-routes.ts`), kept parallel to [`Self::history`].
@@ -523,9 +525,6 @@ pub struct App {
     /// The chat's shared math engine (`renderer/lib/markdown-math.ts`): loaded at launch, so
     /// every reply's Markdown typesets formulas and a re-parse reuses its formula cache.
     pub markdown_math: std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>,
-    /// The transcript deadline `poll` last asked a frame for (a reveal release, a fold landing,
-    /// Copied expiring, the jump button showing): reaching it redraws even when no state changed.
-    pub transcript_due: Option<f64>,
     /// NOTE Gate-e2e2: fixed-period `poll` wakes, one pending deadline per source (an idle
     /// window stops polling every frame once a turn ends).
     pub periodic_wakes: crate::periodic_wake::PeriodicWakes,
@@ -536,9 +535,6 @@ pub struct App {
     /// Cached fork-summary card for the open local chat (populated by [`Self::reload_transcript`]),
     /// so per-tick Find-in-chat fingerprinting and painting never re-read the chat JSON from disk.
     pub(crate) open_chat_fork_summary: Option<aiden_feature_transcript::fork_summary::ForkSummary>,
-    /// Last O(1) digest of the non-`messages` live/overlay transcript fields populated by
-    /// [`Self::sync`], used to bump [`Self::transcript_find_rev`] only when those fields change.
-    transcript_live_digest: u64,
     pub composer: ComposerState,
     pub composer_snap: ComposerSnapshot,
     /// The open chat's approvals (the card above the composer).
@@ -556,8 +552,6 @@ pub struct App {
     pub dictation_pill: aiden_feature_voice::pill::DictationPillState,
     /// Global dictation + composer voice runtime (R-voice): hotkey, recorder, transcription, paste.
     pub dictation: crate::dictation::DictationRuntime,
-    /// Manual on-device model downloads in flight (R-voice).
-    pub voice_downloads: Vec<(String, std::sync::mpsc::Receiver<crate::hosts::voice::ModelDownloadDone>)>,
     /// Text-to-Speech / Read Aloud runtime (`aiden-tts`).
     pub tts: crate::tts::DesktopTtsState,
     /// NOTE Fix-H1-live: Aiden Live voice runtime, views and app-control window port.
@@ -568,8 +562,6 @@ pub struct App {
     pub models_ui: ModelsUi,
     /// Settings → Agent Slider (`agent-slider-settings.tsx`).
     pub slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi,
-    /// The Agent Slider page's one action toast (`id: "agent-slider-action"`).
-    pub slider_action_toast: Option<aiden_ui::toast::ToastId>,
     pub providers_ui: ProvidersUi,
     pub foundation_models_ui: crate::foundation_models::FoundationModelsUi,
     /// The ready-to-show gate passed (`ready-to-show`).
@@ -589,12 +581,6 @@ pub struct App {
     pub(crate) draft_workspaces: HashMap<String, String>,
     /// NOTE R-git2: `createFirstMessageCommitter` for this window (`turns::first_message`).
     pub(crate) first_message_committer: Option<Arc<crate::turns::first_message::DesktopFirstMessageCommitter>>,
-    /// The system appearance the last frame saw (`nativeTheme.shouldUseDarkColors`); the view
-    /// records it and `poll` applies a change.
-    pub system_dark_seen: std::cell::Cell<Option<bool>>,
-    /// The system's `prefers-reduced-motion` the last frame saw; `poll` applies a change, so a
-    /// "System" Reduce Motion preference follows the OS as the TS appearance engine does.
-    pub system_reduced_motion_seen: std::cell::Cell<Option<bool>>,
     /// The system reduced-motion state `apply_appearance` resolves "System" against.
     pub system_reduced_motion: bool,
     /// The window's size now (starts at the launch size).
@@ -604,8 +590,6 @@ pub struct App {
     bindings: aiden_keymap::overrides::EffectiveBindings,
     /// The profile's canonical keybinding overrides.
     keybinding_overrides: aiden_keymap::overrides::KeybindingOverrides,
-    /// The root's size the last frame laid out at; `poll` applies a change.
-    viewport_seen: std::cell::Cell<Option<(f32, f32)>>,
     /// Wired shell/composer/transcript pure cores (lifecycle, window controls, navigation,
     /// readiness, guarded history, drafts, broadcasts, transcript image handler).
     pub shell_cores: crate::shell_wiring::ShellCores,
@@ -613,14 +597,10 @@ pub struct App {
     pub menu: crate::menu::Menu,
     /// The tracked `main-window-state.json` state and its pending debounced write.
     pub window_state: crate::window_state::WindowState,
-    /// Pending in-window fallback popup menu for platforms without native popups (`on_popup_menu`).
-    pub popup_menu: Option<rune::PopupMenuRequest>,
     /// Last seen stored chat titles, to emit [`TitleReveal`] only on changes after startup.
     pub(crate) known_titles: HashMap<String, String>,
     /// Active generated-title reveal animation for the sidebar row and header host.
     pub title_reveal: Option<TitleReveal>,
-    /// Host clock (ms) when `title_reveal` expires.
-    pub title_reveal_until_ms: Option<f64>,
     /// Discovered external editors and preferred editor choice (`Open` top-bar control).
     pub external_editors: ExternalEditorsState,
     /// State of the "Choose editor" menu in the top bar while open.
@@ -643,8 +623,6 @@ pub struct App {
     pub git_watch: crate::git_queries::GitWatch,
     /// NOTE R-git-wt: the sidebar's Delete worktree… confirmation.
     pub worktree_delete: crate::worktree_delete::WorktreeDeleteState,
-    /// The sidebar's Remove “name” confirmation.
-    pub workspace_remove: crate::workspace_remove::WorkspaceRemoveState,
     /// Floating Quick Chat window & state machine (v0.2).
     pub quick_chat: crate::quick_chat::FloatingChatState,
     /// Shared bridge connecting the main `App` to the secondary Quick Chat Rune window.
@@ -1511,7 +1489,7 @@ impl App {
             },
         ));
         let mut app = Self {
-            kernel: Rc::new(kernel),
+            kernel,
             history: vec![Route::Home],
             bot_list_history: vec![false],
             history_index: 0,
@@ -1552,12 +1530,10 @@ impl App {
                 engine.borrow_mut().load();
                 engine
             },
-            transcript_due: None,
             periodic_wakes: Default::default(),
             transcript: TranscriptSnapshot::default(),
             transcript_find_rev: 0,
             open_chat_fork_summary: None,
-            transcript_live_digest: 0,
             // The slash palette sizes to the window (`App::set_viewport` keeps it current).
             composer: ComposerState { viewport: [env.viewport.0, env.viewport.1], ..ComposerState::default() },
             composer_snap: ComposerSnapshot::default(),
@@ -1574,7 +1550,6 @@ impl App {
                 env.clock.clone(),
                 env.platform,
             ),
-            voice_downloads: Vec::new(),
             tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
             // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).
             live: crate::live::LiveDesktop::new(&paths.user_data, &services, &env),
@@ -1582,7 +1557,6 @@ impl App {
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
-            slider_action_toast: None,
             providers_ui: ProvidersUi::default(),
             foundation_models_ui: crate::foundation_models::FoundationModelsUi::default(),
             ready: false,
@@ -1594,22 +1568,17 @@ impl App {
             detached_sends: HashMap::new(),
             draft_workspaces: HashMap::new(),
             first_message_committer: None,
-            system_dark_seen: std::cell::Cell::new(None),
-            system_reduced_motion_seen: std::cell::Cell::new(None),
             system_reduced_motion: false,
             viewport: env.viewport,
             bindings: aiden_keymap::overrides::effective_bindings(aiden_keymap::overrides::Undefined, None),
             keybinding_overrides: aiden_keymap::overrides::normalize_keybinding_overrides(
                 aiden_keymap::overrides::Undefined,
             ),
-            viewport_seen: std::cell::Cell::new(None),
             shell_cores,
             menu: crate::menu::Menu::default(),
             window_state,
-            popup_menu: None,
             known_titles: HashMap::new(),
             title_reveal: None,
-            title_reveal_until_ms: None,
             external_editors,
             editor_menu: None,
             shortcuts_dialog: None,
@@ -1622,7 +1591,6 @@ impl App {
             git_queries: crate::git_queries::GitQueries::new(),
             git_watch: crate::git_queries::GitWatch::new(),
             worktree_delete: crate::worktree_delete::WorktreeDeleteState::default(),
-            workspace_remove: crate::workspace_remove::WorkspaceRemoveState::default(),
             quick_chat: crate::quick_chat::FloatingChatState::default(),
             quick_chat_bridge: Arc::new(crate::quick_chat::QuickChatBridge::new()),
             mention_index: crate::mention_index::MentionIndex::default(),
@@ -2402,7 +2370,9 @@ impl App {
                             && *previous != chat.title
                         {
                             self.title_reveal = Some(TitleReveal::new(&chat.id, previous, &chat.title));
-                            self.title_reveal_until_ms = Some(until);
+                            if let Some(ends) = self.kernel.slots.get_mut(&TITLE_REVEAL_UNTIL) {
+                                *ends = Some(until);
+                            }
                         }
                     }
                 }
@@ -2428,7 +2398,7 @@ impl App {
         let providers = &self.providers_ui;
         self.shell.dialog.is_some()
             || self.onboarding_ui.open
-            || self.settings_ui.whats_new.open
+            || self.kernel.overlays.is_open(crate::updates_ui::WHATS_NEW_OVERLAY)
             || self.shortcuts_dialog.is_some()
             || self.command_palette.is_some()
             || self.chat_copy_export.modal_open()
@@ -3175,8 +3145,17 @@ impl App {
 
     /// The view saw the root laid out at `size`; a change is applied on the next poll.
     pub fn observe_viewport(&self, size: (f32, f32)) {
-        if self.viewport_seen.replace(Some(size)) != Some(size) && size != self.viewport {
+        let Some(seen) = self.kernel.slots.peek(&FRAME_SEEN) else { return };
+        if seen.viewport.replace(Some(size)) != Some(size) && size != self.viewport {
             self.services.wake.wake();
+        }
+    }
+
+    /// The generated-title reveal is over.
+    pub(crate) fn end_title_reveal(&mut self) {
+        self.title_reveal = None;
+        if let Some(ends) = self.kernel.slots.get_mut(&TITLE_REVEAL_UNTIL) {
+            *ends = None;
         }
     }
 
@@ -3300,8 +3279,8 @@ impl App {
 
     fn refresh_transcript_find_rev(&mut self) {
         let digest = self.compute_transcript_live_digest();
-        if digest != self.transcript_live_digest {
-            self.transcript_live_digest = digest;
+        let seen = self.kernel.slots.get_mut(&TRANSCRIPT_POLL);
+        if seen.map(|poll| std::mem::replace(&mut poll.live_digest, digest)) != Some(digest) {
             self.bump_transcript_find_rev();
         }
     }
@@ -4285,8 +4264,7 @@ impl App {
         self.services.prompt_caches.forget(chat_id);
         self.known_titles.remove(chat_id);
         if self.title_reveal.as_ref().is_some_and(|r| r.chat_id == chat_id) {
-            self.title_reveal = None;
-            self.title_reveal_until_ms = None;
+            self.end_title_reveal();
         }
         if let Ok(mut folders) = self.services.tool_folders.lock() {
             folders.remove(chat_id);
@@ -4450,12 +4428,12 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     aiden_feature_composer::sync_picker_queries(s);
     // A typed path answered after the keystroke's frame: draw its row now.
     changed |= inspect_seq != s.composer.picker.inspect_seq;
-    if let Some(size) = s.viewport_seen.get().filter(|size| *size != s.viewport) {
+    if let Some(size) = seen(s, |frame| frame.viewport.get()).filter(|size| *size != s.viewport) {
         s.set_viewport(size, tx);
         s.sync();
         changed = true;
     }
-    if let Some(dark) = s.system_dark_seen.get().filter(|dark| *dark != s.env.dark) {
+    if let Some(dark) = seen(s, |frame| frame.dark.get()).filter(|dark| *dark != s.env.dark) {
         // The system switched light/dark: "System" appearance follows it.
         s.env.dark = dark;
         s.apply_appearance();
@@ -4464,7 +4442,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         s.sync();
         changed = true;
     }
-    if let Some(reduced) = s.system_reduced_motion_seen.get().filter(|r| *r != s.system_reduced_motion) {
+    if let Some(reduced) = seen(s, |frame| frame.reduced_motion.get()).filter(|r| *r != s.system_reduced_motion) {
         // The system's Reduce Motion changed: a "System" preference follows it.
         s.system_reduced_motion = reduced;
         s.apply_appearance();
@@ -4515,7 +4493,8 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     }
     // A deadline that came due redraws: the view reads the clock (the jump button's show delay)
     // without any state changing. Only a due deadline does, so an idle window stays idle.
-    if s.transcript_due.take().is_some_and(|due| s.now() as f64 >= due) {
+    let due = s.kernel.slots.get_mut(&TRANSCRIPT_POLL).and_then(|poll| poll.due.take());
+    if due.is_some_and(|due| s.now() as f64 >= due) {
         changed = true;
     }
     if !s
@@ -4535,7 +4514,9 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     if let Some(next) = next {
         let wait = (next - s.now() as f64).clamp(1.0, 1_000.0);
         tx.wake_after(std::time::Duration::from_millis(wait as u64));
-        s.transcript_due = Some(next);
+        if let Some(poll) = s.kernel.slots.get_mut(&TRANSCRIPT_POLL) {
+            poll.due = Some(next);
+        }
     }
     changed |= crate::remote_access::tick(s, tx, now);
     let approvals_answered_before = s.approvals.answered;
@@ -4555,65 +4536,8 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         let wait_ms = (due - mod_now_ms).clamp(1.0, 1_000.0);
         tx.wake_after(std::time::Duration::from_millis(wait_ms as u64));
     }
-    if s.modal_open() {
-        if aiden_shell::hover_preview::cancel(s) {
-            changed = true;
-        }
-    } else if aiden_shell::hover_preview::tick(s, mod_now_ms, tx) {
-        changed = true;
-    }
-    if let Some(until) = s.title_reveal_until_ms {
-        let now_ms = s.now() as f64;
-        if now_ms >= until {
-            s.title_reveal = None;
-            s.title_reveal_until_ms = None;
-            changed = true;
-        } else {
-            let wait = (until - now_ms).clamp(1.0, 1_000.0);
-            tx.wake_after(std::time::Duration::from_millis(wait as u64));
-        }
-    }
-    // NOTE R-misc3: `AskUserQuestionCountdown` owns a one-second tick (`setInterval(…, 1000)`);
-    // the docked countdown re-reads its deadline each second and disappears at zero.
-    if let Some(deadline) = s
-        .composer_snap
-        .question
-        .as_ref()
-        .and_then(|q| q.expires_at.as_deref())
-        .and_then(crate::turns::interrupted::parse_rfc3339_utc_ms)
-    {
-        let now_ms = s.now();
-        let left = (deadline - now_ms).max(0);
-        let next = (left > 0).then_some(left);
-        if next.map(|ms| (ms + 999) / 1000) != s.composer_snap.question_ms_left.map(|ms| (ms + 999) / 1000) {
-            changed = true;
-        }
-        s.composer_snap.question_ms_left = next;
-        if left > 0 {
-            let to_next_second = match left % 1000 {
-                0 => 1000,
-                rem => rem,
-            };
-            tx.wake_after(std::time::Duration::from_millis(to_next_second as u64));
-        }
-    }
-    // NOTE R-misc3: the sidebar banner's "Restarting…" latch ends 10 s after an accepted restart
-    // (`window.setTimeout(() => setRestarting(false), 10_000)` in `chat-sidebar.tsx`).
-    if let Some(started) = s.settings_ui.update_banner.restarting_since_ms {
-        let due = started + aiden_feature_settings::update_banner::RESTART_TIMEOUT_MS;
-        let now_ms = s.now();
-        if now_ms >= due {
-            aiden_feature_settings::update_banner::sync_update_banner(s);
-            changed = true;
-        } else {
-            tx.wake_after(std::time::Duration::from_millis((due - now_ms).clamp(1, 1_000) as u64));
-        }
-    }
-    changed |= crate::updates_ui::poll(s, tx);
-    changed |= crate::quick_view::poll(s, tx);
-    changed |= crate::foundation_models::tick(s, tx);
-    // The palette's polite result count settles 500 ms after it last changed.
-    changed |= crate::command_palette::tick(s, tx);
+    // Title reveal, countdowns, update latches, hover preview, Quick View and the palette's count.
+    changed |= s.run_lifecycle(tx);
     let was_closing = s.terminal.is_closing();
     // The cursor blinks only while the terminal input has focus (`shouldBlinkTerminalCursor`).
     s.terminal.input_focused = tx.focus_within(crate::terminal::TERMINAL_INPUT_KEY);

@@ -6,5 +6,14 @@ xtask = "run --quiet --locked -p aiden-xtask --"
 # 2 MiB default no longer fits debug builds of the desktop e2e harness: `App` is ~75 KB and
 # debug frames keep several copies while launching and mounting (~2.1 MB measured, 2026-12-09).
 # An explicit RUST_MIN_STACK in the environment still wins.
+#
+# W4-4 (Owner Q6):
+# - MACOSX_DEPLOYMENT_TARGET = "13.0" enables LC_DYLD_CHAINED_FIXUPS (~19M fewer pre-main
+#   instructions on macOS) and aligns the Rust minimum deployment target to macOS 13.
+# - LIBSQLITE3_FLAGS trims unused SQLite extensions/subsystems (FTS3, RTREE, DBSTAT_VTAB, STAT4,
+#   SOUNDEX, deprecated/shared-cache/TCL vars) while explicitly KEEPING SQLITE_ENABLE_FTS5
+#   (required by aiden-memory) and SQLITE_ENABLE_JSON1 (required by aiden-bot-runtime).
 [env]
 RUST_MIN_STACK = { value = "8388608", force = false }
+MACOSX_DEPLOYMENT_TARGET = { value = "13.0", force = false }
+LIBSQLITE3_FLAGS = { value = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_STAT4 -USQLITE_SOUNDEX -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_JSON1 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_TCL_VARIABLE -DSQLITE_LIKE_DOESNT_MATCH_BLOBS", force = false }

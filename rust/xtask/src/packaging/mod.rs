@@ -5,6 +5,7 @@
 //! argv arrays (never a shell). Packaging never performs network downloads and never bundles
 //! secrets or PostHog keys unless an explicit distribution build path supplies them.
 
+pub mod audit;
 pub mod helpers;
 pub mod linux;
 pub mod macos;

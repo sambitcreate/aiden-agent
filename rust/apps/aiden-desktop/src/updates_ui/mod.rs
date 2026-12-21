@@ -8,6 +8,7 @@ use aiden_feature_settings::host::SettingsHost;
 use aiden_feature_settings::whats_new_dialog;
 use aiden_icons::lucide;
 use aiden_json::Value;
+use aiden_kernel::{Feature, KernelBuilder, KernelError, OverlayRegistration};
 use aiden_shell::host::TopBarUpdatePill;
 use aiden_shell::recovery::RecoveryAction;
 use aiden_theme::generated::RADII;
@@ -18,10 +19,11 @@ use aiden_updater::{
     ManualCheckAction, UpdateToastStage, format_download_progress, is_dev_or_prerelease_version, should_show_whats_new,
     update_fault_detail, update_restart_error,
 };
-use rune::{Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, Tx, col, el, icon, row, text};
 
 use crate::app::App;
 use crate::hosts::kit;
+use crate::kernel_features::DIALOG_LAYER;
 use crate::view::PORTAL_PAINT_ORDER;
 
 /// Floating container key for the persistent update progress toast.
@@ -43,6 +45,33 @@ pub const UPDATE_TOAST_RETRY_KEY: &str = "update-progress-retry";
 pub const PULSE_DURATION_MS: i64 = 600;
 const TOAST_WIDTH: f32 = 344.0;
 const PROGRESS_TRACK_WIDTH: f32 = 312.0;
+
+/// The post-upgrade *What's New* modal's overlay id.
+pub const WHATS_NEW_OVERLAY: &str = "whats-new";
+
+/// The *What's New* overlay: `Esc` and `Enter` both dismiss it and persist the version.
+pub struct UpdatesUi;
+
+impl Feature<App> for UpdatesUi {
+    fn id(&self) -> &'static str {
+        "updates"
+    }
+    fn register(&self, builder: &mut KernelBuilder<App>) -> Result<(), KernelError> {
+        builder.register_overlay(
+            OverlayRegistration::new(WHATS_NEW_OVERLAY, DIALOG_LAYER)
+                .above(crate::workspace_remove::REMOVE_WORKSPACE_DIALOG_KEY)
+                .on_key(|s: &mut App, ev, _tx| {
+                    let dismiss = ev.key == Key::Enter;
+                    if dismiss {
+                        dismiss_whats_new(s);
+                    }
+                    dismiss
+                })
+                .on_dismiss(|s: &mut App, _tx| dismiss_whats_new(s)),
+        )?;
+        Ok(())
+    }
+}
 
 /// Starts a manual *Check for Updates* through [`aiden_updater::UpdateWatch`]:
 /// - If an in-flight check/download/verify or ready toast/pill is already active, focuses/pulses
@@ -373,6 +402,9 @@ pub fn maybe_open_whats_new_for_version(s: &mut App, current_version: &str) {
     }
     if let Some(notes) = should_show_whats_new(current_version, last_seen, s.onboarding_ui.open) {
         s.settings_ui.whats_new.open(notes, &mut s.shell.layers);
+        if let Err(error) = s.kernel.overlays.open(WHATS_NEW_OVERLAY, None) {
+            eprintln!("aiden: overlay `{WHATS_NEW_OVERLAY}` did not open: {error}");
+        }
     }
 }
 
@@ -381,6 +413,7 @@ pub fn maybe_open_whats_new_for_version(s: &mut App, current_version: &str) {
 pub fn dismiss_whats_new(s: &mut App) {
     let version = s.settings_ui.whats_new.active_version().map(str::to_owned).unwrap_or_else(|| s.env.version.clone());
     s.settings_ui.whats_new.close(&mut s.shell.layers);
+    s.kernel.overlays.close(WHATS_NEW_OVERLAY);
     if !is_dev_or_prerelease_version(&version) {
         crate::ui_state::persist(s, LAST_SEEN_WHATS_NEW_VERSION_KEY, &version);
     }
@@ -394,15 +427,6 @@ pub fn whats_new_overlay(s: &App, cx: &Cx<App>) -> Option<El> {
     let viewport = cx.layout_size("app").map_or_else(|| s.viewport(), |[w, h]| (w, h));
     let look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);
     whats_new_dialog::view::<App>(&s.settings_ui.whats_new, viewport, |app, _tx| dismiss_whats_new(app), &look)
-}
-
-/// Global keyboard handler for the *What's New* modal (`Esc` and `Enter` dismiss and persist).
-pub fn handle_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    if s.settings_ui.whats_new.open && matches!(ev.key, Key::Escape | Key::Enter) {
-        dismiss_whats_new(s);
-        return true;
-    }
-    false
 }
 
 /// Builds a packaged-mode desktop updater backed by a loopback feed for deterministic tests.

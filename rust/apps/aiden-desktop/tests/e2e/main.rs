@@ -245,6 +245,7 @@ mod html_guest_worker;
 mod idle_wakes;
 mod interrupted_question_resume;
 mod ipc_stream;
+mod kernel_overlays;
 mod link_menu_at_pointer;
 mod local_host_adapter;
 mod observed_local_run;

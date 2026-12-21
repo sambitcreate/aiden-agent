@@ -9,6 +9,7 @@ use aiden_feature_voice::shortcut::{DictationShortcutCapabilities, DictationShor
 use aiden_feature_voice::voice_settings::{ResolvedVoiceProvider, VoiceInputAction, VoiceProviderChoice};
 use aiden_feature_voice::{VoiceSpeechPageAction, VoiceSpeechPageState, voice_speech_page_view};
 use aiden_json::{Value, json};
+use aiden_kernel::Slot;
 use aiden_settings_core::SettingsSection;
 use aiden_voice::dictionary::apply_dictation_dictionary;
 use aiden_voice::history::resolve_dictation_history_policy;
@@ -855,10 +856,20 @@ pub fn begin_composer_dictation(app: &mut App, session_id: Option<String>) {
 /// A finished manual model download: (model id, select after, result).
 pub type ModelDownloadDone = (String, bool, Result<(), String>);
 
+/// Manual on-device model downloads in flight (R-voice).
+pub static VOICE_DOWNLOADS: Slot<Vec<(String, std::sync::mpsc::Receiver<ModelDownloadDone>)>> =
+    Slot::new_untracked_mut();
+
+slot_feature!(
+    /// [`VOICE_DOWNLOADS`]' owner.
+    VoiceDownloads, "voice-downloads", [VOICE_DOWNLOADS]
+);
+
 /// Manage Models → Download (`localVoice:downloadModel`): downloads from the catalog's pinned URL
 /// on a worker thread, only because the user pressed Download.
 fn start_model_download(app: &mut App, model_id: String, select_after: bool) {
-    if app.voice_downloads.iter().any(|(id, _)| *id == model_id) {
+    let downloading = crate::kernel_features::slots(app).peek(&VOICE_DOWNLOADS);
+    if downloading.is_none_or(|all| all.iter().any(|(id, _)| *id == model_id)) {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel::<ModelDownloadDone>();
@@ -873,7 +884,9 @@ fn start_model_download(app: &mut App, model_id: String, select_after: bool) {
     if !started {
         return;
     }
-    app.voice_downloads.push((model_id.clone(), rx));
+    if let Some(all) = app.kernel.slots.get_mut(&VOICE_DOWNLOADS) {
+        all.push((model_id.clone(), rx));
+    }
     if !app.voice_ui.local_voice.downloading.contains(&model_id) {
         app.voice_ui.local_voice.downloading.push(model_id.clone());
     }
@@ -899,7 +912,8 @@ pub fn settle_model_deletes(app: &mut App) -> bool {
 /// `AppSpec::poll` hook: settles finished model downloads.
 pub fn poll_model_downloads(app: &mut App) -> bool {
     let mut done: Vec<ModelDownloadDone> = Vec::new();
-    app.voice_downloads.retain(|(_, rx)| match rx.try_recv() {
+    let Some(downloads) = app.kernel.slots.get_mut(&VOICE_DOWNLOADS) else { return false };
+    downloads.retain(|(_, rx)| match rx.try_recv() {
         Ok(result) => {
             done.push(result);
             false

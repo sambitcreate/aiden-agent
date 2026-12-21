@@ -222,7 +222,7 @@ impl HtmlFrames {
 }
 
 /// `readGenerativeUiTheme()` as the theme message's body: `{ type, colorScheme, vars }`.
-pub fn theme_message<H: TranscriptHost + ?Sized>(host: &H) -> Value {
+pub fn theme_message(host: &dyn TranscriptHost) -> Value {
     let theme = host.generative_ui_theme();
     let vars: serde_json::Map<String, Value> =
         theme.vars.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
@@ -249,7 +249,7 @@ pub struct MountedVisual {
 }
 
 /// The presented HTML visuals the transcript shows for its chat, saved and live.
-pub fn visuals_on_screen<H: TranscriptHost + ?Sized>(host: &H) -> Vec<MountedVisual> {
+pub fn visuals_on_screen(host: &dyn TranscriptHost) -> Vec<MountedVisual> {
     let snap = host.transcript();
     let mut out: Vec<MountedVisual> = Vec::new();
     for message in &snap.messages {
@@ -269,7 +269,7 @@ pub fn visuals_on_screen<H: TranscriptHost + ?Sized>(host: &H) -> Vec<MountedVis
 
 /// React's mount/update/unmount of every `HtmlArtifactFrame`, the preview fetch effect, the settle
 /// timer and the theme subscription. Returns the next host time it needs to run again.
-pub fn sync<H: TranscriptHost + ?Sized>(host: &mut H) -> Option<f64> {
+pub fn sync(host: &mut dyn TranscriptHost) -> Option<f64> {
     let now = host.now_ms();
     let chat_id = host.transcript().chat_id.clone();
     let visuals = visuals_on_screen(host);
@@ -392,8 +392,8 @@ pub fn sync<H: TranscriptHost + ?Sized>(host: &mut H) -> Option<f64> {
 
 /// The preview reply for `media_id`'s version `artifact_id` (`chatsApi.htmlArtifactSrcdoc`): ignored
 /// when the frame unmounted or moved on to another version (`cancelled`).
-pub fn deliver_preview<H: TranscriptHost + ?Sized>(
-    host: &mut H,
+pub fn deliver_preview(
+    host: &mut dyn TranscriptHost,
     chat_id: &str,
     media_id: &str,
     artifact_id: &str,
@@ -427,14 +427,14 @@ pub fn deliver_preview<H: TranscriptHost + ?Sized>(
 }
 
 /// The frame showing `media_id` gained (`true`) or lost its guest window.
-pub fn set_guest_attached<H: TranscriptHost + ?Sized>(host: &mut H, media_id: &str, attached: bool) {
+pub fn set_guest_attached(host: &mut dyn TranscriptHost, media_id: &str, attached: bool) {
     if let Some(frame) = host.transcript_ui_mut().html_frames.frames.get_mut(media_id) {
         frame.guest_attached = attached;
     }
 }
 
 /// The guest page finished loading (`load`): it is sent the current theme.
-pub fn guest_loaded<H: TranscriptHost + ?Sized>(host: &mut H, media_id: &str) {
+pub fn guest_loaded(host: &mut dyn TranscriptHost, media_id: &str) {
     let attached = host.transcript_ui().html_frames.frames.get(media_id).is_some_and(|f| f.guest_attached);
     if attached {
         let theme = theme_message(host);
@@ -444,7 +444,7 @@ pub fn guest_loaded<H: TranscriptHost + ?Sized>(host: &mut H, media_id: &str) {
 
 /// `receiveMessage`: a `message` event in Aiden's window. Only the frame whose own guest sent it
 /// acts on it; a detached frame (no guest window) never matches a sourceless message.
-pub fn receive_guest_message<H: TranscriptHost + ?Sized>(host: &mut H, source: &GuestMessageSource, data: &Value) {
+pub fn receive_guest_message(host: &mut dyn TranscriptHost, source: &GuestMessageSource, data: &Value) {
     let GuestMessageSource::Guest { media_id } = source else { return };
     let media_id = media_id.clone();
     let attached = host.transcript_ui().html_frames.frames.get(&media_id).is_some_and(|f| f.guest_attached);
@@ -484,7 +484,7 @@ pub fn receive_guest_message<H: TranscriptHost + ?Sized>(host: &mut H, source: &
 }
 
 /// The follow-up chip's Send / Add to draft: the only way a visual's text is sent.
-pub fn confirm_follow_up<H: TranscriptHost + ?Sized>(host: &mut H, media_id: &str, tx: &mut rune::Tx) {
+pub fn confirm_follow_up(host: &mut dyn TranscriptHost, media_id: &str, tx: &mut rune::Tx) {
     let Some(text) =
         host.transcript_ui_mut().html_frames.frames.get_mut(media_id).and_then(|f| f.pending_follow_up.take())
     else {
@@ -494,7 +494,7 @@ pub fn confirm_follow_up<H: TranscriptHost + ?Sized>(host: &mut H, media_id: &st
 }
 
 /// The follow-up chip's Dismiss.
-pub fn dismiss_follow_up<H: TranscriptHost + ?Sized>(host: &mut H, media_id: &str) {
+pub fn dismiss_follow_up(host: &mut dyn TranscriptHost, media_id: &str) {
     if let Some(frame) = host.transcript_ui_mut().html_frames.frames.get_mut(media_id) {
         frame.pending_follow_up = None;
     }

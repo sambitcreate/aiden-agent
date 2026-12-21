@@ -42,14 +42,14 @@ impl KeyPoolSlot {
     }
 }
 
-fn pool_ui<H: SettingsHost>(host: &H, slot: KeyPoolSlot) -> &WebSearchKeyPoolUi {
+fn pool_ui(host: &dyn SettingsHost, slot: KeyPoolSlot) -> &WebSearchKeyPoolUi {
     match slot {
         KeyPoolSlot::SearchDialog => &host.settings_ui().web_search.dialog_key_pool,
         KeyPoolSlot::WebPageExtract => &host.settings_ui().web_search.web_page.key_pool,
     }
 }
 
-fn pool_ui_mut<H: SettingsHost>(host: &mut H, slot: KeyPoolSlot) -> &mut WebSearchKeyPoolUi {
+fn pool_ui_mut(host: &mut dyn SettingsHost, slot: KeyPoolSlot) -> &mut WebSearchKeyPoolUi {
     match slot {
         KeyPoolSlot::SearchDialog => &mut host.settings_ui_mut().web_search.dialog_key_pool,
         KeyPoolSlot::WebPageExtract => &mut host.settings_ui_mut().web_search.web_page.key_pool,
@@ -220,11 +220,11 @@ pub fn web_search_key_pool_list<S: 'static>(
     list
 }
 
-fn label_access<H: SettingsHost>(host: &mut H, slot: KeyPoolSlot) -> &mut TextEdit {
+fn label_access(host: &mut dyn SettingsHost, slot: KeyPoolSlot) -> &mut TextEdit {
     &mut pool_ui_mut(host, slot).label_draft
 }
 
-fn key_access<H: SettingsHost>(host: &mut H, slot: KeyPoolSlot) -> &mut TextEdit {
+fn key_access(host: &mut dyn SettingsHost, slot: KeyPoolSlot) -> &mut TextEdit {
     &mut pool_ui_mut(host, slot).key_draft
 }
 
@@ -241,7 +241,7 @@ fn extract_key_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     key_access(host, KeyPoolSlot::WebPageExtract)
 }
 
-fn refresh_after_pool_change<H: SettingsHost>(host: &mut H, slot: KeyPoolSlot) {
+fn refresh_after_pool_change(host: &mut dyn SettingsHost, slot: KeyPoolSlot) {
     match slot {
         KeyPoolSlot::SearchDialog => {
             if let Ok(next) = host.web_search_snapshot() {

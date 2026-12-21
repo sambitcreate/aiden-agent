@@ -64,12 +64,12 @@ fn current_policy<H: SettingsHost>(host: &H) -> &'static str {
     resolve_app_control_policy(raw)
 }
 
-fn current_remote<H: SettingsHost>(host: &H) -> bool {
+fn current_remote(host: &dyn SettingsHost) -> bool {
     host.app_settings().and_then(|s| s.extra.get("remoteAppControlsEnabled")).and_then(aiden_json::Value::as_bool)
         == Some(true)
 }
 
-fn save_patch<H: SettingsHost>(host: &mut H, patch: aiden_json::Value) {
+fn save_patch(host: &mut dyn SettingsHost, patch: aiden_json::Value) {
     host.settings_ui_mut().app_controls.busy = true;
     host.settings_ui_mut().app_controls.error = None;
     if host.save_settings(&patch).is_err() {

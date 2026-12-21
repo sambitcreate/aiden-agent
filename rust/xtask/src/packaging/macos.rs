@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use crate::model_snapshot::validate_models_dev_snapshot;
 
+use super::audit::{
+    DEFAULT_MAX_EH_FRAME_BYTES, audit_cargo_config_file, audit_macos_binary_otool, verify_binary_unwind_check,
+};
 use super::helpers::{bundle_macos_helpers, copy_speech_libraries, verify_macho_arch};
 use super::signing::{
     VendorPins, assert_developer_id_signing_identity, check_macos_release_preflight, notarize_and_staple_macos,
@@ -217,12 +220,18 @@ pub fn package_macos_release(
     if !config.binary_path.is_file() {
         return Err(format!("missing aiden-desktop binary: {}", config.binary_path.display()));
     }
+    // W4-4: mandatory Cargo env audit (MACOSX_DEPLOYMENT_TARGET >= 13.0, FTS5/JSON1 preserved).
+    audit_cargo_config_file(&config.repo_root)?;
     if config.verify_binary_format {
         verify_macho_arch(&config.binary_path, &config.arch)?;
+        // W4-4: mandatory Mach-O chained-fixups and __eh_frame budget audit.
+        audit_macos_binary_otool(&config.binary_path, Some(DEFAULT_MAX_EH_FRAME_BYTES), runner)?;
     }
     if config.verify_binary_version {
         validate_package_version_reconciled(&config.repo_root, &config.binary_path, &config.version, runner)?;
     }
+    // W4-4: mandatory W1-5 `--unwind-check` gate on every packaged binary before staging/signing.
+    verify_binary_unwind_check(&config.binary_path, runner)?;
 
     // Distribution and auto-update releases fail closed unless Developer ID signing + Apple
     // notarization credentials and preflight checks all pass (`scripts/check-macos-release.mjs`).

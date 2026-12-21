@@ -81,28 +81,28 @@ pub const LEGACY_ROUTINES_KEY: &str = "approvals-legacy-routines";
 pub const WORKSPACE_APPROVALS_KEY: &str = "workspace-approvals-mode";
 
 /// The saved settings as the JSON the approval helpers read.
-fn settings_value<H: SettingsHost>(host: &H) -> Option<Value> {
+fn settings_value(host: &dyn SettingsHost) -> Option<Value> {
     host.app_settings().map(|s| Value::Object(s.to_object()))
 }
 
 /// `effectiveApprovalMode(settings, usableModel)`.
-pub fn mode<H: SettingsHost>(host: &H) -> ApprovalMode {
+pub fn mode(host: &dyn SettingsHost) -> ApprovalMode {
     effective_approval_mode(settings_value(host).as_ref(), host.usable_model().unwrap_or(false))
 }
 
 /// The modes offered: Auto only with a usable model.
-pub fn modes<H: SettingsHost>(host: &H) -> Vec<ApprovalMode> {
+pub fn modes(host: &dyn SettingsHost) -> Vec<ApprovalMode> {
     let usable = host.usable_model().unwrap_or(false);
     APPROVAL_MODES.into_iter().filter(|m| *m != ApprovalMode::Auto || usable).collect()
 }
 
 /// The note shows for an upgraded install until Got it.
-pub fn shows_changes<H: SettingsHost>(host: &H) -> bool {
+pub fn shows_changes(host: &dyn SettingsHost) -> bool {
     host.app_settings()
         .is_some_and(|s| s.approval_mode_origin.as_deref() == Some("upgrade") && s.approval_changes_seen != Some(true))
 }
 
-fn save<H: SettingsHost>(host: &mut H, key: &str, value: Value, failure: &str) {
+fn save(host: &mut dyn SettingsHost, key: &str, value: Value, failure: &str) {
     let mut patch = Object::new();
     patch.insert(key.to_owned(), value);
     if host.save_settings(&Value::Object(patch)).is_err() {
@@ -111,7 +111,7 @@ fn save<H: SettingsHost>(host: &mut H, key: &str, value: Value, failure: &str) {
 }
 
 /// `choose`: a no-op for the stored mode; otherwise saves `{ approvalMode }`.
-pub fn choose<H: SettingsHost>(host: &mut H, next: ApprovalMode) {
+pub fn choose(host: &mut dyn SettingsHost, next: ApprovalMode) {
     let stored = host.app_settings().is_some_and(|s| s.approval_mode.is_some());
     if next == mode(host) && stored {
         return;
@@ -120,7 +120,7 @@ pub fn choose<H: SettingsHost>(host: &mut H, next: ApprovalMode) {
 }
 
 /// Got it: `{ approvalChangesSeen: true }`.
-pub fn got_it<H: SettingsHost>(host: &mut H) {
+pub fn got_it(host: &mut dyn SettingsHost) {
     save(host, "approvalChangesSeen", Value::Bool(true), copy::GOT_IT_FAILED);
 }
 
@@ -334,31 +334,31 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 }
 
 /// `"Bot messaging"`: on unless the person turned it off (`botMessagingEnabled`).
-pub fn bot_messaging_enabled<H: SettingsHost>(host: &H) -> bool {
+pub fn bot_messaging_enabled(host: &dyn SettingsHost) -> bool {
     settings_value(host).as_ref().and_then(|v| v.get("botMessaging")).and_then(Value::as_bool) != Some(false)
 }
 
 /// Saves `{ botMessaging: enabled }`.
-pub fn set_bot_messaging<H: SettingsHost>(host: &mut H, enabled: bool) {
+pub fn set_bot_messaging(host: &mut dyn SettingsHost, enabled: bool) {
     save(host, "botMessaging", Value::Bool(enabled), copy::BOT_MESSAGING_FAILED);
 }
 
 /// Legacy `"Routines go ahead without asking"`: true only when explicitly saved as `true`
 /// (`botRoutinesGoAhead`).
-pub fn bot_routines_go_ahead<H: SettingsHost>(host: &H) -> bool {
+pub fn bot_routines_go_ahead(host: &dyn SettingsHost) -> bool {
     settings_value(host).as_ref().and_then(|v| v.get("botRoutinesGoAhead")).and_then(Value::as_bool) == Some(true)
 }
 
 /// Turns off legacy routines (`{ botRoutinesGoAhead: false }`); once off, it cannot be turned
 /// back on.
-pub fn disable_legacy_routines<H: SettingsHost>(host: &mut H) {
+pub fn disable_legacy_routines(host: &mut dyn SettingsHost) {
     save(host, "botRoutinesGoAhead", Value::Bool(false), copy::LEGACY_ROUTINES_FAILED);
 }
 
 /// Whether everything above the Bot messaging row has its height: the What changed note
 /// (settings), Auto's row (providers) and the rules list, whose first read may also fail
 /// (`ApprovalsContentSettledContext`).
-fn approvals_settled<H: SettingsHost>(host: &H) -> bool {
+fn approvals_settled(host: &dyn SettingsHost) -> bool {
     host.app_settings().is_some()
         && host.usable_model().is_some()
         && (host.approval_rules_rows().is_some() || host.approval_rules_error().is_some())
@@ -366,24 +366,24 @@ fn approvals_settled<H: SettingsHost>(host: &H) -> bool {
 
 /// The key of the marker that scrolls to Bot messaging, while Settings is open at the `bots`
 /// anchor and the page has settled. Each request has its own key, so a new jump scrolls again.
-pub(crate) fn bots_anchor_key<H: SettingsHost>(host: &H) -> Option<String> {
+pub(crate) fn bots_anchor_key(host: &dyn SettingsHost) -> Option<String> {
     let ui = host.settings_ui();
     let request = (ui.section == aiden_settings_core::SettingsSection::Bots).then_some(ui.anchor).flatten()?;
     approvals_settled(host).then(|| format!("approvals-bots-anchor-{request}"))
 }
 
 /// `"Chats can start other chats"`: on unless the person turned it off (`childChatsEnabled`).
-pub fn child_chats_enabled<H: SettingsHost>(host: &H) -> bool {
+pub fn child_chats_enabled(host: &dyn SettingsHost) -> bool {
     settings_value(host).as_ref().and_then(|v| v.get("childChats")).and_then(Value::as_bool) != Some(false)
 }
 
 /// Saves `{ childChats: enabled }`.
-pub fn set_child_chats<H: SettingsHost>(host: &mut H, enabled: bool) {
+pub fn set_child_chats(host: &mut dyn SettingsHost, enabled: bool) {
     save(host, "childChats", Value::Bool(enabled), copy::CHILD_CHATS_FAILED);
 }
 
 /// Saves `{ approvalModel: null | { providerId, model } }`.
-pub fn set_approval_model<H: SettingsHost>(host: &mut H, choice: Option<(&str, &str)>) {
+pub fn set_approval_model(host: &mut dyn SettingsHost, choice: Option<(&str, &str)>) {
     let value = match choice {
         None => Value::Null,
         Some((provider_id, model)) => {

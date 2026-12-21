@@ -59,11 +59,13 @@ pub mod html_guests;
 pub mod image_actions;
 pub mod image_generation;
 pub mod keep_awake;
+pub mod kernel_features;
 pub mod launch;
 pub mod limits_settings;
 pub mod links;
 // NOTE H1-live: Live voice desktop wiring (plan §10 v0.5).
 pub mod live;
+pub mod memory_reclaim;
 pub mod menu;
 pub mod navigation_queue;
 pub mod notice_delivery;
@@ -184,7 +186,7 @@ pub fn on_focus(s: &mut App, focused: bool, _tx: &mut rune::Tx) {
 
 /// `App::on_popup_menu`: stores the fallback popup menu request for Linux/in-window rendering.
 pub fn on_popup_menu(s: &mut App, req: rune::PopupMenuRequest, _tx: &mut rune::Tx) {
-    s.popup_menu = Some(req);
+    kernel_features::open(s, kernel_features::POPUP_MENU_OVERLAY, &kernel_features::POPUP_MENU, req);
 }
 
 fn placeholder_init() -> App {
@@ -288,10 +290,16 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .modifier_keys()
         .on_modifiers(on_modifiers)
         .on_focus(on_focus)
-        .on_visibility(|s, visible, _| s.devices.set_document_visible(visible))
+        .on_visibility(|s, visible, _| {
+            s.devices.set_document_visible(visible);
+            memory_reclaim::on_visibility(s, visible);
+        })
         .on_window(dock_badge::bind_main_window)
         // NOTE Review-H2B: Live reads Aiden's window from the frame just drawn.
-        .on_frame_drawn(live::app_control::observe);
+        .on_frame_drawn(|rt| {
+            live::app_control::observe(rt);
+            memory_reclaim::on_frame_drawn(rt);
+        });
     let main_handle = app.handle();
     drop(overlay_host.set(main_handle.clone()));
     let (qc_app_handle, qc_window_handle) =

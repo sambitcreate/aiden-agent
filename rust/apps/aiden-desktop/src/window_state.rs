@@ -66,6 +66,8 @@ pub struct WindowState {
     writes: u64,
     /// The last write error (logged; window geometry never blocks a close).
     pub last_error: Option<String>,
+    /// 3-tier memory reclaim state machine (`W4-4`: Active 30 s / Maintenance 5 min / FullRest 10 s).
+    pub reclaim: crate::memory_reclaim::MemoryReclaimMachine,
 }
 
 impl WindowState {
@@ -78,7 +80,15 @@ impl WindowState {
         let saved = normalize_main_window_state(value.as_ref());
         let baseline = Observed::of(viewport, false);
         let normal = saved.bounds.map_or((baseline.width, baseline.height), |bounds| (bounds.width, bounds.height));
-        Self { saved, baseline, normal, pending: None, writes: 0, last_error: None }
+        Self {
+            saved,
+            baseline,
+            normal,
+            pending: None,
+            writes: 0,
+            last_error: None,
+            reclaim: crate::memory_reclaim::MemoryReclaimMachine::new(),
+        }
     }
 
     /// The state last loaded or written.
@@ -162,8 +172,10 @@ fn write_now(s: &mut App, observed: Observed) {
     }
 }
 
-/// `poll`: schedule/save the window state when the size or maximized state changed.
+/// `poll`: schedule/save the window state when the size or maximized state changed, and step
+/// the 3-tier memory reclaim machine (`W4-4`) without triggering redraws.
 pub fn tick(s: &mut App, tx: &mut Tx, now: i64) {
+    crate::memory_reclaim::poll(s, tx);
     let observed = Observed::of(s.viewport(), tx.window_maximized());
     s.window_state.observe(observed, now);
     let Some(pending) = s.window_state.pending else { return };
@@ -197,6 +209,7 @@ mod tests {
             pending: None,
             writes: 0,
             last_error: None,
+            reclaim: crate::memory_reclaim::MemoryReclaimMachine::new(),
         };
         let captured = state.capture(Observed { width: 1_100, height: 700, maximized: false });
         assert_eq!(captured.bounds, Some(WindowBounds::new(300, 120, 1_100, 700)));
@@ -219,6 +232,7 @@ mod tests {
             pending: None,
             writes: 0,
             last_error: None,
+            reclaim: crate::memory_reclaim::MemoryReclaimMachine::new(),
         };
         assert!(!state.observe(Observed { width: 1_280, height: 800, maximized: false }, 0));
         assert!(state.pending().is_none());

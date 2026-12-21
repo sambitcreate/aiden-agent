@@ -58,18 +58,18 @@ pub struct ComputerUseSettingsUi {
     pub privacy_hint_open: bool,
 }
 
-fn open_enable_dialog<H: SettingsHost>(host: &mut H) {
+fn open_enable_dialog(host: &mut dyn SettingsHost) {
     let ui = host.settings_ui_mut();
     ui.computer_use.enable_error = None;
     ui.computer_use.enable_dialog.open(&mut ui.layers, Some(ENABLE_SWITCH_KEY));
 }
 
-fn close_enable_dialog<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn close_enable_dialog(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.computer_use.enable_dialog.close(&mut ui.layers);
 }
 
-fn toggle_computer_use<H: SettingsHost>(host: &mut H, enabled: bool) {
+fn toggle_computer_use(host: &mut dyn SettingsHost, enabled: bool) {
     if host.settings_ui().computer_use.saving {
         return;
     }
@@ -95,7 +95,7 @@ fn toggle_computer_use<H: SettingsHost>(host: &mut H, enabled: bool) {
     }
 }
 
-fn refresh_computer_use<H: SettingsHost>(host: &mut H) {
+fn refresh_computer_use(host: &mut dyn SettingsHost) {
     if host.settings_ui().computer_use.refresh.refreshing {
         return;
     }
@@ -120,7 +120,7 @@ fn refresh_computer_use<H: SettingsHost>(host: &mut H) {
     }
 }
 
-fn request_mac_permissions<H: SettingsHost>(host: &mut H) {
+fn request_mac_permissions(host: &mut dyn SettingsHost) {
     if host.settings_ui().computer_use.requesting {
         return;
     }
@@ -142,7 +142,7 @@ fn request_mac_permissions<H: SettingsHost>(host: &mut H) {
     }
 }
 
-fn set_always_allow<H: SettingsHost>(host: &mut H, next: bool) {
+fn set_always_allow(host: &mut dyn SettingsHost, next: bool) {
     let patch = json!({ "computerUseAlwaysAllow": next });
     if let Err(err) = host.save_settings(&patch) {
         let message = if err.trim().is_empty() { "Couldn’t change Always allow.".to_owned() } else { err };
@@ -150,7 +150,7 @@ fn set_always_allow<H: SettingsHost>(host: &mut H, next: bool) {
     }
 }
 
-fn reset_chat_grants<H: SettingsHost>(host: &mut H) {
+fn reset_chat_grants(host: &mut dyn SettingsHost) {
     if host.settings_ui().computer_use.resetting {
         return;
     }
@@ -174,7 +174,7 @@ fn reset_chat_grants<H: SettingsHost>(host: &mut H) {
     }
 }
 
-fn remove_form_fill_model<H: SettingsHost>(host: &mut H) {
+fn remove_form_fill_model(host: &mut dyn SettingsHost) {
     if host.settings_ui().computer_use.removing_form_fill {
         return;
     }
@@ -514,7 +514,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
             confirm_hidden: false,
             confirm_disabled: cu_ui.saving,
             confirm_destructive: false,
-            on_cancel: Box::new(close_enable_dialog::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_enable_dialog(host, tx)),
             on_confirm: Box::new(|s: &mut H, _| toggle_computer_use(s, true)),
         },
         &state,
@@ -534,7 +534,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
         &state,
         body,
         Some(footer),
-        close_enable_dialog::<H>,
+        |host: &mut H, tx: &mut Tx| close_enable_dialog(host, tx),
         &look.m,
         p,
         t,

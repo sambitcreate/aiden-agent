@@ -157,8 +157,7 @@ pub fn deliver(s: &mut App, id: CommandId, tx: &mut Tx) -> bool {
     if s.modal_open() && id != CommandId::CommandPaletteToggle {
         return false;
     }
-    let kernel = s.kernel.clone();
-    kernel.commands.dispatch(id, s, tx)
+    crate::commands::run(s, id, tx)
 }
 
 /// Runs one model action (a Rune menu item's click).

@@ -351,8 +351,7 @@ fn core_surfaces_pass_the_wcag_a_aa_axe_gate_and_keep_their_accessible_structure
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
     assert!(app.has_text("Audit me"));
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        assert!(kernel.commands.dispatch(CommandId::ChatDelete, s, tx), "chat.delete ran");
+        assert!(aiden_desktop::commands::run(s, CommandId::ChatDelete, tx), "chat.delete ran");
     });
     app.wait_until("Delete this chat?", |a| a.role("alertdialog", "Delete this chat?").is_some());
     problems.extend(audit(&app, "confirm dialog"));

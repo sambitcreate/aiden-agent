@@ -81,7 +81,7 @@ pub fn switch_key(id: CommandId) -> String {
 }
 
 /// Updates the active recorder command and notifies the host (`shortcut:setRecording`).
-fn set_recording<H: SettingsHost>(host: &mut H, next: Option<CommandId>) {
+fn set_recording(host: &mut dyn SettingsHost, next: Option<CommandId>) {
     let was = host.settings_ui().shortcut_editor.recording.is_some();
     host.settings_ui_mut().shortcut_editor.recording = next;
     let is = next.is_some();
@@ -91,14 +91,14 @@ fn set_recording<H: SettingsHost>(host: &mut H, next: Option<CommandId>) {
 }
 
 /// Releases shortcut-recorder suspension when leaving/unmounting the Keyboard shortcuts page.
-pub fn release_recording<H: SettingsHost>(host: &mut H) {
+pub fn release_recording(host: &mut dyn SettingsHost) {
     host.settings_ui_mut().shortcut_editor.recording = None;
     host.set_shortcut_recording(false);
 }
 
 /// Finishes an in-flight shortcut save (`shortcut:set` resolved or rejected): the toast, and on
 /// a refusal the "Shortcut not changed" callout, offering the replacement for a conflict.
-pub fn finish_mutation<H: SettingsHost>(host: &mut H, result: Result<(), String>) {
+pub fn finish_mutation(host: &mut dyn SettingsHost, result: Result<(), String>) {
     let kp = keyboard_platform(host.platform());
     set_recording(host, None);
     let editor = &mut host.settings_ui_mut().shortcut_editor;
@@ -130,7 +130,7 @@ pub fn finish_mutation<H: SettingsHost>(host: &mut H, result: Result<(), String>
 }
 
 /// `apply`: one save at a time; a change made while one is saving is ignored, not queued.
-fn dispatch_mutation<H: SettingsHost>(host: &mut H, mutation: ShortcutMutation) {
+fn dispatch_mutation(host: &mut dyn SettingsHost, mutation: ShortcutMutation) {
     if host.settings_ui().shortcut_editor.saving {
         return;
     }
@@ -258,7 +258,7 @@ fn search_access<H: SettingsHost>(host: &mut H) -> &mut rune::TextEdit {
     &mut host.settings_ui_mut().shortcut_search
 }
 
-fn set_search_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_search_focus(host: &mut dyn SettingsHost, on: bool) {
     host.settings_ui_mut().shortcut_search_focused = on;
 }
 
@@ -288,7 +288,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         full_width: true,
         clearable: true,
         clear_label: None,
-        focus: Focus { focused: ui.shortcut_search_focused, set: set_search_focus::<H> },
+        focus: Focus {
+            focused: ui.shortcut_search_focused,
+            set: |host: &mut H, value: bool| set_search_focus(host, value),
+        },
     }
     .build(p, t);
 
@@ -364,7 +367,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     page
 }
 
-fn runtime_badge<H: SettingsHost>(host: &H, command: &CommandDefinition, look: &Look) -> El {
+fn runtime_badge(host: &dyn SettingsHost, command: &CommandDefinition, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     if !command.global {
         return badge(copy::IN_APP_BADGE, BadgeColor::Gray, false, p, t);

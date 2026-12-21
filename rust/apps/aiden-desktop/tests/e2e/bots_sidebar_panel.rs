@@ -45,8 +45,7 @@ fn workspace_tabs(app: &AppHarness) -> (Vec<EnvironmentTab>, Vec<(String, String
 
 fn toggle_environment_command(app: &mut AppHarness) {
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        assert!(kernel.commands.dispatch(CommandId::EnvironmentToggle, s, tx), "environment.toggle command runs");
+        assert!(aiden_desktop::commands::run(s, CommandId::EnvironmentToggle, tx), "environment.toggle command runs");
     });
     app.pump();
 }

@@ -310,7 +310,7 @@ impl Default for TelegramSettingsUi {
 }
 
 /// Leaving the page unmounts it: drafts, dialogs and errors go with it.
-pub fn leave<H: SettingsHost + ?Sized>(host: &mut H) {
+pub fn leave(host: &mut dyn SettingsHost) {
     let ui = host.settings_ui_mut();
     ui.telegram.connection_review.close(&mut ui.layers);
     ui.telegram.confirm_reset_pairing.close(&mut ui.layers);
@@ -320,7 +320,7 @@ pub fn leave<H: SettingsHost + ?Sized>(host: &mut H) {
 
 // ---- Actions ----
 
-fn status<H: SettingsHost + ?Sized>(host: &H) -> TelegramSettingsStatus {
+fn status(host: &dyn SettingsHost) -> TelegramSettingsStatus {
     host.telegram_status().unwrap_or_default()
 }
 
@@ -403,30 +403,30 @@ pub fn settle<H: SettingsHost + ?Sized>(
 }
 
 /// [`run`] from a handler: applies the focus move at once.
-fn run_tx<H: SettingsHost + ?Sized>(host: &mut H, action: &TelegramAction, tx: &mut Tx) {
+fn run_tx(host: &mut dyn SettingsHost, action: &TelegramAction, tx: &mut Tx) {
     if let Some(key) = run(host, action) {
         tx.return_focus(key, tx.focus_visible());
     }
 }
 
-fn save_key<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn save_key(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let token = js::trim(&host.settings_ui().telegram.token_input.text).to_owned();
     run_tx(host, &TelegramAction::SetKey(token), tx);
 }
 
-fn open_connection_review<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn open_connection_review(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.telegram.connection_error = None;
     ui.telegram.connection_review.open(&mut ui.layers, Some(CONNECT_KEY));
 }
 
-fn close_connection_review<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn close_connection_review(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.telegram.connection_review.close(&mut ui.layers);
     tx.return_focus(CONNECT_KEY, tx.focus_visible());
 }
 
-fn connect<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn connect(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let page = &mut host.settings_ui_mut().telegram;
     if page.connecting {
         return;
@@ -436,7 +436,7 @@ fn connect<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     run_tx(host, &TelegramAction::SetEnabled(true), tx);
 }
 
-fn disconnect<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn disconnect(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let page = &mut host.settings_ui_mut().telegram;
     if page.disconnecting {
         return;
@@ -446,19 +446,19 @@ fn disconnect<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     run_tx(host, &TelegramAction::SetEnabled(false), tx);
 }
 
-fn open_reset_pairing<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn open_reset_pairing(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.telegram.confirm_reset_pairing.open(&mut ui.layers, Some(RESET_PAIRING_KEY));
 }
 
-fn cancel_reset_pairing<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn cancel_reset_pairing(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.telegram.confirm_reset_pairing.close(&mut ui.layers);
     tx.return_focus(RESET_PAIRING_KEY, tx.focus_visible());
 }
 
 /// `keepOpenOnConfirm`: the dialog stays, busy, until the owner is gone.
-fn confirm_reset_pairing<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn confirm_reset_pairing(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let dialog = &mut host.settings_ui_mut().telegram.confirm_reset_pairing;
     if dialog.busy {
         return;
@@ -467,18 +467,18 @@ fn confirm_reset_pairing<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     run_tx(host, &TelegramAction::ResetPairing, tx);
 }
 
-fn open_delete_profile<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn open_delete_profile(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.telegram.confirm_delete_profile.open(&mut ui.layers, Some(DELETE_PROFILE_KEY));
 }
 
-fn cancel_delete_profile<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn cancel_delete_profile(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.telegram.confirm_delete_profile.close(&mut ui.layers);
     tx.return_focus(DELETE_PROFILE_KEY, tx.focus_visible());
 }
 
-fn confirm_delete_profile<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn confirm_delete_profile(host: &mut dyn SettingsHost, tx: &mut Tx) {
     cancel_delete_profile(host, tx);
     let profile = status(host).active_profile;
     if profile != DEFAULT_PROFILE {
@@ -486,7 +486,7 @@ fn confirm_delete_profile<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     }
 }
 
-fn create_profile<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+fn create_profile(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let name = js::trim(&host.settings_ui().telegram.profile_input.text).to_lowercase();
     if !name.is_empty() {
         run_tx(host, &TelegramAction::CreateProfile(name), tx);
@@ -525,7 +525,7 @@ fn preferred_model(provider: &TelegramProviderView, visible: &[String]) -> Optio
 }
 
 impl ModelChoice {
-    fn read<H: SettingsHost + ?Sized>(host: &H, status: &TelegramSettingsStatus) -> Self {
+    fn read(host: &dyn SettingsHost, status: &TelegramSettingsStatus) -> Self {
         let rules = host.settings_raw();
         let visible = |provider: &TelegramProviderView| -> Vec<String> {
             provider.models.iter().filter(|model| !hidden(rules.as_ref(), &provider.id, model)).cloned().collect()
@@ -605,18 +605,11 @@ const fn activity_value(activity: TelegramActivityLevel) -> &'static str {
     }
 }
 
-fn workspace_options<H: SettingsHost + ?Sized>(
-    host: &H,
-    status: &TelegramSettingsStatus,
-) -> Vec<TelegramWorkspaceOption> {
+fn workspace_options(host: &dyn SettingsHost, status: &TelegramSettingsStatus) -> Vec<TelegramWorkspaceOption> {
     telegram_workspace_options(&host.telegram_workspaces(), status.workspace_id.as_deref())
 }
 
-fn select_view<H: SettingsHost + ?Sized>(
-    host: &H,
-    which: TelegramSelect,
-    status: &TelegramSettingsStatus,
-) -> SelectView {
+fn select_view(host: &dyn SettingsHost, which: TelegramSelect, status: &TelegramSettingsStatus) -> SelectView {
     match which {
         TelegramSelect::Workspace => {
             let options = workspace_options(host, status);
@@ -671,7 +664,7 @@ fn select_view<H: SettingsHost + ?Sized>(
 }
 
 /// A different option was picked.
-fn choose<H: SettingsHost + ?Sized>(host: &mut H, which: TelegramSelect, id: &str) -> Option<TelegramAction> {
+fn choose(host: &mut dyn SettingsHost, which: TelegramSelect, id: &str) -> Option<TelegramAction> {
     let status = status(host);
     if select_view(host, which, &status).value == id {
         return None;
@@ -722,7 +715,7 @@ fn choose<H: SettingsHost + ?Sized>(host: &mut H, which: TelegramSelect, id: &st
     })
 }
 
-fn close_select<H: SettingsHost>(host: &mut H) {
+fn close_select(host: &mut dyn SettingsHost) {
     let page = &mut host.settings_ui_mut().telegram;
     page.open_select = None;
     page.select_highlight = None;
@@ -897,7 +890,7 @@ fn token_section<H: SettingsHost + 'static>(
     .size(Size::Small)
     .reduced(look.m.reduced)
     .disabled(!typed && !status.has_token)
-    .on_press(save_key::<H>)
+    .on_press(|host: &mut H, tx: &mut Tx| save_key(host, tx))
     .build(p, t);
     let control = row().w_full().min_w(0.0).items_center().gap(8.0).child(token.grow(1.0).min_w(0.0)).child(action);
     let mut rows = vec![field_responsive(
@@ -1029,13 +1022,13 @@ fn connection_section<H: SettingsHost + 'static>(host: &H, status: &TelegramSett
             .child(
                 small(CONNECT_KEY, "Connect", Variant::Filled)
                     .disabled(status.polling || page.connecting || page.disconnecting)
-                    .on_press(open_connection_review::<H>)
+                    .on_press(|host: &mut H, tx: &mut Tx| open_connection_review(host, tx))
                     .build(p, t),
             )
             .child(
                 small(DISCONNECT_KEY, "Disconnect", Variant::Muted)
                     .disabled(!status.enabled || page.disconnecting)
-                    .on_press(disconnect::<H>)
+                    .on_press(|host: &mut H, tx: &mut Tx| disconnect(host, tx))
                     .build(p, t),
             )
             .child(badge(state, color, false, p, t));
@@ -1064,7 +1057,9 @@ fn connection_section<H: SettingsHost + 'static>(host: &H, status: &TelegramSett
     if let Some(owner) = status.allowed_user_id {
         let control =
             row().w_full().min_w(0.0).items_center().gap(12.0).child(note(format!("User ID: {owner}"), look)).child(
-                small(RESET_PAIRING_KEY, "Reset pairing", Variant::Muted).on_press(open_reset_pairing::<H>).build(p, t),
+                small(RESET_PAIRING_KEY, "Reset pairing", Variant::Muted)
+                    .on_press(|host: &mut H, tx: &mut Tx| open_reset_pairing(host, tx))
+                    .build(p, t),
             );
         rows.push(field_responsive(
             "telegram-paired-owner-field",
@@ -1153,7 +1148,7 @@ fn advanced_section<H: SettingsHost + 'static>(host: &H, status: &TelegramSettin
                 .variant(Variant::Destructive)
                 .size(Size::Small)
                 .reduced(look.m.reduced)
-                .on_press(open_delete_profile::<H>)
+                .on_press(|host: &mut H, tx: &mut Tx| open_delete_profile(host, tx))
                 .build(p, t),
         );
     }
@@ -1173,7 +1168,7 @@ fn advanced_section<H: SettingsHost + 'static>(host: &H, status: &TelegramSettin
         .size(Size::Small)
         .reduced(look.m.reduced)
         .disabled(js::trim(&page.profile_input.text).is_empty())
-        .on_press(create_profile::<H>)
+        .on_press(|host: &mut H, tx: &mut Tx| create_profile(host, tx))
         .build(p, t);
     let profile = col()
         .w_full()
@@ -1313,7 +1308,10 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
             "The profile token and owner binding will be removed. The default profile is unaffected.",
             "Delete profile",
             &page.confirm_delete_profile,
-            (cancel_delete_profile::<H>, confirm_delete_profile::<H>),
+            (
+                |host: &mut H, tx: &mut Tx| cancel_delete_profile(host, tx),
+                |host: &mut H, tx: &mut Tx| confirm_delete_profile(host, tx),
+            ),
             look,
             viewport,
         ));
@@ -1325,7 +1323,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
             "The next person to message your bot becomes its owner and can run tasks without approval. Turn Telegram off first if others can reach your bot.",
             "Reset pairing",
             &page.confirm_reset_pairing,
-            (cancel_reset_pairing::<H>, confirm_reset_pairing::<H>),
+            (|host: &mut H, tx: &mut Tx| cancel_reset_pairing(host, tx), |host: &mut H, tx: &mut Tx| confirm_reset_pairing(host, tx)),
             look,
             viewport,
         ));
@@ -1374,8 +1372,8 @@ fn connection_review<H: SettingsHost + 'static>(host: &H, look: &Look, viewport:
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: false,
-            on_cancel: Box::new(close_connection_review::<H>),
-            on_confirm: Box::new(connect::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_connection_review(host, tx)),
+            on_confirm: Box::new(|host: &mut H, tx: &mut Tx| connect(host, tx)),
         },
         &state,
         p,
@@ -1395,7 +1393,7 @@ fn connection_review<H: SettingsHost + 'static>(host: &H, look: &Look, viewport:
         &state,
         body,
         Some(footer),
-        close_connection_review::<H>,
+        |host: &mut H, tx: &mut Tx| close_connection_review(host, tx),
         &look.m,
         p,
         t,

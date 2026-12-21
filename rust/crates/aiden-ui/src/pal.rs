@@ -278,6 +278,12 @@ fn rest_pal_cache() {
         .ok();
 }
 
+/// Releases cached non-active appearance palettes on the current UI thread, retaining only the
+/// most recently used palette (`W4-4` maintenance / full-rest reclaim).
+pub fn trim_pal_cache() {
+    rest_pal_cache();
+}
+
 fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let s = hex.strip_prefix('#').unwrap_or(hex);
     if s.len() != 6 {

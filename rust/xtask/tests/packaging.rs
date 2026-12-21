@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use aiden_xtask::packaging::audit::{
+    DEFAULT_MAX_EH_FRAME_BYTES, MACOS_MIN_DEPLOYMENT_TARGET, audit_cargo_config_toml, audit_macos_binary_otool,
+    verify_binary_unwind_check,
+};
 use aiden_xtask::packaging::helpers::{
     LINUX_REQUIRED_HELPERS, MACOS_MINIMAL_HELPERS, MACOS_SIGNED_HELPER_APPS, verify_elf_arch, verify_macho_arch,
 };
@@ -37,6 +41,8 @@ struct FakePackagingRunner {
     lume_entitlements_stdout: String,
     stapled_app: AtomicBool,
     skip_rpm_output: AtomicBool,
+    fail_unwind_check: bool,
+    otool_stdout: String,
     fail_program: Option<String>,
 }
 
@@ -54,6 +60,10 @@ impl FakePackagingRunner {
             ),
             stapled_app: AtomicBool::new(false),
             skip_rpm_output: AtomicBool::new(false),
+            fail_unwind_check: false,
+            otool_stdout:
+                "Load command 10\n  cmd LC_DYLD_CHAINED_FIXUPS\nSection\n  sectname __eh_frame\n  size 0x00200000\n"
+                    .into(),
             fail_program: None,
         }
     }
@@ -74,7 +84,24 @@ impl CommandRunner for FakePackagingRunner {
                 stderr: String::new(),
             });
         }
+        if args == ["--unwind-check"] {
+            if self.fail_unwind_check {
+                return Ok(CommandOutput {
+                    code: Some(1),
+                    stdout: String::new(),
+                    stderr: "aiden: unwind-check failed: dropped=0/34\n".into(),
+                });
+            }
+            return Ok(CommandOutput {
+                code: Some(0),
+                stdout: "unwind-check ok: 17 frames, 34 drops\n".into(),
+                stderr: String::new(),
+            });
+        }
         match program.to_str() {
+            Some("/usr/bin/otool") => {
+                return Ok(CommandOutput { code: Some(0), stdout: self.otool_stdout.clone(), stderr: String::new() });
+            }
             Some("/usr/bin/security") => {
                 return Ok(CommandOutput {
                     code: Some(0),
@@ -208,10 +235,15 @@ fn seed_common_repo(root: &Path, workspace_version: &str) {
     std::fs::create_dir_all(root.join("scripts")).unwrap();
     std::fs::write(root.join("scripts/aiden-package-install.sh"), b"#!/bin/sh\nset -eu\n").unwrap();
 
-    std::fs::create_dir_all(root.join("rust")).unwrap();
+    std::fs::create_dir_all(root.join("rust/.cargo")).unwrap();
     std::fs::write(
         root.join("rust/Cargo.toml"),
         format!("[workspace]\n\n[workspace.package]\nversion = \"{workspace_version}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("rust/.cargo/config.toml"),
+        "[env]\nMACOSX_DEPLOYMENT_TARGET = { value = \"13.0\", force = false }\nLIBSQLITE3_FLAGS = { value = \"-USQLITE_ENABLE_RTREE -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_JSON1\", force = false }\n",
     )
     .unwrap();
 }
@@ -951,4 +983,132 @@ fn macos_real_ditto_norsrc_noextattr_emits_no_macosx_entries_and_extracts_cleanl
         std::fs::read(extract_dir.join("Aiden Agent.app/Contents/CodeResources")).unwrap(),
         b"stapled-ticket-fixture"
     );
+}
+
+#[test]
+fn w4_4_cargo_config_sets_macos_13_and_keeps_fts5_and_json() {
+    let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join(".cargo/config.toml");
+    let text = std::fs::read_to_string(&config_path).expect("read rust/.cargo/config.toml");
+    let audit = audit_cargo_config_toml(&text).expect("rust/.cargo/config.toml must pass W4-4 audit");
+    assert_eq!(audit.macosx_deployment_target.as_deref(), Some(MACOS_MIN_DEPLOYMENT_TARGET));
+    let flags = audit.libsqlite3_flags.expect("LIBSQLITE3_FLAGS set");
+    assert!(flags.contains("-DSQLITE_ENABLE_FTS5"));
+    assert!(flags.contains("-DSQLITE_ENABLE_JSON1"));
+    assert!(flags.contains("-USQLITE_ENABLE_RTREE"));
+}
+
+#[test]
+fn w4_4_unwind_check_and_otool_audit_fail_closed() {
+    let runner = FakePackagingRunner::new();
+    verify_binary_unwind_check(Path::new("/tmp/aiden-desktop"), &runner).expect("healthy unwind-check passes");
+    assert!(runner.calls.lock().unwrap().iter().any(|c| c.args == ["--unwind-check"]));
+
+    let mut bad_runner = FakePackagingRunner::new();
+    bad_runner.fail_unwind_check = true;
+    let err = verify_binary_unwind_check(Path::new("/tmp/aiden-desktop"), &bad_runner).unwrap_err();
+    assert!(err.contains("--unwind-check"), "expected unwind-check failure, got: {err}");
+
+    struct FakeOtoolRunner {
+        stdout: String,
+    }
+    impl CommandRunner for FakeOtoolRunner {
+        fn run(&self, _program: &Path, _args: &[String], _env: &[(String, String)]) -> Result<CommandOutput, String> {
+            Ok(CommandOutput { code: Some(0), stdout: self.stdout.clone(), stderr: String::new() })
+        }
+    }
+
+    let ok_otool = FakeOtoolRunner {
+        stdout: "Load command 10\n cmd LC_DYLD_CHAINED_FIXUPS\nSection\n sectname __eh_frame\n size 0x00200000\n"
+            .into(),
+    };
+    let report =
+        audit_macos_binary_otool(Path::new("/tmp/aiden-desktop"), Some(DEFAULT_MAX_EH_FRAME_BYTES), &ok_otool).unwrap();
+    assert!(report.has_chained_fixups);
+    assert_eq!(report.eh_frame_bytes, Some(0x20_0000));
+
+    let missing_fixups = FakeOtoolRunner { stdout: "Section\n sectname __eh_frame\n size 0x00100000\n".into() };
+    assert!(
+        audit_macos_binary_otool(Path::new("/tmp/aiden-desktop"), Some(DEFAULT_MAX_EH_FRAME_BYTES), &missing_fixups)
+            .is_err()
+    );
+
+    let oversized_eh = FakeOtoolRunner {
+        stdout: "Load command 10\n cmd LC_DYLD_CHAINED_FIXUPS\nSection\n sectname __eh_frame\n size 0x01100000\n"
+            .into(),
+    };
+    assert!(
+        audit_macos_binary_otool(Path::new("/tmp/aiden-desktop"), Some(DEFAULT_MAX_EH_FRAME_BYTES), &oversized_eh)
+            .is_err()
+    );
+}
+
+#[test]
+fn w4_4_package_macos_release_enforces_unwind_check_otool_and_cargo_config_gates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    seed_common_repo(&repo, "1.0.0");
+    seed_macos_speech_packages(&repo);
+    let pins = seed_macos_helpers(&repo);
+    let bin = tmp.path().join("aiden-desktop");
+    std::fs::write(&bin, macho_arm64_bytes()).unwrap();
+
+    let cfg = MacPackageConfig {
+        version: "1.0.0".into(),
+        arch: "arm64".into(),
+        binary_path: bin,
+        repo_root: repo.clone(),
+        output_dir: tmp.path().join("out"),
+        enable_auto_updates: false,
+        distribution: false,
+        speech_packages_dir: repo.join("node_modules"),
+        require_browser_engine: false,
+        verify_binary_format: true,
+        verify_binary_version: false,
+        host_platform: "macos".into(),
+        vendor_pins: pins,
+        signing_identity: None,
+        notarization_env: None,
+        create_archives: false,
+    };
+
+    // 1. Healthy run invokes both `/usr/bin/otool -l` and `--unwind-check` even with verify_binary_version=false.
+    let ok_runner = FakePackagingRunner::new();
+    package_macos_release(&cfg, &ok_runner).expect("healthy W4-4 macOS packaging succeeds");
+    {
+        let calls = ok_runner.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.program == Path::new("/usr/bin/otool") && c.args.first().map(String::as_str) == Some("-l"))
+        );
+        assert!(calls.iter().any(|c| c.args == ["--unwind-check"]));
+    }
+
+    // 2. Failing `--unwind-check` fails closed unconditionally (even when verify_binary_version=false).
+    let mut bad_unwind = FakePackagingRunner::new();
+    bad_unwind.fail_unwind_check = true;
+    let err = package_macos_release(&cfg, &bad_unwind).unwrap_err();
+    assert!(err.contains("--unwind-check"), "expected unwind-check failure, got: {err}");
+
+    // 3. Missing `LC_DYLD_CHAINED_FIXUPS` fails closed in `package_macos_release`.
+    let mut no_fixups = FakePackagingRunner::new();
+    no_fixups.otool_stdout = "Section\n  sectname __eh_frame\n  size 0x00100000\n".into();
+    let err = package_macos_release(&cfg, &no_fixups).unwrap_err();
+    assert!(err.contains("LC_DYLD_CHAINED_FIXUPS"), "expected chained-fixups failure, got: {err}");
+
+    // 4. Oversized `__eh_frame` (> 12 MiB) fails closed in `package_macos_release`.
+    let mut big_eh = FakePackagingRunner::new();
+    big_eh.otool_stdout =
+        "Load command 10\n  cmd LC_DYLD_CHAINED_FIXUPS\nSection\n  sectname __eh_frame\n  size 0x01100000\n".into();
+    let err = package_macos_release(&cfg, &big_eh).unwrap_err();
+    assert!(err.contains("__eh_frame"), "expected __eh_frame budget failure, got: {err}");
+
+    // 5. Bad `rust/.cargo/config.toml` (MACOSX_DEPLOYMENT_TARGET < 13.0) fails closed in `package_macos_release`.
+    std::fs::write(
+        repo.join("rust/.cargo/config.toml"),
+        "[env]\nMACOSX_DEPLOYMENT_TARGET = \"12.9\"\nLIBSQLITE3_FLAGS = \"-DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_JSON1\"\n",
+    )
+    .unwrap();
+    let err = package_macos_release(&cfg, &ok_runner).unwrap_err();
+    assert!(err.contains("MACOSX_DEPLOYMENT_TARGET"), "expected cargo config audit failure, got: {err}");
 }

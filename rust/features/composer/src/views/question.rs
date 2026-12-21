@@ -41,7 +41,7 @@ fn focus_target(question: &AskUserQuestion, state: &QuestionState) -> usize {
 }
 
 /// Moves focus to the active question's current answer.
-pub fn focus_answers<H: ComposerHost>(h: &H, tx: &mut Tx) {
+pub fn focus_answers(h: &dyn ComposerHost, tx: &mut Tx) {
     let Some(prompt) = h.snapshot().question.as_ref() else { return };
     let state = &h.composer().question;
     if let Some(q) = prompt.questions.get(state.active) {
@@ -51,7 +51,7 @@ pub fn focus_answers<H: ComposerHost>(h: &H, tx: &mut Tx) {
 
 /// A new prompt arrived (or the host re-presents one): fresh answers with recommendations
 /// selected, focus on the recommended (or first) row.
-pub fn present_question<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+pub fn present_question(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let Some(prompt) = h.snapshot().question.clone() else { return };
     if h.composer().question.prompt_id != prompt.prompt_id {
         h.composer_mut().question = QuestionState::for_prompt(&prompt);
@@ -59,12 +59,12 @@ pub fn present_question<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     focus_answers(h, tx);
 }
 
-fn prompt_of<H: ComposerHost>(h: &H) -> Option<AskUserQuestionPrompt> {
+fn prompt_of(h: &dyn ComposerHost) -> Option<AskUserQuestionPrompt> {
     h.snapshot().question.clone()
 }
 
 /// Commits the active question with `answer` (`None` skips it).
-fn commit<H: ComposerHost>(h: &mut H, answer: Option<AskUserQuestionAnswer>, tx: &mut Tx) {
+fn commit(h: &mut dyn ComposerHost, answer: Option<AskUserQuestionAnswer>, tx: &mut Tx) {
     let Some(prompt) = prompt_of(h) else { return };
     if h.composer().question.submitting {
         return;
@@ -90,14 +90,14 @@ fn current_answer(state: &QuestionState) -> Option<AskUserQuestionAnswer> {
     state.answers.get(&state.active).cloned()
 }
 
-fn commit_current<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+fn commit_current(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let answer = current_answer(&h.composer().question);
     if answer.is_some() {
         commit(h, answer, tx);
     }
 }
 
-fn choose<H: ComposerHost>(h: &mut H, index: usize, tx: &mut Tx) {
+fn choose(h: &mut dyn ComposerHost, index: usize, tx: &mut Tx) {
     let Some(prompt) = prompt_of(h) else { return };
     let active = h.composer().question.active;
     let Some(q) = prompt.questions.get(active) else { return };
@@ -111,7 +111,7 @@ fn choose<H: ComposerHost>(h: &mut H, index: usize, tx: &mut Tx) {
     tx.focus(option_key(active, index), true);
 }
 
-fn card_key<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn card_key(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let state = &h.composer().question;
     if state.custom_open || state.submitting {
         return false;
@@ -519,7 +519,7 @@ pub fn ask_user_question_composer_within<H: ComposerHost + 'static>(
             .squircle(aiden_theme::generated::RADII.composer)
             .fill(if focused { css_mix(p.popover, p.text, 98.0) } else { p.popover })
             .on_focus_within_change(|h: &mut H, inside: bool, _tx: &mut Tx| h.composer_mut().focused = inside)
-            .on_key(card_key::<H>)
+            .on_key(|host: &mut H, value: &KeyEvent, tx: &mut Tx| card_key(host, value, tx))
             .child(header)
             .child(panel)
             .child(footer),

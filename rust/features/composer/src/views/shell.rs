@@ -66,7 +66,7 @@ pub const COMPOSER_KEY: &str = "composer";
 const SLASH_KEY: &str = "slash-palette";
 
 /// Whether an async `mark_design_comments_sent` save is pending for the currently open chat.
-pub(crate) fn comment_send_pending_for_open_chat<H: ComposerHost>(h: &H) -> bool {
+pub(crate) fn comment_send_pending_for_open_chat(h: &dyn ComposerHost) -> bool {
     let state = h.composer();
     if !state.comment_send_pending {
         return false;
@@ -79,7 +79,7 @@ pub(crate) fn comment_send_pending_for_open_chat<H: ComposerHost>(h: &H) -> bool
 
 /// Observes the open chat's workspace in the design element chip store outside of render, clearing
 /// chips if the chat moved to another workspace (`noteDesignElementChipsWorkspace`).
-pub fn sync_design_chip_workspace<H: ComposerHost>(h: &mut H) {
+pub fn sync_design_chip_workspace(h: &mut dyn ComposerHost) {
     let chat_id = h.snapshot().chat_id.clone();
     let workspace_id = h.snapshot().active_workspace_id.clone();
     if let Some(store) = h.design_element_chip_store() {
@@ -88,27 +88,27 @@ pub fn sync_design_chip_workspace<H: ComposerHost>(h: &mut H) {
 }
 
 /// Active design mode controls for the open chat (`useDesignModeControls(chatId)`).
-pub(crate) fn active_design_controls<H: ComposerHost>(h: &H) -> Option<DesignModeControls> {
+pub(crate) fn active_design_controls(h: &dyn ComposerHost) -> Option<DesignModeControls> {
     let controls = h.design_mode_controls()?;
     (controls.chat_id == h.snapshot().chat_id).then_some(controls)
 }
 
 /// Active queued design comments tray for the open chat (`useDesignCommentTray(chatId)`).
-pub(crate) fn active_design_comment_tray<H: ComposerHost>(h: &H) -> Option<DesignCommentTray> {
+pub(crate) fn active_design_comment_tray(h: &dyn ComposerHost) -> Option<DesignCommentTray> {
     let tray = h.design_comment_tray()?;
     (tray.chat_id == h.snapshot().chat_id && !tray.comments.is_empty()).then_some(tray)
 }
 
 /// Whether pointed-at design element chips count, show and send (`designLive && designControls?.on`).
-pub(crate) fn element_chips_live<H: ComposerHost>(h: &H) -> bool {
+pub(crate) fn element_chips_live(h: &dyn ComposerHost) -> bool {
     h.design_live() && active_design_controls(h).is_some_and(|c| c.on)
 }
 
-pub(crate) fn has_active_design_comments<H: ComposerHost>(h: &H) -> bool {
+pub(crate) fn has_active_design_comments(h: &dyn ComposerHost) -> bool {
     active_design_comment_tray(h).is_some()
 }
 
-pub(crate) fn has_active_design_element_chips<H: ComposerHost>(h: &H) -> bool {
+pub(crate) fn has_active_design_element_chips(h: &dyn ComposerHost) -> bool {
     element_chips_live(h)
         && h.design_element_chip_store().is_some_and(|store| !store.borrow().chips(&h.snapshot().chat_id).is_empty())
 }
@@ -116,7 +116,7 @@ pub(crate) fn has_active_design_element_chips<H: ComposerHost>(h: &H) -> bool {
 /// The commands v0.1 runs (the rest of the catalog is hidden, D10), plus the v0.2/v0.3 ones a
 /// desktop host runs (`visualize`, `btw`, `clone`, `copy`, `export`, `fork`, `worktree`, `goal`,
 /// `until`, `follow`), plus `/design` when design mode is available for this chat.
-fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
+fn active_commands_for(h: &dyn ComposerHost) -> Vec<SlashCommandDefinition> {
     if !h.surfaces().slash_commands {
         return Vec::new();
     }
@@ -148,7 +148,7 @@ fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
         .collect()
 }
 
-fn active_skill_catalog<H: ComposerHost>(h: &H) -> (Option<String>, Vec<SkillCatalogEntry>) {
+fn active_skill_catalog(h: &dyn ComposerHost) -> (Option<String>, Vec<SkillCatalogEntry>) {
     if let Some(host_skills) = h.host_skills() {
         let _ = h.read_local_skills(None);
         (Some(host_skills.scope_id), host_skills.skills)
@@ -162,14 +162,14 @@ fn active_skill_catalog<H: ComposerHost>(h: &H) -> (Option<String>, Vec<SkillCat
 /// The palette's session for the current draft, unless Esc dismissed its token or prompt history
 /// suppressed palettes.
 /// Whether Send would run the draft as a slash command instead of sending it to the model.
-pub(crate) fn submits_slash_command<H: ComposerHost>(h: &H) -> bool {
+pub(crate) fn submits_slash_command(h: &dyn ComposerHost) -> bool {
     let text = &h.composer().edit.text;
     h.surfaces().slash_commands
         && text.starts_with('/')
         && aiden_slash::core::parse_submitted_slash_command(text, &active_commands_for(h)).is_some()
 }
 
-pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
+pub(crate) fn slash_session(h: &dyn ComposerHost) -> Option<SlashSession> {
     let state = h.composer();
     if h.slash_palette_blocked()
         || state.history.open
@@ -238,7 +238,7 @@ fn skill_rows(session: &SlashSession, skills: &[SkillCatalogEntry]) -> Vec<(Stri
         .unwrap_or_default()
 }
 
-fn pick_skill<H: ComposerHost>(h: &mut H, session: &SlashSession, skill: &SkillCatalogEntry, tx: &mut Tx) {
+fn pick_skill(h: &mut dyn ComposerHost, session: &SlashSession, skill: &SkillCatalogEntry, tx: &mut Tx) {
     if !skill.available {
         return;
     }
@@ -265,7 +265,7 @@ fn pick_skill<H: ComposerHost>(h: &mut H, session: &SlashSession, skill: &SkillC
     tx.focus(COMPOSER_INPUT_KEY, false);
 }
 
-fn pick_command<H: ComposerHost>(h: &mut H, session: &SlashSession, command: &SlashCommandDefinition, tx: &mut Tx) {
+fn pick_command(h: &mut dyn ComposerHost, session: &SlashSession, command: &SlashCommandDefinition, tx: &mut Tx) {
     if !h.slash_command_availability(command).available {
         return;
     }
@@ -334,7 +334,7 @@ pub const STAGED_TEXT_NOTICE: &str = "A visual added a follow-up to your draft."
 /// `subscribeStagedComposerText`, `subscribeUnsentMessageRestore`): undelivered guidance and
 /// unsent text merge after the live draft, staged text says where it came from unless the
 /// stager asked for no notice, and an unsent message's attachments come back as chips.
-pub fn deliver_draft<H: ComposerHost>(h: &mut H, delivery: DraftDelivery) {
+pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
     if h.composer().sending {
         return;
     }
@@ -405,7 +405,7 @@ fn remaining_inline_bytes(attachments: &[aiden_protocol::Attachment]) -> u64 {
 }
 
 /// Whether attachment intake is currently blocked (in-flight send, active read, or count/byte limits reached).
-pub fn attachment_intake_blocked<H: ComposerHost>(h: &H) -> bool {
+pub fn attachment_intake_blocked(h: &dyn ComposerHost) -> bool {
     let state = h.composer();
     if state.sending || comment_send_pending_for_open_chat(h) || state.attach_op.is_busy() {
         return true;
@@ -415,7 +415,7 @@ pub fn attachment_intake_blocked<H: ComposerHost>(h: &H) -> bool {
 }
 
 /// Begins attachment picking if the composer is not blocked by an in-flight send or full budget.
-pub fn request_attach<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+pub fn request_attach(h: &mut dyn ComposerHost, tx: &mut Tx) {
     if !h.surfaces().attachments {
         return;
     }
@@ -447,8 +447,8 @@ pub fn request_attach<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
 
 /// Accepts newly read attachments into the composer within count and inline-byte budgets, unless a
 /// send is currently in flight.
-pub fn accept_attachments<H: ComposerHost>(
-    h: &mut H,
+pub fn accept_attachments(
+    h: &mut dyn ComposerHost,
     added: &[aiden_protocol::Attachment],
     include_images: bool,
 ) -> usize {
@@ -463,7 +463,7 @@ pub fn accept_attachments<H: ComposerHost>(
 }
 
 /// Receives dropped paths when attachment intake is open.
-pub fn receive_dropped_paths<H: ComposerHost>(h: &mut H, paths: &[std::path::PathBuf]) {
+pub fn receive_dropped_paths(h: &mut dyn ComposerHost, paths: &[std::path::PathBuf]) {
     if !h.surfaces().attachments
         || h.composer().sending
         || h.composer().attach_op.is_busy()
@@ -475,8 +475,8 @@ pub fn receive_dropped_paths<H: ComposerHost>(h: &mut H, paths: &[std::path::Pat
 }
 
 /// Delivers images from an external surface to the single eligible mounted composer (`ImageAttachRegistry`).
-pub fn deliver_composer_images<H: ComposerHost>(
-    h: &mut H,
+pub fn deliver_composer_images(
+    h: &mut dyn ComposerHost,
     registry: &aiden_composer_core::attach::ImageAttachRegistry,
     chat_id: &str,
     images: &[aiden_protocol::Attachment],
@@ -529,7 +529,7 @@ impl DetachedSubmission {
 /// Captures an in-flight submission (including a parked async design-comment save) when the
 /// composer unmounts or switches chats before the host answers, so the pending send continuation
 /// can still settle `DraftStore` once it finishes and the newly opened chat is not blocked.
-pub fn detach_pending_send<H: ComposerHost>(h: &mut H) -> Option<DetachedSubmission> {
+pub fn detach_pending_send(h: &mut dyn ComposerHost) -> Option<DetachedSubmission> {
     sync_design_chip_workspace(h);
     let current_text = h.composer().edit.text.clone();
     let state = h.composer_mut();
@@ -558,7 +558,7 @@ pub fn detach_pending_send<H: ComposerHost>(h: &mut H) -> Option<DetachedSubmiss
 /// Settles an in-flight send started by [`submit`]. On `Err`, restores the draft text,
 /// `@` mention chips, and attachments within the composer's count and inline-byte budgets, and
 /// rolls back any design comments / element chips taken for this send.
-pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &mut Tx) {
+pub fn settle_send(h: &mut dyn ComposerHost, result: Result<(), String>, tx: &mut Tx) {
     let pending = h.composer_mut().pending_send.take();
     h.composer_mut().sending = false;
     match result {
@@ -654,7 +654,7 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
 /// function is a no-op to prevent settling the wrong chat with the wrong token — callers must
 /// settle by the `save_id` delivered to `ComposerHost::mark_design_comments_sent` using
 /// [`settle_design_comment_save_by_id`].
-pub fn settle_design_comment_save<H: ComposerHost>(h: &mut H, result: Option<DesignCommentSendToken>, tx: &mut Tx) {
+pub fn settle_design_comment_save(h: &mut dyn ComposerHost, result: Option<DesignCommentSendToken>, tx: &mut Tx) {
     let (prepared, detached) = {
         let state = h.composer_mut();
         let in_flight = usize::from(state.pending_comment_save.is_some()) + state.detached_comment_saves.len();
@@ -676,8 +676,8 @@ pub fn settle_design_comment_save<H: ComposerHost>(h: &mut H, result: Option<Des
 
 /// Settles a specific asynchronous `mark_design_comments_sent` save by its unique `save_id`
 /// (matching either the active `pending_comment_save` or a detached save from an earlier chat).
-pub fn settle_design_comment_save_by_id<H: ComposerHost>(
-    h: &mut H,
+pub fn settle_design_comment_save_by_id(
+    h: &mut dyn ComposerHost,
     save_id: u64,
     result: Option<DesignCommentSendToken>,
     tx: &mut Tx,
@@ -702,8 +702,8 @@ pub fn settle_design_comment_save_by_id<H: ComposerHost>(
 /// uniquely identified (matching either the active `pending_comment_save` or a detached save from
 /// a previously open chat). Prefer [`settle_design_comment_save_by_id`]; when more than one save
 /// for `chat_id` is in flight, this is a no-op so concurrent saves for the same chat cannot swap.
-pub fn settle_design_comment_save_for_chat<H: ComposerHost>(
-    h: &mut H,
+pub fn settle_design_comment_save_for_chat(
+    h: &mut dyn ComposerHost,
     chat_id: &str,
     result: Option<DesignCommentSendToken>,
     tx: &mut Tx,
@@ -728,8 +728,8 @@ pub fn settle_design_comment_save_for_chat<H: ComposerHost>(
     }
 }
 
-fn finish_prepared_send<H: ComposerHost>(
-    h: &mut H,
+fn finish_prepared_send(
+    h: &mut dyn ComposerHost,
     prepared: PendingDesignCommentSave,
     comment_result: Option<Option<DesignCommentSendToken>>,
     detached: bool,
@@ -879,11 +879,11 @@ pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
 
 /// Sends, queues or steers the draft (D9). Empty drafts, a stopping reply and a not-ready
 /// chat send nothing.
-pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+pub fn submit(h: &mut dyn ComposerHost, tx: &mut Tx) {
     submit_with_alternate(h, tx, false);
 }
 
-fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy: bool) {
+fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: bool) {
     // `dictationPreviewing`: the live words on screen are not the draft yet, so nothing sends
     // until the final text replaces them. Without live words, typed text sends as in React.
     if h.voice_input().is_some_and(|v| v.previewing) {
@@ -1254,7 +1254,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
 
 /// The shell's capture-phase keys: prompt history browsing, `@` mention picker, slash palette,
 /// Backspace removal of mention chips, and Esc closing menus or stopping an empty reply.
-fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.focused().is_none_or(|k| !k.ends_with(COMPOSER_INPUT_KEY)) {
         return false;
     }
@@ -2093,7 +2093,7 @@ fn queued_row<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
         )
 }
 
-fn close_queued_edit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+fn close_queued_edit(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let editing_id = h.composer_mut().queued_editing_id.take();
     h.composer_mut().queued_edit_focused = false;
     h.end_queued_edit();
@@ -2380,12 +2380,12 @@ fn busy_menu_row_key(mode: BusySendMode) -> String {
 }
 
 /// Whether Steer can be chosen (`steerEligible`: the host steers and nothing is attached).
-fn steer_eligible<H: ComposerHost>(h: &H) -> bool {
+fn steer_eligible(h: &dyn ComposerHost) -> bool {
     h.snapshot().steer_available && h.composer().attachments.is_empty() && h.composer().grabbed_elements.is_empty()
 }
 
 /// Whether the label sends (`canSend` and not settling a Stop).
-fn busy_can_submit<H: ComposerHost>(h: &H) -> bool {
+fn busy_can_submit(h: &dyn ComposerHost) -> bool {
     let snap = h.snapshot();
     let state = h.composer();
     let has_draft = !state.edit.text.trim().is_empty()
@@ -2398,7 +2398,7 @@ fn busy_can_submit<H: ComposerHost>(h: &H) -> bool {
 }
 
 /// Opens the mode menu; highlights the first enabled mode only on keyboard open (matching Radix).
-fn open_busy_menu<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+fn open_busy_menu(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let first = BUSY_SEND_MODES.iter().position(|(mode, ..)| *mode != BusySendMode::Steer || steer_eligible(h));
     let by_keys = tx.by_keys();
     let state = h.composer_mut();
@@ -2409,7 +2409,7 @@ fn open_busy_menu<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     }
 }
 
-fn close_busy_menu<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+fn close_busy_menu(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let state = h.composer_mut();
     state.busy_menu_open = false;
     state.busy_menu_highlight = None;
@@ -2417,7 +2417,7 @@ fn close_busy_menu<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
 }
 
 /// `pick`: choosing a mode also sends the draft in it; with nothing to send it only switches.
-fn pick_busy_mode<H: ComposerHost>(h: &mut H, mode: BusySendMode, tx: &mut Tx) {
+fn pick_busy_mode(h: &mut dyn ComposerHost, mode: BusySendMode, tx: &mut Tx) {
     if mode == BusySendMode::Steer && !steer_eligible(h) {
         return;
     }
@@ -2430,7 +2430,7 @@ fn pick_busy_mode<H: ComposerHost>(h: &mut H, mode: BusySendMode, tx: &mut Tx) {
 
 /// The mode menu's keys: arrows move between enabled modes (no wrap), Return/Space pick,
 /// Escape and Tab close.
-fn busy_menu_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn busy_menu_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let enabled: Vec<usize> = (0..BUSY_SEND_MODES.len())
         .filter(|i| BUSY_SEND_MODES.get(*i).is_some_and(|(m, ..)| *m != BusySendMode::Steer || steer_eligible(h)))
         .collect();
@@ -2478,7 +2478,7 @@ fn busy_menu<H: ComposerHost + 'static>(host: &H, mode: BusySendMode, m: &Motion
         .fill(p.popover)
         .padding(4.0)
         .anchored(BUSY_GROUP_KEY.to_owned(), Side::Top, Align::End, 6.0)
-        .on_key(busy_menu_keys::<H>);
+        .on_key(|host: &mut H, value: &KeyEvent, tx: &mut Tx| busy_menu_keys(host, value, tx));
     if !host.composer().busy_hold_opened {
         content = content.modal_tx(true, |h: &mut H, tx: &mut Tx| close_busy_menu(h, tx));
     }
@@ -3062,7 +3062,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         .fill(if state.focused { css_mix(p.popover, p.text, 98.0) } else { p.popover })
         .on_layout(|h: &mut H, rect: [f32; 4]| h.composer_mut().shell_width = rect[2])
         .on_focus_within_change(|h: &mut H, inside: bool, _tx: &mut Tx| h.composer_mut().focused = inside)
-        .on_key_preview(shell_keys::<H>)
+        .on_key_preview(|host: &mut H, value: &KeyEvent, tx: &mut Tx| shell_keys(host, value, tx))
         .on_drop_hover(|h: &mut H, over: bool, _tx: &mut Tx| {
             h.composer_mut().drop_hover = over && h.surfaces().attachments;
         })
@@ -3167,7 +3167,7 @@ pub fn context_bar_visible(has_messages: bool, auto_hide: bool) -> bool {
 }
 
 /// Whether the host's context bar is the full setup strip now.
-pub fn context_bar_is_full<H: ComposerHost>(host: &H) -> bool {
+pub fn context_bar_is_full(host: &dyn ComposerHost) -> bool {
     let auto_hide = host.appearance().is_none_or(|a| a.config.auto_hide_composer_context);
     context_bar_visible(host.snapshot().has_messages, auto_hide)
 }
@@ -3267,7 +3267,7 @@ pub fn view<H: ComposerHost + 'static>(host: &H, cx: &Cx<H>) -> El {
         page = page.child(row().w_full().justify_center().child(new_chat_headline::<H>(
             workspace,
             &snap.workspaces,
-            Some(open_picker::<H>),
+            Some(|host: &mut H, tx: &mut Tx| open_picker(host, tx)),
             &p,
             &t,
         )));

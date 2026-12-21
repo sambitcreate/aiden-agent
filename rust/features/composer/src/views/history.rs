@@ -29,7 +29,7 @@ pub fn history_option_key(id: &str) -> String {
 }
 
 /// The highlighted history row's key while history is open (the editor's `aria-activedescendant`).
-pub(crate) fn active_history_option_key<H: ComposerHost>(host: &H) -> Option<String> {
+pub(crate) fn active_history_option_key(host: &dyn ComposerHost) -> Option<String> {
     let state = host.composer();
     if !state.history.open || host.composer_history_blocked() {
         return None;
@@ -51,7 +51,7 @@ pub fn reply_status_label(status: ReplyStatus) -> &'static str {
     }
 }
 
-fn apply_history_move<H: ComposerHost>(h: &mut H, mv: HistoryMove, persist: bool, tx: &mut Tx) {
+fn apply_history_move(h: &mut dyn ComposerHost, mv: HistoryMove, persist: bool, tx: &mut Tx) {
     let text = mv.text;
     let caret = text.len();
     let suppressed = if text.is_empty() { None } else { Some(text.clone()) };
@@ -70,7 +70,7 @@ fn apply_history_move<H: ComposerHost>(h: &mut H, mv: HistoryMove, persist: bool
 }
 
 /// Steps up into or within prompt history on `ArrowUp`. Returns `true` if handled.
-pub fn step_history_up<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
+pub fn step_history_up(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
     if h.overlay_open() || h.composer_history_blocked() {
         return false;
     }
@@ -110,7 +110,7 @@ pub fn step_history_up<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
 }
 
 /// Steps down within prompt history on `ArrowDown`, returning to the saved draft at the bottom.
-pub fn step_history_down<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
+pub fn step_history_down(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
     let entries = h.history_entries();
     let state = h.composer();
     if !state.history.open {
@@ -130,7 +130,7 @@ pub fn step_history_down<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
 }
 
 /// Commits the currently browsed prompt into the draft without sending (`Enter` or row click).
-pub fn commit_history<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
+pub fn commit_history(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
     let text = h.composer().edit.text.clone();
     if !h.composer().history.open {
         return false;
@@ -149,7 +149,7 @@ pub fn commit_history<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
 }
 
 /// Selects a specific entry by `id`, committing it without sending and keeping composer focus.
-pub fn pick_history_entry<H: ComposerHost>(h: &mut H, id: &str, tx: &mut Tx) {
+pub fn pick_history_entry(h: &mut dyn ComposerHost, id: &str, tx: &mut Tx) {
     let entries = h.history_entries();
     let Some(mv) = select_composer_history_entry(&entries, id) else {
         return;
@@ -159,7 +159,7 @@ pub fn pick_history_entry<H: ComposerHost>(h: &mut H, id: &str, tx: &mut Tx) {
 
 /// Closes history (`Escape`) and restores the draft saved when browsing started, without
 /// stopping an active generation.
-pub fn escape_history<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
+pub fn escape_history(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
     if !h.composer().history.open {
         return false;
     }
@@ -171,7 +171,7 @@ pub fn escape_history<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
 
 /// Detaches transient history browsing (caret movement or blur), keeping the recalled prompt in
 /// the draft and persisting it while suppressing `/` and `@` palettes if applicable.
-pub fn detach_history<H: ComposerHost>(h: &mut H) {
+pub fn detach_history(h: &mut dyn ComposerHost) {
     if !h.composer().history.open {
         return;
     }
@@ -186,7 +186,7 @@ pub fn detach_history<H: ComposerHost>(h: &mut H) {
 }
 
 /// Unwinds transient history browsing if `composer_history_blocked()` became `true`.
-pub fn unwind_blocked_history<H: ComposerHost>(h: &mut H) {
+pub fn unwind_blocked_history(h: &mut dyn ComposerHost) {
     if !h.composer().history.open || !h.composer_history_blocked() {
         return;
     }

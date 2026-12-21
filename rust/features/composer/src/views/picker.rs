@@ -49,14 +49,14 @@ fn no_workspace_active(snap: &ComposerSnapshot) -> bool {
     snap.active_workspace_id.as_deref().is_some_and(|id| snap.workspaces.iter().any(|w| w.id == id && w.no_workspace))
 }
 
-fn menu_list<H: ComposerHost>(h: &H) -> WorkspaceMenuList {
+fn menu_list(h: &dyn ComposerHost) -> WorkspaceMenuList {
     let snap = h.snapshot();
     let picker = &h.composer().picker;
     let choices = new_chat_workspace_choices(&snap.workspaces, &snap.activity, snap.active_workspace_id.as_deref());
     workspace_menu_list(&choices, &picker.query.text, picker.expanded)
 }
 
-fn choices_of<H: ComposerHost>(h: &H, list: &WorkspaceMenuList) -> Vec<Choice> {
+fn choices_of(h: &dyn ComposerHost, list: &WorkspaceMenuList) -> Vec<Choice> {
     let picker = &h.composer().picker;
     let clone_supported = h.supports_workspace_clone();
     let mut out = Vec::new();
@@ -89,7 +89,7 @@ fn choices_of<H: ComposerHost>(h: &H, list: &WorkspaceMenuList) -> Vec<Choice> {
 }
 
 /// Dispatches any pending typed-path inspection or clone URL preview when the input changed.
-pub fn sync_picker_queries<H: ComposerHost>(h: &mut H) {
+pub fn sync_picker_queries(h: &mut dyn ComposerHost) {
     if !h.composer().picker.open {
         return;
     }
@@ -134,7 +134,7 @@ pub fn sync_picker_queries<H: ComposerHost>(h: &mut H) {
 }
 
 /// Delivers an asynchronous typed-path inspection answer. Answers for an older sequence are ignored.
-pub fn deliver_path_inspection<H: ComposerHost>(h: &mut H, seq: u64, result: WorkspacePathInspection) {
+pub fn deliver_path_inspection(h: &mut dyn ComposerHost, seq: u64, result: WorkspacePathInspection) {
     let picker = &mut h.composer_mut().picker;
     if picker.inspect_seq != seq {
         return;
@@ -144,7 +144,7 @@ pub fn deliver_path_inspection<H: ComposerHost>(h: &mut H, seq: u64, result: Wor
 }
 
 /// Delivers a clone progress update; updates for other clone ids are ignored.
-pub fn deliver_clone_progress<H: ComposerHost>(h: &mut H, progress: WorkspaceCloneProgress) {
+pub fn deliver_clone_progress(h: &mut dyn ComposerHost, progress: WorkspaceCloneProgress) {
     let picker = &mut h.composer_mut().picker;
     if picker.clone_id.as_deref() != Some(progress.clone_id.as_str()) {
         return;
@@ -153,7 +153,7 @@ pub fn deliver_clone_progress<H: ComposerHost>(h: &mut H, progress: WorkspaceClo
 }
 
 /// Delivers the final outcome of a clone operation.
-pub fn deliver_clone_outcome<H: ComposerHost>(h: &mut H, clone_id: &str, outcome: WorkspaceCloneOutcome, tx: &mut Tx) {
+pub fn deliver_clone_outcome(h: &mut dyn ComposerHost, clone_id: &str, outcome: WorkspaceCloneOutcome, tx: &mut Tx) {
     if let WorkspaceCloneOutcome::Ok { ref workspace, .. } = outcome {
         h.register_cloned_workspace(workspace.clone());
     }
@@ -181,18 +181,18 @@ pub fn deliver_clone_outcome<H: ComposerHost>(h: &mut H, clone_id: &str, outcome
 }
 
 /// Finishes moving the draft after a deferred clone selection resolves.
-pub fn finish_clone_selection<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+pub fn finish_clone_selection(h: &mut dyn ComposerHost, tx: &mut Tx) {
     h.composer_mut().picker.clone_selecting = false;
     close_picker(h, tx);
 }
 
 /// Opens the picker in `List` mode (the trigger, the headline's workspace name, or the palette).
-pub fn open_picker<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+pub fn open_picker(h: &mut dyn ComposerHost, tx: &mut Tx) {
     open_picker_in_mode(h, PickerMode::List, tx);
 }
 
 /// Opens the picker in the requested mode (`List` or `Clone`). A blocked or busy draft stays closed.
-pub fn open_picker_in_mode<H: ComposerHost>(h: &mut H, mode: PickerMode, tx: &mut Tx) {
+pub fn open_picker_in_mode(h: &mut dyn ComposerHost, mode: PickerMode, tx: &mut Tx) {
     let snap = h.snapshot();
     if snap.workspace_blocked_reason.is_some() || snap.workspace_busy_reason.is_some() {
         return;
@@ -222,7 +222,7 @@ pub fn open_picker_in_mode<H: ComposerHost>(h: &mut H, mode: PickerMode, tx: &mu
 }
 
 /// Closes the picker (cancelling any in-flight clone) and returns focus to the message box.
-pub fn close_picker<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+pub fn close_picker(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let active_clone = h.composer_mut().picker.clone_id.take();
     if let Some(id) = active_clone {
         h.cancel_workspace_clone(&id);
@@ -234,7 +234,7 @@ pub fn close_picker<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     tx.focus(COMPOSER_INPUT_KEY, false);
 }
 
-fn enter_clone_mode<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+fn enter_clone_mode(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let picker = &mut h.composer_mut().picker;
     picker.mode = PickerMode::Clone;
     picker.clone_url = TextEdit::new("");
@@ -249,7 +249,7 @@ fn enter_clone_mode<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     tx.focus(CLONE_URL_KEY, false);
 }
 
-fn start_clone<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+fn start_clone(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let picker = &mut h.composer_mut().picker;
     if picker.clone_id.is_some() || picker.clone_selecting {
         return;
@@ -275,7 +275,7 @@ fn start_clone<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     }
 }
 
-fn cancel_active_clone<H: ComposerHost>(h: &mut H) -> bool {
+fn cancel_active_clone(h: &mut dyn ComposerHost) -> bool {
     let active = h.composer_mut().picker.clone_id.take();
     if let Some(id) = active {
         h.composer_mut().picker.clone_progress = None;
@@ -286,7 +286,7 @@ fn cancel_active_clone<H: ComposerHost>(h: &mut H) -> bool {
     }
 }
 
-fn handle_clone_escape<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
+fn handle_clone_escape(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
     if h.composer().picker.clone_selecting {
         return true;
     }
@@ -432,7 +432,7 @@ pub fn workspace_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal
         .grow(1.0)
         .min_w(0.0)
         .max_w(256.0);
-    trigger = super::shell::return_strip_focus::<H>(trigger, super::shell::context_bar_is_full);
+    trigger = super::shell::return_strip_focus::<H>(trigger, |host: &H| super::shell::context_bar_is_full(host));
     // NOTE S-final3: React renders the picker as a fragment, so its trigger (`min-w-0
     // max-w-[16rem] flex-1 shrink`) is a direct flex item of the bar; the wrapper sizes the same
     // way instead of filling the bar, leaving room for the branch chip beside it.

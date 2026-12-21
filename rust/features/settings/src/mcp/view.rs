@@ -140,12 +140,12 @@ fn search_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().mcp.search
 }
 
-fn set_search_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_search_focus(host: &mut dyn SettingsHost, on: bool) {
     host.settings_ui_mut().mcp.search_focused = on;
 }
 
 /// Resolves the live status map: host's `mcp:liveStatus` overlaid by any pushed `mcp:statusChanged`.
-fn merged_live_statuses<H: SettingsHost>(host: &H) -> BTreeMap<String, McpLiveStatus> {
+fn merged_live_statuses(host: &dyn SettingsHost) -> BTreeMap<String, McpLiveStatus> {
     let mut map: BTreeMap<String, McpLiveStatus> =
         host.mcp_live_status().into_iter().map(|s| (s.server_id.clone(), s)).collect();
     for (id, status) in &host.settings_ui().mcp.live_override {
@@ -155,7 +155,7 @@ fn merged_live_statuses<H: SettingsHost>(host: &H) -> BTreeMap<String, McpLiveSt
 }
 
 /// Takes the custom connector editor and leaves its modal layer.
-fn close_editor_dialog<H: SettingsHost>(host: &mut H) -> Option<McpEditorState> {
+fn close_editor_dialog(host: &mut dyn SettingsHost) -> Option<McpEditorState> {
     let ui = host.settings_ui_mut();
     let mut editor = ui.mcp.editing.take()?;
     editor.dialog.close(&mut ui.layers);
@@ -163,7 +163,7 @@ fn close_editor_dialog<H: SettingsHost>(host: &mut H) -> Option<McpEditorState> 
 }
 
 /// Takes the preset setup dialog and leaves its modal layer.
-fn close_setup_dialog<H: SettingsHost>(host: &mut H) -> Option<PresetSetupState> {
+fn close_setup_dialog(host: &mut dyn SettingsHost) -> Option<PresetSetupState> {
     let ui = host.settings_ui_mut();
     let mut setup = ui.mcp.setup.take()?;
     setup.dialog.close(&mut ui.layers);
@@ -171,7 +171,7 @@ fn close_setup_dialog<H: SettingsHost>(host: &mut H) -> Option<PresetSetupState>
 }
 
 /// Takes the Remove confirmation and leaves its modal layer.
-fn close_remove_dialog<H: SettingsHost>(host: &mut H) -> Option<McpRemoveState> {
+fn close_remove_dialog(host: &mut dyn SettingsHost) -> Option<McpRemoveState> {
     let ui = host.settings_ui_mut();
     let mut removing = ui.mcp.removing.take()?;
     removing.dialog.close(&mut ui.layers);
@@ -179,14 +179,14 @@ fn close_remove_dialog<H: SettingsHost>(host: &mut H) -> Option<McpRemoveState> 
 }
 
 /// Takes the Turn off confirmation and leaves its modal layer.
-fn close_disable_dialog<H: SettingsHost>(host: &mut H) -> Option<McpDisableState> {
+fn close_disable_dialog(host: &mut dyn SettingsHost) -> Option<McpDisableState> {
     let ui = host.settings_ui_mut();
     let mut disabling = ui.mcp.disabling.take()?;
     disabling.dialog.close(&mut ui.layers);
     Some(disabling)
 }
 
-fn open_custom_editor<H: SettingsHost>(host: &mut H, server: McpServer, is_new: bool, tx: &mut Tx) {
+fn open_custom_editor(host: &mut dyn SettingsHost, server: McpServer, is_new: bool, tx: &mut Tx) {
     let oauth_status = if !is_new && (server.oauth || server.auth_provider.is_some()) {
         Some(host.mcp_oauth_status(&server.id))
     } else {
@@ -200,8 +200,8 @@ fn open_custom_editor<H: SettingsHost>(host: &mut H, server: McpServer, is_new: 
 }
 
 /// Opens the catalog preset setup dialog (`PresetSetupDialog` / `MacAppSetupDialog`).
-pub fn open_preset_setup<H: SettingsHost>(
-    host: &mut H,
+pub fn open_preset_setup(
+    host: &mut dyn SettingsHost,
     state: McpPresetStateRecord,
     existing: Option<McpServer>,
     tx: &mut Tx,
@@ -212,7 +212,7 @@ pub fn open_preset_setup<H: SettingsHost>(
 
 /// Opens the catalog preset setup dialog without requiring a view [`Tx`] (used by Bot connect
 /// cards and paired-device connection requests outside Settings).
-pub fn open_preset_setup_for<H: SettingsHost>(host: &mut H, state: McpPresetStateRecord, existing: Option<McpServer>) {
+pub fn open_preset_setup_for(host: &mut dyn SettingsHost, state: McpPresetStateRecord, existing: Option<McpServer>) {
     let mac_app =
         if state.preset.transport() == "stdio" { Some(host.mcp_mac_app_status(&state.preset.id)) } else { None };
     let mut setup = PresetSetupState::open_for(state, existing, mac_app);
@@ -248,7 +248,7 @@ pub fn preset_setup_overlay<H: SettingsHost + 'static>(host: &H, look: &Look) ->
     Some(preset_setup_dialog(host, setup, look))
 }
 
-fn toggle_server<H: SettingsHost>(host: &mut H, server: McpServer, enabled: bool, confirmed: bool) {
+fn toggle_server(host: &mut dyn SettingsHost, server: McpServer, enabled: bool, confirmed: bool) {
     if host.settings_ui().mcp.toggling.contains(&server.id) {
         return;
     }
@@ -281,7 +281,7 @@ fn toggle_server<H: SettingsHost>(host: &mut H, server: McpServer, enabled: bool
     }
 }
 
-fn save_exposure<H: SettingsHost>(host: &mut H, server: McpServer) {
+fn save_exposure(host: &mut dyn SettingsHost, server: McpServer) {
     if let McpHostCall::Ready(Err(err)) = host.mcp_save(&server, McpSaveOptions::default()) {
         let label = if server.name.is_empty() { "this connector" } else { &server.name };
         host.toast_error(&format!("Couldn’t change model access for {label}: {err}"), None);
@@ -507,7 +507,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 full_width: true,
                 clearable: true,
                 clear_label: None,
-                focus: Focus { focused: ui.search_focused, set: set_search_focus::<H> },
+                focus: Focus { focused: ui.search_focused, set: |h: &mut H, on| set_search_focus(h, on) },
             }
             .build(p, t),
         )
@@ -1336,7 +1336,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                     transport_label(editor.transport),
                     editor.connection_menu_open,
                     (SelectSize::Small, false),
-                    toggle_connection_menu::<H>,
+                    |host: &mut H| toggle_connection_menu(host),
                     p,
                     t,
                 ));
@@ -1921,7 +1921,7 @@ fn secret_fields_section<H: SettingsHost + 'static>(
 }
 
 /// One env or header row of the open editor.
-fn secret_field_draft<H: SettingsHost>(host: &mut H, is_env: bool, idx: usize) -> Option<&mut McpSecretFieldDraft> {
+fn secret_field_draft(host: &mut dyn SettingsHost, is_env: bool, idx: usize) -> Option<&mut McpSecretFieldDraft> {
     let ed = host.settings_ui_mut().mcp.editing.as_mut()?;
     if is_env { ed.env.get_mut(idx) } else { ed.headers.get_mut(idx) }
 }
@@ -1931,14 +1931,14 @@ fn transport_label(transport: McpTransport) -> &'static str {
     if transport == McpTransport::Stdio { "Local command (stdio)" } else { "Remote URL (Streamable HTTP)" }
 }
 
-fn toggle_connection_menu<H: SettingsHost>(host: &mut H) {
+fn toggle_connection_menu(host: &mut dyn SettingsHost) {
     if let Some(ed) = host.settings_ui_mut().mcp.editing.as_mut() {
         ed.connection_menu_open = !ed.connection_menu_open;
     }
 }
 
 /// The name (or value) `TextEdit` of an env/header row; the scratch value once the row is gone.
-fn secret_edit<H: SettingsHost>(host: &mut H, is_env: bool, idx: usize, name: bool) -> &mut TextEdit {
+fn secret_edit(host: &mut dyn SettingsHost, is_env: bool, idx: usize, name: bool) -> &mut TextEdit {
     let mcp = &mut host.settings_ui_mut().mcp;
     let row = mcp.editing.as_mut().and_then(|ed| if is_env { ed.env.get_mut(idx) } else { ed.headers.get_mut(idx) });
     match row {
@@ -2085,7 +2085,7 @@ fn sign_in_controls<H: SettingsHost + 'static>(
 
 /// `handleProviderConsent(allowed)`: saves the draft as an editor change, then asks main to
 /// allow or stop the provider key for exactly that saved connection.
-fn editor_provider_consent<H: SettingsHost>(host: &mut H, allowed: bool) {
+fn editor_provider_consent(host: &mut dyn SettingsHost, allowed: bool) {
     let Some(ed) = host.settings_ui().mcp.editing.clone() else { return };
     if let Some(ed_mut) = host.settings_ui_mut().mcp.editing.as_mut() {
         ed_mut.provider_authorizing = true;
@@ -2120,7 +2120,7 @@ fn editor_provider_consent<H: SettingsHost>(host: &mut H, allowed: bool) {
     }
 }
 
-fn editor_authorize<H: SettingsHost>(host: &mut H) {
+fn editor_authorize(host: &mut dyn SettingsHost) {
     let Some(ed) = host.settings_ui().mcp.editing.clone() else { return };
     if ed.url.text.trim().is_empty() {
         host.toast_error("Add the server URL before authorizing.", None);
@@ -2182,7 +2182,7 @@ fn editor_authorize<H: SettingsHost>(host: &mut H) {
 }
 
 /// Settles an async `mcp:authorize` on the custom connector editor.
-pub fn finish_editor_authorize<H: SettingsHost>(host: &mut H, result: Result<McpAuthorizeResult, String>) {
+pub fn finish_editor_authorize(host: &mut dyn SettingsHost, result: Result<McpAuthorizeResult, String>) {
     let closed_or_cancelled =
         host.settings_ui().mcp.editing.as_ref().is_none_or(|ed| ed.closed || ed.cancelled_sign_in);
     match result {
@@ -2217,7 +2217,7 @@ pub fn finish_editor_authorize<H: SettingsHost>(host: &mut H, result: Result<Mcp
 /// Settles a pending sign-in save from the custom connector editor: an open editor goes on to
 /// sign in (unless the sign-in was cancelled); a closed one never authorizes, and the record
 /// stored only so it could sign in is removed again.
-pub fn finish_editor_sign_in_save<H: SettingsHost>(host: &mut H, server_id: &str, result: Result<McpServer, String>) {
+pub fn finish_editor_sign_in_save(host: &mut dyn SettingsHost, server_id: &str, result: Result<McpServer, String>) {
     let open = host
         .settings_ui()
         .mcp
@@ -2257,7 +2257,7 @@ pub fn finish_editor_sign_in_save<H: SettingsHost>(host: &mut H, server_id: &str
 
 /// Settles a pending sign-in save from the preset setup dialog, as
 /// [`finish_editor_sign_in_save`] does for the editor.
-pub fn finish_preset_sign_in_save<H: SettingsHost>(host: &mut H, server_id: &str, result: Result<McpServer, String>) {
+pub fn finish_preset_sign_in_save(host: &mut dyn SettingsHost, server_id: &str, result: Result<McpServer, String>) {
     let open = host
         .settings_ui()
         .mcp
@@ -2295,7 +2295,7 @@ pub fn finish_preset_sign_in_save<H: SettingsHost>(host: &mut H, server_id: &str
     }
 }
 
-fn close_custom_editor<H: SettingsHost>(host: &mut H) {
+fn close_custom_editor(host: &mut dyn SettingsHost) {
     let cleanup = close_editor_dialog(host).map(|mut ed| {
         ed.closed = true;
         if ed.sign_in_save_pending {
@@ -2827,7 +2827,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
 }
 
 /// `clearKey()`: removes the saved preset key.
-fn preset_clear_key<H: SettingsHost>(host: &mut H) {
+fn preset_clear_key(host: &mut dyn SettingsHost) {
     let Some((id, name)) =
         host.settings_ui().mcp.setup.as_ref().map(|s| (s.state.server_id.clone(), s.state.preset.name.clone()))
     else {
@@ -2845,7 +2845,7 @@ fn preset_clear_key<H: SettingsHost>(host: &mut H) {
     }
 }
 
-fn preset_authorize<H: SettingsHost>(host: &mut H) {
+fn preset_authorize(host: &mut dyn SettingsHost) {
     let Some(st) = host.settings_ui().mcp.setup.clone() else { return };
     let address = {
         let trimmed = st.url.text.trim();
@@ -2892,7 +2892,7 @@ fn preset_authorize<H: SettingsHost>(host: &mut H) {
 }
 
 /// Settles an async `mcp:authorize` on the preset setup dialog.
-pub fn finish_preset_authorize<H: SettingsHost>(host: &mut H, result: Result<McpAuthorizeResult, String>) {
+pub fn finish_preset_authorize(host: &mut dyn SettingsHost, result: Result<McpAuthorizeResult, String>) {
     let closed_or_cancelled = host.settings_ui().mcp.setup.as_ref().is_none_or(|s| s.closed || s.cancelled_sign_in);
     let preset_name = host.settings_ui().mcp.setup.as_ref().map(|s| s.state.preset.name.clone()).unwrap_or_default();
     match result {
@@ -2923,7 +2923,7 @@ pub fn finish_preset_authorize<H: SettingsHost>(host: &mut H, result: Result<Mcp
     }
 }
 
-fn close_preset_setup<H: SettingsHost>(host: &mut H) {
+fn close_preset_setup(host: &mut dyn SettingsHost) {
     let cleanup = close_setup_dialog(host).map(|mut st| {
         st.closed = true;
         let pending = st.sign_in_save_pending;

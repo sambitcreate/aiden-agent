@@ -75,11 +75,10 @@ pub fn overlay_or_drawer_open(s: &App) -> bool {
         || aiden_feature_composer::ComposerHost::overlay_open(s)
         || s.shell.overlay_open()
         || s.shell.split.compact_open()
-        || s.popup_menu.is_some()
+        || s.kernel.overlays.any_open()
         || s.editor_menu.is_some()
         || s.attach_workspace.chat_id.is_some()
         || s.worktree_delete.target.is_some()
-        || s.workspace_remove.target.is_some()
         || s.design_pane.logs_drawer.open
         || s.transcript_ui.visual_menu_open.is_some()
         || s.transcript_ui.visual_expanded_html.is_some()

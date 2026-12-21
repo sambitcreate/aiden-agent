@@ -3,6 +3,27 @@
 //! The shared state accessors ([`kit`], [`active_workspace`]) live here; each host group has its
 //! own file under this module.
 
+/// Thin adapter: a kernel feature that only registers slots starting at their default.
+macro_rules! slot_feature {
+    ($(#[$doc:meta])* $name:ident, $id:literal, [$($slot:path),+ $(,)?]) => {
+        $(#[$doc])*
+        pub struct $name;
+
+        impl aiden_kernel::Feature<crate::app::App> for $name {
+            fn id(&self) -> &'static str {
+                $id
+            }
+            fn register(
+                &self,
+                builder: &mut aiden_kernel::KernelBuilder<crate::app::App>,
+            ) -> Result<(), aiden_kernel::KernelError> {
+                $(builder.register_slot(&$slot)?;)+
+                Ok(())
+            }
+        }
+    };
+}
+
 pub(crate) mod approval_rules;
 mod approvals;
 pub(crate) mod apps_mcp; // NOTE R-sched: split from scheduled.rs

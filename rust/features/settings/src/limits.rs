@@ -145,7 +145,7 @@ pub struct LimitsUi {
 }
 
 /// The stored settings object, overlaid with any in-flight optimistic values.
-fn effective_settings<H: SettingsHost>(host: &H) -> Object {
+fn effective_settings(host: &dyn SettingsHost) -> Object {
     let mut obj = host.app_settings().map(|s| s.to_object()).unwrap_or_default();
     let ui = &host.settings_ui().limits;
     for (k, v) in &ui.limits_optimistic {
@@ -176,7 +176,7 @@ pub fn saved_budgets(settings: &Object) -> Vec<(String, Option<f64>, Option<f64>
 }
 
 /// Exact model suggestions (`saved keys` + connected providers' `providerId/model` keys, deduped in order).
-pub fn model_budget_suggestions<H: SettingsHost>(host: &H) -> Vec<String> {
+pub fn model_budget_suggestions(host: &dyn SettingsHost) -> Vec<String> {
     let settings = effective_settings(host);
     let mut out = Vec::new();
     for (key, _, _) in saved_budgets(&settings) {
@@ -201,7 +201,7 @@ fn token_text(n: Option<f64>) -> String {
 
 /// `choose(key)`: picking a model with a saved budget fills its numbers; moving off a loaded
 /// model clears them, while numbers typed for a new entry are kept.
-pub fn choose_budget_model<H: SettingsHost>(host: &mut H, key: &str) {
+pub fn choose_budget_model(host: &mut dyn SettingsHost, key: &str) {
     let saved = saved_budgets(&effective_settings(host));
     let ui = &mut host.settings_ui_mut().limits;
     if ui.model.text != key {
@@ -225,7 +225,7 @@ fn js_number(text: &str) -> f64 {
 }
 
 /// `save(reset)` for `CompactionBudgetSettings`.
-pub fn save_budget<H: SettingsHost>(host: &mut H, reset: bool) {
+pub fn save_budget(host: &mut dyn SettingsHost, reset: bool) {
     // `defaultOpen` already opened the form for the saved overrides; resetting the last one keeps it open.
     sync_disclosure(host);
     let (key, reserve, recent) = {
@@ -266,7 +266,7 @@ pub fn save_budget<H: SettingsHost>(host: &mut H, reset: bool) {
 }
 
 /// Starts a save on `lane`, showing the change optimistically at once.
-fn start_save<H: SettingsHost>(host: &mut H, lane: LimitsSaveLane, patch: Value, failure: &str) {
+fn start_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, patch: Value, failure: &str) {
     match lane {
         LimitsSaveLane::Limits => {
             if let Some(obj) = patch.as_object() {
@@ -319,7 +319,7 @@ fn start_save<H: SettingsHost>(host: &mut H, lane: LimitsSaveLane, patch: Value,
 
 /// Settles an in-flight save on `lane` (called synchronously by [`start_save`] when the host
 /// answers immediately, or by a test / async host when a held save completes).
-pub fn finish_save<H: SettingsHost>(host: &mut H, lane: LimitsSaveLane, result: Result<(), String>) {
+pub fn finish_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, result: Result<(), String>) {
     match lane {
         LimitsSaveLane::Limits => {
             let failure = host.settings_ui_mut().limits.limits_in_flight.take();
@@ -381,7 +381,7 @@ pub fn finish_save<H: SettingsHost>(host: &mut H, lane: LimitsSaveLane, result: 
 /// Syncs `budgets_auto_opened` when overrides load after mount (mirrors React's `SettingsDisclosure`
 /// `defaultOpen` effect: opens once saved overrides appear unless the user toggled it, and stays
 /// open if the last override is later reset).
-pub fn sync_disclosure<H: SettingsHost>(host: &mut H) {
+pub fn sync_disclosure(host: &mut dyn SettingsHost) {
     let has_saved = !saved_budgets(&effective_settings(host)).is_empty();
     if has_saved {
         host.settings_ui_mut().limits.budgets_auto_opened = true;

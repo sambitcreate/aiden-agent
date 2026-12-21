@@ -30,9 +30,14 @@ rust/
 2. **Rune foundation crates** follow one acyclic order: `aiden-icons` < `aiden-ui` <
    {`aiden-markdown`, `aiden-shell`}; `aiden-kernel` depends on no other foundation crate;
    `aiden-rune-test` (dev) may depend on `aiden-ui`.
-3. **Feature crates** (`features/*`) depend on crates only, never on another feature. Their pure
-   state and `step` functions take `&dyn XHost`; views are generic at the Rune callback edge
-   (`pub fn view<H: XHost + 'static>(host: &H, cx: &Cx<H>) -> El`).
+3. **Feature crates** (`features/*`) depend on crates only, never on another feature. Helpers,
+   steps and builders that name no Rune callback take `&dyn XHost` / `&mut dyn XHost`, so they
+   compile once, in the feature crate. Only functions that build `El` callbacks or read a `Cx<H>`
+   are generic (`pub fn view<H: XHost + 'static>(host: &H, cx: &Cx<H>) -> El`), and a callback
+   is one line that hands the host to a step (`|host: &mut H, tx: &mut Tx| save(host, tx)`).
+   Text-field accessors and steps the app gives Rune by name stay generic.
+   New code follows this; `settings`, `transcript` and `composer` are converted, and the other
+   features still have generic helpers to convert when they are next changed.
 4. **Apps** depend on anything. Only apps start runtimes, read the process environment and touch
    the real clock (through `aiden-core::Clock`).
 5. **One Rune git rev** across the workspace (checked against `Cargo.lock`). No
@@ -51,6 +56,28 @@ host over the kernel and composes features through slots and page registries (th
 showing the approval card, Settings hosting the Providers page). Harness tests mount a fake
 state type that implements the host through a `fn` item. No headless public API mentions a
 Rune type (`Tx`, `Cx`, `El`); host methods that need `&mut Tx` live in the feature crate.
+
+`cargo xtask new-feature <id>` scaffolds a feature crate in this shape and adds it to the
+workspace manifest.
+
+## Kernel state
+
+New window state does not add a field to `struct App` (`xtask hygiene` holds its field count to a
+down-only ceiling). A desktop module declares an `aiden_kernel::Feature<App>` and lists it in
+`apps/aiden-desktop/src/kernel_features/mod.rs`; `register` gives the kernel its parts:
+
+- **Slots** (`kernel.slots`): a `static NAME: Slot<T>`. Reading one in a region records the read,
+  and writing it rebuilds that region. `Slot::new_untracked_mut()` is for steady-state caches and
+  poll bookkeeping: writing one rebuilds nothing, so a view must not depend on it.
+- **Overlays** (`kernel.overlays`): an `OverlayRegistration` on a layer. `Kernel::open_with` and
+  `close_with` change an overlay and its slot together. An overlay that hears its own Escape
+  registers with `ignore_escape()`; the rest close through `KernelHost::escape_overlay`.
+- **Stages** (`kernel.lifecycle`): a `fn(&mut App, &mut Tx) -> bool` in `Phase::Ingest`, `Derive`,
+  `React` or `Persist`, with optional `after` edges. `poll` runs them once per pass.
+
+`KernelBuilder::build` resolves overlays and stages and returns a `KernelError` for a conflict, an
+unknown name or a cycle; it never panics. The kernel lives inside `App`, so code that needs both
+goes through `KernelHost`, which copies the handler out before calling it.
 
 ## Runtime model
 

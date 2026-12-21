@@ -1667,8 +1667,7 @@ fn command_palette_direct_mode_entry_discards_stale_root_selection() {
         app.press("Escape");
         app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
         app.h.update(move |s, tx| {
-            let kernel = s.kernel.clone();
-            assert!(kernel.commands.dispatch(cmd, s, tx));
+            assert!(aiden_desktop::commands::run(s, cmd, tx));
         });
         app.pump();
         let expected_box = format!("Search {label}");
@@ -1786,8 +1785,7 @@ fn command_palette_prefers_matching_provider_actions_over_forced_retries() {
         s.sync();
     });
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        kernel.commands.dispatch(aiden_keymap::CommandId::ProviderManage, s, tx);
+        aiden_desktop::commands::run(s, aiden_keymap::CommandId::ProviderManage, tx);
     });
     app.pump();
     assert!(app.role("combobox", "Search providers").is_some());
@@ -1854,8 +1852,7 @@ fn command_palette_retry_fallback_follows_errors_and_recovery() {
             });
         }
         app.h.update(move |s, tx| {
-            let kernel = s.kernel.clone();
-            kernel.commands.dispatch(command, s, tx);
+            aiden_desktop::commands::run(s, command, tx);
         });
         app.pump();
         assert!(app.role("combobox", &format!("Search {label}")).is_some());

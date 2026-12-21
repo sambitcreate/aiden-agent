@@ -6,6 +6,7 @@ use aiden_composer_core::agent_slider as slider_core;
 use aiden_feature_models::slider_settings::{SliderSettingsHost, SliderSettingsUi};
 use aiden_feature_models::{ModelSelection, ModelsHost, ModelsUi};
 use aiden_json::Value;
+use aiden_kernel::Slot;
 use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
 use aiden_provider_prefs::model_picker_data::InfoByProvider;
 use aiden_provider_prefs::model_preferences::{ModelPreferences, model_preferences_from};
@@ -14,6 +15,18 @@ use aiden_provider_prefs::types::Provider;
 use aiden_shell_core::route::Route;
 
 use crate::app::App;
+
+/// The Agent Slider page's one action toast (`id: "agent-slider-action"`).
+pub static SLIDER_ACTION_TOAST: Slot<Option<aiden_ui::toast::ToastId>> = Slot::new_untracked_mut();
+
+slot_feature!(
+    /// [`SLIDER_ACTION_TOAST`]'s owner.
+    AgentSliderToast, "agent-slider-toast", [SLIDER_ACTION_TOAST]
+);
+
+fn take_action_toast(s: &mut App) -> Option<aiden_ui::toast::ToastId> {
+    s.kernel.slots.get_mut(&SLIDER_ACTION_TOAST)?.take()
+}
 
 /// The view's settings from the validated wire shape.
 fn view_settings(settings: &slider_core::AgentSliderSettings) -> AgentSliderSettings {
@@ -373,7 +386,7 @@ impl SliderSettingsHost for App {
     }
     fn slider_action_toast(&mut self, text: &str, undo: bool) {
         let now = self.now() as f64;
-        if let Some(id) = self.slider_action_toast.take() {
+        if let Some(id) = take_action_toast(self) {
             self.toasts.dismiss(id, now);
         }
         let spec = aiden_ui::toast::ToastSpec {
@@ -384,10 +397,13 @@ impl SliderSettingsHost for App {
             }),
             ..aiden_ui::toast::ToastSpec::default()
         };
-        self.slider_action_toast = Some(self.toasts.push(spec, crate::app::toast_height(false), now));
+        let id = self.toasts.push(spec, crate::app::toast_height(false), now);
+        if let Some(shown) = self.kernel.slots.get_mut(&SLIDER_ACTION_TOAST) {
+            *shown = Some(id);
+        }
     }
     fn dismiss_slider_action_toast(&mut self) {
-        if let Some(id) = self.slider_action_toast.take() {
+        if let Some(id) = take_action_toast(self) {
             let now = self.now() as f64;
             self.toasts.dismiss(id, now);
         }

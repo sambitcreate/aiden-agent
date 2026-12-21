@@ -4,6 +4,7 @@
 pub use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_providers::providers_overlays;
 use aiden_icons::lucide;
+use aiden_kernel::KernelHost;
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::{CommandSurface, shortcut_sheet};
 use aiden_shell::split::{chat_shell, chat_shell_with_custom_sidebar, chat_shell_with_top_bar};
@@ -20,6 +21,7 @@ use rune::{Cx, El, Tx, col, el, row, text};
 
 use crate::app::App;
 use crate::hosts::kit;
+use crate::kernel_features::{POPUP_MENU, POPUP_MENU_OVERLAY, slots};
 
 /// The toasts' region key.
 pub const TOASTS_KEY: &str = "toasts";
@@ -1122,13 +1124,7 @@ fn presentation_overlay(s: &App) -> Option<El> {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
-    if s.system_dark_seen.replace(Some(dark)) != Some(dark) && dark != s.env.dark {
-        s.services.wake.wake();
-    }
-    let reduced = cx.system_reduced_motion();
-    if s.system_reduced_motion_seen.replace(Some(reduced)) != Some(reduced) && reduced != s.system_reduced_motion {
-        s.services.wake.wake();
-    }
+    crate::kernel_features::observe_system(s, dark, cx.system_reduced_motion());
     // The root's size is the window's: the shell, Settings, onboarding and the toaster lay
     // out at it (`App::set_viewport` applies a change on the next poll).
     if let Some([w, h]) = cx.layout_size("app") {
@@ -1214,7 +1210,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(p.window_base)
         .on_key(|s: &mut App, ev, tx| {
-            if crate::updates_ui::handle_key(s, ev, tx) {
+            if s.dispatch_overlay_key(ev, tx) || (ev.key == rune::Key::Escape && s.escape_overlay(tx).is_some()) {
                 return true;
             }
             if s.is_open_chat_design_mode_on()
@@ -1438,10 +1434,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(t) = toasts(s, cx) {
         root = root.child(t);
     }
-    if let Some(req) = &s.popup_menu {
+    if let Some(req) = slots(s).get(&POPUP_MENU).and_then(Option::as_ref) {
         let mut menu_layer = Vec::new();
         let _open = rune_kit::Menu::from_popup_menu("app-popup-menu", req, |s: &mut App, picked, tx: &mut rune::Tx| {
-            s.popup_menu = None;
+            drop(crate::kernel_features::close(s, POPUP_MENU_OVERLAY, &POPUP_MENU));
             tx.resolve_popup_menu(picked);
         })
         .build(&rune_kit::Kit::neutral(s.applied.dark()), &mut menu_layer);

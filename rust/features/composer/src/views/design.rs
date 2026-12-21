@@ -135,7 +135,7 @@ pub(crate) fn design_comment_tray<H: ComposerHost + 'static>(host: &H, p: &Pal, 
     shadows(card, p.elevation.control)
 }
 
-fn remove_chip_at<H: ComposerHost>(h: &mut H, index: usize, label: &str, tx: &mut Tx) {
+fn remove_chip_at(h: &mut dyn ComposerHost, index: usize, label: &str, tx: &mut Tx) {
     let chat_id = h.snapshot().chat_id.clone();
     let Some(store) = h.design_element_chip_store() else { return };
     let next_focus = {

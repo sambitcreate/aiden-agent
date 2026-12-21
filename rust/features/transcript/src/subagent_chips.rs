@@ -479,7 +479,7 @@ fn run_row<H: TranscriptHost + 'static>(
 
 /// Returns the transcript target key for `run_id`: its row key if expanded, or its group toggle
 /// key while the group is collapsed (`subagentRunTranscriptTarget`).
-pub fn subagent_run_transcript_target<H: TranscriptHost>(host: &H, run_id: &str) -> Option<String> {
+pub fn subagent_run_transcript_target(host: &dyn TranscriptHost, run_id: &str) -> Option<String> {
     let group_key = find_run_group_key(host, run_id)?;
     if host.transcript_ui().collapsed_subagent_groups.contains(&group_key) {
         Some(subagent_group_toggle_key(&group_key))
@@ -489,7 +489,7 @@ pub fn subagent_run_transcript_target<H: TranscriptHost>(host: &H, run_id: &str)
 }
 
 /// Expands `run_id`'s group if collapsed and focuses its transcript row (`revealSubagentRunInTranscript`).
-pub fn reveal_subagent_run<H: TranscriptHost>(host: &mut H, run_id: &str, tx: &mut Tx) -> bool {
+pub fn reveal_subagent_run(host: &mut dyn TranscriptHost, run_id: &str, tx: &mut Tx) -> bool {
     let Some(group_key) = find_run_group_key(host, run_id) else {
         return false;
     };
@@ -500,7 +500,7 @@ pub fn reveal_subagent_run<H: TranscriptHost>(host: &mut H, run_id: &str, tx: &m
     true
 }
 
-fn find_run_group_key<H: TranscriptHost>(host: &H, run_id: &str) -> Option<String> {
+fn find_run_group_key(host: &dyn TranscriptHost, run_id: &str) -> Option<String> {
     let snap = host.transcript();
     if !snap.subagents_enabled {
         return None;

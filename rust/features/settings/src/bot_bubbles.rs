@@ -30,18 +30,18 @@ pub mod copy {
 
 /// Stored `botBubblesEnabled` value, defaulting to `true`.
 #[must_use]
-pub fn current_enabled<H: SettingsHost>(host: &H) -> bool {
+pub fn current_enabled(host: &dyn SettingsHost) -> bool {
     host.app_settings().and_then(|s| s.extra.get("botBubblesEnabled")).and_then(|v| v.as_bool()) != Some(false)
 }
 
 /// Stored `botBubblesFloatOverApps` value, defaulting to `true`.
 #[must_use]
-pub fn current_float_over_apps<H: SettingsHost>(host: &H) -> bool {
+pub fn current_float_over_apps(host: &dyn SettingsHost) -> bool {
     host.app_settings().and_then(|s| s.extra.get("botBubblesFloatOverApps")).and_then(|v| v.as_bool()) != Some(false)
 }
 
 /// Persist a `botBubblesEnabled` toggle.
-pub fn save_enabled<H: SettingsHost>(host: &mut H, checked: bool) {
+pub fn save_enabled(host: &mut dyn SettingsHost, checked: bool) {
     if let Err(err) = host.save_settings(&json!({ "botBubblesEnabled": checked })) {
         let msg = if err.trim().is_empty() { copy::SAVE_ERROR } else { &err };
         host.toast_error(msg, None);
@@ -49,7 +49,7 @@ pub fn save_enabled<H: SettingsHost>(host: &mut H, checked: bool) {
 }
 
 /// Persist a `botBubblesFloatOverApps` toggle.
-pub fn save_float_over_apps<H: SettingsHost>(host: &mut H, checked: bool) {
+pub fn save_float_over_apps(host: &mut dyn SettingsHost, checked: bool) {
     if let Err(err) = host.save_settings(&json!({ "botBubblesFloatOverApps": checked })) {
         let msg = if err.trim().is_empty() { copy::SAVE_ERROR } else { &err };
         host.toast_error(msg, None);
@@ -69,7 +69,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         enabled,
         move |s: &mut H| {
             if s.app_settings().is_some() {
-                save_enabled(s, !current_enabled(s));
+                let next = !current_enabled(s);
+                save_enabled(s, next);
             }
         },
         p,
@@ -92,7 +93,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             float_over_apps,
             move |s: &mut H| {
                 if s.app_settings().is_some() && current_enabled(s) {
-                    save_float_over_apps(s, !current_float_over_apps(s));
+                    let next = !current_float_over_apps(s);
+                    save_float_over_apps(s, next);
                 }
             },
             p,

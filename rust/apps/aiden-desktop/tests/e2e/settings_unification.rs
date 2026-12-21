@@ -564,8 +564,7 @@ fn appearance_sidebar_view_and_the_chat_sidebar_share_one_setting() {
     app.wait_until("a hidden sidebar", |a| a.button("Show sidebar").is_some());
     // `settings.open` (⌘,): the sidebar's Settings button is hidden with it.
     app.h.update(|s, tx| {
-        let kernel = s.kernel.clone();
-        assert!(kernel.commands.dispatch(aiden_keymap::CommandId::SettingsOpen, s, tx), "settings.open ran");
+        assert!(aiden_desktop::commands::run(s, aiden_keymap::CommandId::SettingsOpen, tx), "settings.open ran");
     });
     app.wait_until("Settings", |a| a.role("heading", "Settings").is_some());
     assert!(a_hidden_settings_sidebar(&app), "Settings opens with the chat sidebar hidden");

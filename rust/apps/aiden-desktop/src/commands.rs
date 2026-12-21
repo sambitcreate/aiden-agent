@@ -1,7 +1,7 @@
 //! The v0.1 command table (master plan D10): the kernel's handlers for every dispatchable
 //! command, and key routing from a Rune key press through the keymap's resolver.
 
-use aiden_kernel::{CommandHandler, Kernel, KernelBuilder};
+use aiden_kernel::{CommandHandler, Kernel, KernelBuilder, KernelHost};
 use aiden_keymap::accelerator::KeyboardPlatform;
 use aiden_keymap::dispatch::{DispatchFlags, resolve_command_for_key_event};
 use aiden_keymap::{CommandId, CommandSurface};
@@ -373,7 +373,8 @@ pub fn validate() -> Result<(), Vec<String>> {
     validate_handlers(&handlers())
 }
 
-/// The assembled kernel over the desktop command surface. Commands outside it are never registered.
+/// The assembled kernel: the desktop features (`crate::kernel_features`) and every command on the
+/// desktop surface. Commands outside it are never registered.
 pub fn kernel() -> Kernel<App> {
     let table = handlers();
     if let Err(errors) = validate_handlers(&table) {
@@ -382,14 +383,20 @@ pub fn kernel() -> Kernel<App> {
         }
         debug_assert!(errors.is_empty(), "command registry validation failed: {errors:?}");
     }
-    let mut builder: KernelBuilder<App> = Kernel::builder(CommandSurface::full());
-    for handler in table {
-        if desktop_dispatchable(handler.id) {
-            builder.add_command(handler).ok();
+    let built = crate::kernel_features::builder().and_then(|mut builder| {
+        for handler in table {
+            if desktop_dispatchable(handler.id) {
+                builder.add_command(handler).ok();
+            }
         }
+        builder.build()
+    });
+    if let Err(error) = &built {
+        eprintln!("aiden: kernel features did not register: {error}");
+        debug_assert!(false, "kernel features did not register: {error}");
     }
-    let Ok(kernel) = builder.build() else {
-        // An empty overlay table never fails `resolve`; return an empty kernel without panicking.
+    let Ok(kernel) = built else {
+        // An empty table never fails `resolve`; return an empty kernel without panicking.
         let mut fallback: KernelBuilder<App> = Kernel::builder(CommandSurface::full());
         loop {
             if let Ok(k) = fallback.build() {
@@ -399,6 +406,11 @@ pub fn kernel() -> Kernel<App> {
         }
     };
     kernel
+}
+
+/// Runs `id` if it is available and enabled; true when it ran.
+pub fn run(s: &mut App, id: CommandId, tx: &mut Tx) -> bool {
+    s.dispatch_command(id, tx)
 }
 
 /// The command the key runs, if any, given what has focus.
@@ -484,8 +496,7 @@ pub fn dispatch_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if let Some(id) = command_for_key(s, ev, tx) {
-        let kernel = s.kernel.clone();
-        return kernel.commands.dispatch(id, s, tx);
+        return run(s, id, tx);
     }
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
     let editable = is_typing(s, tx);

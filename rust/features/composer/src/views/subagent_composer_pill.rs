@@ -203,7 +203,7 @@ pub fn aria_key_shortcut(accel: &str, is_macos: bool) -> String {
         .join("+")
 }
 
-fn close_tray_and_restore_focus<H: SubagentComposerPillHost>(host: &mut H, tx: &mut Tx) {
+fn close_tray_and_restore_focus(host: &mut dyn SubagentComposerPillHost, tx: &mut Tx) {
     let return_key = host.pill_ui_mut().return_focus_key.take();
     host.pill_ui_mut().open = false;
     if let Some(target) = return_key {
@@ -216,8 +216,8 @@ fn close_tray_and_restore_focus<H: SubagentComposerPillHost>(host: &mut H, tx: &
 /// The tray shortcut (`calls.setOpen((open) => !open)`): opening it remembers where focus was
 /// (`previous_focus`) and focuses the run it opens on (the one needing attention, else the
 /// latest, else the first), as Radix's `onOpenAutoFocus` does; closing it returns focus there.
-pub fn toggle_tray_from_shortcut<H: SubagentComposerPillHost>(
-    host: &mut H,
+pub fn toggle_tray_from_shortcut(
+    host: &mut dyn SubagentComposerPillHost,
     model: &SubagentPillModel,
     previous_focus: Option<String>,
     tx: &mut Tx,

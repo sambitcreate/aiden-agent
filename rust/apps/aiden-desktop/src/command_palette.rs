@@ -1087,8 +1087,7 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             let cmd = *cmd;
             remember_command(s, cmd);
             close(s, tx);
-            let kernel = s.kernel.clone();
-            kernel.commands.dispatch(cmd, s, tx);
+            crate::commands::run(s, cmd, tx);
         }
         PaletteAction::NewChat => {
             // `runCommand("chat.new")`.

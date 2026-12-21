@@ -274,25 +274,36 @@ impl<S> OverlayDispatcher<S> {
         self.by_id.get(id).map(|i| &self.registrations[*i])
     }
 
-    /// Route a key to open overlays, topmost first; true when one consumed it.
-    pub fn dispatch_key(&self, state: &mut S, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-        self.open_topmost_first()
-            .into_iter()
-            .filter_map(|id| self.registration(id).and_then(|r| r.on_key))
-            .any(|on_key| on_key(state, key, tx))
+    /// The key handlers of the open overlays, topmost first, to call in turn until one consumes
+    /// the key.
+    #[must_use]
+    pub fn key_handlers(&self) -> Vec<OverlayKeyFn<S>> {
+        self.open_topmost_first().into_iter().filter_map(|id| self.registration(id).and_then(|r| r.on_key)).collect()
     }
 
-    /// Escape: dismiss the topmost overlay Escape may close.
-    pub fn escape(&mut self, state: &mut S, tx: &mut rune::Tx) -> Option<Dismissed> {
+    /// Route a key to open overlays, topmost first; true when one consumed it.
+    pub fn dispatch_key(&self, state: &mut S, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+        self.key_handlers().into_iter().any(|on_key| on_key(state, key, tx))
+    }
+
+    /// Takes the topmost overlay Escape may close off the stack, with its dismiss callback for
+    /// the caller to run.
+    pub fn take_escaped(&mut self) -> Option<(Dismissed, Option<OverlayDismissFn<S>>)> {
         let id = self
             .open_topmost_first()
             .into_iter()
             .find(|id| self.registration(id).is_some_and(|r| r.dismiss_on_escape))?;
         let on_dismiss = self.registration(id).and_then(|r| r.on_dismiss);
         let return_focus = self.close(id).flatten();
+        Some((Dismissed { id, return_focus }, on_dismiss))
+    }
+
+    /// Escape: dismiss the topmost overlay Escape may close.
+    pub fn escape(&mut self, state: &mut S, tx: &mut rune::Tx) -> Option<Dismissed> {
+        let (dismissed, on_dismiss) = self.take_escaped()?;
         if let Some(on_dismiss) = on_dismiss {
             on_dismiss(state, tx);
         }
-        Some(Dismissed { id, return_focus })
+        Some(dismissed)
     }
 }

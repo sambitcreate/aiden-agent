@@ -364,18 +364,18 @@ impl ImageGenerationSettingsUi {
     }
 }
 
-fn ui<H: SettingsHost + ?Sized>(host: &H) -> &ImageGenerationSettingsUi {
+fn ui(host: &dyn SettingsHost) -> &ImageGenerationSettingsUi {
     &host.settings_ui().image_generation
 }
 
-fn ui_mut<H: SettingsHost + ?Sized>(host: &mut H) -> &mut ImageGenerationSettingsUi {
+fn ui_mut(host: &mut dyn SettingsHost) -> &mut ImageGenerationSettingsUi {
     &mut host.settings_ui_mut().image_generation
 }
 
 // ---- Requests ----
 
 /// Sends `request` unless its own controls are already busy.
-fn run<H: SettingsHost + ?Sized>(host: &mut H, task: Task, request: ImageGenerationRequest) -> bool {
+fn run(host: &mut dyn SettingsHost, task: Task, request: ImageGenerationRequest) -> bool {
     let page = ui_mut(host);
     if let Some(lock) = task.lock() {
         let locks = page.locks();
@@ -391,13 +391,13 @@ fn run<H: SettingsHost + ?Sized>(host: &mut H, task: Task, request: ImageGenerat
     true
 }
 
-fn load<H: SettingsHost + ?Sized>(host: &mut H) {
+fn load(host: &mut dyn SettingsHost) {
     run(host, Task::Load, ImageGenerationRequest::State);
 }
 
 /// The page appeared: its first read. Does nothing while it stays open, so a host may call it
 /// on every frame that shows the page.
-pub fn mount<H: SettingsHost + ?Sized>(host: &mut H) -> bool {
+pub fn mount(host: &mut dyn SettingsHost) -> bool {
     if ui(host).mounted {
         return false;
     }
@@ -407,7 +407,7 @@ pub fn mount<H: SettingsHost + ?Sized>(host: &mut H) -> bool {
 }
 
 /// The page left: its dialogs close and a typed key is dropped. A running request still lands.
-pub fn leave<H: SettingsHost + ?Sized>(host: &mut H) {
+pub fn leave(host: &mut dyn SettingsHost) {
     let settings = host.settings_ui_mut();
     let page = &mut settings.image_generation;
     page.setup.close(&mut settings.layers);
@@ -427,12 +427,7 @@ fn counted(count: usize) -> String {
 
 /// The host's answer to request `id`. `Err` is a call that failed outright; a refusal the
 /// person can act on is an [`ImageGenerationActionResult::Err`].
-pub fn deliver<H: SettingsHost + ?Sized>(
-    host: &mut H,
-    id: u64,
-    result: Result<ImageGenerationActionResult, String>,
-    tx: &mut Tx,
-) {
+pub fn deliver(host: &mut dyn SettingsHost, id: u64, result: Result<ImageGenerationActionResult, String>, tx: &mut Tx) {
     let Some(task) = ui_mut(host).running.remove(&id) else { return };
     if task == Task::Load {
         let page = ui_mut(host);
@@ -466,7 +461,7 @@ pub fn deliver<H: SettingsHost + ?Sized>(
     }
 }
 
-fn settle<H: SettingsHost + ?Sized>(host: &mut H, task: Task, outcome: Result<(), String>, tx: &mut Tx) {
+fn settle(host: &mut dyn SettingsHost, task: Task, outcome: Result<(), String>, tx: &mut Tx) {
     let error = |message: String| Notice { error: true, message };
     match (task, outcome) {
         (Task::Key(provider, change), Ok(())) => {
@@ -518,7 +513,7 @@ fn settle<H: SettingsHost + ?Sized>(host: &mut H, task: Task, outcome: Result<()
 
 // ---- Keys ----
 
-fn open_setup<H: SettingsHost + ?Sized>(host: &mut H, provider: ImageGenerationProviderId) {
+fn open_setup(host: &mut dyn SettingsHost, provider: ImageGenerationProviderId) {
     let settings = host.settings_ui_mut();
     let page = &mut settings.image_generation;
     page.setup_provider = provider;
@@ -527,7 +522,7 @@ fn open_setup<H: SettingsHost + ?Sized>(host: &mut H, provider: ImageGenerationP
     page.setup.open(&mut settings.layers, Some(&setup_key(provider)));
 }
 
-fn close_setup<H: SettingsHost + ?Sized>(host: &mut H, tx: &mut Tx) {
+fn close_setup(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let settings = host.settings_ui_mut();
     let page = &mut settings.image_generation;
     page.setup.close(&mut settings.layers);
@@ -535,7 +530,7 @@ fn close_setup<H: SettingsHost + ?Sized>(host: &mut H, tx: &mut Tx) {
     tx.return_focus(setup_key(page.setup_provider), tx.focus_visible());
 }
 
-fn save_key<H: SettingsHost + ?Sized>(host: &mut H, _tx: &mut Tx) {
+fn save_key(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let page = ui_mut(host);
     let provider = page.setup_provider;
     let key = js::trim(&page.key_draft.text).to_owned();
@@ -546,18 +541,18 @@ fn save_key<H: SettingsHost + ?Sized>(host: &mut H, _tx: &mut Tx) {
     run(host, Task::Key(provider, KeyChange::Save), ImageGenerationRequest::SetKey { provider, key });
 }
 
-fn ask_remove_key<H: SettingsHost + ?Sized>(host: &mut H, _tx: &mut Tx) {
+fn ask_remove_key(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let settings = host.settings_ui_mut();
     settings.image_generation.confirm_remove.open(&mut settings.layers, Some(KEY_REMOVE_KEY));
 }
 
-fn cancel_remove_key<H: SettingsHost + ?Sized>(host: &mut H, tx: &mut Tx) {
+fn cancel_remove_key(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let settings = host.settings_ui_mut();
     settings.image_generation.confirm_remove.close(&mut settings.layers);
     tx.return_focus(KEY_REMOVE_KEY, tx.focus_visible());
 }
 
-fn confirm_remove_key<H: SettingsHost + ?Sized>(host: &mut H, tx: &mut Tx) {
+fn confirm_remove_key(host: &mut dyn SettingsHost, tx: &mut Tx) {
     cancel_remove_key(host, tx);
     let page = ui_mut(host);
     let provider = page.setup_provider;
@@ -565,7 +560,7 @@ fn confirm_remove_key<H: SettingsHost + ?Sized>(host: &mut H, tx: &mut Tx) {
     run(host, Task::Key(provider, KeyChange::Remove), ImageGenerationRequest::RemoveKey(provider));
 }
 
-fn fetch_models<H: SettingsHost + ?Sized>(host: &mut H, _tx: &mut Tx) {
+fn fetch_models(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let page = ui_mut(host);
     let provider = page.setup_provider;
     if page.locked(&Lock::Fetch(provider)) {
@@ -631,7 +626,7 @@ fn bulk_result(changes: &[ImageGenerationSetModelEnabledRequest]) -> String {
     }
 }
 
-fn run_bulk<H: SettingsHost + ?Sized>(host: &mut H, id: &str) {
+fn run_bulk(host: &mut dyn SettingsHost, id: &str) {
     let Some((action, ..)) = BULK_ACTIONS.into_iter().find(|(_, value, _)| *value == id) else { return };
     let page = ui_mut(host);
     let changes = bulk_changes(action, &page.listed_models().0, &page.connected());
@@ -644,7 +639,7 @@ fn run_bulk<H: SettingsHost + ?Sized>(host: &mut H, id: &str) {
 
 // ---- Add model by ID ----
 
-fn open_add<H: SettingsHost + ?Sized>(host: &mut H, _tx: &mut Tx) {
+fn open_add(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let settings = host.settings_ui_mut();
     let page = &mut settings.image_generation;
     // A second visit starts from an empty form.
@@ -652,7 +647,7 @@ fn open_add<H: SettingsHost + ?Sized>(host: &mut H, _tx: &mut Tx) {
     page.add.dialog.open(&mut settings.layers, Some(ADD_MODEL_KEY));
 }
 
-fn close_add<H: SettingsHost + ?Sized>(host: &mut H, tx: &mut Tx) {
+fn close_add(host: &mut dyn SettingsHost, tx: &mut Tx) {
     let settings = host.settings_ui_mut();
     let page = &mut settings.image_generation;
     if !page.add.dialog.open {
@@ -663,7 +658,7 @@ fn close_add<H: SettingsHost + ?Sized>(host: &mut H, tx: &mut Tx) {
     tx.return_focus(ADD_MODEL_KEY, tx.focus_visible());
 }
 
-fn change_add_provider<H: SettingsHost + ?Sized>(host: &mut H, provider: ImageGenerationProviderId) {
+fn change_add_provider(host: &mut dyn SettingsHost, provider: ImageGenerationProviderId) {
     let add = &mut ui_mut(host).add;
     if add.provider == provider {
         return;
@@ -685,7 +680,7 @@ fn reference_field_applies(add: &AddModelUi) -> bool {
     }
 }
 
-fn add_model<H: SettingsHost + ?Sized>(host: &mut H, _tx: &mut Tx) {
+fn add_model(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let page = ui_mut(host);
     if page.locked(&Lock::Add) {
         return;
@@ -871,7 +866,7 @@ fn open_menu<H: SettingsHost + 'static>(
     ))
 }
 
-fn toggle_menu<H: SettingsHost + ?Sized>(host: &mut H, which: OpenMenu) {
+fn toggle_menu(host: &mut dyn SettingsHost, which: OpenMenu) {
     let page = ui_mut(host);
     page.open_menu = (page.open_menu != Some(which)).then_some(which);
     page.highlight = None;
@@ -1152,7 +1147,7 @@ fn models_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     let add = small(ADD_MODEL_KEY, "Add model by ID…", Variant::Muted, look)
         .icon(&lucide::PLUS)
-        .on_press(open_add::<H>)
+        .on_press(|host: &mut H, tx: &mut Tx| open_add(host, tx))
         .build(p, t);
     settings_group(
         "image-generation-models-group",
@@ -1276,7 +1271,7 @@ fn key_section<H: SettingsHost + 'static>(host: &H, provider: &ImageGenerationPr
                 small(KEY_REMOVE_KEY, "Remove", Variant::Transparent, look)
                     .aria_label(format!("Remove {name} key"))
                     .disabled(saving)
-                    .on_press(ask_remove_key::<H>)
+                    .on_press(|host: &mut H, tx: &mut Tx| ask_remove_key(host, tx))
                     .build(p, t),
             );
         section = section.child(
@@ -1306,14 +1301,14 @@ fn key_section<H: SettingsHost + 'static>(host: &H, provider: &ImageGenerationPr
         &format!("Paste a {name} API key"),
         (notice.is_some_and(|notice| notice.error), saving),
         Focus { focused: page.key_focused, set: |h: &mut H, on| ui_mut(h).key_focused = on },
-        Some(save_key::<H>),
+        Some(|host: &mut H, tx: &mut Tx| save_key(host, tx)),
         p,
         t,
     );
     let mut save = Button::new(KEY_SAVE_KEY, "Save key")
         .reduced(look.m.reduced)
         .disabled(saving || js::trim(&page.key_draft.text).is_empty())
-        .on_press(save_key::<H>);
+        .on_press(|host: &mut H, tx: &mut Tx| save_key(host, tx));
     if saving {
         save = save.icon(&lucide::LOADER_CIRCLE);
     }
@@ -1357,7 +1352,7 @@ fn setup_dialog<H: SettingsHost + 'static>(
         .aria_label(format!("Fetch latest {name} models"))
         .icon(if fetching { &lucide::LOADER_CIRCLE } else { &lucide::REFRESH_CW })
         .disabled(fetching || blocked)
-        .on_press(fetch_models::<H>)
+        .on_press(|host: &mut H, tx: &mut Tx| fetch_models(host, tx))
         .build(p, t);
     let mut models =
         col().w_full().gap(8.0).child(text("Model list").role("heading").level(3).font(t.small_strong).color(p.text));
@@ -1387,7 +1382,7 @@ fn setup_dialog<H: SettingsHost + 'static>(
             confirm_hidden: true,
             confirm_disabled: false,
             confirm_destructive: false,
-            on_cancel: Box::new(close_setup::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_setup(host, tx)),
             on_confirm: Box::new(|_: &mut H, _: &mut Tx| {}),
         },
         &page.setup,
@@ -1410,7 +1405,7 @@ fn setup_dialog<H: SettingsHost + 'static>(
         &page.setup,
         col().w_full().gap(20.0).child(key_section(host, provider, look)).child(models),
         Some(footer),
-        close_setup::<H>,
+        |host: &mut H, tx: &mut Tx| close_setup(host, tx),
         &look.m,
         p,
         t,
@@ -1434,8 +1429,8 @@ fn remove_dialog<H: SettingsHost + 'static>(
             confirm_hidden: false,
             confirm_disabled: ui(host).locked(&Lock::Key(provider.id)),
             confirm_destructive: true,
-            on_cancel: Box::new(cancel_remove_key::<H>),
-            on_confirm: Box::new(confirm_remove_key::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| cancel_remove_key(host, tx)),
+            on_confirm: Box::new(|host: &mut H, tx: &mut Tx| confirm_remove_key(host, tx)),
         },
         state,
         p,
@@ -1456,7 +1451,7 @@ fn remove_dialog<H: SettingsHost + 'static>(
         state,
         None,
         footer,
-        cancel_remove_key::<H>,
+        |host: &mut H, tx: &mut Tx| cancel_remove_key(host, tx),
         &look.m,
         p,
         t,
@@ -1508,7 +1503,7 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
         example,
         (add.shown_error().is_some(), busy),
         Focus { focused: add.id_focused, set: |h: &mut H, on| ui_mut(h).add.id_focused = on },
-        Some(add_model::<H>),
+        Some(|host: &mut H, tx: &mut Tx| add_model(host, tx)),
         p,
         t,
     );
@@ -1520,7 +1515,7 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
         "",
         (false, busy),
         Focus { focused: add.name_focused, set: |h: &mut H, on| ui_mut(h).add.name_focused = on },
-        Some(add_model::<H>),
+        Some(|host: &mut H, tx: &mut Tx| add_model(host, tx)),
         p,
         t,
     );
@@ -1539,7 +1534,7 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
             "fal-ai/endpoint/edit",
             (false, busy),
             Focus { focused: add.endpoint_focused, set: |h: &mut H, on| ui_mut(h).add.endpoint_focused = on },
-            Some(add_model::<H>),
+            Some(|host: &mut H, tx: &mut Tx| add_model(host, tx)),
             p,
             t,
         );
@@ -1599,8 +1594,8 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
             confirm_hidden: false,
             confirm_disabled: js::trim(&add.id.text).is_empty(),
             confirm_destructive: false,
-            on_cancel: Box::new(close_add::<H>),
-            on_confirm: Box::new(add_model::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_add(host, tx)),
+            on_confirm: Box::new(|host: &mut H, tx: &mut Tx| add_model(host, tx)),
         },
         &state,
         p,
@@ -1620,7 +1615,7 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
         &state,
         body,
         Some(footer),
-        close_add::<H>,
+        |host: &mut H, tx: &mut Tx| close_add(host, tx),
         &look.m,
         p,
         t,

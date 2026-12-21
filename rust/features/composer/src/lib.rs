@@ -58,6 +58,7 @@ pub use views::btw_card::{
     BTW_CANCEL_KEY, BTW_CARD_KEY, BTW_CLEAR_KEY, BTW_CLOSE_KEY, BTW_INPUT_KEY, BTW_SEND_KEY, BtwCardHost,
     BtwCardStatus, BtwCardView, BtwLiveView, btw_card, btw_slash_blocked_reason, reduce_btw_view,
 };
+pub use views::callbacks::{open_picker, present_question, request_attach, submit};
 pub use views::context_breakdown::{
     CONTEXT_TILE_COUNT, ContextBreakdownLayout, ContextBreakdownState, ContextSegment, ContextTile,
     PromptCacheTimerState, compaction_note, context_approaching, context_breakdown_view, context_pips_lit,
@@ -92,19 +93,18 @@ pub use views::meter::details as context_meter_details;
 pub use views::notices::{ExpiryNotice, ask_user_question_countdown, expiry_notice, spending_notice};
 pub use views::picker::{
     CLONE_DEST_KEY, CLONE_URL_KEY, PICKER_TRIGGER_KEY, close_picker, deliver_clone_outcome, deliver_clone_progress,
-    deliver_path_inspection, finish_clone_selection, open_picker, open_picker_in_mode, sync_picker_queries,
-    workspace_picker,
+    deliver_path_inspection, finish_clone_selection, open_picker_in_mode, sync_picker_queries, workspace_picker,
 };
 pub use views::question::{
     CUSTOM_INPUT_KEY, QUESTION_KEY, ask_user_question_composer, ask_user_question_composer_within, focus_answers,
-    option_key, present_question,
+    option_key,
 };
 pub use views::shell::slash_palette_view;
 pub use views::shell::{
     COMPOSER_INPUT_KEY, COMPOSER_KEY, DetachedSubmission, STAGED_TEXT_NOTICE, accept_attachments,
     attachment_intake_blocked, composer, context_bar_is_full, deliver_composer_images, deliver_draft,
-    detach_pending_send, receive_dropped_paths, request_attach, return_strip_focus, settle_design_comment_save,
-    settle_design_comment_save_by_id, settle_design_comment_save_for_chat, settle_send, settle_steer_outcome, submit,
+    detach_pending_send, receive_dropped_paths, return_strip_focus, settle_design_comment_save,
+    settle_design_comment_save_by_id, settle_design_comment_save_for_chat, settle_send, settle_steer_outcome,
     sync_design_chip_workspace, view,
 };
 pub use views::started_chats_chip::{

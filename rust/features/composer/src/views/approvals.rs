@@ -73,7 +73,7 @@ fn choice_icon(choice: ApprovalChoice, p: &Pal) -> (&'static rune::Icon, rune::C
     }
 }
 
-fn local_computer_noun(host: &impl ComposerHost) -> &'static str {
+fn local_computer_noun(host: &dyn ComposerHost) -> &'static str {
     if host.platform() == aiden_core::Platform::MacOs { "Mac" } else { "computer" }
 }
 
@@ -107,7 +107,7 @@ struct ApprovalsResolved {
     chat_only: bool,
 }
 
-fn resolve<H: ComposerHost>(host: &H) -> Option<ApprovalsResolved> {
+fn resolve(host: &dyn ComposerHost) -> Option<ApprovalsResolved> {
     let wa = host.workspace_approvals()?;
     let snap = host.snapshot();
     let ws = snap.active_workspace_id.as_deref().and_then(|id| snap.workspaces.iter().find(|w| w.id == id))?;
@@ -157,7 +157,7 @@ fn resolve<H: ComposerHost>(host: &H) -> Option<ApprovalsResolved> {
     })
 }
 
-fn close_approvals_menu<H: ComposerHost>(h: &mut H, suppress_hover: bool, tx: &mut Tx) {
+fn close_approvals_menu(h: &mut dyn ComposerHost, suppress_hover: bool, tx: &mut Tx) {
     let state = h.composer_mut();
     state.approvals_hover_suppressed = suppress_hover;
     state.approvals_menu_open = false;
@@ -165,7 +165,7 @@ fn close_approvals_menu<H: ComposerHost>(h: &mut H, suppress_hover: bool, tx: &m
     tx.focus(COMPOSER_INPUT_KEY, false);
 }
 
-fn apply_choice<H: ComposerHost>(h: &mut H, choice: ApprovalChoice, from_keyboard: bool, tx: &mut Tx) {
+fn apply_choice(h: &mut dyn ComposerHost, choice: ApprovalChoice, from_keyboard: bool, tx: &mut Tx) {
     let Some(resolved) = resolve(h) else { return };
     if let Some(reason) = h.snapshot().workspace_blocked_reason.clone() {
         h.toast(&reason, None);

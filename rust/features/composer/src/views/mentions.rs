@@ -25,7 +25,7 @@ pub const MENTION_CHIPS_KEY: &str = "composer-mentions";
 const MAX_CANDIDATES: usize = 50;
 
 /// Forgets an Escape dismissal once the `@` it dismissed is gone (`mentionDismissedAt`).
-pub(crate) fn refresh_mention_dismissal<H: ComposerHost>(h: &mut H) {
+pub(crate) fn refresh_mention_dismissal(h: &mut dyn ComposerHost) {
     let state = h.composer_mut();
     if let Some(start) = state.mention_dismissed_trigger {
         let still = find_mention_trigger(&state.edit.text, start + 1, false).map(|t| t.start) == Some(start);
@@ -45,7 +45,7 @@ pub fn mention_chip_key(path: &str) -> String {
     format!("composer-mention-chip-{path}")
 }
 
-fn has_workspace_context<H: ComposerHost>(host: &H) -> bool {
+fn has_workspace_context(host: &dyn ComposerHost) -> bool {
     let snap = host.snapshot();
     snap.active_workspace_id
         .as_deref()
@@ -70,7 +70,7 @@ impl MentionSession {
 
 /// The active `@` trigger and ranked candidates if the picker should be open. The host's files are
 /// asked for only once a mention is being typed.
-pub(crate) fn mention_session<H: ComposerHost>(host: &H) -> Option<MentionSession> {
+pub(crate) fn mention_session(host: &dyn ComposerHost) -> Option<MentionSession> {
     let state = host.composer();
     let edit = &state.edit;
     let snap = host.snapshot();
@@ -105,12 +105,12 @@ pub(crate) fn mention_session<H: ComposerHost>(host: &H) -> Option<MentionSessio
 }
 
 /// Says what changed in the chips to a screen reader (`mentionAnnouncement`).
-pub(crate) fn announce_mention<H: ComposerHost>(h: &mut H, message: String) {
+pub(crate) fn announce_mention(h: &mut dyn ComposerHost, message: String) {
     h.composer_mut().mention_announcement = message;
 }
 
 /// Whether the chips point into a workspace that is no longer the composer's.
-pub(crate) fn mentions_are_foreign<H: ComposerHost>(h: &H) -> bool {
+pub(crate) fn mentions_are_foreign(h: &dyn ComposerHost) -> bool {
     h.composer()
         .mentions_workspace
         .as_ref()
@@ -118,7 +118,7 @@ pub(crate) fn mentions_are_foreign<H: ComposerHost>(h: &H) -> bool {
 }
 
 /// Drops chips picked in another workspace.
-pub(crate) fn drop_foreign_mentions<H: ComposerHost>(h: &mut H) {
+pub(crate) fn drop_foreign_mentions(h: &mut dyn ComposerHost) {
     if mentions_are_foreign(h) {
         let state = h.composer_mut();
         state.mentions.clear();
@@ -137,7 +137,7 @@ fn match_text(name: &str, ranges: &[MatchRange], font: rune::TextStyle, p: &Pal)
 }
 
 /// Picks `candidate`, replacing `@query` with a staged mention chip while keeping composer focus.
-pub fn pick_mention<H: ComposerHost>(h: &mut H, trigger: &MentionTrigger, candidate: &MentionCandidate, tx: &mut Tx) {
+pub fn pick_mention(h: &mut dyn ComposerHost, trigger: &MentionTrigger, candidate: &MentionCandidate, tx: &mut Tx) {
     let current = h.composer().edit.text.clone();
     let (cleaned, caret) = remove_mention_trigger(&current, trigger);
     drop_foreign_mentions(h);

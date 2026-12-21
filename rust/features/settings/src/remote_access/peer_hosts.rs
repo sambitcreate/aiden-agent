@@ -118,7 +118,7 @@ pub enum PeerPairingEvent {
 
 /// Applies a background pairing event to the open sheet (`onPairingProgress` and the `run`
 /// promise's `.then`). Events for an attempt that is no longer on screen are dropped.
-pub fn apply_peer_pairing_event<H: SettingsHost>(host: &mut H, event: PeerPairingEvent) {
+pub fn apply_peer_pairing_event(host: &mut dyn SettingsHost, event: PeerPairingEvent) {
     match event {
         PeerPairingEvent::Progress(progress) => {
             if let Some(PeerAddDeviceStep::Waiting { attempt_id, progress: slot, .. }) =
@@ -145,8 +145,8 @@ pub fn apply_peer_pairing_event<H: SettingsHost>(host: &mut H, event: PeerPairin
 
 /// `run(method, name, retry, start)`: shows the waiting step, then starts the attempt in the
 /// background; a host without background pairing settles it at once.
-fn run_pairing<H: SettingsHost>(
-    host: &mut H,
+fn run_pairing(
+    host: &mut dyn SettingsHost,
     method: &str,
     name: Option<String>,
     retry: PeerAddRetryTarget,
@@ -223,7 +223,7 @@ fn tone_to_badge(tone: PeerConnectionTone) -> BadgeColor {
     }
 }
 
-fn open_add_sheet<H: SettingsHost>(host: &mut H, replace: Option<PickedPeerDevice>) {
+fn open_add_sheet(host: &mut dyn SettingsHost, replace: Option<PickedPeerDevice>) {
     {
         let ui = &mut host.settings_ui_mut().remote.peers;
         ui.replace_host = replace;
@@ -236,7 +236,7 @@ fn open_add_sheet<H: SettingsHost>(host: &mut H, replace: Option<PickedPeerDevic
     host.peer_hosts_refresh_discovery();
 }
 
-fn close_add_sheet<H: SettingsHost>(host: &mut H) {
+fn close_add_sheet(host: &mut dyn SettingsHost) {
     let cancel_id = {
         let ui = &mut host.settings_ui_mut().remote.peers;
         let id = match &ui.add_sheet {
@@ -255,7 +255,7 @@ fn close_add_sheet<H: SettingsHost>(host: &mut H) {
     host.peer_hosts_stop_discovery();
 }
 
-fn apply_pairing_result<H: SettingsHost>(host: &mut H, result: PeerPairingResult, retry: PeerAddRetryTarget) {
+fn apply_pairing_result(host: &mut dyn SettingsHost, result: PeerPairingResult, retry: PeerAddRetryTarget) {
     match result {
         PeerPairingResult::Ok { host: paired, .. } => {
             host.settings_ui_mut().remote.peers.add_sheet = Some(PeerAddDeviceStep::Paired { host: paired });

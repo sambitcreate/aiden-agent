@@ -122,7 +122,7 @@ pub struct SkillsUi {
 
 /// Closes the editor and the Delete confirmation, returning focus to the control that opened
 /// them (Radix `onCloseAutoFocus`); a removed row's opener is gone, so focus falls back.
-fn close_dialogs<H: SettingsHost>(h: &mut H, tx: &mut Tx) {
+fn close_dialogs(h: &mut dyn SettingsHost, tx: &mut Tx) {
     let ui = &mut h.settings_ui_mut().skills;
     ui.editing = None;
     ui.removing = None;
@@ -150,23 +150,23 @@ fn discovered_query_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().skills.discovered_query
 }
 
-fn set_discovered_query_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_discovered_query_focus(host: &mut dyn SettingsHost, on: bool) {
     host.settings_ui_mut().skills.discovered_query_focused = on;
 }
 
 /// Whether Skills are globally enabled (`settings.skillsEnabled !== false`).
-pub fn skills_globally_enabled<H: SettingsHost>(host: &H) -> bool {
+pub fn skills_globally_enabled(host: &dyn SettingsHost) -> bool {
     host.app_settings().and_then(|s| s.extra.get("skillsEnabled")).and_then(aiden_json::Value::as_bool) != Some(false)
 }
 
-fn set_global_enabled<H: SettingsHost>(host: &mut H, enabled: bool) {
+fn set_global_enabled(host: &mut dyn SettingsHost, enabled: bool) {
     if let Err(err) = host.save_settings(&json!({ "skillsEnabled": enabled })) {
         let message = if err.is_empty() { "Couldn’t update skills settings." } else { &err };
         host.toast_error(message, None);
     }
 }
 
-fn toggle_skill<H: SettingsHost>(host: &mut H, skill: ConfiguredSkillView, enabled: bool) {
+fn toggle_skill(host: &mut dyn SettingsHost, skill: ConfiguredSkillView, enabled: bool) {
     let mut updated = skill.clone();
     updated.enabled = enabled;
     if let Err(err) = host.save_skill(&updated) {
@@ -183,7 +183,7 @@ fn name_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().skills.editing.get_or_insert_with(SkillEditorUi::default).name
 }
 
-fn set_name_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_name_focus(host: &mut dyn SettingsHost, on: bool) {
     if let Some(ed) = host.settings_ui_mut().skills.editing.as_mut() {
         ed.name_focused = on;
     }
@@ -193,7 +193,7 @@ fn desc_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().skills.editing.get_or_insert_with(SkillEditorUi::default).description
 }
 
-fn set_desc_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_desc_focus(host: &mut dyn SettingsHost, on: bool) {
     if let Some(ed) = host.settings_ui_mut().skills.editing.as_mut() {
         ed.description_focused = on;
     }
@@ -203,7 +203,7 @@ fn instr_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
     &mut host.settings_ui_mut().skills.editing.get_or_insert_with(SkillEditorUi::default).instructions
 }
 
-fn set_instr_focus<H: SettingsHost>(host: &mut H, on: bool) {
+fn set_instr_focus(host: &mut dyn SettingsHost, on: bool) {
     if let Some(ed) = host.settings_ui_mut().skills.editing.as_mut() {
         ed.instructions_focused = on;
     }
@@ -460,7 +460,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         full_width: false,
                         clearable: false,
                         clear_label: None,
-                        focus: Focus { focused: ui.discovered_query_focused, set: set_discovered_query_focus::<H> },
+                        focus: Focus {
+                            focused: ui.discovered_query_focused,
+                            set: |host: &mut H, value: bool| set_discovered_query_focus(host, value),
+                        },
                     }
                     .build(p, t),
                 );
@@ -512,7 +515,10 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                     name_access::<H>,
                     "Code Reviewer",
                     (false, false),
-                    Focus { focused: editor.name_focused, set: set_name_focus::<H> },
+                    Focus {
+                        focused: editor.name_focused,
+                        set: |host: &mut H, value: bool| set_name_focus(host, value),
+                    },
                     p,
                     t,
                 )
@@ -532,7 +538,10 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                     desc_access::<H>,
                     "Reviews code for bugs, style, and security issues",
                     (false, false),
-                    Focus { focused: editor.description_focused, set: set_desc_focus::<H> },
+                    Focus {
+                        focused: editor.description_focused,
+                        set: |host: &mut H, value: bool| set_desc_focus(host, value),
+                    },
                     p,
                     t,
                 )
@@ -552,7 +561,10 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                     "When reviewing code: 1) check for…",
                     (false, false),
                     Density::Default,
-                    Focus { focused: editor.instructions_focused, set: set_instr_focus::<H> },
+                    Focus {
+                        focused: editor.instructions_focused,
+                        set: |host: &mut H, value: bool| set_instr_focus(host, value),
+                    },
                     p,
                     t,
                 ),
@@ -573,7 +585,7 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
             confirm_hidden: false,
             confirm_disabled: !can_save,
             confirm_destructive: false,
-            on_cancel: Box::new(close_dialogs::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_dialogs(host, tx)),
             on_confirm: Box::new(|h: &mut H, tx: &mut Tx| {
                 let Some(ed) = h.settings_ui().skills.editing.clone() else { return };
                 let skill = ConfiguredSkillView {
@@ -632,7 +644,7 @@ fn delete_skill_dialog<H: SettingsHost + 'static>(host: &H, skill: &ConfiguredSk
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,
-            on_cancel: Box::new(close_dialogs::<H>),
+            on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_dialogs(host, tx)),
             on_confirm: Box::new(move |h: &mut H, tx: &mut Tx| {
                 if let Err(err) = h.remove_skill(&id) {
                     h.toast_error(if err.is_empty() { "Couldn’t remove skill." } else { &err }, None);
