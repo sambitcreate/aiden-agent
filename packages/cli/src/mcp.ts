@@ -635,16 +635,20 @@ function untilSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
  */
 /**
  * `child` pools serve delegated (subagent) MCP: responses are bounded to the
- * subagent transport limit and redirects fail closed.
+ * subagent transport limit and redirects fail closed. `keepRetired` leaves
+ * retired servers in the file, for a host that only borrows the profile.
  */
-export function createCliMcpPool(agentDir: string, options: { child?: boolean } = {}) {
+export function createCliMcpPool(
+  agentDir: string,
+  options: { child?: boolean; keepRetired?: boolean } = {},
+) {
   const clients = new Map<string, PoolEntry>();
   const secretScopes = new Map<string, McpServerSecretScope>();
   const inventories = createMcpToolInventoryCache<McpInventory>();
   const incarnation = createCredentialIncarnations(agentDir);
   let closed = false;
   async function listServers() {
-    await pruneRetiredMcpServers(agentDir);
+    if (!options.keepRetired) await pruneRetiredMcpServers(agentDir);
     // Keep older desktop-only records removable without ever opening a transport for them.
     const servers = (await storeFor(agentDir).load())
       .filter((server) => !isMacAppConnector(server))
@@ -934,12 +938,12 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
  */
 export function createMcpExtension(
   agentDir: string,
-  options: { startupBudgetMs?: number } = {},
+  options: { startupBudgetMs?: number; signal?: AbortSignal; keepRetired?: boolean } = {},
 ): InlineExtension {
   return {
     name: "aiden-mcp",
     async factory(pi) {
-      const pool = createCliMcpPool(agentDir);
+      const pool = createCliMcpPool(agentDir, { keepRetired: options.keepRetired });
       pi.on("session_shutdown", () => pool.close());
       let servers: McpServer[];
       try {
@@ -951,7 +955,8 @@ export function createMcpExtension(
         return;
       }
       // Connect concurrently under one startup budget; a slow server cannot hold the others.
-      const budget = AbortSignal.timeout(options.startupBudgetMs ?? 15_000);
+      const limit = AbortSignal.timeout(options.startupBudgetMs ?? 15_000);
+      const budget = options.signal ? AbortSignal.any([limit, options.signal]) : limit;
       const results = await Promise.all(
         servers.map(async (server) => {
           try {
@@ -965,6 +970,8 @@ export function createMcpExtension(
           }
         }),
       );
+      // The turn was stopped, which says nothing about the servers.
+      if (options.signal?.aborted) return;
       for (const result of results) {
         if (!result.tools) {
           process.stderr.write(
