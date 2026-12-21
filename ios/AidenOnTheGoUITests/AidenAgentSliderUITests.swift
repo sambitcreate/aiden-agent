@@ -17,11 +17,7 @@ final class AidenAgentSliderUITests: XCTestCase {
             scenario: .busy,
             extraArguments: ["-AidenDemoAgentSlider", "-aiden.model-preference.v1", "reset"]
         )
-        AidenStateMatrix.openArea("Inbox", in: app)
-        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft release notes")).firstMatch
-        XCTAssertTrue(chat.waitForExistence(timeout: 15), "No idle chat in the Inbox")
-        hideOverlaySidebar(in: app)
-        chat.tap()
+        openIdleChat(in: app)
 
         // The chat is on its own stop, here the home stop. A copy cached on an
         // earlier launch can show first, so wait for the Mac's chat.
@@ -120,6 +116,71 @@ final class AidenAgentSliderUITests: XCTestCase {
         XCTAssertTrue(value(of: chip).contains("Balanced"), "After the follow-up the chip read \(value(of: chip))")
         shoot("new-chat-answered")
         app.terminate()
+    }
+
+    /// Other models lists every model the Mac offers. A model there opens its
+    /// levels, a level puts the chat on both, and the turn runs on them.
+    func testOtherModelsPutsTheChatOnAModelAndLevelOffTheSlider() {
+        let app = AidenStateMatrix.launch(
+            scenario: .busy,
+            extraArguments: ["-AidenDemoAgentSlider", "-aiden.model-preference.v1", "reset"]
+        )
+        openIdleChat(in: app)
+        let chip = app.buttons["aiden.composer.agentSlider"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10), "The composer has no Agent Slider")
+        chip.tap()
+        let other = app.buttons["aiden.agentSlider.otherModels"].firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 5), "The sheet has no Other models")
+        other.tap()
+
+        let large = app.buttons["aiden.modelPicker.model.demo-large"].firstMatch
+        let small = app.buttons["aiden.modelPicker.model.demo-small"].firstMatch
+        XCTAssertTrue(large.waitForExistence(timeout: 5), "Other models has no Demo Large")
+        XCTAssertTrue(small.exists, "Other models has no Demo Small")
+        shoot("other-models")
+        let search = app.searchFields["Search models"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "Other models can't be searched")
+        search.tap()
+        search.typeText("large")
+        XCTAssertTrue(small.waitForNonExistence(timeout: 5), "The search kept a model it doesn't match")
+
+        large.tap()
+        let low = app.buttons["aiden.modelPicker.level.low"].firstMatch
+        XCTAssertTrue(low.waitForExistence(timeout: 5), "Demo Large has no levels")
+        shoot("other-models-levels")
+        low.tap()
+        XCTAssertTrue(low.waitForNonExistence(timeout: 5), "Choosing a level left the models up")
+        app.buttons["aiden.agentSlider.done"].firstMatch.tap()
+        XCTAssertTrue(other.waitForNonExistence(timeout: 5), "Done left the sheet up")
+        XCTAssertTrue(value(of: chip).contains("Demo Large"), "The chip read \(value(of: chip))")
+        app.terminate()
+    }
+
+    /// Without a slider the composer's own chip opens the same models.
+    func testTheComposersModelChipOpensTheModels() {
+        let app = AidenStateMatrix.launch(scenario: .busy, extraArguments: ["-aiden.model-preference.v1", "reset"])
+        openIdleChat(in: app)
+        let chip = app.buttons["aiden.composer.model"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10), "The composer has no model chip")
+        chip.tap()
+        let sonnet = app.buttons["aiden.modelPicker.model.claude-sonnet-4-5"].firstMatch
+        XCTAssertTrue(sonnet.waitForExistence(timeout: 5), "The chip didn't open the models")
+        shoot("composer-models")
+        sonnet.tap()
+        let high = app.buttons["aiden.modelPicker.level.high"].firstMatch
+        XCTAssertTrue(high.waitForExistence(timeout: 5), "The model has no levels")
+        high.tap()
+        XCTAssertTrue(high.waitForNonExistence(timeout: 5), "Choosing a level left the models up")
+        XCTAssertTrue(value(of: chip).contains("High"), "The chip read \(value(of: chip))")
+        app.terminate()
+    }
+
+    private func openIdleChat(in app: XCUIApplication) {
+        AidenStateMatrix.openArea("Inbox", in: app)
+        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft release notes")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 15), "No idle chat in the Inbox")
+        hideOverlaySidebar(in: app)
+        chat.tap()
     }
 
     private func value(of element: XCUIElement) -> String {
