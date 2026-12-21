@@ -119,6 +119,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Chat/AidenAgentSlider.swift",
   "AidenOnTheGo/Features/Chat/AidenAgentSliderSettingsView.swift",
   "AidenOnTheGo/Features/Chat/AidenAgentSliderSheet.swift",
+  "AidenOnTheGo/Features/Chat/AidenModelPickerSheet.swift",
   "AidenOnTheGo/Features/Chat/AidenChatViewModel+AgentSlider.swift",
   "AidenOnTheGo/Features/Chat/AidenWorkspaceChatsModel.swift",
   "AidenOnTheGo/Features/Chat/AidenChatsView.swift",
@@ -346,6 +347,7 @@ const chatFeatureSourcePaths = [
   "AidenOnTheGo/Features/Chat/AidenChatCards.swift",
   "AidenOnTheGo/Features/Chat/AidenChronologicalTranscript.swift",
   "AidenOnTheGo/Features/Chat/AidenChatComposer.swift",
+  "AidenOnTheGo/Features/Chat/AidenModelPickerSheet.swift",
   "AidenOnTheGo/Features/Conversation/AidenChatDock.swift",
   "AidenOnTheGo/Features/Conversation/AidenChatTitleBar.swift",
   "AidenOnTheGo/Features/Conversation/AidenComposerSession.swift",
@@ -481,6 +483,7 @@ const testSources = [
   "AidenLiveVoiceCallModelTests.swift",
   "AidenLiveVoiceContractTests.swift",
   "AidenMemorySettingsModelTests.swift",
+  "AidenModelPickerTests.swift",
   "AidenNewChatSheetTests.swift",
   "AidenPendingPromptLoaderTests.swift",
   "AidenPendingPromptTests.swift",
@@ -1089,9 +1092,9 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.doesNotMatch(chat, /sendAction\(#selector\(UIResponder\.resignFirstResponder\)/u);
   assert.match(
     chat,
-    /candidate\.thinkingLevels[\s\S]*?Menu \{[\s\S]*?ForEach\(levels[\s\S]*?thinkingLevel: level/u,
+    /candidate\.thinkingLevels\?\.isEmpty == false \{\s*path\.append\(LevelsRoute\([\s\S]*?ForEach\(model\.thinkingLevels \?\? \[\][\s\S]*?onSelect\(level\)/u,
   );
-  assert.match(chat, /ForEach\(model\.visibleProviders\)[\s\S]*?ForEach\(provider\.models\)/u);
+  assert.match(chat, /providers: model\.visibleProviders,[\s\S]*?ForEach\(section\.models\)/u);
   assert.match(
     chat,
     /AidenReasoningCard[\s\S]*?Text\(label\)[\s\S]*?aidenActivityShimmer\(active\)/u,
