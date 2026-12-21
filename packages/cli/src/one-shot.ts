@@ -203,6 +203,7 @@ export async function runOneShot(request: OneShotRequest): Promise<OneShotResult
       {
         usageSource: "chat",
         unattended: true,
+        oneShot: true,
         approvalsUnavailable: true,
         commandTimeoutMs: request.commandTimeoutMs,
         onSessionEvent(event) {
