@@ -522,6 +522,40 @@ for (const button of ["Browser menu", "Choose browser profile", "Open tabs"]) {
   });
 }
 
+test("the device toolbar keeps its preset menu clear of the size fields", async ({ aiden }) => {
+  const { page } = aiden;
+  await finishLmStudioOnboarding(page);
+  await writeFile(
+    path.join(aiden.workspaceDir, "sized.html"),
+    "<!doctype html><title>Sized</title>",
+  );
+  const tabId = (await command(page, { action: "open_file", path: "sized.html" })).tabId!;
+  const toolbar = page.getByRole("group", { name: "Browser device toolbar" });
+  const preset = toolbar.getByRole("combobox", { name: "Browser device preset" });
+  for (const deviceName of [undefined, "Samsung Galaxy S20 Ultra"]) {
+    await command(page, {
+      action: "viewport",
+      tabId,
+      viewport: { mode: "responsive", width: 412, height: 915, deviceName },
+    });
+    await expect(preset).toContainText(deviceName ?? "Responsive");
+    const [bar, trigger, label, width] = await Promise.all(
+      [
+        toolbar,
+        preset,
+        preset.locator("span").first(),
+        toolbar.getByRole("spinbutton", { name: "Viewport width" }),
+      ].map(async (part) => (await part.boundingBox())!),
+    );
+    // The name stays inside its own control, on one line, and the control stays inside the bar.
+    expect(label.x + label.width).toBeLessThanOrEqual(trigger.x + trigger.width);
+    expect(label.height).toBeLessThanOrEqual(trigger.height);
+    expect(trigger.x + trigger.width).toBeLessThanOrEqual(width.x);
+    expect(trigger.y).toBeGreaterThanOrEqual(bar.y);
+    expect(trigger.y + trigger.height).toBeLessThanOrEqual(bar.y + bar.height);
+  }
+});
+
 test("workspace documents and app links open in the shared browser", async ({ aiden }) => {
   const { page } = aiden;
   await finishLmStudioOnboarding(page);
