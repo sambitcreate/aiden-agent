@@ -189,3 +189,30 @@ test("a hook that ignores its stdin still finishes cleanly", async (t) => {
   });
   assert.equal(result.result, "ok");
 });
+
+test("killOnExit reaches the shell runner only when requested", async (t) => {
+  const dir = await tempDir(t);
+  const seen: Array<boolean | undefined> = [];
+  const shell = async (options: { killOnExit?: boolean }) => {
+    seen.push(options.killOnExit);
+    return {
+      stdout: "",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      outputLimitExceeded: false,
+      aborted: false,
+      backgroundStopped: false,
+    };
+  };
+  const base = {
+    hook: { event: "Stop" as const, handler: { type: "command" as const, command: "true" } },
+    payload: payload("Stop", dir),
+    cwd: dir,
+    sessionId: "session-1",
+    shell,
+  };
+  await runHookCommand(base);
+  await runHookCommand({ ...base, killOnExit: true });
+  assert.deepEqual(seen, [undefined, true]);
+});
