@@ -3,6 +3,7 @@
 //! `LinksSettings`.
 
 pub mod annotation;
+pub mod fault;
 pub mod floating;
 pub mod host;
 pub mod panel;

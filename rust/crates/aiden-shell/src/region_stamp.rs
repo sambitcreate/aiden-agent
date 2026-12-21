@@ -538,6 +538,7 @@ pub fn top_bar_stamp<H: ShellHost>(host: &H, inset: Option<f32>, look: &Look) ->
         false.hash(&mut h);
     }
     hash_editors(&mut h, &host.top_bar_editors());
+    host.top_bar_update_pill().hash(&mut h);
     host.started_by_chat().hash(&mut h);
     host.forked_from().hash(&mut h);
     if let Some(design) = host.design_header() {

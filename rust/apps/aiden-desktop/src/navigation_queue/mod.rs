@@ -101,6 +101,15 @@ impl PendingChatSideEffects {
     }
 }
 
+/// Which navigation the window is on: it changes whenever a person or the app goes somewhere, or
+/// asks to, even when the route stays the same. Work started for one navigation compares it to
+/// know it was superseded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavIntent {
+    requests: u64,
+    route_opens: usize,
+}
+
 /// Cohesive navigation coalescing, deferred side-effect, and workspace O(1) index state on [`App`].
 #[derive(Debug, Default)]
 pub struct NavigationState {
@@ -109,6 +118,8 @@ pub struct NavigationState {
     /// When `ArmedImmediate` is armed inside an event handler, skip the same-frame follow-up poll
     /// so the switched chat paints first, then fire immediately on the `Duration::ZERO` wake.
     wait_first_paint: bool,
+    /// Navigations asked for, including ones that went nowhere (see [`NavIntent`]).
+    requests: u64,
     /// O(1) lookup from workspace id to index inside `App::workspaces`.
     pub workspaces_by_id: HashMap<String, usize>,
     /// O(1) membership set of Aiden-managed worktree workspace ids.
@@ -120,6 +131,12 @@ pub struct NavigationState {
 }
 
 impl NavigationState {
+    /// The navigation the window is on now.
+    #[must_use]
+    pub fn intent(&self) -> NavIntent {
+        NavIntent { requests: self.requests, route_opens: self.route_opens }
+    }
+
     /// Whether non-visual side effects are currently deferred for the active chat.
     #[must_use]
     pub fn is_deferring_side_effects(&self) -> bool {
@@ -149,6 +166,7 @@ impl NavigationState {
 
     /// Cancels any pending held-key navigation and deferred side effects. Returns `(had_nav, had_fx)`.
     pub fn cancel_pending(&mut self) -> (bool, bool) {
+        self.requests = self.requests.wrapping_add(1);
         let had_nav = !matches!(std::mem::take(&mut self.queue), ChatNavQueue::Idle);
         let had_fx = !matches!(std::mem::take(&mut self.side_effects), PendingChatSideEffects::Idle);
         self.wait_first_paint = false;
@@ -310,6 +328,7 @@ pub fn virtual_chat_id(s: &App) -> Option<&str> {
 /// Queues a held-key repeat chat step (`tx.key_repeat() == true`) without opening intermediate
 /// routes, calling `tx.live_only()` + `tx.request_poll()` to flush once before frame presentation.
 pub fn queue_chat_step(s: &mut App, target_chat_id: String, tx: &mut Tx) {
+    s.navigation.requests = s.navigation.requests.wrapping_add(1);
     s.navigation.queue = ChatNavQueue::Queued { target: Route::Chat { chat_id: target_chat_id }, history_index: None };
     s.navigation.side_effects = PendingChatSideEffects::Idle;
     s.navigation.wait_first_paint = false;
@@ -333,6 +352,7 @@ pub fn queue_history_step(s: &mut App, direction: i32, tx: &mut Tx) {
     }
     let next = next as usize;
     let Some(target) = s.history.get(next).cloned() else { return };
+    s.navigation.requests = s.navigation.requests.wrapping_add(1);
     s.navigation.queue = ChatNavQueue::Queued { target, history_index: Some(next) };
     s.navigation.side_effects = PendingChatSideEffects::Idle;
     s.navigation.wait_first_paint = false;
@@ -343,6 +363,7 @@ pub fn queue_history_step(s: &mut App, direction: i32, tx: &mut Tx) {
 /// Navigates to `route` from a Rune input handler (`tx`), immediately switching visible UI and
 /// arming deferred non-visual side effects for chat routes.
 pub fn navigate_from_tx(s: &mut App, route: Route, trigger: NavTrigger, tx: &mut Tx) {
+    s.navigation.requests = s.navigation.requests.wrapping_add(1);
     s.navigation.queue = ChatNavQueue::Idle;
     let before = s.route().clone();
     let target_chat = match &route {
@@ -369,6 +390,7 @@ pub fn navigate_from_tx(s: &mut App, route: Route, trigger: NavTrigger, tx: &mut
 /// Traverses browser-style route history from a Rune input handler (`tx`), deferring non-visual
 /// chat side effects according to `trigger`.
 pub fn traverse_from_tx(s: &mut App, direction: i32, trigger: NavTrigger, tx: &mut Tx) {
+    s.navigation.requests = s.navigation.requests.wrapping_add(1);
     s.navigation.queue = ChatNavQueue::Idle;
     let next_idx = s.history_index as isize + direction as isize;
     let next_chat = (next_idx >= 0).then(|| s.history.get(next_idx as usize)).flatten().and_then(|r| match r {
@@ -532,9 +554,11 @@ mod tests {
 
     #[test]
     fn pending_side_effects_cancel_on_escape_and_chat_delete() {
-        let mut nav = NavigationState::default();
-        nav.queue = ChatNavQueue::Queued { target: Route::Chat { chat_id: "c-2".to_owned() }, history_index: None };
-        nav.side_effects = PendingChatSideEffects::Armed { chat_id: "c-2".to_owned(), due_ms: 200 };
+        let mut nav = NavigationState {
+            queue: ChatNavQueue::Queued { target: Route::Chat { chat_id: "c-2".to_owned() }, history_index: None },
+            side_effects: PendingChatSideEffects::Armed { chat_id: "c-2".to_owned(), due_ms: 200 },
+            ..NavigationState::default()
+        };
         assert!(nav.is_deferring_side_effects());
 
         // Deleting an unrelated chat preserves the pending queue/side effects.

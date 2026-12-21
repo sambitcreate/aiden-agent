@@ -189,20 +189,21 @@ impl SidebarHost for App {
         crate::navigation_queue::traverse_from_tx(self, direction, crate::navigation_queue::NavTrigger::Immediate, tx);
     }
     fn regions(&self) -> Vec<RegionSpec> {
+        let remote = crate::peers::active_peer_route(self);
+        // A paired computer's page has its own composer slot, and a new chat there no conversation.
+        let composer = if remote.is_some() { crate::peers::REMOTE_COMPOSER_KEY } else { "chat-footer" };
         let mut regions = vec![
             // Composer comes first so `current_region` picks it over `conversation` when the
             // composer dock overlays the scrollport inside `"conversation"`.
             RegionSpec {
                 region: FocusRegion::Composer,
-                container: "chat-footer".to_owned(),
+                container: composer.to_owned(),
                 entry: Some(aiden_feature_composer::COMPOSER_INPUT_KEY.to_owned()),
             },
-            RegionSpec {
-                region: FocusRegion::Chat,
-                container: "conversation".to_owned(),
-                entry: Some("conversation".to_owned()),
-            },
         ];
+        if !matches!(remote, Some(crate::peers::PeerRoute::NewChat { .. })) {
+            regions.push(RegionSpec::new(FocusRegion::Chat, "conversation", "conversation"));
+        }
         if self.terminal.is_open() {
             regions.push(RegionSpec::new(
                 FocusRegion::Panel,
@@ -256,8 +257,7 @@ impl SidebarHost for App {
         self.peers.sidebar_store.rows.as_ref()
     }
     fn open_remote_chat(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
-        self.peers.open_remote_chat(host_id, chat_id);
-        App::navigate(self, Route::parse(&format!("/host/{host_id}/chat/{chat_id}")));
+        crate::remote_chat::hold::open(self, host_id, chat_id, None);
     }
     fn mark_remote_chat_read(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
         crate::peer_sidebar::mark_chat_read(self, host_id, chat_id);
@@ -405,64 +405,6 @@ fn hash_remote_connection_accessory(
     settings_blocked.hash(h);
 }
 
-#[cfg(test)]
-mod stamp_tests {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::Hasher;
-
-    use aiden_feature_settings::remote_access::{REMOTE_DEVICE_ACTIVE_WINDOW_MS, RemoteDeviceView, RemoteStatusView};
-
-    use super::hash_remote_connection_accessory;
-
-    fn device(id: &str, created_at: i64, last_seen_at: i64) -> RemoteDeviceView {
-        RemoteDeviceView {
-            id: id.to_owned(),
-            name: format!("Device {id}"),
-            device_type: "iphone".to_owned(),
-            client_version: String::new(),
-            capabilities: Vec::new(),
-            created_at,
-            last_seen_at,
-            revoked_at: None,
-        }
-    }
-
-    fn stamp(status: &RemoteStatusView, devices: &[RemoteDeviceView], popover_open: bool, now_ms: i64) -> u64 {
-        let mut h = DefaultHasher::new();
-        hash_remote_connection_accessory(&mut h, status, devices, popover_open, false, Some("darwin"), None, now_ms);
-        h.finish()
-    }
-
-    #[test]
-    fn remote_accessory_stamp_stays_stable_across_clock_ticks_when_popover_closed() {
-        let status = RemoteStatusView { enabled: true, running: true, ..Default::default() };
-        let t0 = 1_700_000_000_000i64;
-        let devices = vec![device("d1", t0 - 5_000, t0 - 1_000), device("d2", t0 - 3_000, 0)];
-
-        let s0 = stamp(&status, &devices, false, t0);
-        let s1 = stamp(&status, &devices, false, t0 + 16);
-        let s2 = stamp(&status, &devices, false, t0 + 120_000);
-        assert_eq!(s0, s1, "16ms tick must not invalidate sidebar while remote popover is closed");
-        assert_eq!(s0, s2, "2-minute advance inside active window must not invalidate while closed");
-
-        // Crossing REMOTE_DEVICE_ACTIVE_WINDOW_MS moves d1 from active -> inactive and invalidates.
-        let s_expired = stamp(&status, &devices, false, t0 + REMOTE_DEVICE_ACTIVE_WINDOW_MS);
-        assert_ne!(s0, s_expired, "crossing active-window threshold must invalidate sidebar");
-
-        // Changing a pending device's created_at reorders groups.pending and invalidates.
-        let devices_reordered = vec![device("d1", t0 - 5_000, t0 - 1_000), device("d2", t0 - 1_000, 0)];
-        let s_reordered = stamp(&status, &devices_reordered, false, t0);
-        assert_ne!(s0, s_reordered, "changing pending device created_at must invalidate sidebar");
-
-        // While popover is open, sub-minute ticks stay stable and crossing a minute invalidates.
-        let p0 = stamp(&status, &devices, true, t0);
-        let p_same_min = stamp(&status, &devices, true, t0 + 10_000);
-        let p_next_min = stamp(&status, &devices, true, t0 + 60_000);
-        assert_eq!(p0, p_same_min, "same relative-minute bucket must not invalidate open popover");
-        assert_ne!(p0, p_next_min, "crossing relative-minute boundary must invalidate open popover");
-    }
-}
-
 impl ChatTopBarHost for App {
     fn top_bar(&self) -> &TopBarData {
         &self.top
@@ -581,5 +523,69 @@ impl ChatTopBarHost for App {
     }
     fn open_workspace_tool_from_menu(&mut self, tab: aiden_shell::host::TopBarToolTab, tx: &mut Tx) {
         self.show_environment_tools(tab, None, Some(aiden_shell::top_bar::TOOLS_MENU_KEY.to_owned()), tx);
+    }
+    fn top_bar_update_pill(&self) -> Option<aiden_shell::host::TopBarUpdatePill> {
+        crate::updates_ui::top_bar_pill(self)
+    }
+    fn expand_update_pill(&mut self, _tx: &mut Tx) {
+        crate::updates_ui::expand_pill(self);
+    }
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hasher;
+
+    use aiden_feature_settings::remote_access::{REMOTE_DEVICE_ACTIVE_WINDOW_MS, RemoteDeviceView, RemoteStatusView};
+
+    use super::hash_remote_connection_accessory;
+
+    fn device(id: &str, created_at: i64, last_seen_at: i64) -> RemoteDeviceView {
+        RemoteDeviceView {
+            id: id.to_owned(),
+            name: format!("Device {id}"),
+            device_type: "iphone".to_owned(),
+            client_version: String::new(),
+            capabilities: Vec::new(),
+            created_at,
+            last_seen_at,
+            revoked_at: None,
+        }
+    }
+
+    fn stamp(status: &RemoteStatusView, devices: &[RemoteDeviceView], popover_open: bool, now_ms: i64) -> u64 {
+        let mut h = DefaultHasher::new();
+        hash_remote_connection_accessory(&mut h, status, devices, popover_open, false, Some("darwin"), None, now_ms);
+        h.finish()
+    }
+
+    #[test]
+    fn remote_accessory_stamp_stays_stable_across_clock_ticks_when_popover_closed() {
+        let status = RemoteStatusView { enabled: true, running: true, ..Default::default() };
+        let t0 = 1_700_000_000_000i64;
+        let devices = vec![device("d1", t0 - 5_000, t0 - 1_000), device("d2", t0 - 3_000, 0)];
+
+        let s0 = stamp(&status, &devices, false, t0);
+        let s1 = stamp(&status, &devices, false, t0 + 16);
+        let s2 = stamp(&status, &devices, false, t0 + 120_000);
+        assert_eq!(s0, s1, "16ms tick must not invalidate sidebar while remote popover is closed");
+        assert_eq!(s0, s2, "2-minute advance inside active window must not invalidate while closed");
+
+        // Crossing REMOTE_DEVICE_ACTIVE_WINDOW_MS moves d1 from active -> inactive and invalidates.
+        let s_expired = stamp(&status, &devices, false, t0 + REMOTE_DEVICE_ACTIVE_WINDOW_MS);
+        assert_ne!(s0, s_expired, "crossing active-window threshold must invalidate sidebar");
+
+        // Changing a pending device's created_at reorders groups.pending and invalidates.
+        let devices_reordered = vec![device("d1", t0 - 5_000, t0 - 1_000), device("d2", t0 - 1_000, 0)];
+        let s_reordered = stamp(&status, &devices_reordered, false, t0);
+        assert_ne!(s0, s_reordered, "changing pending device created_at must invalidate sidebar");
+
+        // While popover is open, sub-minute ticks stay stable and crossing a minute invalidates.
+        let p0 = stamp(&status, &devices, true, t0);
+        let p_same_min = stamp(&status, &devices, true, t0 + 10_000);
+        let p_next_min = stamp(&status, &devices, true, t0 + 60_000);
+        assert_eq!(p0, p_same_min, "same relative-minute bucket must not invalidate open popover");
+        assert_ne!(p0, p_next_min, "crossing relative-minute boundary must invalidate open popover");
     }
 }

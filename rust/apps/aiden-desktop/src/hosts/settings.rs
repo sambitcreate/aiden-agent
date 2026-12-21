@@ -31,7 +31,7 @@ thread_local! {
         registry.register(SettingsPageId::Connections, super::scheduled::connections_other_apps_page);
         // NOTE Fix-H1-devices: Settings -> Simulator page (devices runtime).
         registry.register(SettingsPageId::Simulator, crate::devices::simulator_settings_page);
-        Box::leak(Box::new(registry))
+        Box::leak(Box::new(super::providers::with_disclosures(registry)))
     };
 }
 
@@ -2714,7 +2714,7 @@ pub mod desktop_updater {
     }
 
     /// Testable entry point driving [`detect_desktop_environment`] with an injected probe.
-    pub(crate) fn build_desktop_updater_from_probe(
+    pub fn build_desktop_updater_from_probe(
         paths: &AppPaths,
         env: &LaunchEnv,
         ui: UiSender,

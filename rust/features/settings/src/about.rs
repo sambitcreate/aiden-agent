@@ -173,7 +173,13 @@ pub fn show_onboarding<H: SettingsHost>(host: &mut H) {
 
 /// `checkForUpdates`.
 pub fn check_for_updates<H: SettingsHost>(host: &mut H) {
-    if host.settings_ui().about.update_busy || matches!(host.update_snapshot(), AppUpdateSnapshot::Checking { .. }) {
+    let snap = host.update_snapshot();
+    let now = host.now_ms();
+    let action = host.settings_ui_mut().update_watch.begin_manual_check(&snap, now);
+    if matches!(action, aiden_updater::ManualCheckAction::FocusExisting { .. })
+        || host.settings_ui().about.update_busy
+        || matches!(snap, AppUpdateSnapshot::Checking { .. })
+    {
         return;
     }
     host.settings_ui_mut().about.update_busy = true;
@@ -184,15 +190,26 @@ pub fn check_for_updates<H: SettingsHost>(host: &mut H) {
 
 /// Settle an asynchronous or synchronous manual update check in Settings → About.
 pub fn finish_update_check<H: SettingsHost>(host: &mut H, result: Result<AppUpdateCheckOutcome, String>) {
+    let version = match host.app_info() {
+        AppInfoState::Ready(info) => Some(info.version),
+        _ => None,
+    };
+    let snap = host.update_snapshot();
     match result {
         Ok(AppUpdateCheckOutcome::UpToDate) => {
-            let version = match host.app_info() {
-                AppInfoState::Ready(info) => Some(info.version),
-                _ => None,
-            };
+            host.settings_ui_mut().update_watch.finish_check(
+                AppUpdateCheckOutcome::UpToDate,
+                &snap,
+                version.as_deref(),
+            );
             host.toast_success(&copy::up_to_date(version.as_deref()), None);
         }
         Ok(AppUpdateCheckOutcome::Unavailable) => {
+            host.settings_ui_mut().update_watch.finish_check(
+                AppUpdateCheckOutcome::Unavailable,
+                &snap,
+                version.as_deref(),
+            );
             let message = if host.platform() == aiden_core::Platform::Linux {
                 copy::UNAVAILABLE_LINUX
             } else {
@@ -200,8 +217,13 @@ pub fn finish_update_check<H: SettingsHost>(host: &mut H, result: Result<AppUpda
             };
             host.toast(message, None);
         }
-        Ok(_) => {}
-        Err(_) => host.toast_error(copy::CHECK_FAILED, None),
+        Ok(outcome) => {
+            host.settings_ui_mut().update_watch.finish_check(outcome, &snap, version.as_deref());
+        }
+        Err(_) => {
+            host.settings_ui_mut().update_watch.finish_check(AppUpdateCheckOutcome::Failed, &snap, version.as_deref());
+            host.toast_error(copy::CHECK_FAILED, None);
+        }
     }
     host.settings_ui_mut().about.update_busy = false;
 }

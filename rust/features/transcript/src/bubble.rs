@@ -608,6 +608,7 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
     fading: bool,
     theme: &MarkdownTheme,
 ) -> El {
+    let source = if fading { crate::visuals::holdback_streaming_ui_fence(source) } else { source };
     let ui = host.transcript_ui();
     let previews: BTreeSet<usize> = ui.code_previews.iter().filter(|(k, _)| k == doc_key).map(|(_, i)| *i).collect();
     let copied =

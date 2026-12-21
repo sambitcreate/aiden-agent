@@ -25,17 +25,17 @@ use aiden_feature_peers::sidebar_remote::remote_host_status_list;
 use aiden_feature_peers::use_peer_host_sidebar::PeerHostSidebarState;
 use aiden_json::Value;
 use aiden_peer::hosts::chat_intent_ledger::{ChatIntentLedger, ChatIntentPersistence};
-use aiden_peer::hosts::chat_session_control::{ChatSessionControl, ChatSessionRef};
+use aiden_peer::hosts::chat_session_control::ChatSessionControl;
 use aiden_peer::hosts::host_chat_adapter::{
     HostAvailability, HostChatAdapter as _, HostChatApprovalInput, HostChatCapability, HostChatControlError,
-    HostChatStatus, HostChatWindowRequest, SavedChatIntent, Unsubscribe,
+    HostChatStatus, SavedChatIntent, Unsubscribe,
 };
 use aiden_peer::hosts::host_resources::HostBrowserRoot;
 use aiden_peer::hosts::new_chat_targets::{
     NewChatMachine, RemoteProjectChoice, new_chat_machines, remote_project_choices,
 };
 use aiden_peer::hosts::remote_chat_mapper::RemoteTranscript;
-use aiden_peer::hosts::remote_chat_session::{RemoteChatSession, RemoteChatSessionOptions};
+use aiden_peer::hosts::remote_chat_session::RemoteChatSession;
 use aiden_peer::hosts::remote_host_adapter::{PeerHostTransport, RemoteHostAdapter};
 use aiden_peer::hosts::remote_new_chat::{RemoteNewChatControl, RemoteNewChatMemory};
 use aiden_peer::hosts::remote_queue_fence::RemoteQueueFenceStore;
@@ -56,6 +56,8 @@ use aiden_shell_core::route::Route;
 use async_trait::async_trait;
 use rune::{El, Tx, col, text};
 use tokio_util::sync::CancellationToken;
+
+pub(crate) mod open;
 
 use crate::app::App;
 
@@ -242,6 +244,8 @@ pub struct PeerTestFaults {
     pub override_statuses: Option<Vec<PeerHostStatus>>,
     pub override_roots: Option<Vec<HostBrowserRoot>>,
     pub override_clone_source: Option<PeerProjectSource>,
+    /// The paired computers' side of every chat opened from here on.
+    pub override_transport: Option<Arc<dyn PeerHostTransport>>,
 }
 
 /// NOTE O-peers2: work that settled off the UI thread (pairing, project transfers), applied to the
@@ -703,9 +707,10 @@ impl DesktopPeersHost {
 
     /// A connection to `view`'s computer; call it inside [`Self::run_async`], where its status read runs.
     pub(crate) fn host_adapter(&self, view: &PeerHostView) -> Arc<RemoteHostAdapter> {
+        let transport = lock(&self.faults).override_transport.clone();
         RemoteHostAdapter::new(
             view,
-            Arc::clone(&self.transport) as Arc<dyn PeerHostTransport>,
+            transport.unwrap_or_else(|| Arc::clone(&self.transport) as Arc<dyn PeerHostTransport>),
             Some(Arc::clone(&self.adapter_registry)),
         )
     }
@@ -732,17 +737,6 @@ impl DesktopPeersHost {
                 blocked_reason: None,
             },
         )
-    }
-
-    /// Disposes the open remote chat session and its listeners.
-    fn close_session(&mut self) {
-        for cleanup in self.session_cleanups.drain(..) {
-            cleanup();
-        }
-        if let Some((_, session, ctrl)) = self.active_session.take() {
-            session.dispose();
-            ctrl.detach();
-        }
     }
 
     /// Refreshes cached hosts, statuses, discovery state, and sidebar projection.
@@ -778,6 +772,8 @@ impl DesktopPeersHost {
 
         self.sidebar.set_views(self.cached_hosts.clone());
         self.sidebar.set_statuses(&self.cached_statuses);
+        // Nothing of a forgotten computer's chats stays in memory.
+        self.remote_ui.recent.retain_hosts(&self.cached_hosts);
     }
 
     /// SettingsHost: cached hosts or load error.
@@ -1075,125 +1071,6 @@ impl DesktopPeersHost {
             cancel.cancel();
             *guard = None;
         }
-    }
-
-    fn sidebar_host_for(&self, host_id: &str) -> SidebarHost {
-        sidebar_hosts(&self.cached_hosts, &self.cached_statuses).into_iter().find(|h| h.id == host_id).unwrap_or_else(
-            || SidebarHost {
-                id: host_id.to_owned(),
-                label: host_id.to_owned(),
-                availability: HostAvailability::Offline,
-                blocked_reason: None,
-            },
-        )
-    }
-
-    /// Loads or refreshes the active remote chat snapshot for `/host/<host_id>/chat/<chat_id>`.
-    pub fn open_remote_chat(&mut self, host_id: &str, chat_id: &str) {
-        self.refresh_sync();
-        self.close_session();
-        let handle = self.runtime_handle();
-        let host_view = self.cached_hosts.iter().find(|h| h.id == host_id).cloned();
-        let sidebar_host = self.sidebar_host_for(host_id);
-
-        let mut title = format!("Chat {chat_id}");
-        let mut transcript = RemoteTranscript {
-            chat_id: chat_id.to_owned(),
-            revision: None,
-            messages: Vec::new(),
-            has_older: false,
-            model: None,
-        };
-        let mut error = None;
-
-        if let Some(view) = host_view.as_ref() {
-            if let Ok(Some(feed)) = self.manager.feed_snapshot(host_id)
-                && let Some(row) = feed.summaries.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(chat_id))
-                && let Some(t) = row.get("title").and_then(Value::as_str).filter(|s| !s.is_empty())
-            {
-                title = t.to_owned();
-            }
-            let adapter = {
-                let _enter = handle.as_ref().map(tokio::runtime::Handle::enter);
-                RemoteHostAdapter::new(
-                    view,
-                    Arc::clone(&self.transport) as Arc<dyn PeerHostTransport>,
-                    Some(Arc::clone(&self.adapter_registry)),
-                )
-            };
-            let adapter_c = Arc::clone(&adapter);
-            let cid = chat_id.to_owned();
-            let window_res = self.run_async(async move {
-                adapter_c.ready().await;
-                adapter_c.get_messages_window(&cid, HostChatWindowRequest { before: None, limit: Some(50) }).await
-            });
-            match window_res {
-                Ok(window) => {
-                    transcript = RemoteTranscript {
-                        chat_id: window.chat_id,
-                        revision: Some(window.revision),
-                        messages: window.messages,
-                        has_older: window.has_older,
-                        model: None,
-                    };
-                }
-                Err(err) => {
-                    if sidebar_host.availability == HostAvailability::Online {
-                        error = Some(err.message);
-                    }
-                }
-            }
-            let session = RemoteChatSession::new(RemoteChatSessionOptions {
-                adapter: adapter.clone(),
-                chat_id: chat_id.to_owned(),
-                cache: None,
-                frame: None,
-            });
-            let ctrl = ChatSessionControl::new(
-                adapter.clone(),
-                ChatSessionRef::new(host_id, chat_id),
-                Arc::clone(&self.intent_ledger),
-            )
-            .ok();
-            if let Some(ctrl) = ctrl {
-                // NOTE R-peers: the open chat follows the host live (`useRemoteChatSession` +
-                // `useChatSessionControl`): saved window, run frames and reconciliation.
-                let wake_session = Arc::clone(&self.ui_wake);
-                let wake_ctrl = Arc::clone(&self.ui_wake);
-                self.session_cleanups.push(session.subscribe(Arc::new(move || wake_session())));
-                self.session_cleanups.push(ctrl.subscribe(Arc::new(move || wake_ctrl())));
-                let _enter = handle.as_ref().map(tokio::runtime::Handle::enter);
-                self.session_cleanups.push(ctrl.attach());
-                session.start();
-                self.active_session = Some((adapter, session, ctrl));
-            }
-        }
-
-        let can_respond_approval = host_view.as_ref().is_some_and(|h| h.capabilities.iter().any(|c| c == "chat:write"));
-
-        self.active_chat = Some(RemoteChatViewSnapshot {
-            title,
-            host: sidebar_host,
-            transcript,
-            run: initial_remote_run_view(None, Some(chat_id.to_owned())),
-            loading_initial: false,
-            loading_older: false,
-            error,
-            unresolved: None,
-            elsewhere: None,
-            recovery_error: None,
-            reconnecting: false,
-            can_respond_approval,
-            can_answer_question: can_respond_approval,
-            can_rename: can_respond_approval,
-            can_delete: can_respond_approval,
-            lineage: None,
-            unresolved_fork: false,
-            question_refusal: None,
-            approval_refusal: None,
-            retry_refusal: None,
-            deciding_approval_id: None,
-        });
     }
 
     /// Loads or refreshes `/host/<host_id>/new`.
@@ -1744,8 +1621,7 @@ fn send_new_remote_chat(
     match result {
         Ok(started) => {
             let hid = host_id.to_owned();
-            app.peers.open_remote_chat(&hid, &started.chat_id);
-            app.navigate(Route::parse(&format!("/host/{hid}/chat/{}", started.chat_id)));
+            crate::remote_chat::hold::open(app, &hid, &started.chat_id, None);
             Ok(())
         }
         Err(err) => Err(err.message),
@@ -1795,7 +1671,7 @@ pub fn sync_remote_composer(app: &mut App) {
     let Some((adapter, session, ctrl)) = app.peers.active_session.clone() else {
         return;
     };
-    let live = session.get_snapshot();
+    let live = app.peers.shown_snapshot(&session);
     if adapter.host_id() != host_id || live.chat_id != chat_id {
         return;
     }
@@ -1901,6 +1777,8 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
     let composer_slot = || {
         col()
             .key(REMOTE_COMPOSER_KEY)
+            .role("group")
+            .description_static(aiden_shell::focus_regions::AREA_HINT)
             .w_full()
             .px(24.0)
             .pt(12.0)
@@ -2101,8 +1979,7 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                         }
                     }),
                     on_open_chat: Box::new(move |s, cid, _tx| {
-                        s.peers.open_remote_chat(&host_id, cid);
-                        s.navigate(Route::parse(&format!("/host/{host_id}/chat/{cid}")));
+                        crate::remote_chat::hold::open(s, &host_id, cid, None);
                     }),
                     on_reconnect: Box::new(|s, hid, _tx| {
                         drop(s.peers.reconnect(hid));

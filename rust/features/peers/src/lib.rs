@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod host_recovery;
 pub mod peer_project_clone_dialog;
 pub mod remote_bots_section;
 pub mod remote_chat_view;

@@ -257,6 +257,8 @@ pub struct SettingsUi {
     pub layers: LayerStack,
     /// A pending anchor scroll (`aidenSettingsAnchor`).
     pub anchor: Option<i64>,
+    /// The row a search jumped to, lit for a moment.
+    pub reveal: crate::reveal::Reveal,
     pub appearance: AppearanceUi,
     pub about: AboutUi,
     /// The Keyboard shortcuts search.
@@ -308,6 +310,10 @@ pub struct SettingsUi {
     pub image_generation: crate::image_generation::ImageGenerationSettingsUi,
     /// NOTE(S-final3): the sidebar update banner's local state (`UpdateReadyBanner`).
     pub update_banner: crate::update_banner::UpdateBannerUi,
+    /// NOTE(W3-3): persistent manual update progress toast / titlebar pill state machine.
+    pub update_watch: aiden_updater::UpdateWatch,
+    /// NOTE(W3-3): post-upgrade *What's New* modal state.
+    pub whats_new: crate::whats_new_dialog::WhatsNewUi,
 }
 
 impl SettingsUi {
@@ -325,6 +331,7 @@ impl SettingsUi {
             split: SplitView::with_limits(SidebarLimits::APP, collapsed, width, viewport_w),
             layers: LayerStack::default(),
             anchor: None,
+            reveal: crate::reveal::Reveal::default(),
             appearance: AppearanceUi::default(),
             about: AboutUi::default(),
             shortcut_search: TextEdit::new(""),
@@ -353,6 +360,8 @@ impl SettingsUi {
             telegram: crate::telegram::TelegramSettingsUi::default(),
             image_generation: crate::image_generation::ImageGenerationSettingsUi::default(),
             update_banner: crate::update_banner::UpdateBannerUi::default(),
+            update_watch: aiden_updater::UpdateWatch::default(),
+            whats_new: crate::whats_new_dialog::WhatsNewUi::default(),
         }
     }
 }

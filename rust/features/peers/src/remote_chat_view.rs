@@ -9,13 +9,15 @@ use aiden_peer::hosts::remote_chat_mapper::RemoteTranscript;
 use aiden_peer::hosts::remote_stream_translator::{RemoteRunApprovalPrompt, RemoteRunView, remote_run_transcript};
 use aiden_peer::hosts::sidebar_remote_groups::SidebarHost;
 use aiden_protocol::{ChatMessage, ChatRole};
+use aiden_shell::recovery::{RecoveryAction, recovery_card};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, icon, row, text};
 
-use crate::sidebar_remote::{remote_host_chip, remote_host_status_row};
+use crate::host_recovery::host_recovery_notice;
+use crate::sidebar_remote::remote_host_chip;
 
 pub const REMOTE_CHAT_VIEW_KEY: &str = "remote-chat-view";
 pub const REMOTE_CHAT_HEADER_KEY: &str = "remote-chat-header";
@@ -397,6 +399,19 @@ pub fn remote_chat_dock<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    remote_chat_dock_with_cause(snap, None, composer_slot, handlers, p, t)
+}
+
+/// [`remote_chat_dock`] with why the host can't be reached
+/// ([`crate::host_recovery::host_fault_cause`]).
+pub fn remote_chat_dock_with_cause<S: 'static>(
+    snap: &RemoteChatViewSnapshot,
+    cause: Option<String>,
+    composer_slot: Option<El>,
+    handlers: RemoteChatViewHandlers<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let RemoteChatViewHandlers {
         on_reconnect,
         on_manage,
@@ -413,7 +428,6 @@ pub fn remote_chat_dock<S: 'static>(
     let run_id = if live { snap.run.run_id.clone() } else { None };
     let approvals: &[RemoteRunApprovalPrompt] = if live { &snap.run.approvals } else { &[] };
     let questions: &[AskUserQuestionPrompt] = if live { &snap.run.questions } else { &[] };
-    let unavailable = matches!(snap.host.availability, HostAvailability::Offline | HostAvailability::Blocked);
 
     let mut dock = col().key("remote-chat-dock").w_full().gap(8.0).pb(8.0);
 
@@ -556,15 +570,18 @@ pub fn remote_chat_dock<S: 'static>(
             );
         dock = dock.child(control_notice("remote-unresolved-banner", true, "alert", info, Some(actions), p));
     }
-    if unavailable {
-        dock = dock.child(remote_host_status_row(&snap.host, snap.reconnecting, on_reconnect, on_manage, p, t)).child(
-            text(format!("Showing the last-known transcript. It updates when {label} is back."))
-                .key("remote-chat-stale")
-                .font(t.small)
-                .color(p.text2)
-                .px(4.0)
-                .wrap(),
-        );
+    let has_transcript = snap.transcript.revision.is_some() || !snap.transcript.messages.is_empty();
+    if let Some(notice) = host_recovery_notice(&snap.host, cause, has_transcript, snap.reconnecting) {
+        let host_id = snap.host.id.clone();
+        dock = dock.child(recovery_card::<S>(
+            &notice,
+            move |s, action, tx| match action {
+                RecoveryAction::Reconnect | RecoveryAction::Retry => on_reconnect(s, &host_id, tx),
+                _ => on_manage(s, tx),
+            },
+            p,
+            t,
+        ));
     }
     let mut out = col().w_full().child(dock);
     if let Some(comp) = composer_slot {

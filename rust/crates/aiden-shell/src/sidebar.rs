@@ -1137,7 +1137,7 @@ fn chat_row_el<H: SidebarHost>(
     r.reveal = h.sidebar_title_reveal().filter(|reveal| reveal.chat_id == chat.id).cloned();
     r.on_focus = Some(row_focus::<H>(&key, shared.keys.clone()));
     r.hot = ui.row_hot(&key);
-    r.on_hover = Some(row_hot::<H>(&key, |ui| &mut ui.hovered_row));
+    r.on_hover = Some(crate::hover_preview::row_hover::<H>(&chat.id, &key));
     r.on_focus_within = Some(row_hot::<H>(&key, |ui| &mut ui.focused_row));
     if !chat.draft {
         r.menu = Some(row_menu::<H>(&chat.id));
@@ -1181,7 +1181,7 @@ fn remote_chat_row_el<H: SidebarHost>(
     r.mark_time = ui.mark_time;
     r.on_focus = Some(row_focus::<H>(&key, shared.keys.clone()));
     r.hot = ui.row_hot(&key);
-    r.on_hover = Some(row_hot::<H>(&key, |ui| &mut ui.hovered_row));
+    r.on_hover = Some(crate::hover_preview::row_hover::<H>(&chat.id, &key));
     r.on_focus_within = Some(row_hot::<H>(&key, |ui| &mut ui.focused_row));
     r.menu = Some(remote_row_menu::<H>(&chat.id));
     r.menu_open = matches!(&ui.menu, Some(OpenMenu::Row { chat: c, .. }) if *c == chat.id);
@@ -2197,6 +2197,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                 .min_h(0.0)
                 .w_full()
                 .scroll(ScrollSpec { stick_bottom: false })
+                .on_scroll_offset(crate::hover_preview::scroll_suppressor(&ui.hover_preview))
                 .child(
                     col()
                         .key(format!("{LIST_KEY}-rows"))

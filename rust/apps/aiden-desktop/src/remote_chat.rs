@@ -16,8 +16,9 @@ use aiden_composer_core::context_pressure::{ChatContextPressure, ContextPressure
 use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_feature_composer::{ComposerSlot, SendMode, SubmittedDraft};
 use aiden_feature_peers::remote_chat_view::{
-    RemoteChatLineageView, RemoteChatViewHandlers, RemoteChatViewSnapshot, remote_chat_dock, remote_chat_header,
-    remote_composer_line, remote_composer_send_turn, remote_composer_submit_input, remote_fork_error_message,
+    RemoteChatLineageView, RemoteChatViewHandlers, RemoteChatViewSnapshot, remote_chat_dock_with_cause,
+    remote_chat_header, remote_composer_line, remote_composer_send_turn, remote_composer_submit_input,
+    remote_fork_error_message,
 };
 use aiden_feature_peers::remote_fork_lineage::RemoteForkLineage;
 use aiden_feature_transcript::{AttachmentImage, FailureActions, TranscriptSnapshot};
@@ -47,7 +48,11 @@ use aiden_ui::components::overlay::{
 };
 use aiden_ui::toast::ToastKind;
 use aiden_ui::{Pal, Type};
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col};
+
+mod empty;
+pub mod hold;
+pub use empty::{REMOTE_CHAT_RETRY_KEY, empty_state, empty_state_fingerprint};
 
 use crate::app::App;
 use crate::peers::{PeerRoute, active_peer_route};
@@ -165,6 +170,12 @@ pub struct RemoteChatUi {
     /// The session this pane listens to, and its listener cleanups.
     bound_session: usize,
     listeners: Vec<aiden_peer::hosts::host_chat_adapter::Unsubscribe>,
+    /// The host feed's revision of this chat at the last [`refresh`].
+    feed_revision: Option<String>,
+    /// A chat on its way in, while the page before it stays painted.
+    pub(crate) hold: Option<hold::ContentHold>,
+    /// Transcripts of the chats opened last (`queryClient`'s remote transcripts).
+    pub(crate) recent: Arc<crate::peers::open::RecentTranscripts>,
 }
 
 impl RemoteChatUi {
@@ -280,7 +291,7 @@ pub fn refresh(app: &mut App) {
         reset_for(app, &key, &ctrl);
     }
     listen(app, &session, &ctrl);
-    let live = session.get_snapshot();
+    let live = app.peers.shown_snapshot(&session);
     let control = ctrl.get_snapshot();
     let caps = adapter.capabilities();
     let online = adapter.status().availability == HostAvailability::Online;
@@ -294,6 +305,7 @@ pub fn refresh(app: &mut App) {
 
     // Title, forkability and lineage from the host feed (`RemoteChatRoute`).
     let summary = feed_row(app, &host_id, &chat_id);
+    app.peers.remote_ui.feed_revision = row_revision(summary.as_ref());
     let title = summary.as_ref().map(row_title).unwrap_or_else(|| "Remote chat".to_owned());
     read_lineage(app, &adapter, &key, &chat_id, summary.as_ref());
     let forked_from = current_lineage(app, &key, summary.as_ref());
@@ -403,7 +415,11 @@ pub fn refresh(app: &mut App) {
         host,
         transcript: aiden_peer::hosts::remote_chat_mapper::RemoteTranscript { messages, ..live.transcript.clone() },
         run: live.run.clone(),
-        loading_initial: live.loading && !live.loaded,
+        // Also before the first read starts: "No messages yet" is only for a chat that was read.
+        loading_initial: !live.loaded
+            && (live.loading
+                || live.error.is_none()
+                    && matches!(live.status.availability, HostAvailability::Online | HostAvailability::Connecting)),
         loading_older: live.loading_older,
         error: live.error.clone(),
         unresolved: control.unresolved.clone(),
@@ -605,16 +621,16 @@ fn read_context(
 
 /// Applies background reads to the window and moves the queue once the host's run settled.
 /// Returns whether anything changed.
-pub fn poll(app: &mut App) -> bool {
+pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    let switched = hold::poll(app, tx);
     if !active(app) {
-        return false;
+        return switched;
     }
     let dirty = app.peers.remote_ui.dirty.swap(false, Ordering::SeqCst);
-    // The fork summary card reads the host feed as it draws, and a feed update sets no `dirty`:
+    // A feed update sets no `dirty`. The chat's title, lineage and fork summary follow its row, and
     // the composer's hold follows the same lineage, so the card and the hold never disagree.
-    let hold_moved =
-        !dirty && summary_hold_now(app).is_some_and(|hold| hold != app.peers.remote_ui.composer_summary_hold);
-    if dirty || hold_moved {
+    let feed_moved = !dirty && feed_moved(app);
+    if dirty || feed_moved {
         // Readiness is recomputed from the host first: a hold this pane set earlier (a pending
         // fork summary) is released once the read that settled it lands, not at the next sync.
         crate::peers::sync_remote_composer(app);
@@ -622,14 +638,18 @@ pub fn poll(app: &mut App) -> bool {
     }
     let before = app.peers.remote_ui.queue.len();
     drain_queue(app);
-    dirty || hold_moved || before != app.peers.remote_ui.queue.len()
+    switched || dirty || feed_moved || before != app.peers.remote_ui.queue.len()
 }
 
-/// Whether the open remote chat's lineage holds Send now (a pending fork summary).
-fn summary_hold_now(app: &App) -> Option<bool> {
-    let (host_id, chat_id, ..) = open_binding(app)?;
+/// Whether the open chat's feed row moved since the last [`refresh`], or its lineage now holds or
+/// releases Send (a pending fork summary).
+fn feed_moved(app: &App) -> bool {
+    let Some((host_id, chat_id, ..)) = open_binding(app) else { return false };
     let row = feed_row(app, &host_id, &chat_id);
-    Some(holds_send(current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref()).as_ref()))
+    let ui = &app.peers.remote_ui;
+    row_revision(row.as_ref()) != ui.feed_revision
+        || holds_send(current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref()).as_ref())
+            != ui.composer_summary_hold
 }
 
 /// The composer on a remote chat (`RemoteChatPane`'s `Composer` props). Called at the end of
@@ -901,7 +921,7 @@ fn fork_at(
         return Err(format!("{reason}."));
     }
     app.peers.remote_ui.forking = true;
-    let revision = session.get_snapshot().transcript.revision;
+    let revision = app.peers.shown_snapshot(&session).transcript.revision;
     let position = if position == ForkPosition::Before { "before" } else { "after" };
     let message_id = message_id.to_owned();
     let result =
@@ -920,20 +940,8 @@ fn fork_at(
             None,
         );
     }
-    open_chat(app, &host_id, &forked.id);
-    if let Some(prefill) = forked.prefill {
-        app.composer.edit = rune::TextEdit::new(&prefill.text);
-    }
+    hold::open(app, &host_id, &forked.id, forked.prefill.map(|prefill| prefill.text));
     Ok(())
-}
-
-/// Opens another chat on the same host: a new fork, or a fork's source.
-fn open_chat(app: &mut App, host_id: &str, chat_id: &str) {
-    app.navigate(Route::parse(&format!("/host/{host_id}/chat/{chat_id}")));
-    if open_binding(app).is_none() {
-        app.peers.open_remote_chat(host_id, chat_id);
-    }
-    refresh(app);
 }
 
 /// The failure card's actions on a remote chat. `false` when the window shows a local chat.
@@ -1102,92 +1110,6 @@ fn run_fork_summary_action(
     }
     app.peers.remote_ui.fork_summary_busy = false;
     refresh(app);
-}
-
-/// Cheap O(1) fingerprint of [`empty_state`] without constructing a Rune `El`. `None` on a local chat.
-pub fn empty_state_fingerprint(app: &App) -> Option<u64> {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    if !active(app) {
-        return None;
-    }
-    let mut h = DefaultHasher::new();
-    let Some(pane) = app.peers.remote_ui.pane.as_ref() else {
-        1u8.hash(&mut h);
-        return Some(h.finish());
-    };
-    let snap = &app.peers.remote_ui.transcript;
-    let has_live = snap.streaming_text.as_deref().is_some_and(|s| !s.is_empty())
-        || snap.streaming_reasoning.is_some()
-        || snap.timeline.is_some();
-    if pane.loading_initial && !has_live {
-        1u8.hash(&mut h);
-    } else if pane.transcript.revision.is_none() && pane.error.is_some() && !has_live && snap.messages.is_empty() {
-        2u8.hash(&mut h);
-        pane.error.hash(&mut h);
-    } else if snap.messages.is_empty() && !has_live && snap.agent_activity.is_none() {
-        3u8.hash(&mut h);
-    } else {
-        0u8.hash(&mut h);
-    }
-    Some(h.finish())
-}
-
-/// The scrollport's empty / loading / load-failure states (`RemoteChatPane`). `None` on a local chat.
-pub fn empty_state(app: &App) -> Option<Option<El>> {
-    if !active(app) {
-        return None;
-    }
-    let (p, t, _) = crate::hosts::kit(app);
-    let Some(pane) = app.peers.remote_ui.pane.as_ref() else {
-        return Some(Some(loading(&p)));
-    };
-    let snap = &app.peers.remote_ui.transcript;
-    let has_live = snap.streaming_text.as_deref().is_some_and(|s| !s.is_empty())
-        || snap.streaming_reasoning.is_some()
-        || snap.timeline.is_some();
-    if pane.loading_initial && !has_live {
-        return Some(Some(loading(&p)));
-    }
-    if pane.transcript.revision.is_none() && pane.error.is_some() && !has_live && snap.messages.is_empty() {
-        return Some(Some(empty("This chat could not be opened", pane.error.as_deref(), &p, &t)));
-    }
-    if snap.messages.is_empty() && !has_live && snap.agent_activity.is_none() {
-        return Some(Some(empty("No messages yet", None, &p, &t)));
-    }
-    Some(None)
-}
-
-fn loading(p: &Pal) -> El {
-    let bar = |w: f32, h: f32, end: bool| {
-        let b = rune::el().w(w).h(h).radius(aiden_theme::generated::RADII.card).fill(p.well);
-        if end { rune::row().w_full().justify_end().child(b) } else { rune::row().w_full().child(b) }
-    };
-    col()
-        .key("remote-chat-loading")
-        .role("status")
-        .label("Loading conversation")
-        .w_full()
-        .gap(16.0)
-        .py(32.0)
-        .child(bar(192.0, 36.0, true))
-        .child(bar(288.0, 64.0, false))
-        .child(bar(144.0, 36.0, true))
-}
-
-fn empty(title: &str, description: Option<&str>, p: &Pal, t: &Type) -> El {
-    let mut out = col()
-        .key("remote-chat-empty")
-        .w_full()
-        .items_center()
-        .justify_center()
-        .gap(6.0)
-        .child(text(title.to_owned()).role("heading").font(t.strong).color(p.text));
-    if let Some(d) = description {
-        out = out.child(text(d.to_owned()).font(t.small).color(p.text2).wrap());
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1409,7 +1331,7 @@ fn commit_rename(app: &mut App, tx: &mut Tx) {
         return;
     }
     app.peers.remote_ui.dialog_state.busy = true;
-    let revision = session.get_snapshot().transcript.revision;
+    let revision = app.peers.shown_snapshot(&session).transcript.revision;
     let result = app.peers.run_async(async move { ctrl.rename(next, revision).await });
     app.peers.remote_ui.dialog_state.busy = false;
     match result {
@@ -1429,7 +1351,7 @@ fn commit_remove(app: &mut App, tx: &mut Tx) {
         return;
     }
     app.peers.remote_ui.dialog_state.busy = true;
-    let revision = session.get_snapshot().transcript.revision;
+    let revision = app.peers.shown_snapshot(&session).transcript.revision;
     let result = app.peers.run_async(async move { ctrl.remove(revision.as_deref()).await });
     app.peers.remote_ui.dialog_state.busy = false;
     match result {
@@ -1606,10 +1528,11 @@ pub fn view(
     let pane = app.peers.remote_ui.pane.as_ref()?;
     let (host_id, _, adapter, _, ctrl) = open_binding(app)?;
     let caps = adapter.capabilities();
+    let cause = app.peers.host_fault_cause(&host_id);
     let header = remote_chat_header::<App>(
         &pane.title,
         pane.lineage.as_ref(),
-        Some(Box::new(move |s: &mut App, source: &str, _tx: &mut Tx| open_chat(s, &host_id, source))),
+        Some(Box::new(move |s: &mut App, source: &str, _tx: &mut Tx| hold::open(s, &host_id, source, None))),
         &pane.host,
         chat_actions_trigger(app, &caps, &p, &t),
         frame,
@@ -1634,15 +1557,13 @@ pub fn view(
         let line = format!("This chat runs on {label}. {refusal}");
         remote_composer_line("remote-send-unsupported", line.trim(), &p, &t)
     };
-    let dock = remote_chat_dock::<App>(pane, Some(composer_slot), handlers(), &p, &t);
+    let dock = remote_chat_dock_with_cause::<App>(pane, cause, Some(composer_slot), handlers(), &p, &t);
     let chrome = aiden_feature_transcript::TranscriptChrome { toolbar: Some(header), footer: Some(dock) };
     Some(
-        col()
-            .key(aiden_feature_peers::remote_chat_view::REMOTE_CHAT_VIEW_KEY)
-            .w_full()
-            .h_full()
-            .min_h(0.0)
-            .child(aiden_feature_transcript::view_with_chrome(app, cx, chrome).grow(1.0).min_h(0.0)),
+        col().key(aiden_feature_peers::remote_chat_view::REMOTE_CHAT_VIEW_KEY).w_full().h_full().min_h(0.0).child(
+            crate::view::conversation_region()
+                .child(aiden_feature_transcript::view_with_chrome(app, cx, chrome).grow(1.0).min_h(0.0)),
+        ),
     )
 }
 

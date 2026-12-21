@@ -12,7 +12,9 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem};
 use rune::{Cx, El, Tx, icon, row, text};
 
-use crate::host::{ChatTopBarHost, ChipData, OpenMenu, ShellHost, TopBarToolTab, TopBarTools, WorkspaceChipAction};
+use crate::host::{
+    ChatTopBarHost, ChipData, OpenMenu, ShellHost, TopBarToolTab, TopBarTools, TopBarUpdatePill, WorkspaceChipAction,
+};
 use crate::look::{HEADER_BAND, Look};
 use crate::menus::{MenuSelect, open_menu, shell_menu};
 
@@ -28,6 +30,7 @@ pub const TERMINAL_TOGGLE_KEY: &str = "top-bar-terminal-toggle";
 pub const TOOLS_MENU_KEY: &str = "workspace-tools-menu";
 pub const TOOLS_MENU_POPUP_KEY: &str = "workspace-tools-menu-popup";
 pub const ENVIRONMENT_TOGGLE_KEY: &str = "environment-toggle";
+pub const UPDATE_PILL_KEY: &str = "top-bar-update-pill";
 
 /// Below this header content width the individual tool buttons fold into "More workspace tools".
 const COMPACT_TOOLBAR_CONTENT_WIDTH: f32 = 680.0;
@@ -530,6 +533,9 @@ fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El
         .frame_motion(look.m.sidebar())
         .window_drag()
         .child(middle);
+    if let Some(pill) = h.top_bar_update_pill() {
+        bar = bar.child(update_pill_button::<H>(&pill, look));
+    }
     // The `Open` control rides after the title, with its own divider; absent (divider and all)
     // until there is a folder and an editor to open it in.
     let editors = h.top_bar_editors();
@@ -717,4 +723,29 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
         ChatTopBarHost::open_workspace_tool_from_menu(s, tab, tx);
     });
     Some(shell_menu(h, TOOLS_MENU_POPUP_KEY, TOOLS_MENU_KEY, "More workspace tools", entries, None, select, look))
+}
+
+/// Compact live update pill in the titlebar (`Updating 67%` / `Verifying…` / `Update ready`).
+/// Clicking re-opens the persistent update progress toast.
+fn update_pill_button<H: ShellHost>(pill: &TopBarUpdatePill, look: &Look) -> El {
+    let p = &look.p;
+    let status = p.status(aiden_ui::pal::Tone::Accent);
+    let bg = if pill.ready { status.surface } else { p.control };
+    let fg = if pill.ready { status.ink } else { p.text };
+    let glyph = if pill.ready { &lucide::SPARKLES } else { &lucide::DOWNLOAD };
+    Button::<H>::new(UPDATE_PILL_KEY, pill.label.clone())
+        .variant(Variant::Bar)
+        .size(Size::Small)
+        .aria_label(pill.label.clone())
+        .icon(glyph)
+        .padding(10.0)
+        .gap(6.0)
+        .reduced(look.m.reduced)
+        .on_press(|s: &mut H, tx: &mut Tx| ChatTopBarHost::expand_update_pill(s, tx))
+        .build(p, &look.t)
+        .h(26.0)
+        .radius(RADII.pill)
+        .fill(bg)
+        .color(fg)
+        .help(pill.tooltip.clone())
 }

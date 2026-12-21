@@ -408,3 +408,51 @@ pub fn list_item<S: 'static>(
     );
     if disabled { item.disabled(true) } else { item.on_press_tx(move |s: &mut S, tx| press(s, tx)) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_ui::platform::Host;
+    use rune::{Env, Runtime};
+
+    #[derive(Default)]
+    struct RowTestHost {
+        selected: bool,
+        in_selection: bool,
+    }
+
+    fn row_view(s: &RowTestHost, _cx: &mut rune::Cx<RowTestHost>) -> El {
+        let look = Look::of(None, false, Host::MacOs, false, true);
+        let mut r = ChatRow::<RowTestHost>::new("chat-steady", "Steady weight chat title", Rc::new(|_, _| {}));
+        r.selected = s.selected;
+        r.in_selection = s.in_selection;
+        rune::col().w(260.0).child(r.build(&look))
+    }
+
+    #[test]
+    fn active_selection_keeps_font_weight_and_text_geometry_steady() {
+        let mut rt = Runtime::new(RowTestHost::default(), row_view, (260.0, 80.0), Env::new(false, 1.0));
+        rt.frame(0.0);
+        let find_title = |rt: &Runtime<RowTestHost>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.text.as_deref() == Some("Steady weight chat title"))
+                .expect("chat row title text")
+        };
+        let rest_rect = find_title(&rt).rect;
+
+        rt.update(|s, _| s.selected = true);
+        rt.frame(0.016);
+        let selected_rect = find_title(&rt).rect;
+
+        rt.update(|s, _| {
+            s.selected = false;
+            s.in_selection = true;
+        });
+        rt.frame(0.032);
+        let multi_rect = find_title(&rt).rect;
+
+        assert_eq!(rest_rect, selected_rect, "active selection must not shift title geometry or font weight");
+        assert_eq!(rest_rect, multi_rect, "multi-selection must not shift title geometry or font weight");
+    }
+}

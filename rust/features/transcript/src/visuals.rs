@@ -37,6 +37,11 @@ use crate::host::{
 };
 use crate::ui::TranscriptUi;
 
+#[path = "visuals_polish.rs"]
+mod visuals_polish;
+pub(crate) use visuals_polish::code_fence_source;
+pub use visuals_polish::{holdback_streaming_ui_fence, may_open_ui};
+
 /// Evaluated action from an artifact page's `run()` or `compose()` button (`AidenUiAction`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum AidenUiEvaluatedAction {
@@ -1142,7 +1147,14 @@ impl RenderCtx<'_> {
         let flush = |inline: &mut String, out: &mut Vec<El>| {
             if !inline.is_empty() {
                 let p = &self.theme.pal;
-                out.push(text(std::mem::take(inline)).font(self.theme.ty.regular).color(p.text).wrap().min_w(0.0));
+                out.push(
+                    text(std::mem::take(inline))
+                        .font(self.theme.ty.regular)
+                        .color(p.text)
+                        .wrap()
+                        .min_w(0.0)
+                        .selectable(true),
+                );
             }
         };
         for node in nodes.unwrap_or(&[]) {
@@ -1267,7 +1279,7 @@ impl RenderCtx<'_> {
                 let title = read_str(node, "title", scope);
                 let mut c = col().key(key).w_full().min_w(0.0).gap(S2).radius(RADII.card).fill(fill).padding(S3);
                 if !title.is_empty() {
-                    c = c.child(text(title).font(t.small_strong).color(p.text));
+                    c = c.child(text(title).font(t.small_strong).color(p.text).selectable(true));
                 }
                 c.children(kids(scope))
             }
@@ -1278,10 +1290,10 @@ impl RenderCtx<'_> {
                 if !title.is_empty() || !description.is_empty() {
                     let mut header = col().gap(S0_5);
                     if !title.is_empty() {
-                        header = header.child(text(title).font(t.large_strong).color(p.text).wrap());
+                        header = header.child(text(title).font(t.large_strong).color(p.text).wrap().selectable(true));
                     }
                     if !description.is_empty() {
-                        header = header.child(text(description).font(t.small).color(p.text2).wrap());
+                        header = header.child(text(description).font(t.small).color(p.text2).wrap().selectable(true));
                     }
                     c = c.child(header);
                 }
@@ -1304,7 +1316,13 @@ impl RenderCtx<'_> {
                     font
                 };
                 let ink = tone_ink(&read_str(node, "tone", scope), p).unwrap_or(p.text);
-                text(inline_text(node.c.as_deref(), scope)).key(key).font(font).color(ink).wrap().min_w(0.0)
+                text(inline_text(node.c.as_deref(), scope))
+                    .key(key)
+                    .font(font)
+                    .color(ink)
+                    .wrap()
+                    .min_w(0.0)
+                    .selectable(true)
             }
             "Heading" => {
                 let level =
@@ -1321,6 +1339,7 @@ impl RenderCtx<'_> {
                     .color(p.text)
                     .wrap()
                     .min_w(0.0)
+                    .selectable(true)
                     .role("heading")
                     .level(aria)
                     .label(s)
@@ -1544,7 +1563,7 @@ impl RenderCtx<'_> {
                     c = c.role("alert");
                 }
                 if !title.is_empty() {
-                    c = c.child(text(title).font(t.small_strong).color(ink));
+                    c = c.child(text(title).font(t.small_strong).color(ink).selectable(true));
                 }
                 c.child(col().w_full().min_w(0.0).gap(S1).children(kids(scope)))
             }
@@ -1595,7 +1614,8 @@ impl RenderCtx<'_> {
                                         .font(t.regular)
                                         .color(if done { p.text2 } else { p.text })
                                         .wrap()
-                                        .min_w(0.0),
+                                        .min_w(0.0)
+                                        .selectable(true),
                                 ),
                         );
                     }
@@ -2235,6 +2255,7 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
         .w_full()
         .min_w(0.0);
 
+    let find_query = ui.find.open.then_some(ui.find.query.text.as_str());
     if is_remote_text_only {
         // Remote chats draw another computer's native visual as its plain text with nothing
         // interactive inside.
@@ -2245,20 +2266,22 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
                     .key(format!("aiden-ui-{}-line-{i}", visual.id))
                     .font(t.regular)
                     .color(p.text)
-                    .wrap(),
+                    .wrap()
+                    .selectable(true),
             );
         }
-        section = section.child(lines);
+        section = section.child(visuals_polish::decorate_native_visual_body(lines, &visual.id, find_query, p));
     } else {
         let images = |a: &Attachment| host.attachment_image(a);
-        section = section.child(native_body::<H>(
+        let body = native_body::<H>(
             ui,
             message_id,
             visual,
             is_draft,
             theme,
             VisualMedia { attachments, images: &images, math: host.math_typesetter() },
-        ));
+        );
+        section = section.child(visuals_polish::decorate_native_visual_body(body, &visual.id, find_query, p));
     }
 
     // `.aiden-inline-visual-followup`: Aiden's own UI, the only way a visual's text is sent.
@@ -2577,34 +2600,4 @@ pub fn native_visual_snapshot(
     let target = rune::render::Offscreen::new(&gpu.device, pw, ph);
     renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
     Some(VisualSnapshotPixels { width: pw, height: ph, rgba: target.read(&gpu.device) })
-}
-
-/// A fenced Markdown block carrying `code` in `lang` for the chat's code renderer, or `None` when
-/// no fence can hold it (lines starting with both fence markers).
-pub(crate) fn code_fence_source(code: &str, lang: &str) -> Option<String> {
-    let starts = |marker: &str| code.lines().any(|line| line.trim_start().starts_with(marker));
-    let fence = if !starts("```") {
-        "```"
-    } else if !starts("~~~") {
-        "~~~"
-    } else {
-        return None;
-    };
-    let lang: String =
-        lang.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '#' | '.')).collect();
-    let body = code.strip_suffix('\n').unwrap_or(code);
-    Some(format!("{fence}{lang}\n{body}\n{fence}"))
-}
-
-#[cfg(test)]
-mod code_fence_tests {
-    use super::code_fence_source;
-
-    #[test]
-    fn code_goes_to_the_chat_renderer_in_a_fence_it_cannot_close() {
-        assert_eq!(code_fence_source("let a = 1;\n", "rust").as_deref(), Some("```rust\nlet a = 1;\n```"));
-        assert_eq!(code_fence_source("```js\nx\n```", "md").as_deref(), Some("~~~md\n```js\nx\n```\n~~~"));
-        assert_eq!(code_fence_source("```\n~~~", ""), None);
-        assert_eq!(code_fence_source("x", "c++ <evil>").as_deref(), Some("```c++evil\nx\n```"));
-    }
 }

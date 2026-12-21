@@ -165,7 +165,10 @@ pub fn deliver(s: &mut App, id: CommandId, tx: &mut Tx) -> bool {
 pub fn run_action(s: &mut App, action: MenuAction, tx: &mut Tx) -> bool {
     match action {
         MenuAction::DeliverCommand(id) => deliver(s, id, tx),
-        MenuAction::CheckForUpdates => false,
+        MenuAction::CheckForUpdates => {
+            crate::updates_ui::start_manual_check(s);
+            true
+        }
         MenuAction::Reload { .. } => {
             // The Rune analogue of Electron's renderer reload: re-read the profile and rebuild.
             s.reload_settings();
@@ -280,6 +283,7 @@ pub fn popup_pick(s: &mut App, picked: &str, tx: &mut Tx) -> bool {
             tx.toggle_full_screen();
             true
         }
+        "action:check-updates" => run_action(s, MenuAction::CheckForUpdates, tx),
         "action:reload" => run_action(s, MenuAction::Reload { ignore_cache: false }, tx),
         "action:force-reload" => run_action(s, MenuAction::Reload { ignore_cache: true }, tx),
         _ => false,

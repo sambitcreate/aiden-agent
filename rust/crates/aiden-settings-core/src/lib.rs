@@ -10,12 +10,18 @@ pub mod copy;
 pub mod effects;
 pub mod onboarding;
 pub mod patch;
+pub mod search;
+pub mod search_rows;
 pub mod section;
 pub mod subparsers;
 
 pub use app_settings::AppSettings;
 pub use effects::{SettingsEffect, settings_application_effects};
 pub use patch::{ParsedSettingsPatch, SettingsPatchError, parse_settings_patch};
+pub use search::{
+    NARROW_YOUR_SEARCH, SETTINGS_SEARCH_LIMIT, SettingsCapability, SettingsSearchEntry, SettingsSearchGroup,
+    SettingsSearchIndex, SettingsSearchResults,
+};
 pub use section::{
     SETTINGS_DESTINATIONS, SETTINGS_GROUPS, SETTINGS_PAGES, SETTINGS_SECTIONS, SectionSet, SettingsCapabilities,
     SettingsGroup, SettingsPage, SettingsPageId, SettingsSection, V0_1_PORTED,

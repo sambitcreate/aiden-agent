@@ -8,10 +8,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aiden_composer_core::type_focus::{
-    TypeFocusDecision, TypeFocusEvent, TypeFocusFacts, decide_composer_type_focus, insert_text_at_selection,
-};
-use aiden_core::Platform;
 use aiden_json::{Value, json};
 use aiden_shell_core::app_navigation::{
     AidenAppNavigation, NavigationError, NavigationOwner, NavigationResult, OpenOutcome,
@@ -825,55 +821,7 @@ fn load_image_blocking(
     Ok(image)
 }
 
-/// Routes unhandled printable typing into the composer via `aiden_composer_core::type_focus`.
+/// Routes unhandled printable typing into the composer via [`crate::type_to_compose::handle_key`].
 pub fn handle_type_focus(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
-    let event = TypeFocusEvent {
-        key: dom.event.key,
-        meta_key: dom.event.meta_key,
-        ctrl_key: dom.event.ctrl_key,
-        alt_key: dom.event.alt_key,
-        alt_graph: false,
-        default_prevented: false,
-        is_composing: s.composer.edit.is_composing(),
-        repeat: dom.repeat,
-        key_code: None,
-    };
-    let composer_focused = s.composer.edit.focused || tx.focused() == Some(aiden_feature_composer::COMPOSER_INPUT_KEY);
-    let composer_available = matches!(s.route(), Route::Home | Route::Chat { .. }) && !s.chat_load_failed;
-    let composer_writable = composer_available && !s.modal_open();
-    let facts = TypeFocusFacts {
-        composer_focused,
-        composer_available,
-        composer_writable,
-        editable: crate::commands::is_text_field(tx.focused()),
-        overlay_open: s.modal_open() || aiden_feature_composer::ComposerHost::overlay_open(s),
-        // Rune asks `on_key` only after the focused element declined the key, so a focused
-        // button, tab or link has already taken Space. v0.1 has no reserved typing surface: no
-        // terminal, file editor or canvas, and Settings → Keyboard shortcuts is read-only.
-        reserved_surface: false,
-        composing: s.composer.edit.is_composing(),
-        activation_control: false,
-        mac_os: s.env.platform == Platform::MacOs,
-    };
-    match decide_composer_type_focus(&event, &facts) {
-        TypeFocusDecision::Ignore => false,
-        TypeFocusDecision::Focus => {
-            s.composer.edit.focused = true;
-            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
-            true
-        }
-        TypeFocusDecision::FocusAndInsert(text) => {
-            let start = s.composer.edit.anchor.min(s.composer.edit.focus);
-            let end = s.composer.edit.anchor.max(s.composer.edit.focus);
-            let (next, caret) = insert_text_at_selection(&s.composer.edit.text, start..end, &text);
-            s.composer.edit.text = next;
-            s.composer.edit.set_caret(caret);
-            s.composer.edit.focused = true;
-            s.composer.send_error = None;
-            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
-            s.sync();
-            true
-        }
-    }
+    crate::type_to_compose::handle_key(s, ev, tx)
 }

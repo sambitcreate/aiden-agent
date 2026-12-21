@@ -115,7 +115,9 @@ pub mod turn_audience;
 pub mod turns;
 pub use turns::generation;
 pub use turns::limits;
+pub mod type_to_compose;
 pub mod ui_state;
+pub mod updates_ui;
 pub mod view;
 pub mod voice_usage;
 pub mod window_state;
@@ -156,7 +158,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if ev.key == rune::Key::Escape && (environment_ui::handle_escape(s, tx) || workspace_folder::handle_escape(s, tx)) {
         return true;
     }
-    menu::on_key(s, ev, tx) || commands::dispatch_key(s, ev, tx) || shell_wiring::handle_type_focus(s, ev, tx)
+    menu::on_key(s, ev, tx) || commands::dispatch_key(s, ev, tx) || type_to_compose::handle_key(s, ev, tx)
 }
 
 /// `AppSpec::on_modifiers`: arm or cancel the held-modifier shortcut reveal (`⌘1–9`).
@@ -173,6 +175,7 @@ pub fn on_modifiers(s: &mut App, mods: rune::Mods, tx: &mut rune::Tx) {
 pub fn on_focus(s: &mut App, focused: bool, _tx: &mut rune::Tx) {
     if !focused {
         aiden_shell::sidebar::cancel_shortcut_reveal(s);
+        aiden_shell::hover_preview::cancel(s);
         s.devices.cancel_3d_input();
     } else {
         crate::online_signal::apply_peer_wake(s);

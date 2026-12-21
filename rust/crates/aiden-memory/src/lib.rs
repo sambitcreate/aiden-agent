@@ -35,9 +35,9 @@ pub use shared::{
     shared_memory_root, shared_workspace_scope_id,
 };
 pub use store::{
-    DEFAULT_BUSY_TIMEOUT_MS, MAIN_MEMORY_BUSY_TIMEOUT_MS, MEMORY_DATABASE_FILENAME, MemoryConnectionPragmas,
-    MemoryError, MemoryFact, MemoryProvenance, MemoryReader, MemoryRecallResult, MemorySearchResult, fts_query,
-    normalize_memory_text,
+    ChatMessageHit, DEFAULT_BUSY_TIMEOUT_MS, MAIN_MEMORY_BUSY_TIMEOUT_MS, MAX_CHAT_MESSAGE_HITS,
+    MEMORY_DATABASE_FILENAME, MemoryConnectionPragmas, MemoryError, MemoryFact, MemoryProvenance, MemoryReader,
+    MemoryRecallResult, MemorySearchResult, fts_query, normalize_memory_text,
 };
 pub use workspace_facts::{MemoryWorkspaceRecord, WorkspaceMemoryFactView, WorkspaceMemoryFacts};
 pub use writer::{

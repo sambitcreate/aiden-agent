@@ -121,6 +121,17 @@ pub fn active_page(pages: &[SettingsPage], section: SettingsSection) -> Option<&
 /// `open(target)`: moves Settings to a section, replacing the history entry, and puts the
 /// content back at the top.
 pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx: &mut Tx) {
+    enter_section(host, section);
+    // A page opens at its top. Anchored spots (Bot messaging on Approvals, Links on Appearance)
+    // scroll themselves into view instead once mounted, and in one commit Rune's explicit offset
+    // would win over that jump.
+    if crate::approvals::bots_anchor_key(host).is_none() && crate::appearance::links_anchor_key(host).is_none() {
+        tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
+    }
+}
+
+/// [`open_section`] without moving the content, for a jump that scrolls to a row itself.
+pub(crate) fn enter_section<H: SettingsHost>(host: &mut H, section: SettingsSection) {
     let location: SettingsLocation = settings_location(section, true, host.now_ms());
     if host.settings_ui().section == SettingsSection::Appearance && section != SettingsSection::Appearance {
         // Leaving Appearance with unsaved edits saves them at once.
@@ -145,6 +156,7 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
+    ui.reveal.clear();
     ui.open_select = None;
     ui.memory_workspace_menu_open = false;
     ui.memory_global_hint_open = false;
@@ -154,12 +166,6 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
         crate::limits::sync_disclosure(host);
     }
     host.settings_navigated(location);
-    // A page opens at its top. Anchored spots (Bot messaging on Approvals, Links on Appearance)
-    // scroll themselves into view instead once mounted, and in one commit Rune's explicit offset
-    // would win over that jump.
-    if crate::approvals::bots_anchor_key(host).is_none() && crate::appearance::links_anchor_key(host).is_none() {
-        tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
-    }
 }
 
 fn search_access<H: SettingsHost>(host: &mut H) -> &mut rune::TextEdit {
@@ -285,6 +291,11 @@ fn settings_sidebar_stamp<H: SettingsHost + 'static>(host: &H, look: &Look) -> u
         page.tabs.len().hash(&mut h);
     }
     std::mem::discriminant(&host.platform()).hash(&mut h);
+    if !ui.search.text.trim().is_empty() {
+        // The matching rows list the shortcuts this host has.
+        use aiden_keymap::CommandCapability as C;
+        [C::DesignMode, C::DesignLive, C::CreateImages].map(|c| host.command_capability(c)).hash(&mut h);
+    }
     h.finish()
 }
 
@@ -397,10 +408,11 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         focus: Focus { focused: ui.search_focused, set: set_search_focus::<H> },
     }
     .build(p, t);
-    // Escape inside the field clears the query and blurs it (`settings-view.tsx:323-334`).
+    // Escape inside the field clears the query and blurs it (`settings-view.tsx:323-334`); ↓ and
+    // Enter reach the matching rows.
     let search = col().mb(24.0).child(search).on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
         if ev.key != Key::Escape {
-            return false;
+            return crate::search::search_field_key(s, ev, tx);
         }
         s.settings_ui_mut().search.clear();
         tx.blur();
@@ -421,7 +433,11 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             col().w_full().child(text(group.title()).font(t.small_strong).color(p.text3).px(12.0).mb(8.0)).child(list),
         );
     }
-    if rows.is_empty() {
+    let index = (!ui.search.text.trim().is_empty()).then(|| crate::search::search_index(host));
+    let hits = index.and_then(|index| crate::search::hits::<H>(&index.search(&ui.search.text), look));
+    // The nav's own space between groups, when pages matched too.
+    let hits = hits.map(|hits| if rows.is_empty() { hits } else { hits.mt(20.0) });
+    if rows.is_empty() && hits.is_none() {
         // React's `<p role="status">`: the role node has no accessible name of its own (its text
         // is a StaticText child), so the tree shows no named status.
         nav = nav.child(
@@ -449,7 +465,9 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: false })
                 .pr(SCROLL_GUTTER)
-                .child(col().w_full().px(12.0).pb(16.0).child(back).child(header).child(search).child(nav)),
+                .child(
+                    col().w_full().px(12.0).pb(16.0).child(back).child(header).child(search).child(nav).children(hits),
+                ),
         )
 }
 
@@ -540,7 +558,9 @@ pub fn settings_page<H: SettingsHost + 'static>(
         column = column.child(page_heading("settings-page-heading", page.title, Some(&description), look));
     }
     let select: SelectSection<H> = Rc::new(|s: &mut H, next, tx| open_section(s, next, tx));
-    column.child(page_tabs(page, section, section_body(host, page, section, look), select, look))
+    column
+        .child(page_tabs(page, section, section_body(host, page, section, look), select, look))
+        .children(crate::reveal::light(host, look))
 }
 
 /// The active section's page.

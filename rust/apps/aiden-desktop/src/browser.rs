@@ -703,6 +703,9 @@ impl App {
 }
 
 impl BrowserHost for App {
+    fn browser_fault_card(&self, fault: &aiden_feature_browser::fault::BrowserFault) -> Option<rune::El> {
+        Some(crate::hosts::faults::browser_fault_card(self, fault))
+    }
     fn browser_favicon(&self, url: &str) -> Option<&rune::Image> {
         self.browser.favicons.image(url)
     }

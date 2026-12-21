@@ -527,6 +527,10 @@ pub struct ShellUi {
     pub hovered_row: Option<String>,
     /// The chat row focus is inside (`group-focus-within/chat-row`).
     pub focused_row: Option<String>,
+    /// Warm-streak hover preview state machine for sidebar chat rows (`Idle -> Hovering -> Showing <-> Warm`).
+    pub hover_preview: crate::hover_preview::HoverPreview,
+    /// True when assistive technology / screen-reader reading mode is active (guards stray-key type-to-compose).
+    pub a11y_active: bool,
     /// Resolved window chrome for this window (`Mac`, `Aiden` Linux title bar, or `System`).
     pub window_chrome: aiden_shared::window_chrome::WindowChrome,
     /// Whether the window is currently full screen (hides Aiden-drawn window controls).
@@ -623,6 +627,8 @@ impl ShellUi {
             appearance: None,
             hovered_row: None,
             focused_row: None,
+            hover_preview: crate::hover_preview::HoverPreview::new(),
+            a11y_active: false,
             window_chrome: if host == Host::MacOs {
                 aiden_shared::window_chrome::WindowChrome::Mac
             } else {
@@ -666,6 +672,7 @@ impl ShellUi {
 
     /// Opens `menu` (closing any other); `keyboard` highlights its first item.
     pub fn open_menu(&mut self, menu: OpenMenu, keyboard: bool) {
+        let _ = self.hover_preview.suppress();
         self.menu = Some(menu);
         self.menu_return = None;
         self.menu_state.set_open(&mut self.layers, true, keyboard);
@@ -678,6 +685,7 @@ impl ShellUi {
     }
 
     pub fn open_dialog(&mut self, dialog: ShellDialog, opener: Option<&str>) {
+        let _ = self.hover_preview.suppress();
         self.dialog = Some(dialog);
         self.dialog_state = DialogState::new();
         self.dialog_state.open(&mut self.layers, opener);
@@ -856,10 +864,25 @@ pub struct AppleRenameState {
     pub renaming_chat_id: Option<String>,
 }
 
+/// Compact live update status pill shown in the chat top bar when the user dismisses the
+/// update progress toast during an active check/download/verify (`W3-3`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TopBarUpdatePill {
+    pub label: String,
+    pub tooltip: String,
+    pub ready: bool,
+}
+
 /// The open chat's header data and actions.
 pub trait ChatTopBarHost: ShellUiAccess {
     fn top_bar(&self) -> &TopBarData;
     fn rename_open_chat(&mut self, title: &str) -> Result<(), String>;
+    /// Compact live update pill in the titlebar while the update progress toast is collapsed.
+    fn top_bar_update_pill(&self) -> Option<TopBarUpdatePill> {
+        None
+    }
+    /// Clicking the compact titlebar update pill re-opens the persistent update progress toast.
+    fn expand_update_pill(&mut self, _tx: &mut Tx) {}
     /// Copy title (`copyToClipboard(title, "Chat title")`).
     fn copy_title(&mut self, tx: &mut Tx) {
         let title = self.top_bar().title.clone();

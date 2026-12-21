@@ -2,8 +2,8 @@
 # Format: <repo-relative-path> <max_lines>
 rust/apps/aiden-browser-engine/src/engine.rs 2337
 rust/apps/aiden-browser-engine/src/handlers.rs 1742
-rust/apps/aiden-desktop/src/app.rs 5139
-rust/apps/aiden-desktop/src/bots/bubbles.rs 2050
+rust/apps/aiden-desktop/src/app.rs 5130
+rust/apps/aiden-desktop/src/bots/bubbles.rs 2049
 rust/apps/aiden-desktop/src/bots/handlers.rs 2145
 rust/apps/aiden-desktop/src/bots/remote.rs 3164
 rust/apps/aiden-desktop/src/bots/routine_events.rs 4829
@@ -14,17 +14,17 @@ rust/apps/aiden-desktop/src/bots/ui.rs 8417
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4934
-rust/apps/aiden-desktop/src/dictation.rs 4144
+rust/apps/aiden-desktop/src/dictation.rs 4143
 rust/apps/aiden-desktop/src/environment_ui.rs 3427
 rust/apps/aiden-desktop/src/git_review_ui.rs 1928
 rust/apps/aiden-desktop/src/github_pr.rs 1656
 rust/apps/aiden-desktop/src/hosts/settings.rs 3233
 rust/apps/aiden-desktop/src/live.rs 2119
-rust/apps/aiden-desktop/src/peers.rs 2906
+rust/apps/aiden-desktop/src/peers.rs 2783
 rust/apps/aiden-desktop/src/providers/mod.rs 1591
 rust/apps/aiden-desktop/src/quick_chat/state.rs 1573
 rust/apps/aiden-desktop/src/remote_api.rs 2224
-rust/apps/aiden-desktop/src/remote_chat.rs 1720
+rust/apps/aiden-desktop/src/remote_chat.rs 1641
 rust/apps/aiden-desktop/src/schedule_runtime.rs 2462
 rust/apps/aiden-desktop/src/subagent_background_host.rs 2748
 rust/apps/aiden-desktop/src/subagent_supervisor_bridge.rs 2632
@@ -235,7 +235,7 @@ rust/crates/aiden-schedule/tests/parity/schedule_tool.rs 1807
 rust/crates/aiden-schedule/tests/parity/scheduled_task_triggers.rs 3411
 rust/crates/aiden-settings-service/src/config_store.rs 2095
 rust/crates/aiden-settings-service/tests/parity/config_store_core.rs 3771
-rust/crates/aiden-shell/src/sidebar.rs 3051
+rust/crates/aiden-shell/src/sidebar.rs 3048
 rust/crates/aiden-studio/src/store.rs 1871
 rust/crates/aiden-subagent-tools/src/file_mutation/workspace_write.rs 1542
 rust/crates/aiden-subagent-tools/src/workflow/supervisor.rs 2862
@@ -280,7 +280,7 @@ rust/features/bots/src/bot_panel.rs 4630
 rust/features/bots/src/bot_sidebar.rs 3198
 rust/features/bots/tests/parity/bot_panel.rs 1938
 rust/features/bots/tests/parity/bot_sidebar.rs 1667
-rust/features/browser/src/panel.rs 1594
+rust/features/browser/src/panel.rs 1554
 rust/features/composer/src/views/shell.rs 3292
 rust/features/composer/tests/parity/composer_attachments_mounted.rs 1645
 rust/features/design-mode/src/app_actions/app_frame_menus.rs 2109
@@ -314,5 +314,5 @@ rust/features/subagents/src/helper_chat.rs 1762
 rust/features/subagents/tests/parity/subagents_panel.rs 2941
 rust/features/transcript/src/artifacts_panel.rs 1583
 rust/features/transcript/src/list.rs 2037
-rust/features/transcript/src/visuals.rs 2610
+rust/features/transcript/src/visuals.rs 2603
 rust/xtask/src/aiden_rules/rules.rs 1932

@@ -30,6 +30,8 @@ pub mod profile;
 pub mod quick_chat;
 pub mod registry;
 pub mod remote_access;
+pub mod reveal;
+pub mod search;
 pub mod shell;
 pub mod shortcuts;
 pub mod skills;
@@ -38,6 +40,7 @@ pub mod telegram;
 // NOTE(S-final3): the sidebar update banner.
 pub mod update_banner;
 pub mod web_search;
+pub mod whats_new_dialog;
 mod widgets;
 pub mod workspace_settings;
 

@@ -249,7 +249,14 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     } else {
         main = main.w_full();
     }
-    let mut footer = row().key("chat-footer").w_full().shrink().min_h(0.0).child(main);
+    let mut footer = row()
+        .key("chat-footer")
+        .role("group")
+        .description_static(aiden_shell::focus_regions::AREA_HINT)
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .child(main);
     if qv_inset > 0.0 {
         footer = footer.child(el().key("qv-dock-spacer").w(qv_inset).min_w(qv_inset).max_w(qv_inset));
     }
@@ -265,6 +272,7 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
         .key("conversation")
         .role("region")
         .label("Conversation")
+        .description_static(aiden_shell::focus_regions::AREA_HINT)
         .focusable(true)
         .tab_index(-1)
         .w_full()
@@ -324,11 +332,12 @@ fn chat_is_empty(s: &App) -> bool {
         && s.transcript.interrupted.is_none()
 }
 
-fn conversation_region() -> El {
+pub(crate) fn conversation_region() -> El {
     col()
         .key("conversation")
         .role("region")
         .label("Conversation")
+        .description_static(aiden_shell::focus_regions::AREA_HINT)
         .focusable(true)
         .tab_index(-1)
         .w_full()
@@ -1205,6 +1214,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(p.window_base)
         .on_key(|s: &mut App, ev, tx| {
+            if crate::updates_ui::handle_key(s, ev, tx) {
+                return true;
+            }
             if s.is_open_chat_design_mode_on()
                 && aiden_feature_design_mode::canvas_shell::design_canvas_view::handle_design_canvas_global_key(
                     s, ev, tx,
@@ -1416,6 +1428,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .flatten();
     for overlay in crate::live::overlays(s, composer, &p, &t) {
         root = root.child(layer(overlay));
+    }
+    if let Some(d) = crate::updates_ui::whats_new_overlay(s, cx) {
+        root = root.child(layer(d));
+    }
+    if let Some(t) = crate::updates_ui::toast_overlay(s) {
+        root = root.child(t);
     }
     if let Some(t) = toasts(s, cx) {
         root = root.child(t);

@@ -1772,6 +1772,7 @@ impl App {
         app.open_latest_chat_on_launch();
         app.sync_current_draft(None);
         app.open_onboarding_if_needed();
+        crate::updates_ui::maybe_open_whats_new(&mut app);
         app.sync();
         app.quick_chat_bridge.attach_runtime(app.quick_chat_runtime());
         crate::quick_chat::sync_main_bridge(&mut app);
@@ -2427,6 +2428,7 @@ impl App {
         let providers = &self.providers_ui;
         self.shell.dialog.is_some()
             || self.onboarding_ui.open
+            || self.settings_ui.whats_new.open
             || self.shortcuts_dialog.is_some()
             || self.command_palette.is_some()
             || self.chat_copy_export.modal_open()
@@ -2587,6 +2589,7 @@ impl App {
         self.goals.engine.links.set_live(self.turns.live.keys());
         // NOTE S-final3: the sidebar update banner's flags follow the updater snapshot.
         aiden_feature_settings::update_banner::sync_update_banner(self);
+        crate::updates_ui::sync_watch(self);
         self.sync_draft_rows();
         self.sync_chat_row_states();
         // NOTE R-browser: chat links route through the Environment browser surface like React's
@@ -3528,6 +3531,7 @@ impl App {
             crate::hosts::scheduled::forget_revealed_link(self);
         }
         crate::profile_page::sync_route(self);
+        crate::remote_chat::hold::ensure_open(self);
         self.sync();
     }
 
@@ -3890,9 +3894,11 @@ impl App {
                         self.settings_ui.about.update_busy = false;
                         self.settings_ui.update_banner.retrying = false;
                     }
+                    crate::updates_ui::on_check_finished(self, outcome);
                     self.sync();
                 }
                 AppEvent::UpdaterRestartFinished { result } => {
+                    crate::updates_ui::on_restart_finished(self, &result);
                     if self.settings_ui.about.update_busy {
                         aiden_feature_settings::about::finish_restart_to_update(self, result.clone());
                     }
@@ -4349,6 +4355,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     }
     changed |= crate::turns::queue::tick_steer(s, tx);
     changed |= crate::prompt_cache::poll(s);
+    changed |= aiden_feature_settings::reveal::poll(s, tx);
     if s.shell_cores.take_decoded() {
         s.bump_transcript_find_rev();
         changed = true;
@@ -4364,7 +4371,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::schedule_runtime::poll(s);
     // NOTE O-peers2: pairing match codes/results and project transfers that settled off the UI thread.
     changed |= crate::peers::poll_background(s);
-    changed |= crate::remote_chat::poll(s);
+    changed |= crate::remote_chat::poll(s, tx);
     // NOTE R-sched-C: Settings → Storage mounts on open and lands its background answers.
     changed |= crate::hosts::storage::poll(s);
     // NOTE V7-2: the Images studio, Settings → Image Generation, and the close they may hold.
@@ -4548,6 +4555,13 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         let wait_ms = (due - mod_now_ms).clamp(1.0, 1_000.0);
         tx.wake_after(std::time::Duration::from_millis(wait_ms as u64));
     }
+    if s.modal_open() {
+        if aiden_shell::hover_preview::cancel(s) {
+            changed = true;
+        }
+    } else if aiden_shell::hover_preview::tick(s, mod_now_ms, tx) {
+        changed = true;
+    }
     if let Some(until) = s.title_reveal_until_ms {
         let now_ms = s.now() as f64;
         if now_ms >= until {
@@ -4595,6 +4609,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
             tx.wake_after(std::time::Duration::from_millis((due - now_ms).clamp(1, 1_000) as u64));
         }
     }
+    changed |= crate::updates_ui::poll(s, tx);
     changed |= crate::quick_view::poll(s, tx);
     changed |= crate::foundation_models::tick(s, tx);
     // The palette's polite result count settles 500 ms after it last changed.

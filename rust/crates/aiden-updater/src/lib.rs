@@ -20,14 +20,16 @@ pub mod linux;
 pub mod linux_package;
 pub mod macos;
 pub mod service;
+pub mod whats_new;
 
 pub use crate::backend::{
     DefaultInstallExecutor, InstallExecutor, LoopbackHttpTransport, ReleaseUpdaterBackend,
     ReleaseUpdaterBackendOptions, StagedUpdate, TransportDownloadOptions, UpdateTransport, UpdateTransportError,
 };
 pub use crate::controller::{
-    AppUpdateCheckResult, AppUpdateController, AppUpdateDriver, AppUpdateDriverError, AppUpdateDriverResult, Pending,
-    SnapshotListener, Unsubscribe,
+    AppUpdateCheckResult, AppUpdateController, AppUpdateDriver, AppUpdateDriverError, AppUpdateDriverResult,
+    ManualCheckAction, Pending, SnapshotListener, Unsubscribe, UpdateToastStage, UpdateWatch, UpdateWatchPhase,
+    VERIFYING_PERCENT_THRESHOLD, format_download_progress,
 };
 pub use crate::detect::{
     DesktopRuntimeProbe, DetectedDesktopUpdateRuntime, detect_desktop_environment, macos_app_bundle_for_executable,
@@ -37,6 +39,10 @@ pub use crate::service::{
     AppUpdateService, AppUpdateServiceDeps, CHECK_INTERVAL_MS, CancellationToken, DOWNLOAD_STALL_TIMEOUT_MS,
     INITIAL_CHECK_DELAY_MS, LoopbackPortRelease, ProgressListener, UpdateDownloadedListener, UpdaterBackend,
     UpdaterDialog, register_feed_proxy_port, run_protected_update_shutdown,
+};
+pub use crate::whats_new::{
+    BUNDLED_WHATS_NEW, LAST_SEEN_WHATS_NEW_VERSION_KEY, WhatsNewNotes, bundled_notes_for_version,
+    is_dev_or_prerelease_version, is_version_bump, parse_stable_semver, should_show_whats_new,
 };
 use aiden_core::Platform;
 use aiden_json::{Object, Value};
@@ -213,6 +219,37 @@ pub fn update_restart_error(result: AppUpdateRestartResult) -> Option<&'static s
             "Aiden couldn\u{2019}t install the update. Try again, or install it from GitHub Releases."
         }
     })
+}
+
+/// What a failed update says: why, and what is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateFaultDetail {
+    /// What went wrong.
+    pub cause: String,
+    /// What the failure left alone.
+    pub preserved: String,
+    /// Bytes a retry does not fetch again. A failed download's partial file is deleted
+    /// (`ReleaseUpdaterBackend`), so this is `0`: a retry never claims to resume.
+    pub resumed_bytes: u64,
+}
+
+/// [`UpdateFaultDetail`] for `error` while Aiden `current` runs; `version` is the update's, when
+/// the feed answered.
+pub fn update_fault_detail(error: AppUpdateErrorKind, version: Option<&str>, current: &str) -> UpdateFaultDetail {
+    let (cause, preserved) = match error {
+        AppUpdateErrorKind::CheckFailed => (
+            "Couldn\u{2019}t reach the update feed. You may be offline, or GitHub may be unavailable.".to_owned(),
+            format!("Nothing changed. Aiden {current} keeps working."),
+        ),
+        AppUpdateErrorKind::DownloadFailed => {
+            let name = version.map_or_else(|| "the update".to_owned(), |v| format!("Aiden {v}"));
+            (
+                format!("The download of {name} was interrupted or didn\u{2019}t pass its safety check."),
+                format!("Nothing was installed. Aiden {current} keeps working."),
+            )
+        }
+    };
+    UpdateFaultDetail { cause, preserved, resumed_bytes: 0 }
 }
 
 /// JavaScript `String.prototype.trim` whitespace.

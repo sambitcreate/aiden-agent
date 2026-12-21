@@ -3,27 +3,42 @@
 //! New chat in… (Workspaces) with stable-id selection preservation, keyboard navigation,
 //! Escape back-navigation, and typed-path workspace intake.
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use aiden_icons::{Icon, lucide};
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::{COMMANDS, CommandId, CommandSurface};
-use aiden_shared::text_match::{MatchRange, byte_range};
+use aiden_settings_core::{NARROW_YOUR_SEARCH, SettingsSearchEntry, SettingsSearchIndex, SettingsSection};
+use aiden_shared::chat_row_state::ChatRowState;
+use aiden_shared::text_match::{MatchRange, title_ranges};
+use aiden_shell::host::SidebarChat;
 use aiden_shell_core::command_palette_recent::{
     COMMAND_PALETTE_RECENT_KEY, normalize_recent_commands, record_recent_command,
 };
-use aiden_shell_core::command_palette_results::{PaletteResult, rank_palette_results, reconcile_palette_result};
+use aiden_shell_core::command_palette_results::{
+    PaletteResult, PaletteSnippet, rank_palette_results, reconcile_palette_result,
+};
 use aiden_shell_core::route::Route;
 use aiden_theme::AppearanceMode;
 use aiden_ui::components::overlay::DialogState;
-use rune::{El, Key, KeyEvent, LiveRegion, TextHighlight, Tx, col, el, row, text, text_input};
+use rune::{Key, KeyEvent, Tx};
 
 use crate::app::App;
-use crate::hosts::kit;
+
+mod snippets;
+pub mod tabs;
+mod view;
+
+pub use view::view;
 
 pub const PALETTE_CONTENT_KEY: &str = "command-palette-content";
 pub const PALETTE_INPUT_KEY: &str = "command-palette-input";
 pub const PALETTE_LIVE_KEY: &str = "command-palette-live";
+const PALETTE_LIST_KEY: &str = "command-palette-list";
+/// Setting rows the top level lists under its commands.
+const ROOT_SETTINGS: usize = 3;
 /// `CHAT_RESULTS_PAGE`: chat rows the palette renders before a Show more row.
 pub const CHAT_PAGE_SIZE: usize = 50;
 /// The Show more row's stable id.
@@ -88,6 +103,44 @@ pub struct PaletteState {
     pub announce_target: String,
     pub announce_due_ms: Option<i64>,
     pub dialog_state: DialogState,
+    /// Message matches in Search chats.
+    snippets: snippets::ChatSnippets,
+    settings: SettingsSearch,
+}
+
+/// The session's Settings search.
+#[derive(Debug, Clone, Default)]
+struct SettingsSearch {
+    /// Every row, built by the first search that lists them. It stays the same all session, so a
+    /// query always finds the same rows.
+    index: OnceCell<Arc<SettingsSearchIndex>>,
+    /// The last search: the rows drawn, their count and Enter all ask for the same one.
+    last: RefCell<Option<Arc<SettingsHits>>>,
+}
+
+#[derive(Debug)]
+struct SettingsHits {
+    query: String,
+    /// Best first, each with the matched part of its title.
+    rows: Vec<(SettingsSearchEntry, Vec<MatchRange>)>,
+    truncated: bool,
+}
+
+impl SettingsSearch {
+    fn find(&self, s: &App, query: &str) -> Arc<SettingsHits> {
+        if let Some(last) = self.last.borrow().as_ref().filter(|last| last.query == query) {
+            return last.clone();
+        }
+        let index = self.index.get_or_init(|| Arc::new(aiden_feature_settings::search::search_index(s)));
+        let results = index.search(query);
+        let hits = Arc::new(SettingsHits {
+            query: query.to_owned(),
+            rows: results.entries().map(|entry| (entry.clone(), title_ranges(entry.title, query))).collect(),
+            truncated: results.is_truncated(),
+        });
+        *self.last.borrow_mut() = Some(hits.clone());
+        hits
+    }
 }
 
 impl Default for PaletteState {
@@ -104,6 +157,8 @@ impl Default for PaletteState {
             announce_target: String::new(),
             announce_due_ms: None,
             dialog_state: DialogState::default(),
+            snippets: snippets::ChatSnippets::default(),
+            settings: SettingsSearch::default(),
         }
     }
 }
@@ -155,18 +210,28 @@ pub enum PaletteAction {
     RunCommand(CommandId),
     NewChat,
     OpenChat(String),
-    SelectModel { provider_id: String, model: String },
+    SelectModel {
+        provider_id: String,
+        model: String,
+    },
     OpenProvidersSettings,
     RefreshProviders,
     OpenSettingsSection(String),
+    /// Opens the page of a [`SettingsSearchEntry`] at its row and lights it.
+    OpenSettingsRow(Box<SettingsSearchEntry>),
     SelectWorkspace(String),
-    OpenWorkspacePath { query: String, create: bool },
+    OpenWorkspacePath {
+        query: String,
+        create: bool,
+    },
     OpenFolderDialog,
     OpenClonePicker,
     RetryChats,
     RetryModels,
     RetryProviders,
-    ShowMoreChats { first_revealed_id: String },
+    ShowMoreChats {
+        first_revealed_id: String,
+    },
     SetAppearance(AppearanceMode),
     Noop,
 }
@@ -189,6 +254,18 @@ pub struct PaletteItem {
     pub shortcut: Option<String>,
     /// The row opens another palette mode (`ChevronRight`).
     pub chevron: bool,
+    /// A second line: the part of a message that matched, with its marked ranges.
+    pub detail: Option<PaletteSnippet>,
+    /// The chat's status, marked as its sidebar row marks it.
+    pub chat_mark: Option<ChatMark>,
+}
+
+/// What a chat's sidebar row marks: a request waiting, work running, or output not seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatMark {
+    pub state: ChatRowState,
+    pub unread: bool,
+    pub failed: bool,
 }
 
 impl PaletteItem {
@@ -205,8 +282,53 @@ impl PaletteItem {
             glyph: None,
             shortcut: None,
             chevron: false,
+            detail: None,
+            chat_mark: None,
         }
     }
+
+    fn chat(id: String, chat: &SidebarChat, open: bool) -> Self {
+        let mut item = Self::new(id, chat.title.clone(), PaletteAction::OpenChat(chat.id.clone()));
+        item.current = open;
+        item.glyph = Some(&lucide::CLOCK_3);
+        item.chat_mark = Some(ChatMark { state: chat.state, unread: chat.unread && !open, failed: chat.failed });
+        item
+    }
+}
+
+/// Setting rows matching `query`, best first, ranked by the index Settings searches.
+fn settings_rows(
+    s: &App,
+    state: &PaletteState,
+    limit: usize,
+    keep: impl Fn(&SettingsSearchEntry, &[MatchRange]) -> bool,
+    ranges: &mut HashMap<String, Vec<MatchRange>>,
+) -> (Vec<PaletteItem>, bool) {
+    let query = state.query.text.as_str();
+    if query.trim().is_empty() {
+        return (Vec::new(), false);
+    }
+    let hits = state.settings.find(s, query);
+    let rows = hits
+        .rows
+        .iter()
+        .filter(|(entry, marked)| keep(entry, marked))
+        .take(limit)
+        .map(|(entry, marked)| {
+            let mut item = PaletteItem::new(
+                format!("setting-row:{}", entry.id),
+                entry.title,
+                PaletteAction::OpenSettingsRow(Box::new(entry.clone())),
+            );
+            item.secondary = Some(entry.breadcrumb.clone());
+            item.glyph = Some(&lucide::SETTINGS);
+            if !marked.is_empty() {
+                ranges.insert(item.id.clone(), marked.clone());
+            }
+            item
+        })
+        .collect();
+    (rows, hits.truncated)
 }
 
 fn looks_like_path(q: &str) -> bool {
@@ -506,7 +628,14 @@ fn items_for_inner(
             if !query.trim().is_empty() {
                 rows.extend(appearance_rows(s, busy));
             }
-            (rank(rows, query, ranges), None)
+            let mut items = rank(rows, query, ranges);
+            // The settings named by what was typed, under every command. Keyboard shortcuts stay
+            // out: each is named after a command this level already lists.
+            let named = |entry: &SettingsSearchEntry, marked: &[MatchRange]| {
+                !marked.is_empty() && entry.section != SettingsSection::Shortcut
+            };
+            items.extend(settings_rows(s, state, ROOT_SETTINGS, named, ranges).0);
+            (items, None)
         }
         PaletteMode::Chats => {
             let mut items = Vec::new();
@@ -541,18 +670,26 @@ fn items_for_inner(
                     .into_iter()
                     .map(|chat| {
                         let ts = format_timestamp(chat.last_activity_at);
-                        let mut item = PaletteItem::new(
-                            format!("chat:{}", chat.id),
-                            chat.title.clone(),
-                            PaletteAction::OpenChat(chat.id.clone()),
-                        );
+                        let open = s.open_chat_id() == Some(chat.id.as_str());
+                        let mut item = PaletteItem::chat(format!("chat:{}", chat.id), chat, open);
                         item.secondary = (!ts.is_empty()).then_some(ts);
-                        item.current = s.open_chat_id() == Some(chat.id.as_str());
-                        item.glyph = Some(&lucide::CLOCK_3);
                         Candidate::new(item, &[])
                     })
                     .collect();
                 let matched = rank(rows, query, ranges);
+                // Chats that match only in a message come after every title, shown once each.
+                let titled: HashSet<&str> = matched.iter().filter_map(|item| item.id.strip_prefix("chat:")).collect();
+                let messages: Vec<PaletteItem> = snippets::rows(state, &titled)
+                    .into_iter()
+                    .filter_map(|(chat_id, snippet)| {
+                        let chat = s.sidebar.chats.iter().find(|c| c.id == chat_id && !c.draft)?;
+                        let open = s.open_chat_id() == Some(chat_id);
+                        let mut item = PaletteItem::chat(format!("chat-message:{chat_id}"), chat, open);
+                        item.glyph = Some(&lucide::MESSAGE_SQUARE);
+                        item.detail = Some(snippet);
+                        Some(item)
+                    })
+                    .collect();
                 // `useListLimit(CHAT_RESULTS_PAGE)` + `limitRows`: one page, then Show more.
                 let limit = state.chats_page_limit.max(1);
                 hidden_chats = matched.len().saturating_sub(limit);
@@ -570,6 +707,7 @@ fn items_for_inner(
                     aria_labels.insert(SHOW_MORE_CHATS_ID.to_owned(), label);
                     items.push(row);
                 }
+                items.extend(messages);
             }
             (items, None)
         }
@@ -701,7 +839,15 @@ fn items_for_inner(
                 item.glyph = Some(&lucide::SETTINGS);
                 Candidate::new(item, &[])
             }));
-            (rank(rows, query, ranges), None)
+            let mut items = rank(rows, query, ranges);
+            let (found, truncated) = settings_rows(s, state, usize::MAX, |_, _| true, ranges);
+            items.extend(found);
+            if truncated {
+                let mut row = PaletteItem::new("settings:narrow", NARROW_YOUR_SEARCH, PaletteAction::Noop);
+                row.disabled = true;
+                items.push(row);
+            }
+            (items, None)
         }
         PaletteMode::Workspaces => {
             if looks_like_path(query) {
@@ -805,13 +951,21 @@ pub fn resolved_selected_id(items: &[PaletteItem], current: Option<&str>) -> Opt
     (!resolved.is_empty()).then_some(resolved)
 }
 
+/// Where focus returns when the palette closes. A palette opened from inside the palette (a mode's
+/// shortcut over ⌘K) keeps the first one's origin: its own search field is about to unmount.
+fn merge_restore_origin(focused: Option<&str>, inside_palette: bool, origin: Option<String>) -> Option<String> {
+    if inside_palette { origin } else { focused.map(str::to_owned).or(origin) }
+}
+
 /// Opens the command palette in `mode`, discarding any stale query or root selection.
 pub fn open(s: &mut App, mode: PaletteMode, tx: &mut Tx) {
-    let recent = s.command_palette.as_ref().and_then(|p| p.recent_root_command.clone());
+    let previous = s.command_palette.take();
+    let recent = previous.as_ref().and_then(|p| p.recent_root_command.clone());
     let recent_commands = load_recent_commands(s);
-    let opener = tx.focused().map(str::to_owned);
-    let mut dialog_state = DialogState::new();
-    dialog_state.open(&mut s.shell.layers, opener.as_deref());
+    // One session and one layer, however many modes open over each other.
+    let (mut dialog_state, settings) = previous.map(|p| (p.dialog_state, p.settings)).unwrap_or_default();
+    let origin = merge_restore_origin(tx.focused(), tx.focus_within(PALETTE_CONTENT_KEY), dialog_state.opener.take());
+    dialog_state.open(&mut s.shell.layers, origin.as_deref());
     s.command_palette = Some(PaletteState {
         mode,
         query: rune::TextEdit::default(),
@@ -819,7 +973,7 @@ pub fn open(s: &mut App, mode: PaletteMode, tx: &mut Tx) {
         selected_id: None,
         recent_root_command: recent,
         recent_commands,
-        ..PaletteState { dialog_state, ..PaletteState::default() }
+        ..PaletteState { dialog_state, settings, ..PaletteState::default() }
     });
     tx.focus(PALETTE_INPUT_KEY, true);
 }
@@ -858,7 +1012,16 @@ pub fn remember_command(s: &mut App, id: CommandId) {
 /// Settles the polite result-count announcement 500 ms after its message last changed
 /// (`useDebouncedAnnouncement`); returns whether the region's text changed.
 pub fn tick(s: &mut App, tx: &mut Tx) -> bool {
+    let found = snippets::poll(s);
+    announce(s, tx) || found
+}
+
+fn announce(s: &mut App, tx: &mut Tx) -> bool {
     let Some(state) = s.command_palette.as_ref() else { return false };
+    if snippets::pending(state) {
+        // Count once, when the messages are in too.
+        return false;
+    }
     let target = if state.mode == PaletteMode::Workspaces && looks_like_path(&state.query.text) {
         String::new()
     } else {
@@ -989,6 +1152,15 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             close(s, tx);
             s.navigate(Route::Settings { section: Some(section) });
         }
+        PaletteAction::OpenSettingsRow(entry) => {
+            let entry = entry.clone();
+            close(s, tx);
+            s.navigate(Route::Settings { section: Some(entry.section.id().to_owned()) });
+            // Unfinished work can hold the route; there is no row to light then.
+            if matches!(s.route(), Route::Settings { .. }) {
+                aiden_feature_settings::reveal::reveal_row(s, &entry, tx);
+            }
+        }
         PaletteAction::SelectWorkspace(ws_id) => {
             let ws_id = ws_id.clone();
             remember_command(s, CommandId::ChatNewIn);
@@ -1063,16 +1235,23 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
     }
 }
 
-/// Handles keyboard navigation inside the command palette.
+/// The open palette's rows and the selected one's id.
+fn listed(s: &App) -> Option<(Vec<PaletteItem>, Option<String>)> {
+    let state = s.command_palette.as_ref()?;
+    let (items, _) = items_for(s, state);
+    let current = resolved_selected_id(&items, state.selected_id.as_deref());
+    Some((items, current))
+}
+
+/// Handles keyboard navigation inside the command palette. Typed letters pass through here on
+/// their way to the search field, so only the keys that act on the rows list them.
 pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(state) = s.command_palette.clone() else {
+    let Some(mode) = s.command_palette.as_ref().map(|state| state.mode) else {
         return false;
     };
-    let (items, _) = items_for(s, &state);
-    let current = resolved_selected_id(&items, state.selected_id.as_deref());
     match ev.key {
         Key::Escape => {
-            if state.mode != PaletteMode::Root {
+            if mode != PaletteMode::Root {
                 back_to_root(s, tx);
             } else {
                 close(s, tx);
@@ -1080,6 +1259,7 @@ pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Down | Key::Up | Key::Home | Key::End => {
+            let Some((items, current)) = listed(s) else { return false };
             let enabled: Vec<&PaletteItem> = items.iter().filter(|item| !item.disabled).collect();
             if enabled.is_empty() {
                 if let Some(p) = &mut s.command_palette {
@@ -1097,20 +1277,21 @@ pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             };
             let id = enabled[next].id.clone();
             // cmdk keeps the selected row in view.
-            tx.scroll_into_view_in("command-palette-list", format!("palette-opt-{id}"));
+            tx.scroll_into_view_in(PALETTE_LIST_KEY, format!("palette-opt-{id}"));
             if let Some(p) = &mut s.command_palette {
                 p.selected_id = Some(id);
             }
             true
         }
         Key::Enter => {
+            let Some((items, current)) = listed(s) else { return false };
             if let Some(sel_id) = current
                 && let Some(item) = items.iter().find(|item| item.id == sel_id && !item.disabled)
             {
                 // NOTE R-worktrees: ⌥↵ on a New chat in… row opens the draft with New worktree
                 // selected (`openNewChatIn(workspaceId, { newWorktree: true })`).
                 if ev.mods.alt
-                    && state.mode == PaletteMode::Workspaces
+                    && mode == PaletteMode::Workspaces
                     && let PaletteAction::SelectWorkspace(ws_id) = &item.action
                 {
                     let ws_id = ws_id.clone();
@@ -1140,260 +1321,6 @@ fn mode_label(mode: PaletteMode) -> &'static str {
     }
 }
 
-/// `ProviderIcon` at 16 (`size-4 text-secondary`): the logo the slug names, a custom
-/// connection's own picture (`data-provider-icon="custom"`), else the label's initial.
-fn item_icon(item: &PaletteItem, p: &aiden_ui::Pal) -> Option<El> {
-    let tag = item.icon_tag.as_deref()?;
-    let mark = if tag == "custom" { None } else { aiden_ui::components::marks::provider_icon(tag, 16.0, p) };
-    let mark = mark.unwrap_or_else(|| {
-        let initial: String = item.label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-        el().size(16.0, 16.0)
-            .radius(16.0 * 0.28)
-            .fill(p.control)
-            .items_center()
-            .justify_center()
-            .child(text(initial).font(rune::TextStyle::new(16.0 * 0.62, 600.0)).color(p.text2))
-    });
-    Some(
-        row()
-            .key(format!("palette-icon-{}-{tag}", item.id))
-            .size(16.0, 16.0)
-            .items_center()
-            .justify_center()
-            .a11y_hidden()
-            .child(mark),
-    )
-}
-
-/// Renders the Command+K palette (`AppCommandPalette`) when open: a `min(92vw, 640)` popover
-/// at 16 % of the window height with the modal shadow, a 40 pt mode header, the 44 pt search,
-/// and a 320 pt list (`p 8`) of 44 pt rows whose selection fills with `control`.
-pub fn view(s: &App) -> Option<El> {
-    use aiden_theme::generated::RADII;
-    use aiden_ui::components::overlay::{DialogLayer, PopupMotion, popup_motion};
-    let state = s.command_palette.as_ref()?;
-    let (p, t, m) = kit(s);
-    let viewport = s.viewport();
-    let listing = items_listing(s, state);
-    let items = listing.items;
-    let status_message = listing.status_message;
-    let item_ranges = listing.ranges;
-    let item_aria_labels = listing.aria_labels;
-    let selected_id = resolved_selected_id(&items, state.selected_id.as_deref());
-    let option_key = |id: &str| format!("palette-opt-{id}");
-
-    let mut header = row().h(40.0).px(12.0).items_center();
-    header = if state.mode == PaletteMode::Root {
-        header.child(
-            row()
-                .mr(8.0)
-                .size(24.0, 24.0)
-                .radius(RADII.menu)
-                .fill(p.control)
-                .items_center()
-                .justify_center()
-                .child(rune::icon(&aiden_icons::lucide::KEYBOARD, 14.0).color(p.text2)),
-        )
-    } else {
-        header.child(
-            aiden_ui::components::button::Button::new("command-palette-back", "")
-                .aria_label("Back to commands")
-                .icon(&aiden_icons::lucide::ARROW_LEFT)
-                .icon_only()
-                .variant(aiden_ui::components::button::Variant::Transparent)
-                .size(aiden_ui::components::button::Size::Small)
-                .tint(p.text2)
-                .on_press(|app: &mut App, tx: &mut Tx| back_to_root(app, tx))
-                .build(&p, &t),
-        )
-    };
-    let workspace_label =
-        if crate::workspaces::effective_composer_workspace_id(s).is_some() { "Active workspace" } else { "Aiden" };
-    header = header
-        .child(text(mode_label(state.mode)).font(t.small_strong).color(p.text2))
-        .child(text("/").font(t.regular).color(p.text3).mx(8.0))
-        .child(text(workspace_label).font(t.small).color(p.text3).truncate())
-        .child(row().grow(1.0))
-        .child(aiden_ui::components::text::kbd("Esc", &p, &t));
-
-    let mut input = text_input(&state.query, t.regular)
-        .key(PALETTE_INPUT_KEY)
-        .role("combobox")
-        .label(state.mode.combobox_label())
-        .single_line()
-        .placeholder(state.mode.placeholder(), p.text2)
-        .caret(p.text, p.list_selection)
-        .color(p.text)
-        .grow(1.0)
-        .on_edit(|app: &mut App| &mut app.command_palette.get_or_insert_with(PaletteState::default).query)
-        .on_input_change(|app: &mut App, _tx: &mut Tx| {
-            // cmdk moves the selection to the top match when the search changes.
-            // A new query starts from one chat page again (`useListLimit`'s reset key).
-            if let Some(pal) = &mut app.command_palette {
-                pal.selected_id = None;
-                pal.chats_page_limit = CHAT_PAGE_SIZE;
-            }
-        })
-        .on_focus_change(|app: &mut App, on: bool, _tx: &mut Tx| {
-            if let Some(pal) = &mut app.command_palette {
-                pal.query_focused = on;
-            }
-        })
-        // cmdk listens on the input: arrows, Enter and Escape act on the list.
-        .on_input_key(|app: &mut App, ev: &KeyEvent, tx: &mut Tx| handle_key(app, ev, tx));
-    if let Some(id) = &selected_id {
-        input = input.active_descendant(option_key(id));
-    }
-    let search = row()
-        .h(44.0)
-        .px(16.0)
-        .gap(8.0)
-        .items_center()
-        .child(rune::icon(&aiden_icons::lucide::SEARCH, 16.0).color(p.text3))
-        .child(input);
-
-    let mut list = col()
-        .key("command-palette-list")
-        .role("listbox")
-        .w_full()
-        .h(320.0_f32.min(viewport.1 - 192.0).max(0.0))
-        .padding(8.0)
-        .scroll(rune::ScrollSpec::default());
-    if items.is_empty() && status_message.is_none() {
-        let what = if state.mode == PaletteMode::Workspaces { "workspaces" } else { mode_label(state.mode) };
-        list = list.child(
-            col()
-                .w_full()
-                .items_center()
-                .px(12.0)
-                .py(24.0)
-                .child(rune::icon(&aiden_icons::lucide::SEARCH, 20.0).color(p.text3).mb(8.0))
-                .child(
-                    text(format!("No {} match “{}”.", what.to_lowercase(), aiden_shared::js::trim(&state.query.text)))
-                        .font(t.small)
-                        .color(p.text3),
-                ),
-        );
-    }
-    if let Some(msg) = status_message {
-        list = list.child(text(msg).role("status").font(t.small).color(p.text2).px(12.0).py(12.0).wrap());
-    }
-    for item in &items {
-        let is_selected = selected_id.as_deref() == Some(item.id.as_str());
-        let id = item.id.clone();
-        let accessible_label = item_aria_labels.get(&item.id).cloned().unwrap_or_else(|| match &item.secondary {
-            Some(sec) => format!("{} {}", item.label, sec),
-            None => item.label.clone(),
-        });
-        let mut r = row()
-            .key(option_key(&item.id))
-            .role("option")
-            .label(accessible_label)
-            .focus_selected(is_selected)
-            .w_full()
-            .min_h(44.0)
-            .items_center()
-            .gap(8.0)
-            .px(12.0)
-            .radius(RADII.menu)
-            .fill(if is_selected { p.control } else { aiden_ui::pal::CLEAR });
-        if item.disabled {
-            r = r.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
-        } else {
-            let hover_id = id.clone();
-            // cmdk selects on pointer move, so rows scrolling under a resting pointer don't steal
-            // the keyboard selection.
-            r = r.on_press_tx(move |app: &mut App, tx: &mut Tx| activate_id(app, &id, tx)).on_pointer_move(
-                move |app: &mut App, _| {
-                    if let Some(pal) = &mut app.command_palette
-                        && pal.selected_id.as_deref() != Some(hover_id.as_str())
-                    {
-                        pal.selected_id = Some(hover_id.clone());
-                    }
-                },
-            );
-        }
-        if item.current {
-            r = r.current(rune::Current::True);
-        }
-        if let Some(icon) = item_icon(item, &p) {
-            r = r.child(icon);
-        } else if let Some(glyph) = item.glyph {
-            r = r.child(rune::icon(glyph, 16.0).color(p.text2).a11y_hidden());
-        }
-        let mut label_el = text(item.label.clone()).font(t.regular).color(p.text).grow(1.0).min_w(0.0).truncate();
-        if let Some(ranges) = item_ranges.get(&item.id) {
-            for range in ranges {
-                label_el = label_el.text_highlight(
-                    TextHighlight::new(byte_range(&item.label, range), aiden_ui::pal::CLEAR).color(p.match_text),
-                );
-            }
-        }
-        r = r.child(label_el);
-        if let Some(sec) = &item.secondary {
-            r = r.child(text(sec.clone()).font(t.small).color(p.text3).min_w(0.0).truncate());
-        }
-        if let Some(key) = &item.shortcut {
-            r = r.child(aiden_ui::components::text::kbd(key.clone(), &p, &t));
-        }
-        if item.chevron {
-            r = r.child(rune::icon(&aiden_icons::lucide::CHEVRON_RIGHT, 16.0).color(p.text3).a11y_hidden());
-        }
-        if item.current {
-            r = r.child(rune::icon(&aiden_icons::lucide::CHECK, 16.0).color(p.accent_text).a11y_hidden());
-        }
-        list = list.child(r);
-    }
-
-    let live_region = text(state.announcement.clone())
-        .key(PALETTE_LIVE_KEY)
-        .live_region(LiveRegion::Polite)
-        .size(0.0, 0.0)
-        .opacity(0.0);
-
-    let mut content = col()
-        .key(PALETTE_CONTENT_KEY)
-        .role("dialog")
-        .label(mode_label(state.mode))
-        .w((viewport.0 * 0.92).min(640.0))
-        .min_h(420.0)
-        .clip_rounded(RADII.dialog)
-        .radius(RADII.dialog)
-        .fill(p.popover)
-        .modal_tx(true, |app: &mut App, tx: &mut Tx| close(app, tx))
-        .child(live_region)
-        .child(header)
-        .child(search)
-        .child(list);
-    for shadow in DialogLayer::Modal.elevation(&p) {
-        content = content.box_shadow(aiden_ui::pal::to_shadow(shadow));
-    }
-    if state.mode == PaletteMode::Workspaces {
-        content = content.child(
-            text("⌥↵ in a new worktree")
-                .key(NEW_CHAT_IN_FOOTER_KEY)
-                .font(t.mini)
-                .color(p.text3)
-                .px(20.0)
-                .pt(4.0)
-                .pb(12.0),
-        );
-    }
-    Some(
-        popup_motion(
-            el().key("command-palette-overlay")
-                .absolute(0.0, 0.0)
-                .size(viewport.0, viewport.1)
-                .fill(aiden_ui::pal::CLEAR)
-                .items_center()
-                .pt(viewport.1 * 0.16),
-            PopupMotion::Dialog,
-            &m,
-        )
-        .child(content),
-    )
-}
-
 /// Escape and the back button step a mode back to the command list, reselecting the command
 /// that opened it.
 fn back_to_root(s: &mut App, tx: &mut Tx) {
@@ -1407,8 +1334,7 @@ fn back_to_root(s: &mut App, tx: &mut Tx) {
 }
 
 fn activate_id(s: &mut App, id: &str, tx: &mut Tx) {
-    let Some(state) = s.command_palette.clone() else { return };
-    let (items, _) = items_for(s, &state);
+    let Some((items, _)) = listed(s) else { return };
     if let Some(item) = items.into_iter().find(|item| item.id == id) {
         activate(s, &item, tx);
     }

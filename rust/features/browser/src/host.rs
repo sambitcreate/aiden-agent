@@ -375,6 +375,10 @@ pub trait BrowserHost: 'static {
     fn browser_favicon(&self, _url: &str) -> Option<&rune::Image> {
         None
     }
+    /// The app's recovery card for a fault in the panel. `None` draws the panel's own words.
+    fn browser_fault_card(&self, _fault: &crate::fault::BrowserFault) -> Option<rune::El> {
+        None
+    }
     /// Execute a browser panel command.
     fn on_browser_command(&mut self, command: BrowserPanelCommand, tx: &mut Tx);
 

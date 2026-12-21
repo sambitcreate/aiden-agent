@@ -264,6 +264,9 @@ fn shell_root_with_sidebar<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, sidebar
         })
         .child(split)
         .child(leading_cluster(h, look));
+    if let Some(p) = crate::hover_preview::overlay(h, cx, look) {
+        root = root.child(p);
+    }
     if let Some(m) = sidebar_menu(h, cx, look) {
         root = root.child(m);
     }

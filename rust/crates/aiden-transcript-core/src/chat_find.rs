@@ -92,3 +92,60 @@ pub fn chat_find_status(count: usize, current: usize, limit: usize) -> String {
     let total = if count >= limit { format!("{}+", group_thousands(limit)) } else { group_thousands(count) };
     format!("{} of {total}", group_thousands(current + 1))
 }
+
+/// One Find-in-chat match inside a multi-segment surface (such as a native GenUI card).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentMatch {
+    /// Zero-based index of the text segment containing this match.
+    pub segment: usize,
+    /// UTF-8 byte range inside that segment.
+    pub range: Range<usize>,
+}
+
+/// Finds non-overlapping case-insensitive matches across an ordered sequence of text segments,
+/// stopping once `limit` total matches have been collected.
+#[must_use]
+pub fn find_matches_in_segments<'a>(
+    segments: impl IntoIterator<Item = &'a str>,
+    query: &str,
+    limit: usize,
+) -> Vec<SegmentMatch> {
+    if limit == 0 || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (segment, text) in segments.into_iter().enumerate() {
+        let remaining = limit.saturating_sub(out.len());
+        if remaining == 0 {
+            break;
+        }
+        for range in find_text_matches(text, query, remaining) {
+            out.push(SegmentMatch { segment, range });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_matches_in_segments_respects_order_unicode_and_limit() {
+        let segs = ["Revenue: $60", "Status: ΟΣ ready", "Revenue target: $120"];
+        let hits = find_matches_in_segments(segs, "revenue", 10);
+        assert_eq!(hits, vec![SegmentMatch { segment: 0, range: 0..7 }, SegmentMatch { segment: 2, range: 0..7 }]);
+
+        // Greek final sigma folds cleanly across segments.
+        let greek = find_matches_in_segments(segs, "ος", 10);
+        assert_eq!(greek.len(), 1);
+        assert_eq!(greek[0].segment, 1);
+
+        // Cap across segments.
+        let capped = find_matches_in_segments(segs, "revenue", 1);
+        assert_eq!(capped, vec![SegmentMatch { segment: 0, range: 0..7 }]);
+
+        // Blank query returns nothing.
+        assert!(find_matches_in_segments(segs, "   ", 10).is_empty());
+    }
+}

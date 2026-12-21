@@ -556,30 +556,37 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         );
     }
 
-    if let Some(err) = &ui.error {
-        panel = panel.child(
-            row()
-                .key("browser-action-error")
-                .role("alert")
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(10.0)
-                .py(6.0)
-                .fill(p.status[1].surface)
-                .child(text(err.clone()).font(t.small).color(p.status[1].ink).wrap().grow(1.0).min_w(0.0))
-                .child(
-                    Button::<H>::new("browser-error-dismiss", "Dismiss browser error")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .icon(&lucide::X)
-                        .icon_only()
-                        .reduced(reduced)
-                        .on_press(|h: &mut H, _| h.browser_ui_mut().error = None)
-                        .build(&p, &t),
-                ),
-        );
+    // Before the first state read, or once the page itself shows it, the content area says why.
+    let page_error = tab.and_then(|tb| tb.error.as_deref());
+    let strip_error = ui.error.as_deref().filter(|err| state.is_some() && page_error != Some(*err));
+    if let Some(err) = strip_error {
+        if let Some(card) = crate::fault::action_fault(err, tab).and_then(|fault| host.browser_fault_card(&fault)) {
+            panel = panel.child(col().w_full().px(10.0).py(6.0).child(card));
+        } else {
+            panel = panel.child(
+                row()
+                    .key("browser-action-error")
+                    .role("alert")
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .fill(p.status[1].surface)
+                    .child(text(err.to_owned()).font(t.small).color(p.status[1].ink).wrap().grow(1.0).min_w(0.0))
+                    .child(
+                        Button::<H>::new("browser-error-dismiss", "Dismiss browser error")
+                            .variant(Variant::Transparent)
+                            .size(Size::Small)
+                            .icon(&lucide::X)
+                            .icon_only()
+                            .reduced(reduced)
+                            .on_press(|h: &mut H, _| h.browser_ui_mut().error = None)
+                            .build(&p, &t),
+                    ),
+            );
+        }
     }
 
     if ui.find_open
@@ -613,39 +620,11 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
     if let Some(tb) = tab
         && (tb.crashed || tb.error.is_some())
     {
-        let rid = tb.id.clone();
-        let heading = if tb.crashed { "This page stopped responding" } else { "This page could not be loaded" };
-        let detail = tb.error.as_deref().unwrap_or("Reload the page to continue.");
-        content = content
-            .items_center()
-            .justify_center()
-            .padding(24.0)
-            .gap(8.0)
-            .child(icon(&lucide::GLOBE, 24.0).color(p.text3))
-            .child(text(heading).font(t.strong).color(p.text))
-            .child(text(detail.to_owned()).font(t.small).color(p.text2).wrap())
-            .child(
-                Button::<H>::new("browser-reload-page-btn", "Reload page")
-                    .size(Size::Small)
-                    .reduced(reduced)
-                    .on_press(move |h: &mut H, tx: &mut Tx| {
-                        h.on_browser_command(
-                            BrowserPanelCommand::Reload { tab_id: rid.clone(), ignore_cache: false },
-                            tx,
-                        );
-                    })
-                    .build(&p, &t),
-            );
+        content = content.child(crate::fault::fault_page(host, crate::fault::page_fault(tb), reduced, &p, &t));
+    } else if let Some(err) = ui.error.as_deref().filter(|_| state.is_none()) {
+        content = content.child(crate::fault::fault_page(host, crate::fault::load_fault(err), reduced, &p, &t));
     } else if !ready {
-        content = content.child(browser_empty_state::<H>(
-            state,
-            ui.error.is_some(),
-            bot,
-            host.browser_agent_name(),
-            reduced,
-            &p,
-            &t,
-        ));
+        content = content.child(browser_empty_state::<H>(state, bot, host.browser_agent_name(), reduced, &p, &t));
     } else if annotation_open && let Some(editor) = ui_state.annotation.as_ref() {
         // NOTE O-browser5a2: the editor covers the page (the native view hides while it is open).
         content = content.child(crate::annotation::annotation_editor::<H>(editor, reduced, &p, &t));
@@ -935,7 +914,6 @@ fn commit_viewport_size<H: BrowserHost>(h: &mut H, dimension: aiden_browser::ui_
 
 fn browser_empty_state<H: BrowserHost>(
     state: Option<&BrowserState>,
-    load_failed: bool,
     bot: bool,
     agent_name: Option<&str>,
     reduced: bool,
@@ -943,24 +921,6 @@ fn browser_empty_state<H: BrowserHost>(
     t: &Type,
 ) -> El {
     let Some(st) = state else {
-        if load_failed {
-            return col()
-                .w_full()
-                .grow(1.0)
-                .items_center()
-                .justify_center()
-                .padding(24.0)
-                .gap(8.0)
-                .child(icon(&lucide::GLOBE, 24.0).color(p.text3))
-                .child(text("Couldn’t open the browser").font(t.strong).color(p.text))
-                .child(
-                    Button::<H>::new("browser-retry-load", "Try again")
-                        .size(Size::Small)
-                        .reduced(reduced)
-                        .on_press(|h: &mut H, tx: &mut Tx| h.on_browser_command(BrowserPanelCommand::RetryLoad, tx))
-                        .build(p, t),
-                );
-        }
         return col()
             .w_full()
             .grow(1.0)

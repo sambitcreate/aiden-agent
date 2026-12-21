@@ -405,3 +405,421 @@ impl ControllerInner {
         AppUpdateCheckResult::new(AppUpdateCheckOutcome::Ready)
     }
 }
+
+/// Percentage threshold above which a downloading snapshot renders as `Verifying…`
+/// until the updater transitions to `Ready`.
+pub const VERIFYING_PERCENT_THRESHOLD: f64 = 99.5;
+
+/// Where the manual update progress surface currently sits (`W3-3`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateWatchPhase {
+    /// No active manual check/download toast or pill.
+    #[default]
+    Idle,
+    /// Single persistent progress toast is open for `ticket`.
+    ShowingToast { ticket: u64 },
+    /// User dismissed the toast during an active check/download/verify; collapsed to a compact
+    /// titlebar pill for `ticket`.
+    TitlebarPill { ticket: u64 },
+}
+
+/// Stage displayed by the persistent manual update toast and compact titlebar pill.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum UpdateToastStage {
+    #[default]
+    Checking,
+    Downloading {
+        version: String,
+        percent: Option<f64>,
+        transferred: Option<f64>,
+        total: Option<f64>,
+    },
+    Verifying {
+        version: String,
+    },
+    Ready {
+        version: String,
+    },
+    UpToDate {
+        version: Option<String>,
+    },
+    Unavailable,
+    Error {
+        version: Option<String>,
+        error: crate::AppUpdateErrorKind,
+    },
+}
+
+impl UpdateToastStage {
+    /// Whether the stage represents active background work that should collapse to the titlebar
+    /// pill when the toast is dismissed instead of disappearing completely.
+    pub const fn is_in_flight(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading { .. } | Self::Verifying { .. })
+    }
+
+    /// Maps an [`AppUpdateSnapshot`] into the corresponding toast stage.
+    pub fn from_snapshot(snapshot: &AppUpdateSnapshot) -> Option<Self> {
+        match snapshot {
+            AppUpdateSnapshot::Idle { .. } => None,
+            AppUpdateSnapshot::Checking { .. } => Some(Self::Checking),
+            AppUpdateSnapshot::Downloading { version, percent, transferred, total } => {
+                let verifying = percent.is_some_and(|p| p >= VERIFYING_PERCENT_THRESHOLD)
+                    || matches!((transferred, total), (Some(tr), Some(tot)) if *tot > 0.0 && tr >= tot);
+                if verifying {
+                    Some(Self::Verifying { version: version.clone() })
+                } else {
+                    Some(Self::Downloading {
+                        version: version.clone(),
+                        percent: *percent,
+                        transferred: *transferred,
+                        total: *total,
+                    })
+                }
+            }
+            AppUpdateSnapshot::Ready { version } => Some(Self::Ready { version: version.clone() }),
+            AppUpdateSnapshot::Error { version, error } => {
+                Some(Self::Error { version: version.clone(), error: *error })
+            }
+        }
+    }
+}
+
+/// Action the caller should take when the user triggers a manual *Check for Updates*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualCheckAction {
+    /// Start a new update check bound to `ticket`.
+    StartNew { ticket: u64 },
+    /// An update watch is already active; pulse/focus the existing toast without starting a
+    /// duplicate check or creating a second toast.
+    FocusExisting { ticket: u64, pulse_count: u64 },
+}
+
+/// Formats download byte progress as `"Downloading X of Y MB"` when byte counts are known,
+/// falling back to percent or a generic downloading label.
+pub fn format_download_progress(transferred: Option<f64>, total: Option<f64>, percent: Option<f64>) -> String {
+    const MIB: f64 = 1_048_576.0;
+    if let (Some(tr), Some(tot)) = (transferred, total)
+        && tr.is_finite()
+        && tot.is_finite()
+        && tot > 0.0
+    {
+        let tr_mb = (tr.clamp(0.0, tot)) / MIB;
+        let tot_mb = tot / MIB;
+        return format!("Downloading {tr_mb:.1} of {tot_mb:.1} MB");
+    }
+    if let Some(p) = percent.filter(|p| p.is_finite()) {
+        return format!("Downloading update… {}%", p.clamp(0.0, 100.0).round() as u32);
+    }
+    "Downloading update…".to_owned()
+}
+
+/// Pure state machine driving the persistent update progress toast and compact titlebar pill
+/// over existing [`AppUpdateSnapshot`] updates (zero transport or network changes).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateWatch {
+    pub phase: UpdateWatchPhase,
+    pub stage: UpdateToastStage,
+    pub next_ticket: u64,
+    pub pulse_count: u64,
+    pub last_pulsed_ms: Option<i64>,
+    pub restarting: bool,
+}
+
+impl UpdateWatch {
+    /// Active ticket id while the toast or titlebar pill is open.
+    pub const fn active_ticket(&self) -> Option<u64> {
+        match self.phase {
+            UpdateWatchPhase::Idle => None,
+            UpdateWatchPhase::ShowingToast { ticket } | UpdateWatchPhase::TitlebarPill { ticket } => Some(ticket),
+        }
+    }
+
+    /// Whether the persistent progress toast is currently visible.
+    pub const fn showing_toast(&self) -> bool {
+        matches!(self.phase, UpdateWatchPhase::ShowingToast { .. })
+    }
+
+    /// Whether the collapsed titlebar pill is currently visible.
+    pub const fn showing_pill(&self) -> bool {
+        matches!(self.phase, UpdateWatchPhase::TitlebarPill { .. })
+    }
+
+    /// Begins or re-focuses a manual *Check for Updates* watch.
+    ///
+    /// - If a check, download, verification, or ready toast/pill is already active, expands (if
+    ///   collapsed) and pulses the existing toast without creating a duplicate.
+    /// - Otherwise opens a fresh persistent toast with a new ticket.
+    pub fn begin_manual_check(&mut self, snapshot: &AppUpdateSnapshot, now_ms: i64) -> ManualCheckAction {
+        if let Some(ticket) = self.active_ticket()
+            && (self.stage.is_in_flight() || matches!(self.stage, UpdateToastStage::Ready { .. }))
+        {
+            self.phase = UpdateWatchPhase::ShowingToast { ticket };
+            self.pulse_count = self.pulse_count.saturating_add(1);
+            self.last_pulsed_ms = Some(now_ms);
+            if let Some(next_stage) = UpdateToastStage::from_snapshot(snapshot) {
+                self.stage = next_stage;
+            }
+            return ManualCheckAction::FocusExisting { ticket, pulse_count: self.pulse_count };
+        }
+
+        self.next_ticket = self.next_ticket.saturating_add(1);
+        let ticket = self.next_ticket;
+        self.phase = UpdateWatchPhase::ShowingToast { ticket };
+        self.pulse_count = 0;
+        self.last_pulsed_ms = None;
+        self.restarting = false;
+        self.stage = match UpdateToastStage::from_snapshot(snapshot) {
+            Some(UpdateToastStage::Error { .. }) | None => UpdateToastStage::Checking,
+            Some(stage) => stage,
+        };
+        ManualCheckAction::StartNew { ticket }
+    }
+
+    /// Reconciles the watch with the latest [`AppUpdateSnapshot`].
+    pub fn sync_snapshot(&mut self, snapshot: &AppUpdateSnapshot) {
+        let Some(ticket) = self.active_ticket() else {
+            return;
+        };
+        match UpdateToastStage::from_snapshot(snapshot) {
+            Some(next_stage) => {
+                // Surface errors immediately by expanding back out of the titlebar pill so Retry
+                // is actionable.
+                if matches!(next_stage, UpdateToastStage::Error { .. }) {
+                    self.phase = UpdateWatchPhase::ShowingToast { ticket };
+                    self.restarting = false;
+                }
+                if !matches!(next_stage, UpdateToastStage::Ready { .. }) {
+                    self.restarting = false;
+                }
+                self.stage = next_stage;
+            }
+            None => {
+                // Keep terminal manual outcomes (`UpToDate` / `Unavailable`) visible until
+                // dismissed; if a collapsed pill returned to `Idle`, clear it.
+                if matches!(self.phase, UpdateWatchPhase::TitlebarPill { .. }) {
+                    self.phase = UpdateWatchPhase::Idle;
+                    self.restarting = false;
+                }
+            }
+        }
+    }
+
+    /// Settles a manual update check outcome into the active watch ticket.
+    pub fn finish_check(
+        &mut self,
+        outcome: AppUpdateCheckOutcome,
+        snapshot: &AppUpdateSnapshot,
+        current_version: Option<&str>,
+    ) {
+        let Some(ticket) = self.active_ticket() else {
+            return;
+        };
+        match outcome {
+            AppUpdateCheckOutcome::UpToDate => {
+                self.phase = UpdateWatchPhase::ShowingToast { ticket };
+                self.stage = UpdateToastStage::UpToDate { version: current_version.map(str::to_owned) };
+                self.restarting = false;
+            }
+            AppUpdateCheckOutcome::Unavailable => {
+                self.phase = UpdateWatchPhase::ShowingToast { ticket };
+                self.stage = UpdateToastStage::Unavailable;
+                self.restarting = false;
+            }
+            AppUpdateCheckOutcome::Ready => {
+                self.sync_snapshot(snapshot);
+            }
+            AppUpdateCheckOutcome::Failed => {
+                self.phase = UpdateWatchPhase::ShowingToast { ticket };
+                self.restarting = false;
+                self.stage = match UpdateToastStage::from_snapshot(snapshot) {
+                    Some(err @ UpdateToastStage::Error { .. }) => err,
+                    _ => UpdateToastStage::Error { version: None, error: crate::AppUpdateErrorKind::CheckFailed },
+                };
+            }
+        }
+    }
+
+    /// Dismisses the toast: collapses into the titlebar pill while a check/download/verify is in
+    /// flight, or closes completely on terminal states (`Ready`, `UpToDate`, `Unavailable`, `Error`).
+    pub fn dismiss(&mut self) {
+        match self.phase {
+            UpdateWatchPhase::ShowingToast { ticket } if self.stage.is_in_flight() => {
+                self.phase = UpdateWatchPhase::TitlebarPill { ticket };
+            }
+            UpdateWatchPhase::ShowingToast { .. } | UpdateWatchPhase::TitlebarPill { .. } => {
+                self.phase = UpdateWatchPhase::Idle;
+                self.restarting = false;
+            }
+            UpdateWatchPhase::Idle => {}
+        }
+    }
+
+    /// Re-opens the persistent toast when the user clicks the compact titlebar pill.
+    pub fn expand_from_pill(&mut self) -> bool {
+        if let UpdateWatchPhase::TitlebarPill { ticket } = self.phase {
+            self.phase = UpdateWatchPhase::ShowingToast { ticket };
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Compact label for the titlebar pill (`Updating 67%`, `Verifying…`, `Checking…`,
+    /// `Update ready`), or `None` when not collapsed to the pill.
+    pub fn pill_label(&self) -> Option<String> {
+        if !self.showing_pill() {
+            return None;
+        }
+        match &self.stage {
+            UpdateToastStage::Checking => Some("Checking…".to_owned()),
+            UpdateToastStage::Downloading { percent: Some(p), .. } if p.is_finite() => {
+                Some(format!("Updating {}%", p.clamp(0.0, 100.0).round() as u32))
+            }
+            UpdateToastStage::Downloading { .. } => Some("Updating…".to_owned()),
+            UpdateToastStage::Verifying { .. } => Some("Verifying…".to_owned()),
+            UpdateToastStage::Ready { .. } => Some("Update ready".to_owned()),
+            UpdateToastStage::UpToDate { .. } | UpdateToastStage::Unavailable | UpdateToastStage::Error { .. } => None,
+        }
+    }
+
+    /// Progress fraction (`0.0..=1.0`) for the 3 pt progress bar during downloading/verifying.
+    pub fn progress_fraction(&self) -> Option<f32> {
+        match &self.stage {
+            UpdateToastStage::Downloading { percent, transferred, total, .. } => {
+                if let Some(p) = percent.filter(|p| p.is_finite()) {
+                    Some((p.clamp(0.0, 100.0) / 100.0) as f32)
+                } else if let (Some(tr), Some(tot)) = (transferred, total)
+                    && tr.is_finite()
+                    && tot.is_finite()
+                    && *tot > 0.0
+                {
+                    Some((tr.clamp(0.0, *tot) / *tot) as f32)
+                } else {
+                    Some(0.0)
+                }
+            }
+            UpdateToastStage::Verifying { .. } => Some(1.0),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::{ManualCheckAction, UpdateToastStage, UpdateWatch, UpdateWatchPhase, format_download_progress};
+    use crate::{AppUpdateCheckOutcome, AppUpdateErrorKind, AppUpdateSnapshot};
+
+    #[test]
+    fn manual_check_progress_collapse_expand_and_ready_lifecycle() {
+        let mut watch = UpdateWatch::default();
+        assert_eq!(watch.phase, UpdateWatchPhase::Idle);
+        assert_eq!(watch.pill_label(), None);
+
+        let idle = AppUpdateSnapshot::Idle { version: None };
+        assert_eq!(watch.begin_manual_check(&idle, 1_000), ManualCheckAction::StartNew { ticket: 1 });
+        assert_eq!(watch.phase, UpdateWatchPhase::ShowingToast { ticket: 1 });
+        assert_eq!(watch.stage, UpdateToastStage::Checking);
+
+        // Downloading updates progress and bytes label.
+        let dl = AppUpdateSnapshot::Downloading {
+            version: "0.73.0".to_owned(),
+            percent: Some(67.2),
+            transferred: Some(12.0 * 1_048_576.0),
+            total: Some(18.0 * 1_048_576.0),
+        };
+        watch.sync_snapshot(&dl);
+        assert!(matches!(watch.stage, UpdateToastStage::Downloading { .. }));
+        assert_eq!(
+            format_download_progress(Some(12.0 * 1_048_576.0), Some(18.0 * 1_048_576.0), Some(67.2)),
+            "Downloading 12.0 of 18.0 MB"
+        );
+
+        // Dismiss during download collapses to titlebar pill.
+        watch.dismiss();
+        assert_eq!(watch.phase, UpdateWatchPhase::TitlebarPill { ticket: 1 });
+        assert_eq!(watch.pill_label().as_deref(), Some("Updating 67%"));
+
+        // Reaching 100% transitions to Verifying… while staying collapsed in pill.
+        let verifying = AppUpdateSnapshot::Downloading {
+            version: "0.73.0".to_owned(),
+            percent: Some(100.0),
+            transferred: Some(18.0 * 1_048_576.0),
+            total: Some(18.0 * 1_048_576.0),
+        };
+        watch.sync_snapshot(&verifying);
+        assert_eq!(watch.stage, UpdateToastStage::Verifying { version: "0.73.0".to_owned() });
+        assert_eq!(watch.pill_label().as_deref(), Some("Verifying…"));
+
+        // Clicking pill re-expands toast.
+        assert!(watch.expand_from_pill());
+        assert_eq!(watch.phase, UpdateWatchPhase::ShowingToast { ticket: 1 });
+        assert_eq!(watch.pill_label(), None);
+
+        // Ready state settles; dismissing terminal Ready closes to Idle.
+        let ready = AppUpdateSnapshot::Ready { version: "0.73.0".to_owned() };
+        watch.sync_snapshot(&ready);
+        assert_eq!(watch.stage, UpdateToastStage::Ready { version: "0.73.0".to_owned() });
+        watch.dismiss();
+        assert_eq!(watch.phase, UpdateWatchPhase::Idle);
+    }
+
+    #[test]
+    fn duplicate_manual_check_deduplicates_and_pulses_existing_toast() {
+        let mut watch = UpdateWatch::default();
+        let checking = AppUpdateSnapshot::Checking { version: None };
+        assert_eq!(watch.begin_manual_check(&checking, 1_000), ManualCheckAction::StartNew { ticket: 1 });
+
+        // Collapse to pill, then click Check for Updates again: expands & pulses same ticket.
+        watch.dismiss();
+        assert_eq!(watch.phase, UpdateWatchPhase::TitlebarPill { ticket: 1 });
+        assert_eq!(
+            watch.begin_manual_check(&checking, 2_000),
+            ManualCheckAction::FocusExisting { ticket: 1, pulse_count: 1 }
+        );
+        assert_eq!(watch.phase, UpdateWatchPhase::ShowingToast { ticket: 1 });
+        assert_eq!(watch.pulse_count, 1);
+        assert_eq!(watch.last_pulsed_ms, Some(2_000));
+
+        // Repeat click while toast is already showing pulses again without creating ticket 2.
+        assert_eq!(
+            watch.begin_manual_check(&checking, 2_500),
+            ManualCheckAction::FocusExisting { ticket: 1, pulse_count: 2 }
+        );
+        assert_eq!(watch.active_ticket(), Some(1));
+    }
+
+    #[test]
+    fn error_expands_from_pill_and_terminal_outcomes_dismiss_to_idle() {
+        let mut watch = UpdateWatch::default();
+        let checking = AppUpdateSnapshot::Checking { version: None };
+        watch.begin_manual_check(&checking, 100);
+        watch.dismiss();
+        assert!(watch.showing_pill());
+
+        let err = AppUpdateSnapshot::Error { version: None, error: AppUpdateErrorKind::DownloadFailed };
+        watch.sync_snapshot(&err);
+        assert!(watch.showing_toast(), "errors must expand out of pill so Retry is visible");
+        assert_eq!(watch.stage, UpdateToastStage::Error { version: None, error: AppUpdateErrorKind::DownloadFailed });
+
+        // Retrying after error starts a new ticket.
+        assert_eq!(watch.begin_manual_check(&err, 200), ManualCheckAction::StartNew { ticket: 2 });
+        watch.finish_check(AppUpdateCheckOutcome::UpToDate, &AppUpdateSnapshot::Idle { version: None }, Some("0.72.0"));
+        assert_eq!(watch.stage, UpdateToastStage::UpToDate { version: Some("0.72.0".to_owned()) });
+        watch.dismiss();
+        assert_eq!(watch.phase, UpdateWatchPhase::Idle);
+
+        // Unavailable outcome on source build settles cleanly and dismisses to Idle.
+        assert_eq!(
+            watch.begin_manual_check(&AppUpdateSnapshot::Idle { version: None }, 300),
+            ManualCheckAction::StartNew { ticket: 3 }
+        );
+        watch.finish_check(
+            AppUpdateCheckOutcome::Unavailable,
+            &AppUpdateSnapshot::Idle { version: None },
+            Some("0.72.0"),
+        );
+        assert_eq!(watch.stage, UpdateToastStage::Unavailable);
+        watch.dismiss();
+        assert_eq!(watch.phase, UpdateWatchPhase::Idle);
+    }
+}

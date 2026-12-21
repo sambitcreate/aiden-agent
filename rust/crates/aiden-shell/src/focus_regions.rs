@@ -11,6 +11,10 @@
 use aiden_shell_core::focus::{FOCUS_REGIONS, FocusRegion, cycle_focus_region};
 use rune::{Key, KeyEvent, Tx};
 
+/// How a screen-reader user leaves an area. Spoken as the description of each area's landmark, so
+/// the way out of a pane is heard on the way in.
+pub const AREA_HINT: &str = "Press F6 for the next area, or Shift F6 for the previous one.";
+
 /// One area on this page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionSpec {

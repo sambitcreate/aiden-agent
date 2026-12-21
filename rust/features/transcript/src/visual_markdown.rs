@@ -229,6 +229,7 @@ pub(crate) fn view<H: TranscriptHost + 'static>(
     math: Math,
     theme: &MarkdownTheme,
 ) -> El {
+    let source = if draft { crate::visuals::holdback_streaming_ui_fence(source) } else { source };
     let mut doc = col().key(key.to_owned()).w_full().min_w(0.0);
     let mut run: Vec<String> = Vec::new();
     let flush = |run: &mut Vec<String>, doc: El, index: usize| {

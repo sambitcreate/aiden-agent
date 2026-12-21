@@ -1098,3 +1098,60 @@ fn settings_search_opens_the_tab_that_matched_the_links_row_on_appearance_and_bo
     app.wait_until("Approvals tab selected", |a| a.has_state("tab", "Approvals", "selected"));
     app.wait_until("Bot messaging in viewport", |a| in_viewport(a, "switch", "Bot messaging"));
 }
+
+/// Every indexed row opens in the real app: its page draws the row (or, while its state hides
+/// it, the row's stand-in), any disclosure around it opens, and the light lands on it in view.
+/// A renamed row key or a row that moved to another page fails here.
+#[test]
+fn every_searchable_setting_opens_lit_and_in_view() {
+    use aiden_feature_settings::SettingsHost as _;
+    use aiden_feature_settings::reveal;
+
+    let mut app = launched();
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    let index = aiden_feature_settings::search::search_index(app.state());
+    let entries: Vec<_> = index.entries().cloned().collect();
+    assert!(entries.len() > 150, "only {} rows are searchable", entries.len());
+
+    let find = |app: &AppHarness, key: &str| {
+        app.h
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+    };
+    let lit_on = |app: &AppHarness, key: &str| {
+        let wash = find(app, &reveal::wash_key(app.state()));
+        wash.zip(find(app, key)).is_some_and(|(wash, row)| {
+            let mut sides = wash.rect.iter().zip(row.rect);
+            sides.all(|(a, b)| (a - b).abs() < 1.0)
+        })
+    };
+    let in_view = |app: &AppHarness| {
+        let Some(wash) = find(app, &reveal::wash_key(app.state())).map(|e| e.rect) else { return false };
+        let content = find(app, CONTENT_KEY).expect("the content").rect;
+        // A section taller than the page opens at its top.
+        let middle = wash[1] + wash[3].min(content[3]) / 2.0;
+        (content[1]..content[1] + content[3]).contains(&middle)
+    };
+    let mut problems = Vec::new();
+    let mut stand_ins = Vec::new();
+    for entry in entries {
+        let target = entry.clone();
+        app.h.update(move |s, tx| reveal::reveal_row(s, &target, tx));
+        assert_eq!(app.state().settings_ui().section, entry.section);
+        // The light lasts longer than this wait, and a jump on the open page glides.
+        let landed = app.try_wait_until(1_500, &|a| {
+            in_view(a) && (lit_on(a, &entry.row_key) || entry.fallback_key.is_some_and(|key| lit_on(a, key)))
+        });
+        if !landed {
+            let wash = find(&app, &reveal::wash_key(app.state())).map(|e| e.rect);
+            let row = find(&app, &entry.row_key).map(|e| e.rect);
+            problems.push(format!("{} on {:?}: light {wash:?}, row {row:?}", entry.id, entry.section));
+        } else if !lit_on(&app, &entry.row_key) {
+            stand_ins.push(entry.id.to_string());
+        }
+    }
+    println!("stand-ins: {stand_ins:?}");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

@@ -390,8 +390,7 @@ pub(crate) fn land_remote_chat(app: &mut App, request_id: u64, result: Result<St
     }
     let route = app.bots_ui.sidebar.route.clone();
     if let Some(crate::peers::PeerRoute::Chat { host_id, chat_id }) = crate::peers::parse_peer_route(&route) {
-        app.peers.open_remote_chat(&host_id, &chat_id);
-        app.navigate(Route::parse(&route));
+        crate::remote_chat::hold::open(app, &host_id, &chat_id, None);
     }
     app.sync();
 }

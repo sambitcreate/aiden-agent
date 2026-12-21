@@ -1,7 +1,8 @@
 //! `ProvidersHost`: the Settings → Providers page, its worker requests and the chooser's page.
 
+use aiden_feature_devices::DevicesHost as _;
 use aiden_feature_providers::{CatalogStatus, ProvidersHost, ProvidersLoad, ProvidersRequest, ProvidersUi, RequestId};
-use aiden_feature_settings::Look;
+use aiden_feature_settings::{Look, PageRegistry};
 use aiden_json::Value;
 use aiden_settings_core::SettingsSection;
 use rune::El;
@@ -12,6 +13,14 @@ use crate::app::App;
 pub(super) fn providers_page(s: &App, _section: SettingsSection, look: &Look) -> El {
     let look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
     aiden_feature_providers::providers_page(s, &look)
+}
+
+/// How a settings search opens the disclosures on pages other features own.
+pub(super) fn with_disclosures(mut registry: PageRegistry<App>) -> PageRegistry<App> {
+    registry
+        .register_disclosure(aiden_feature_providers::page::ADVANCED_KEY, |s| s.providers_ui.advanced_open = true)
+        .register_disclosure("sim-helper-tools-summary", |s| s.devices_ui_mut().helper_tools_open = Some(true));
+    registry
 }
 
 /// Reads the icon file the person picked, never more than the form accepts.

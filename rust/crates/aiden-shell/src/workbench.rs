@@ -498,6 +498,7 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
         .key(panel.key)
         .role("complementary")
         .label(panel.label)
+        .description_static(crate::focus_regions::AREA_HINT)
         .fill(if inline { p.window_base } else { p.popover })
         .w(if open { layout.width as f32 } else { 0.0 })
         .child(divider)

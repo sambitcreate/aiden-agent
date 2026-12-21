@@ -19,6 +19,8 @@ pub const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000;
 /// `MAIN_MEMORY_BUSY_TIMEOUT_MS`: the desktop caps lock waits so a CLI write cannot stall it.
 pub const MAIN_MEMORY_BUSY_TIMEOUT_MS: u64 = 100;
 pub(crate) const MAX_ALWAYS_ON: i64 = 12;
+/// The most chats one [`MemoryReader::search_chat_messages`] call returns.
+pub const MAX_CHAT_MESSAGE_HITS: usize = 50;
 
 /// Errors from the memory reader. Messages match TS where TS has one.
 #[derive(Debug, thiserror::Error)]
@@ -184,6 +186,17 @@ pub struct MemoryRecallResult {
     pub rank: f64,
 }
 
+/// A chat's best-matching indexed message ([`MemoryReader::search_chat_messages`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessageHit {
+    /// The chat.
+    pub chat_id: String,
+    /// The message.
+    pub message_id: String,
+    /// The indexed start of the message.
+    pub text: String,
+}
+
 fn fact_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryFact> {
     let provenance_kind: String = row.get("provenance_kind")?;
     // Databases from before the first migration have no source_turn_id column.
@@ -219,19 +232,30 @@ fn fact_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryFact> {
 
 /// `ftsQuery`: up to 12 distinct letter/number runs of 2+ characters, quoted and OR-ed.
 pub fn fts_query(value: &str) -> Option<String> {
+    let terms = fts_terms(value)?;
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// A search-as-you-type query: every term must start a word, so results narrow with each key.
+fn fts_prefix_query(value: &str) -> Option<String> {
+    let terms = fts_terms(value)?;
+    (!terms.is_empty()).then(|| terms.iter().map(|t| format!("{t}*")).collect::<Vec<_>>().join(" AND "))
+}
+
+fn fts_terms(value: &str) -> Option<Vec<String>> {
     static TERM: std::sync::LazyLock<Option<regex::Regex>> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}]{2,}").ok());
     let normalized = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(value).to_lowercase();
     let term = TERM.as_ref()?;
     let mut seen = std::collections::HashSet::new();
-    let quoted: Vec<String> = term
-        .find_iter(&normalized)
-        .take(12)
-        .map(|m| m.as_str().to_owned())
-        .filter(|t| seen.insert(t.clone()))
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-        .collect();
-    (!quoted.is_empty()).then(|| quoted.join(" OR "))
+    Some(
+        term.find_iter(&normalized)
+            .take(12)
+            .map(|m| m.as_str().to_owned())
+            .filter(|t| seen.insert(t.clone()))
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect(),
+    )
 }
 
 /// Pragmas of a [`MemoryReader`] connection (see [`MemoryReader::connection_pragmas`]).
@@ -376,6 +400,48 @@ impl MemoryReader {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// The best-matching indexed message of each chat `accept` admits, best first, at most
+    /// `limit` (up to [`MAX_CHAT_MESSAGE_HITS`]) chats. Every term of `query` must start a word of
+    /// the message. Reads the transcript index `recall_memory` keeps and nothing else; a missing
+    /// database, or one from before the index, has no hits.
+    pub fn search_chat_messages(
+        &self,
+        query: &str,
+        limit: usize,
+        mut accept: impl FnMut(&str) -> bool,
+    ) -> Result<Vec<ChatMessageHit>, MemoryError> {
+        let Some(fts) = fts_prefix_query(query) else { return Ok(Vec::new()) };
+        let Some(db) = self.connection()? else { return Ok(Vec::new()) };
+        let indexed: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'memory_documents_fts')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !indexed {
+            return Ok(Vec::new());
+        }
+        let mut statement = db.prepare(
+            "SELECT memory_documents.source_chat_id, memory_documents.source_id, memory_documents.normalized_text
+             FROM memory_documents_fts JOIN memory_documents ON memory_documents.rowid = memory_documents_fts.rowid
+             WHERE memory_documents_fts MATCH ?1 AND memory_documents.kind = 'transcript'
+               AND memory_documents.scope_kind = 'workspace'
+             ORDER BY bm25(memory_documents_fts) ASC, memory_documents.updated_at DESC, memory_documents.id ASC",
+        )?;
+        let limit = limit.min(MAX_CHAT_MESSAGE_HITS);
+        let mut seen = std::collections::HashSet::new();
+        let mut hits = Vec::new();
+        let mut rows = statement.query(params![fts])?;
+        while hits.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            let chat_id: String = row.get(0)?;
+            if !seen.insert(chat_id.clone()) || !accept(&chat_id) {
+                continue;
+            }
+            hits.push(ChatMessageHit { chat_id, message_id: row.get(1)?, text: row.get(2)? });
+        }
+        Ok(hits)
     }
 }
 

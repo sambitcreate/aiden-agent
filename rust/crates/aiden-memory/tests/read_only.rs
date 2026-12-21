@@ -151,3 +151,57 @@ fn fts_queries_quote_distinct_terms_like_the_ts_helper() {
     assert_eq!(fts_query("Tabs, TABS and \"x\" ２０２６").as_deref(), Some("\"tabs\" OR \"and\" OR \"2026\""));
     assert_eq!(fts_query("a ! ?"), None);
 }
+
+fn seed_documents(root: &std::path::Path, documents: &[(&str, &str, &str, &str)]) {
+    let db = Connection::open(root.join("memory-v1.sqlite")).unwrap();
+    db.execute_batch(include_str!("memory-schema.sql")).unwrap();
+    for (index, (kind, chat, message, text)) in documents.iter().enumerate() {
+        db.execute(
+            "INSERT INTO memory_documents (id, scope_kind, scope_id, kind, normalized_text, source_chat_id, source_id, updated_at)
+             VALUES (?1, 'workspace', ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![format!("d{index}"), format!("ws-{index}"), kind, text, chat, message, index as i64],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn chat_message_search_finds_word_starts_in_every_workspace_once_per_admitted_chat() {
+    let temp = tempfile::tempdir().unwrap();
+    let reader = MemoryReader::new(temp.path(), 100, Arc::new(FakeClock::new(1_000)));
+    assert_eq!(reader.search_chat_messages("rollback", 8, |_| true).unwrap(), [], "no database yet");
+
+    seed_documents(
+        temp.path(),
+        &[
+            ("transcript", "chat-a", "m1", "The rollback plan covers staging."),
+            (
+                "transcript",
+                "chat-a",
+                "m2",
+                "Rollback again: a much longer message about the rollback and staging order.",
+            ),
+            ("transcript", "chat-b", "m3", "Déploiement: staging needs a roll back first."),
+            ("artifact", "chat-c", "x1", "Attachment rollback-plan.pdf; type application/pdf; 12 bytes."),
+            ("transcript", "chat-d", "m4", "Staging rollback of the bot."),
+        ],
+    );
+    let chats = |query: &str| -> Vec<String> {
+        let mut hits: Vec<String> = reader
+            .search_chat_messages(query, 8, |chat| chat != "chat-d")
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.chat_id)
+            .collect();
+        hits.sort();
+        hits
+    };
+    assert_eq!(chats("rollb"), ["chat-a"], "one row per chat, no artifact, nothing the caller refuses");
+    assert_eq!(chats("roll stag"), ["chat-a", "chat-b"], "each term starts a word, in any order");
+    assert_eq!(chats("rollback production"), [""; 0], "every term must match");
+    assert_eq!(chats("deploiement"), ["chat-b"], "accents fold");
+    assert_eq!(chats("back\" (staging* NEAR"), [""; 0], "FTS syntax in a query is only text");
+    assert_eq!(chats("\"back\"* (staging)"), ["chat-b"], "quotes and operators are dropped");
+    assert_eq!(chats("a"), [""; 0], "one letter searches nothing");
+    assert_eq!(reader.search_chat_messages("staging", 1, |_| true).unwrap().len(), 1, "the limit bounds the rows");
+}
