@@ -1416,6 +1416,8 @@ pub fn app_more_menu<S: 'static>(
                 let fid_press = frame_id.clone();
                 row_el = row_el
                     .aria_disabled(true)
+                    // Its press says why the action is refused.
+                    .aria_disabled_pressable(true)
                     .opacity(DISABLED_OPACITY)
                     .on_hover_change(move |s: &mut S, inside: bool, _| {
                         let st = access(s);
@@ -1424,7 +1426,7 @@ pub fn app_more_menu<S: 'static>(
                             st.close_sub();
                         }
                     })
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         dispatch_plain_action(
                             s,
                             AppMoreAction::AdoptLocked { frame_id: fid_press.clone() },
@@ -1441,9 +1443,7 @@ pub fn app_more_menu<S: 'static>(
                             st.open_submenu(sub, None, tx);
                         }
                     })
-                    .on_press_tx(move |s: &mut S, tx| {
-                        access(s).open_submenu(sub, None, tx);
-                    });
+                    .on_press(move |s: &mut S, tx: &mut Tx| access(s).open_submenu(sub, None, tx));
             } else {
                 let id_press = item.id.clone();
                 let p_press = prefix.to_owned();
@@ -1457,7 +1457,7 @@ pub fn app_more_menu<S: 'static>(
                             st.close_sub();
                         }
                     })
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         activate_more_item(
                             s,
                             &id_press,
@@ -2018,7 +2018,7 @@ fn render_more_submenu<S: 'static>(
             .on_hover_change(move |s: &mut S, inside: bool, _| {
                 access(s).sub_menu.hover(inside.then_some(idx));
             })
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 act_press(s, &id, tx.focus_visible(), tx);
             });
         sub_col = sub_col.child(row_el);

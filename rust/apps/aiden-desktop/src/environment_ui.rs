@@ -2428,7 +2428,7 @@ fn files_tab_body(s: &App) -> El {
         } else if entry.kind == WorkspaceFileKind::Symlink {
             row_el = row_el.disabled(true).opacity(0.45);
         } else {
-            row_el = row_el.on_press_tx(move |s: &mut App, tx| {
+            row_el = row_el.on_press(move |s: &mut App, tx: &mut Tx| {
                 expand_file_ancestors(&path, &mut s.environment_ui.files_expanded);
                 s.open_workspace_file(&path, tx);
             });
@@ -2958,7 +2958,7 @@ fn branch_picker_popover(s: &App) -> El {
                 if show_create && list_has_no_branch_match {
                     item = item.fill(p.list_selection);
                 }
-                item = item.hover_fill(p.list_selection).on_press_tx(move |s: &mut App, tx| {
+                item = item.hover_fill(p.list_selection).on_press(move |s: &mut App, tx: &mut Tx| {
                     s.environment_ui.create_branch_open = true;
                     s.environment_ui.new_branch_name = TextEdit::new(&q);
                     tx.focus(NEW_BRANCH_NAME_KEY, false);
@@ -2985,7 +2985,7 @@ fn branch_picker_popover(s: &App) -> El {
             if create_disabled {
                 item = item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
             } else {
-                item = item.hover_fill(p.list_hover).on_press_tx(move |s: &mut App, tx| {
+                item = item.hover_fill(p.list_hover).on_press(move |s: &mut App, tx: &mut Tx| {
                     s.environment_ui.create_worktree_open = true;
                     s.environment_ui.new_branch_name = TextEdit::new(&q);
                     tx.focus(NEW_WORKTREE_NAME_KEY, false);

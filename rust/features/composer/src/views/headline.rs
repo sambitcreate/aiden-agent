@@ -50,7 +50,7 @@ pub fn new_chat_headline<S: 'static>(
             .px(2.0)
             .radius(RADII.sm)
             .hover_fill(p.list_hover)
-            .on_press_tx(move |s: &mut S, tx| f(s, tx)),
+            .on_press(move |s: &mut S, tx: &mut Tx| f(s, tx)),
         None => text(shown.clone()).font(name_style).color(p.text).spans(semibold(&shown)),
     };
     row()

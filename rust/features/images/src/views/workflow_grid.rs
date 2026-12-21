@@ -116,7 +116,7 @@ fn card<H: ImagesHost>(
         .focusable(true)
         .focus_default(&p)
         .press_on_return()
-        .on_press_tx(on::<H>(move |ui, _| ui.open_workflow(&id)));
+        .on_press(on::<H>(move |ui, _| ui.open_workflow(&id)));
     if !meta.is_empty() {
         opens = opens.description(meta);
     }

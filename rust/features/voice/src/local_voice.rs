@@ -752,7 +752,7 @@ fn model_manager_view<S: 'static>(
                 .hover_fill(p.control_hover)
                 .focus_default(p)
                 .child(icon(&lucide::X, 14.0).color(p.text3))
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                     access(s).query.clear();
                     tx.focus("local-models-search-input".to_owned(), false);
                 }),

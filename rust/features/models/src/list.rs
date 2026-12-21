@@ -594,7 +594,7 @@ fn model_row<H: ModelsHost + 'static>(
     let (hover_value, press_value) = (value.clone(), value);
     item.child(pin)
         .on_hover(move |s: &mut H| (props.ui_mut)(s).preview = Some(hover_value.clone()))
-        .on_press_tx(move |s: &mut H, tx| activate(s, &props, &press_value, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| activate(s, &props, &press_value, tx))
 }
 
 /// The list section: filter, rows, Show more and the live regions.
@@ -701,7 +701,7 @@ pub fn model_list<H: ModelsHost + 'static>(
                 .child(text(title.clone()).font(small_strong_plain(t)).color(p.text).grow(1.0).min_w(0.0).truncate())
                 .child(text(detail.clone()).font(t.small).color(p.text3))
                 .on_hover(move |s: &mut H| (props.ui_mut)(s).preview = Some(SHOW_MORE_MODELS.to_owned()))
-                .on_press_tx(move |s: &mut H, tx| activate(s, &props, SHOW_MORE_MODELS, tx)),
+                .on_press(move |s: &mut H, tx: &mut Tx| activate(s, &props, SHOW_MORE_MODELS, tx)),
         );
     }
     let count = ui.count_announcement(host.now_ms()).to_owned();

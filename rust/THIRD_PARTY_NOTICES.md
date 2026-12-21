@@ -6,9 +6,8 @@ pulled from crates.io and git keep their own licences in their sources; `Cargo.l
 ## opencode-rune: `crates/net-trust`
 
 `rust/crates/aiden-net-trust` is a copy of opencode-rune's `crates/net-trust`, adapted only in
-its crate name and the WebSocket client builder (explicit ring provider). The workspace's Rune
-pin block and `[patch.crates-io]` block in `rust/Cargo.toml` and parts of `clippy.toml` and the
-lint table are also taken from opencode-rune.
+its crate name and the WebSocket client builder (explicit ring provider). Parts of
+`rust/Cargo.toml` (build profiles, lint table) and `clippy.toml` are also taken from opencode-rune.
 
 ```text
 MIT License

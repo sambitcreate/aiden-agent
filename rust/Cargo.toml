@@ -276,12 +276,45 @@ publish = false
 
 [workspace.dependencies]
 # ---------------------------------------------------------------------------------------------
-# Rune pin block: copied verbatim from opencode-rune `Cargo.toml` (master plan Appendix B).
-# Keep every rev equal. Members add features locally (aiden-desktop: native-file-dialog,
-# hunspell, tooling; aiden-markdown: rune-kit markdown).
-rune = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9", default-features = false, features = ["accessibility", "dbus", "metal-backend", "svg"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+# Rune pin block (same rev as opencode-rune). Keep every rev equal. Members add features locally
+# (aiden-desktop: native-file-dialog, hunspell, tooling and the platform ones; aiden-rune-test:
+# devtools; aiden-markdown: rune-kit markdown). This rev needs no `[patch.crates-io]`.
+#
+# Rune gates what used to be always on, and a missing feature is silent (no blur, no text editing,
+# an image that does not decode), so everything the app relies on is named here. New at this pin:
+# cpu-boot, partial-damage, retained-paint, uber-shaders, virtual-list.
+rune = { git = "https://github.com/anomalyco/rune", rev = "4742921e0157d2570791a668f265fe8e48da3707", default-features = false, features = [
+    "aat",
+    "accessibility",
+    "animated",
+    "autohint",
+    "bmp",
+    "cpu-boot",
+    "dbus",
+    "desktop-shell",
+    "gif",
+    "icc",
+    "ico",
+    "jpeg",
+    "json",
+    "layer-effects",
+    "media",
+    "metal-backend",
+    "partial-damage",
+    "png",
+    "retained-paint",
+    "svg",
+    "svg-raster",
+    "svg-text",
+    "text-edit",
+    "text-full",
+    "tt-hinting",
+    "uber-shaders",
+    "virtual-list",
+    "webp",
+] }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "4742921e0157d2570791a668f265fe8e48da3707", features = ["menu"] }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "4742921e0157d2570791a668f265fe8e48da3707" }
 # ---------------------------------------------------------------------------------------------
 
 # Workspace members (path dependencies).
@@ -486,19 +519,6 @@ tempfile = "3.27.0"
 jsonschema = { version = "0.64.1", default-features = false }
 pretty_assertions = "1.4.1"
 
-[patch.crates-io]
-# Rune's patched crates at the Rune rev pinned above (copied from opencode-rune; keep the rev
-# equal to the `rune` rev). A dependency's `[patch]` does not apply to the workspace that depends
-# on it, so an app that builds Rune patches them too.
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
-
 # Workspace crates keep line tables only: backtraces and profilers still resolve file:line, with
 # far less debuginfo to write and link than full `debug = true`.
 [profile.dev]
@@ -537,13 +557,20 @@ opt-level = 0
 [profile.dev.package.pkg-config]
 opt-level = 0
 
-[profile.dev.package.rune]
+# Rune's crates that lay out, shape, rasterise and paint every frame (`rune` itself is a facade).
+[profile.dev.package.rune-paint]
+opt-level = 3
+[profile.dev.package.rune-render-core]
+opt-level = 3
+[profile.dev.package.rune-cpu-boot]
+opt-level = 3
+[profile.dev.package.rune-shape]
 opt-level = 3
 [profile.dev.package.rune-text]
 opt-level = 3
-[profile.dev.package.rune-image]
+[profile.dev.package.rune-text-raster]
 opt-level = 3
-[profile.dev.package.parley_engine]
+[profile.dev.package.rune-image]
 opt-level = 3
 [profile.dev.package.image]
 opt-level = 3

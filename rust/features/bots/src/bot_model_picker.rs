@@ -447,7 +447,7 @@ pub fn bot_model_picker<H: BotModelPickerHost>(
             if !usable {
                 option = option.opacity(aiden_ui::components::DISABLED_OPACITY);
             } else {
-                option = option.on_press_tx(move |s: &mut H, _tx| {
+                option = option.on_press(move |s: &mut H, _tx: &mut rune::Tx| {
                     s.picker_select(&provider_id, &model_id);
                     s.picker_state_mut().set_open(false);
                 });

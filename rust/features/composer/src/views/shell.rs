@@ -1695,7 +1695,7 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
                             }
                         }
                     })
-                    .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_command(h, &session, &command, tx))
+                    .on_press(move |h: &mut H, tx: &mut Tx| pick_command(h, &session, &command, tx))
                     .child(row().w(28.0).h(28.0).items_center().justify_center().child(
                         icon(command_icon(command.icon), 18.0).color(if on { p.text } else { p.text2 }).a11y_hidden(),
                     ))
@@ -1803,7 +1803,7 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
                                 }
                             }
                         })
-                        .on_press_tx({
+                        .on_press({
                             let skill = skill.clone();
                             move |h: &mut H, tx: &mut Tx| pick_skill(h, &session, &skill, tx)
                         })
@@ -2345,7 +2345,7 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
                         .focus_fill(p.list_selection)
                         .no_focus_ring()
                         .child(icon(&lucide::X, 14.0).color(p.text3).a11y_hidden())
-                        .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                        .on_press(move |h: &mut H, tx: &mut Tx| {
                             if h.composer().sending {
                                 return;
                             }
@@ -2520,7 +2520,7 @@ fn busy_menu<H: ComposerHost + 'static>(host: &H, mode: BusySendMode, m: &Motion
         if disabled {
             item = item.opacity(aiden_ui::components::DISABLED_OPACITY).aria_disabled(true);
         } else {
-            item = item.on_press_tx(move |h: &mut H, tx: &mut Tx| pick_busy_mode(h, entry, tx)).on_hover_change(
+            item = item.on_press(move |h: &mut H, tx: &mut Tx| pick_busy_mode(h, entry, tx)).on_hover_change(
                 move |h: &mut H, inside: bool, _tx: &mut Tx| {
                     h.composer_mut().busy_menu_highlight = inside.then_some(i);
                 },
@@ -2543,19 +2543,14 @@ fn busy_menu_hit_at(rects: &[Option<[f32; 4]>; 2], wx: f32, wy: f32) -> Option<u
 /// Up/Down on it opens the menu too. With nothing to send the group dims to 60% and the label
 /// is `aria-disabled` (the menu still opens).
 fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
-    let snap = host.snapshot();
-    let state = host.composer();
-    let mode = if snap.busy_mode == BusySendMode::Steer && steer_eligible(host) {
-        BusySendMode::Steer
-    } else {
-        BusySendMode::Queue
-    };
+    let steer = host.snapshot().busy_mode == BusySendMode::Steer && steer_eligible(host);
+    let mode = if steer { BusySendMode::Steer } else { BusySendMode::Queue };
     let (label, action) = BUSY_SEND_MODES
         .iter()
         .find(|(m, ..)| *m == mode)
         .map_or(("Queue", "Queue message"), |(_, label, _, action)| (*label, *action));
     let can_submit = busy_can_submit(host);
-    let open = state.busy_menu_open;
+    let open = host.composer().busy_menu_open;
     let ink = aiden_ui::components::button::look(p, Variant::Accent, false).ink;
     let send = Button::<H>::new("composer-busy-send", label)
         .variant(Variant::Accent)
@@ -2576,51 +2571,55 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
         .aria_disabled(!can_submit)
         .pl(10.0)
         .pr(4.0)
-        .help("Click to send · hold for options")
-        .on_layout(|h: &mut H, rect: [f32; 4]| h.composer_mut().busy_send_rect = rect)
-        .on_drag(|h: &mut H, d: &mut rune::Drag, tx: &mut Tx| match d.phase {
-            rune::Phase::Down => {
-                h.composer_mut().busy_hold_opened = false;
-                tx.drag_repeat_after(BUSY_SEND_HOLD);
-            }
-            rune::Phase::Move => {
-                if tx.drag_repeat() && !h.composer().busy_menu_open {
-                    h.composer_mut().busy_hold_opened = true;
-                    open_busy_menu(h, tx);
+        .help("Click to send · hold for options");
+    // Rune gives an `aria-disabled` element none of these: a dimmed label leaves them to its wrapper.
+    let gestures = |e: El| {
+        e.on_layout(|h: &mut H, rect: [f32; 4]| h.composer_mut().busy_send_rect = rect)
+            .on_drag(|h: &mut H, d: &mut rune::Drag, tx: &mut Tx| match d.phase {
+                rune::Phase::Down => {
+                    h.composer_mut().busy_hold_opened = false;
+                    tx.drag_repeat_after(BUSY_SEND_HOLD);
                 }
-                if h.composer().busy_menu_open && h.composer().busy_hold_opened {
+                rune::Phase::Move => {
+                    if tx.drag_repeat() && !h.composer().busy_menu_open {
+                        h.composer_mut().busy_hold_opened = true;
+                        open_busy_menu(h, tx);
+                    }
+                    if h.composer().busy_menu_open && h.composer().busy_hold_opened {
+                        let sr = h.composer().busy_send_rect;
+                        let (wx, wy) = (sr[0] + d.x, sr[1] + d.y);
+                        if let Some(hit) = busy_menu_hit_at(&h.composer().busy_item_rects, wx, wy) {
+                            let enabled = BUSY_SEND_MODES[hit].0 != BusySendMode::Steer || steer_eligible(h);
+                            h.composer_mut().busy_menu_highlight = enabled.then_some(hit);
+                        }
+                    }
+                }
+                rune::Phase::Up if !d.cancelled() && h.composer().busy_menu_open && h.composer().busy_hold_opened => {
                     let sr = h.composer().busy_send_rect;
                     let (wx, wy) = (sr[0] + d.x, sr[1] + d.y);
-                    if let Some(hit) = busy_menu_hit_at(&h.composer().busy_item_rects, wx, wy) {
-                        let enabled = BUSY_SEND_MODES[hit].0 != BusySendMode::Steer || steer_eligible(h);
-                        h.composer_mut().busy_menu_highlight = enabled.then_some(hit);
+                    let in_send = wx >= sr[0] && wx <= sr[0] + sr[2] && wy >= sr[1] && wy <= sr[1] + sr[3];
+                    let hit = busy_menu_hit_at(&h.composer().busy_item_rects, wx, wy);
+                    if hit.is_some() || !in_send {
+                        h.composer_mut().busy_hold_opened = false;
                     }
-                }
-            }
-            rune::Phase::Up if !d.cancelled() && h.composer().busy_menu_open && h.composer().busy_hold_opened => {
-                let sr = h.composer().busy_send_rect;
-                let (wx, wy) = (sr[0] + d.x, sr[1] + d.y);
-                let in_send = wx >= sr[0] && wx <= sr[0] + sr[2] && wy >= sr[1] && wy <= sr[1] + sr[3];
-                if let Some(hit) = busy_menu_hit_at(&h.composer().busy_item_rects, wx, wy) {
-                    h.composer_mut().busy_hold_opened = false;
-                    let entry = BUSY_SEND_MODES[hit].0;
-                    if entry != BusySendMode::Steer || steer_eligible(h) {
+                    let picked = hit.map(|i| BUSY_SEND_MODES[i].0);
+                    if let Some(entry) = picked.filter(|mode| *mode != BusySendMode::Steer || steer_eligible(h)) {
                         pick_busy_mode(h, entry, tx);
                     }
-                } else if !in_send {
-                    h.composer_mut().busy_hold_opened = false;
                 }
-            }
-            _ => {}
-        })
-        .on_secondary_press(|h: &mut H, _press: rune::PointerPress, tx: &mut Tx| open_busy_menu(h, tx))
-        .on_key(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-            if matches!(ev.key, Key::Up | Key::Down) {
-                open_busy_menu(h, tx);
-                return true;
-            }
-            false
-        });
+                _ => {}
+            })
+            .on_secondary_press(|h: &mut H, _press: rune::PointerPress, tx: &mut Tx| open_busy_menu(h, tx))
+            .on_key(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+                let opens = matches!(ev.key, Key::Up | Key::Down);
+                if opens {
+                    open_busy_menu(h, tx);
+                }
+                opens
+            })
+    };
+    let hold = el().key("composer-busy-send-hold");
+    let send = if can_submit { hold.child(gestures(send)) } else { gestures(hold).child(send) };
     let chevron = menu_trigger(
         Button::<H>::new("composer-busy-mode", "Choose message action")
             .variant(Variant::Accent)

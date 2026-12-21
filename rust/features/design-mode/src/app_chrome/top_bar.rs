@@ -368,7 +368,7 @@ pub fn workspace_tool_buttons_view<S: 'static>(
             if action.disabled {
                 item = item.disabled(true);
             } else {
-                item = item.on_press_tx(move |s: &mut S, tx: &mut Tx| on_sel(s, &key, tx));
+                item = item.on_press(move |s: &mut S, tx: &mut Tx| on_sel(s, &key, tx));
             }
             menu_el = menu_el.child(item);
         }
@@ -393,7 +393,7 @@ pub fn workspace_tool_buttons_view<S: 'static>(
                     .radius(RADII.menu)
                     .fill(aiden_ui::pal::CLEAR)
                     .hover_fill(p.fill_accent.rest)
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| on_tool(s, &tool_id, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| on_tool(s, &tool_id, tx))
                     .child(text(label.to_owned()).font(t.regular).color(p.text)),
             );
         }

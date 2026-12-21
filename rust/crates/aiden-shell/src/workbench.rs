@@ -269,7 +269,7 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
             let (pressed, tablist, this) = (Rc::clone(&on_select), keys.tablist.clone(), order[index].clone());
             let (moved, removed, renamed) = (Rc::clone(&on_select), Rc::clone(&on_close_tab), Rc::clone(&on_rename));
             let (nav, key_list, key_id) = (Rc::clone(&order), keys.tablist.clone(), id.clone());
-            button = button.on_press_tx(move |s: &mut S, tx| select(s, &pressed, &tablist, &this, tx)).on_key(
+            button = button.on_press(move |s: &mut S, tx: &mut Tx| select(s, &pressed, &tablist, &this, tx)).on_key(
                 move |s: &mut S, ev, tx| {
                     let next = match ev.key {
                         Key::Delete => {
@@ -294,7 +294,7 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
             );
             if renameable {
                 let (renamed, id) = (Rc::clone(&on_rename), id.clone());
-                button = button.on_double_press_tx(move |s: &mut S, tx| renamed(s, &id, tx));
+                button = button.on_double_press(move |s: &mut S, tx: &mut Tx| renamed(s, &id, tx));
             }
         }
         let shown = match (tab.editor, tab.wrap) {

@@ -168,15 +168,13 @@ fn stage<H: ImagesHost>(h: &H, item: &GalleryItem, index: usize) -> El {
         });
     }
     let asset_id = item.asset_id.clone();
-    image =
-        image.drag_out(move |h: &H| h.images_drag_item(&asset_id)).on_background_press_tx(|h: &mut H, tx: &mut Tx| {
-            // At fit the image is centred, so its own middle is the stage's.
-            let at = tx.press_point().map_or(Point::default(), |at| Point {
-                x: f64::from(at.x - at.w / 2.0),
-                y: f64::from(at.y - at.h / 2.0),
-            });
-            act(h, tx, |ui, _| ui.toggle_viewer_zoom(at));
-        });
+    image = image.drag_out(move |h: &H| h.images_drag_item(&asset_id)).on_background_press(|h: &mut H, tx: &mut Tx| {
+        // At fit the image is centred, so its own middle is the stage's.
+        let at = tx
+            .press_point()
+            .map_or(Point::default(), |at| Point { x: f64::from(at.x - at.w / 2.0), y: f64::from(at.y - at.h / 2.0) });
+        act(h, tx, |ui, _| ui.toggle_viewer_zoom(at));
+    });
     if viewer.zoomable(item) {
         image = image.cursor(Cursor::ZoomIn);
     }
@@ -237,7 +235,7 @@ fn filmstrip<H: ImagesHost>(h: &H, items: &[GalleryItem], index: usize) -> Optio
             .focus_default(&p)
             .tab_index(if active { 0 } else { -1 })
             .press_on_return()
-            .on_press_tx(on::<H>(move |ui, _| ui.view_index(position)));
+            .on_press(on::<H>(move |ui, _| ui.view_index(position)));
         if active {
             thumb = thumb.current(Current::True);
         }

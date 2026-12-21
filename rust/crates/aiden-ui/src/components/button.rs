@@ -382,7 +382,7 @@ impl<S: 'static> Button<S> {
             b = b.opacity(DISABLED_OPACITY).disabled(true);
         } else if let Some(f) = self.on_press {
             // A `<button>` presses on Return as well as Space.
-            b = b.on_press_tx(move |s: &mut S, tx| f(s, tx)).press_on_return();
+            b = b.on_press(move |s: &mut S, tx: &mut rune::Tx| f(s, tx)).press_on_return();
         }
         b
     }

@@ -344,7 +344,7 @@ fn copy_button<H: McpAppsPageHost>(page: &McpAppsPage, now_ms: i64, key: &str, c
         .color(ink)
         .child(icon(glyph, 14.0).color(ink))
         .press_on_return()
-        .on_press_tx(move |_s: &mut H, tx: &mut Tx| {
+        .on_press(move |_s: &mut H, tx: &mut Tx| {
             let id = id.clone();
             tx.copy_then(value.clone(), move |s: &mut H, result, tx: &mut Tx| {
                 let now = s.mcp_apps_now_ms();

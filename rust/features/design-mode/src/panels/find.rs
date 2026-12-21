@@ -293,7 +293,7 @@ pub fn design_find_view<S: 'static>(host: &S, hooks: DesignFindHooks<S>, m: &Mot
                 .radius(RADII.menu)
                 .fill(if selected { p.control } else { aiden_ui::pal::CLEAR })
                 .hover_fill(p.list_hover)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     state_mut(s).close();
                     on_show(s, frame_id.clone(), tx);
                     on_closed(s, tx);

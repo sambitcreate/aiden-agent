@@ -527,7 +527,7 @@ pub fn design_toolbar_view<S: 'static>(
                 .radius(RADII.menu)
                 .child(content);
             if has_app {
-                route_item = route_item.focusable(true).hover_fill(p.list_hover).focus_default(p).on_press_tx(
+                route_item = route_item.focusable(true).hover_fill(p.list_hover).focus_default(p).on_press(
                     move |s: &mut S, tx: &mut Tx| {
                         let tb = state_mut(s);
                         tb.add_menu_open = false;
@@ -570,7 +570,7 @@ pub fn design_toolbar_view<S: 'static>(
             if !has_board_app {
                 comp_item = comp_item.disabled(true).opacity(0.5);
             } else {
-                comp_item = comp_item.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                comp_item = comp_item.on_press(move |s: &mut S, tx: &mut Tx| {
                     state_mut(s).add_menu_open = false;
                     on_open_picker(s, tx);
                 });

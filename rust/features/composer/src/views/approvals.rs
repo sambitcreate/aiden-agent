@@ -265,7 +265,7 @@ pub fn approvals_chip<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
                 h.composer_mut().approvals_menu_open = true;
             }
         })
-        .on_press_tx(|h: &mut H, _tx| {
+        .on_press(|h: &mut H, _tx: &mut Tx| {
             let state = h.composer_mut();
             state.approvals_hover_suppressed = false;
             state.approvals_menu_open = true;
@@ -436,7 +436,7 @@ fn approvals_menu<H: ComposerHost + 'static>(
             let keys_for_nav = choice_keys.clone();
             let count = keys_for_nav.len();
             item = item
-                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                .on_press(move |h: &mut H, tx: &mut Tx| {
                     if disabled {
                         return;
                     }

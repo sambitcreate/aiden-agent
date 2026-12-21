@@ -96,7 +96,7 @@ pub fn row_group_draggable<S: 'static>(
                 .child(icon(glyph, 18.0).color(p.text2)),
         )
         .child(text(title.to_owned()).font(look.t.regular).color(p.text).truncate().grow(1.0).min_w(0.0))
-        .on_press_tx(move |s: &mut S, tx| on_toggle(s, tx));
+        .on_press(move |s: &mut S, tx: &mut Tx| on_toggle(s, tx));
     if let Some(drag) = &on_drag {
         let drag = drag.clone();
         header = header.drag_threshold(4.0).on_drag(move |s: &mut S, g, tx| drag(s, g, tx));
@@ -168,7 +168,7 @@ pub fn section_header_with_accessory<S: 'static>(
                 .radius(RADII.control)
                 .child(icon(if expanded { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT }, 14.0).color(p.text3))
                 .child(text(label.to_owned()).font(look.t.small_strong).color(p.text3).truncate())
-                .on_press_tx(move |s: &mut S, tx| toggle(s, tx));
+                .on_press(move |s: &mut S, tx: &mut Tx| toggle(s, tx));
             if let Some(c) = count_el {
                 b = b.child(c);
             }

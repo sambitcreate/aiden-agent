@@ -241,7 +241,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
             .radius(aiden_theme::generated::RADII.menu)
             .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
             .hover_fill(if on { p.control } else { p.list_hover })
-            .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_history_entry(h, &entry_id, tx))
+            .on_press(move |h: &mut H, tx: &mut Tx| pick_history_entry(h, &entry_id, tx))
             .child(icon(&lucide::HISTORY, 14.0).color(if on { p.text2 } else { p.text3 }).a11y_hidden())
             .child(text(entry.prompt_preview.clone()).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0));
         if let Some(count) = entry.attachment_count.filter(|&n| n > 0) {
@@ -294,7 +294,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
             .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
             // A press here lands on the footer (not the composer under it) and keeps focus.
             .preserve_focus_on_press(true)
-            .on_press_tx(|_h: &mut H, _tx: &mut Tx| {})
+            .on_press(|_h: &mut H, _tx: &mut Tx| {})
             .child(top);
         if let Some(preview) = active.reply_preview.as_deref().filter(|s| !s.is_empty()) {
             reply_box =

@@ -102,7 +102,7 @@ pub fn trigger_info(
 pub fn ghost(key: impl Into<String>, label: impl Into<String>, open: bool, p: &Pal) -> El {
     let (h, px, gap, _) = Size::Small.metrics();
     let l = look(p, Variant::Transparent, open);
-    el().key(key)
+    el().key(key.into())
         .role("button")
         .label(label)
         .focusable(true)
@@ -150,7 +150,7 @@ fn trigger_el<H: ModelsHost + 'static>(
     if info.disabled {
         b.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true)
     } else {
-        b.on_press_tx(move |s: &mut H, tx| toggle(s, tx))
+        b.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, tx))
     }
 }
 
@@ -544,7 +544,7 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
                             .grow(1.0)
                             .min_w(0.0),
                     )
-                    .on_press_tx(move |s: &mut H, tx| show_list(s, PopoverView::Reassign(id.clone()), "", tx)),
+                    .on_press(move |s: &mut H, tx: &mut Tx| show_list(s, PopoverView::Reassign(id.clone()), "", tx)),
                 );
             }
             body = body.child(list);
@@ -560,7 +560,7 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
         .child(icon(&aiden_icons::lucide::SEARCH, 16.0).color(p.text3))
         .child(text("Other models…").font(t.regular).color(p.text).grow(1.0).min_w(0.0).truncate())
         .child(text(pretty).font(t.mini).color(p.text3))
-        .on_press_tx(|s: &mut H, tx| show_list(s, PopoverView::List, "", tx));
+        .on_press(|s: &mut H, tx: &mut Tx| show_list(s, PopoverView::List, "", tx));
     if let Some(k) = aria_key_shortcut_for_platform(Some(OTHER_MODELS_SHORTCUT), platform) {
         other = other.shortcut_hint(k);
     }
@@ -573,7 +573,7 @@ fn slider_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
         .aria_disabled(blocked.is_some())
         .child(icon(&aiden_icons::lucide::SLIDERS_HORIZONTAL, 16.0).color(p.text3))
         .child(text("Customize slider…").font(t.regular).color(p.text).grow(1.0).min_w(0.0).truncate())
-        .on_press_tx(|s: &mut H, tx| open_customize(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| open_customize(s, tx));
     if let Some(reason) = blocked {
         customize = customize
             .opacity(aiden_ui::components::DISABLED_OPACITY)
@@ -624,7 +624,7 @@ fn list_view<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
         .justify_center()
         .help("Back to slider")
         .child(icon(&aiden_icons::lucide::CHEVRON_LEFT, 16.0).color(p.text))
-        .on_press_tx(|s: &mut H, tx| back_to_slider(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| back_to_slider(s, tx));
     let mut titles = col().grow(1.0).min_w(0.0).child(
         text(heading).key(LIST_HEADING_KEY).role("heading").level(3).font(t.small_strong).color(p.text).truncate(),
     );

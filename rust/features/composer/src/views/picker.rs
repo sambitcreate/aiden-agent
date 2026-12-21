@@ -474,7 +474,7 @@ fn option_row<H: ComposerHost + 'static>(
     if disabled {
         r = r.aria_disabled(true);
     } else {
-        r = r.on_press_tx(move |h: &mut H, tx: &mut Tx| choose(h, choice.clone(), tx));
+        r = r.on_press(move |h: &mut H, tx: &mut Tx| choose(h, choice.clone(), tx));
     }
     r
 }

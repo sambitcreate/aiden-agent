@@ -7,6 +7,7 @@
 //! transcript view never sees the TeX source. Once loaded, a re-parse reuses the cached formulas
 //! and a streaming document leaves its trailing partial formula out of the cache.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -204,6 +205,10 @@ impl<S: 'static> ChatMarkdown<S> {
             self.math.borrow_mut().render_content(&src, self.streaming)
         } else {
             src
+        };
+        let src = match crate::math::without_kit_math(&src) {
+            Cow::Borrowed(_) => src,
+            Cow::Owned(plain) => plain,
         };
         let mut style = theme
             .style()

@@ -89,7 +89,7 @@ fn listbox<H: ImagesHost>(h: &H, open: &OpenMenu, entries: &[MenuEntry]) -> El {
             .py(4.0)
             .radius(RADII.menu)
             .fill(if lit { p.fill_accent.rest } else { CLEAR })
-            .on_press_tx(move |h: &mut H, tx: &mut Tx| act(h, tx, |ui, cx| ui.menu_select(&id, cx)))
+            .on_press(move |h: &mut H, tx: &mut Tx| act(h, tx, |ui, cx| ui.menu_select(&id, cx)))
             .on_hover_change(move |h: &mut H, inside: bool, _: &mut Tx| {
                 h.images_parts().0.menu_highlight(inside.then_some(index));
             });

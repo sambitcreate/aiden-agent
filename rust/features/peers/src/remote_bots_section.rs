@@ -285,7 +285,7 @@ fn remote_bot_row<S: 'static>(
     if unavailable {
         button = button.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
     } else {
-        button = button.on_press_tx(move |s: &mut S, tx: &mut Tx| on_open(s, &host_id, &bot_id, tx));
+        button = button.on_press(move |s: &mut S, tx: &mut Tx| on_open(s, &host_id, &bot_id, tx));
     }
     col().role("listitem").w_full().child(button)
 }

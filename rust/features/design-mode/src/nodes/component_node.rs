@@ -1436,7 +1436,7 @@ pub fn component_node_view_titled<S: 'static>(
                 .help("Updated after save")
                 .focusable(true)
                 .items_center()
-                .on_press_tx(move |host: &mut S, _| {
+                .on_press(move |host: &mut S, _: &mut Tx| {
                     if let Some(s) = (hooks.state_mut)(host, &lid) {
                         let fid = s.frame.id.clone();
                         s.stores.feedback.borrow_mut().clear_frame_updated(&fid);
@@ -1690,7 +1690,7 @@ pub fn component_node_view_titled<S: 'static>(
                 .py(space::S1)
                 .radius(RADII.pill)
                 .fill(red.surface)
-                .on_press_tx(move |host: &mut S, _| {
+                .on_press(move |host: &mut S, _: &mut Tx| {
                     if let Some(s) = (hooks.state_mut)(host, &lid) {
                         let fid = s.frame.id.clone();
                         s.stores.feedback.borrow_mut().show_frame_error(&fid);
@@ -1759,7 +1759,7 @@ pub fn component_node_view_titled<S: 'static>(
                     .gap(space::S3)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid) {
                             s.apply_viewport(preset.width, preset.height);
                         }
@@ -1779,7 +1779,7 @@ pub fn component_node_view_titled<S: 'static>(
                 .py(space::S1_5)
                 .radius(RADII.control)
                 .hover_fill(p.list_hover)
-                .on_press_tx(move |host: &mut S, _| {
+                .on_press(move |host: &mut S, _: &mut Tx| {
                     if let Some(s) = (hooks.state_mut)(host, &lid_custom) {
                         let vp = s.viewport();
                         s.custom_w = vp.width.to_string();
@@ -1815,7 +1815,7 @@ pub fn component_node_view_titled<S: 'static>(
                     .py(space::S1_5)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid) {
                             s.download(fmt);
                         }
@@ -1848,7 +1848,7 @@ pub fn component_node_view_titled<S: 'static>(
                     .py(space::S1_5)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid_more_dark) {
                             s.toggle_dark();
                             s.more_menu_open = false;
@@ -1870,7 +1870,7 @@ pub fn component_node_view_titled<S: 'static>(
                         .py(space::S1_5)
                         .radius(RADII.control)
                         .hover_fill(p.list_hover)
-                        .on_press_tx(move |host: &mut S, _| {
+                        .on_press(move |host: &mut S, _: &mut Tx| {
                             if let Some(s) = (hooks.state_mut)(host, &lid_sub_press) {
                                 s.download_sub_open = true;
                             }
@@ -1900,7 +1900,7 @@ pub fn component_node_view_titled<S: 'static>(
                     .py(space::S1_5)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid_cons) {
                             s.port.on_check_consistency(&s.frame.id);
                             s.more_menu_open = false;
@@ -1939,7 +1939,7 @@ pub fn component_node_view_titled<S: 'static>(
                     .py(space::S1_5)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid_dup) {
                             s.port.on_duplicate(&s.frame.id);
                             s.more_menu_open = false;
@@ -1957,7 +1957,7 @@ pub fn component_node_view_titled<S: 'static>(
                     .py(space::S1_5)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid_rem) {
                             s.port.on_remove(&s.frame.id);
                             s.more_menu_open = false;
@@ -1989,7 +1989,7 @@ pub fn component_node_view_titled<S: 'static>(
                         .py(space::S1_5)
                         .radius(RADII.control)
                         .hover_fill(p.list_hover)
-                        .on_press_tx(move |host: &mut S, _| {
+                        .on_press(move |host: &mut S, _: &mut Tx| {
                             if let Some(s) = (hooks.state_mut)(host, &lid) {
                                 s.download(fmt);
                             }

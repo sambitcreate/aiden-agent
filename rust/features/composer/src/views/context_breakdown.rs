@@ -601,7 +601,7 @@ pub fn context_breakdown_view<H: 'static>(
             .child(el().grow(1.0))
             .child(text(format!("{}", entry.count.round() as u64)).font(t.small).color(p.text3));
         if let Some(toggle) = on_toggle_deferred {
-            fold_btn = fold_btn.on_press_tx(toggle);
+            fold_btn = fold_btn.on_press(toggle);
         }
         body = body.child(fold_btn);
         if deferred_open {

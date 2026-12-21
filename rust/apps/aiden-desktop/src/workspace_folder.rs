@@ -441,9 +441,7 @@ pub fn change_folder(s: &mut App, tx: &mut Tx) {
     };
     let options = rune::FileDialogOptions {
         title: "Choose this workspace's folder".to_owned(),
-        directory: None,
-        file_name: None,
-        filters: Vec::new(),
+        ..rune::FileDialogOptions::default()
     };
     tx.open_folder(options, move |s: &mut App, answer, _| {
         if let Ok(Some(folder)) = answer {

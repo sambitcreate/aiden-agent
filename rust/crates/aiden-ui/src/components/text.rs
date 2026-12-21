@@ -66,7 +66,7 @@ impl Ink {
 
 /// A run of text. `heading(level)` gives it the heading role.
 pub fn styled(s: impl Into<String>, step: Step, ink: Ink, p: &Pal, t: &Type) -> El {
-    text(s).font(step.style(t)).color(ink.color(p))
+    text(s.into()).font(step.style(t)).color(ink.color(p))
 }
 
 /// `<Text as="hN">`.
@@ -77,7 +77,7 @@ pub fn heading(s: impl Into<String>, level: u32, step: Step, p: &Pal, t: &Type) 
 
 /// `Label`: `text-strong`, primary.
 pub fn label(key: impl Into<String>, s: impl Into<String>, p: &Pal, t: &Type) -> El {
-    text(s).key(key).role("label").font(t.strong).color(p.text)
+    text(s.into()).key(key.into()).role("label").font(t.strong).color(p.text)
 }
 
 /// `Kbd`: a keycap on the control fill, `rounded-md px-1.5 py-0.5`. Its `font-sans text-mini`
@@ -148,7 +148,7 @@ pub fn badge_icon(
     if let Some(glyph) = glyph {
         pill = pill.child(icon(glyph, icon_size).color(ink).a11y_hidden());
     }
-    pill.child(text(s).font(font).color(ink).nowrap())
+    pill.child(text(s.into()).font(font).color(ink).nowrap())
 }
 
 /// `Status`: a pill; `error` takes the red surface.
@@ -162,7 +162,7 @@ pub fn status(s: impl Into<String>, error: bool, p: &Pal, t: &Type) -> El {
         .px(8.0)
         .circle()
         .fill(surface)
-        .child(text(s).font(t.small_strong).color(ink))
+        .child(text(s.into()).font(t.small_strong).color(ink))
 }
 
 /// `Callout`: radius card, fill well (or a status surface), p 12, gap 4; `role=alert` on error.
@@ -173,8 +173,12 @@ pub fn callout(title: impl Into<String>, body: Option<String>, tone: Option<Tone
         Some(tone) => (p.status(tone).surface, p.status(tone).ink, p.status(tone).ink),
         None => (p.well, p.text, p.text2),
     };
-    let mut c =
-        col().radius(RADII.card).fill(fill).padding(12.0).gap(4.0).child(text(title).font(t.strong).color(title_ink));
+    let mut c = col()
+        .radius(RADII.card)
+        .fill(fill)
+        .padding(12.0)
+        .gap(4.0)
+        .child(text(title.into()).font(t.strong).color(title_ink));
     if tone == Some(Tone::Red) {
         c = c.role("alert");
     }
@@ -198,7 +202,7 @@ pub fn empty_state(
         .items_center()
         .px(24.0)
         .py(if inline { 24.0 } else { 40.0 })
-        .child(text(title).font(t.strong).color(p.text));
+        .child(text(title.into()).font(t.strong).color(p.text));
     if let Some(d) = description {
         c = c.child(text(d).font(t.small).color(p.text2).mt(4.0).max_w(384.0).wrap().align(rune::Align::Center));
     }

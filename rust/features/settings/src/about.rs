@@ -338,9 +338,9 @@ pub fn export_diagnostics<H: SettingsHost + 'static>(host: &mut H, tx: &mut Tx) 
     host.settings_ui_mut().about.diagnostics_action = Some(DiagnosticsAction::Export);
     let options = rune::FileDialogOptions {
         title: "Export Aiden diagnostics".to_owned(),
-        directory: None,
         file_name: Some(format!("Aiden-Diagnostics-{}.json.gz", host.now_ms())),
         filters: vec![("Compressed JSON".to_owned(), vec!["gz".to_owned()])],
+        ..Default::default()
     };
     tx.save_file(options, |s: &mut H, result, _tx: &mut Tx| {
         s.settings_ui_mut().about.diagnostics_action = None;

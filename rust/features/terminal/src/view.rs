@@ -272,7 +272,7 @@ pub fn terminal_drawer<H: TerminalHost>(props: TerminalDrawerProps<'_>, p: &Pal,
             .focusable(!closing)
             .items_center()
             .gap(6.0)
-            .on_press_tx(move |h: &mut H, tx| h.terminal_select_pane(id, tx))
+            .on_press(move |h: &mut H, tx: &mut Tx| h.terminal_select_pane(id, tx))
             .child(icon(&lucide::SQUARE_TERMINAL, 14.0).color(if selected { p.text } else { p.text2 }).a11y_hidden())
             .child(
                 text(label.clone())

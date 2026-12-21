@@ -662,7 +662,7 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
             .focus_fill(p.list_hover)
             .focus_default(&p)
             .press_on_return()
-            .on_press_tx(move |s: &mut App, _tx| {
+            .on_press(move |s: &mut App, _tx: &mut Tx| {
                 let mut next = s.quick_view.layout.clone();
                 next.toggle_expanded(id);
                 commit_layout(s, next);
@@ -939,7 +939,7 @@ fn changes_rows(s: &App, body: El) -> Option<El> {
     };
     let summary = changes_summary_label(probe.changed_files, probe.additions, probe.deletions);
     let changes = overview_row(QV_ROW_CHANGES_KEY, format!("Changes, {summary}"), tools_disabled, &p)
-        .on_press_tx(open_review(QV_ROW_CHANGES_KEY, ReviewSubtab::Changes));
+        .on_press(open_review(QV_ROW_CHANGES_KEY, ReviewSubtab::Changes));
     let mut body = body.gap(0.0).child(
         fill_row(changes, &lucide::GIT_COMPARE_ARROWS, "Changes".to_owned(), &p, &t).child(changes_meta(probe, &p, &t)),
     );
@@ -970,7 +970,7 @@ fn changes_rows(s: &App, body: El) -> Option<El> {
         .help(blocked.unwrap_or("Commit local changes or push the current branch"))
         .has_popup(rune::HasPopup::Menu)
         .expanded(menu_open)
-        .on_press_tx(|s: &mut App, _| {
+        .on_press(|s: &mut App, _: &mut Tx| {
             if git_mutation_blocked_reason(s).is_some() {
                 return;
             }
@@ -991,7 +991,7 @@ fn changes_rows(s: &App, body: El) -> Option<El> {
         tools_disabled,
         &p,
     )
-    .on_press_tx(open_review(QV_ROW_COMPARE_KEY, ReviewSubtab::Compare));
+    .on_press(open_review(QV_ROW_COMPARE_KEY, ReviewSubtab::Compare));
     body = body.child(
         fill_row(compare, &lucide::GIT_COMPARE_ARROWS, "Compare branch".to_owned(), &p, &t)
             .child(icon(&lucide::ARROW_UP_RIGHT, 14.0).color(p.text3).a11y_hidden()),
@@ -1004,7 +1004,7 @@ fn changes_rows(s: &App, body: El) -> Option<El> {
         let label = format!("Pull request #{}, {state}. Opens on GitHub", view.number);
         body = body.child(
             overview_row(QUICK_VIEW_PULL_REQUEST_KEY, label, false, &p)
-                .on_press_tx(move |s: &mut App, tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     let options = aiden_browser::link_opener::OpenLinkOptions::default();
                     aiden_feature_transcript::link_open::open_link(s, &url, options, tx);
                 })
@@ -1194,7 +1194,7 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
                     .focus_fill(p.list_selection)
                     .press_on_return()
                     .help(folder.clone())
-                    .on_press_tx(|s: &mut App, tx| {
+                    .on_press(|s: &mut App, tx: &mut Tx| {
                         if s.environment_ui.git_busy {
                             return;
                         }
@@ -1295,7 +1295,7 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
                     .child(row_icon(&lucide::GIT_BRANCH, &p))
                     .child(text(branch).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
                     .child(trailing);
-                body = body.child(trigger.on_press_tx(|s: &mut App, tx| {
+                body = body.child(trigger.on_press(|s: &mut App, tx: &mut Tx| {
                     if git_mutation_blocked_reason(s).is_some() {
                         return;
                     }

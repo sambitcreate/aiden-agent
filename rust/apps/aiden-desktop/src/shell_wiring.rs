@@ -923,7 +923,7 @@ fn load_image_blocking(
         .map_err(Some)?;
     let image = cache.load_with_limits(bytes, safe_decode_limits());
     let [w, h] = image.wait().map_err(|e| Some(e.0.clone()))?;
-    // Rune 15041b2 `ImageCache` holds `Weak<State>` internally (decoded pixels free as soon as all
+    // Rune 4742921 `ImageCache` holds `Weak<State>` internally (decoded pixels free as soon as all
     // strong `rune::Image` handles drop), so accounting records `handle: None` here while strong
     // mirror caches (`svg_previews`, `create_images.pictures`) drop evicted handles off-UI.
     budget.record(ImageBucket::Shell, src, estimated_decoded_bytes(w, h), None);

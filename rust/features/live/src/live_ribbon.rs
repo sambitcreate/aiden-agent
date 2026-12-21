@@ -1305,7 +1305,7 @@ fn menu_row_base<S: 'static>(
         .focus_fill(p.list_selection)
         .focus_default(p)
         .press_on_return()
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .font(t.regular)
 }
 

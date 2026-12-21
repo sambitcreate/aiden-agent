@@ -1077,7 +1077,7 @@ fn menu_item_el<S: 'static>(
         .radius(RADII.menu)
         .fill(aiden_ui::pal::CLEAR)
         .hover_fill(p.fill_accent.rest)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| on_command(s, cmd.clone(), tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| on_command(s, cmd.clone(), tx))
         .child(text(label.to_owned()).font(t.regular).color(p.text))
 }
 

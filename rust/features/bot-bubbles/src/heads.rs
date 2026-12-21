@@ -1475,7 +1475,7 @@ fn head_button<S: 'static>(
             .opacity(if arriving { 0.0 } else { 1.0 })
             .opacity_motion(motion.small())
             .scale(if dragging.is_some_and(|d| d.hot) { MAGNET_SCALE } else { 1.0 })
-            .on_press_tx(move |s: &mut S, _: &mut Tx| click(s))
+            .on_press(move |s: &mut S, _: &mut Tx| click(s))
             .on_secondary_press(move |s: &mut S, _, _: &mut Tx| open_menu(s))
             .on_hover_change(move |s: &mut S, inside: bool, _: &mut Tx| {
                 on_action(s, BotBubbleUiAction::HoverHead(hover_id.clone(), inside));

@@ -336,7 +336,7 @@ pub fn subagent_composer_pill<H: SubagentComposerPillHost>(host: &H, p: &Pal, t:
         .pl(8.0)
         .pr(if dismissible { 6.0 } else { 12.0 })
         .radius(RADII.pill)
-        .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+        .on_press(move |h: &mut H, tx: &mut Tx| {
             let next_open = !h.pill_ui().open;
             if next_open {
                 h.pill_ui_mut().set_open(true, default_exp_for_click.as_deref(), None);

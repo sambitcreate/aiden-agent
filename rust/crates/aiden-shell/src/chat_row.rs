@@ -317,7 +317,7 @@ impl<S: 'static> ChatRow<S> {
             button = button.shortcut_hint(hint.clone());
         }
         let open = self.on_open.clone();
-        button = button.on_press_tx(move |s: &mut S, tx| open(s, tx));
+        button = button.on_press(move |s: &mut S, tx: &mut Tx| open(s, tx));
         if let Some(focus) = self.on_focus.clone() {
             button = button.on_focus_change(move |s: &mut S, on: bool, tx: &mut Tx| focus(s, on, tx));
         }
@@ -406,7 +406,7 @@ pub fn list_item<S: 'static>(
             .grow(1.0)
             .min_w(0.0),
     );
-    if disabled { item.disabled(true) } else { item.on_press_tx(move |s: &mut S, tx| press(s, tx)) }
+    if disabled { item.disabled(true) } else { item.on_press(move |s: &mut S, tx: &mut Tx| press(s, tx)) }
 }
 
 #[cfg(test)]

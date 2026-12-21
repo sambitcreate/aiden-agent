@@ -621,7 +621,7 @@ pub fn component_card_picker_view<S: 'static>(
                     .radius(RADII.menu)
                     .fill(if is_sel { p.control } else { aiden_ui::pal::CLEAR })
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         sw(s, root.clone(), tx);
                         tx.focus(PICKER_APP_SELECT_KEY, true);
                     })

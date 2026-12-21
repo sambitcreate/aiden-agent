@@ -376,7 +376,7 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .focus_default(p)
         .child(icon(&aiden_icons::lucide::CHEVRON_LEFT, 20.0).color(p.text2))
         .child(text(copy::shell::BACK_TO_APP).font(t.regular).color(p.text2))
-        .on_press_tx(|s: &mut H, tx| {
+        .on_press(|s: &mut H, tx: &mut Tx| {
             if s.settings_ui().section == SettingsSection::Shortcut {
                 crate::shortcuts::release_recording(s);
             }
@@ -493,7 +493,7 @@ fn nav_row<H: SettingsHost + 'static>(item: &NavRow, selected: bool, look: &Look
         .no_focus_ring()
         .child(icon(nav_icon(item.page.id), 20.0).color(p.text2))
         .child(text(item.page.title).font(t.regular).color(p.text).truncate().min_w(0.0))
-        .on_press_tx(move |s: &mut H, tx| open_section(s, target, tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| open_section(s, target, tx));
     if selected {
         r = r.current(rune::Current::Page);
     }
@@ -670,7 +670,7 @@ pub fn page_tabs<S: 'static>(
             .hover_fill(p.control)
             .focus_default(p)
             .child(text(settings_tab_label(item)).font(t.button).color(if selected { p.text } else { p.text2 }))
-            .on_press_tx(move |s: &mut S, tx| sel(s, item, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| sel(s, item, tx))
             .on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
                 let n = keys.len();
                 if ev.mods.cmd || ev.mods.alt || ev.mods.ctrl {

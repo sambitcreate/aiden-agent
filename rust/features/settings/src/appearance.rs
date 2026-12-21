@@ -477,7 +477,7 @@ fn mode_picker<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, l
         if disabled {
             option = option.disabled(true);
         } else {
-            option = option.on_press_tx(move |s: &mut H, tx| sel(s, &value, tx)).on_key(roving(
+            option = option.on_press(move |s: &mut H, tx: &mut Tx| sel(s, &value, tx)).on_key(roving(
                 MODE_GROUP_KEY,
                 values.clone(),
                 i,
@@ -703,7 +703,7 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
                     .focus_offset(p, 3.0)
                     .child(swatch.a11y_hidden())
                     .child(label)
-                    .on_press_tx(move |s: &mut H, tx| sel(s, &value, tx))
+                    .on_press(move |s: &mut H, tx: &mut Tx| sel(s, &value, tx))
                     .on_key(roving(THEME_GROUP_KEY, values.clone(), index, select.clone())),
             );
         }
@@ -1136,7 +1136,7 @@ fn choice_card<H: SettingsHost + 'static>(
         .focus_offset(p, 3.0)
         .child(preview.a11y_hidden())
         .child(caption)
-        .on_press_tx(move |s: &mut H, tx| sel(s, &v, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| sel(s, &v, tx))
         .on_key(roving(group, values, index, select))
 }
 

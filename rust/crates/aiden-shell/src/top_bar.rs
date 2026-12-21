@@ -462,7 +462,7 @@ fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El
                     .focusable(true)
                     .min_w(0.0)
                     .radius(RADII.control)
-                    .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_started_by_chat(s, &lead_path, tx))
+                    .on_press(move |s: &mut H, tx: &mut Tx| ChatTopBarHost::open_started_by_chat(s, &lead_path, tx))
                     .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0)),
             };
             let lineage = row()
@@ -488,7 +488,7 @@ fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El
                     .focusable(true)
                     .min_w(0.0)
                     .radius(RADII.control)
-                    .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
+                    .on_press(move |s: &mut H, tx: &mut Tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
                     .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0))
             };
             let lineage = row()

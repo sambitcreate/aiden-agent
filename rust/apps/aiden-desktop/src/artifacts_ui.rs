@@ -664,9 +664,9 @@ impl ArtifactsPanelHost for App {
         };
         let options = rune::FileDialogOptions {
             title: "Export page".to_owned(),
-            directory: None,
             file_name: Some(default_name),
             filters: vec![("Aiden page".to_owned(), vec!["json".to_owned()])],
+            ..rune::FileDialogOptions::default()
         };
         let (ws, art) = (workspace_id.to_owned(), artifact_id.to_owned());
         tx.save_file(options, move |s: &mut App, result: rune::FileDialogResult, _tx: &mut Tx| {
@@ -706,10 +706,9 @@ impl ArtifactsPanelHost for App {
         self.artifacts_ui.import_choosing = true;
         let options = rune::FileDialogOptions {
             title: "Import page".to_owned(),
-            directory: None,
-            file_name: None,
             // ".aiden-page.json" ends in ".json", which is as far as file filters match.
             filters: vec![("Aiden page".to_owned(), vec!["json".to_owned()])],
+            ..rune::FileDialogOptions::default()
         };
         let ws = workspace_id.to_owned();
         tx.open_file(options, move |s: &mut App, result: rune::FileDialogResult, _tx: &mut Tx| {

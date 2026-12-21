@@ -206,7 +206,7 @@ pub fn view<S: 'static>(
                 .radius(aiden_theme::generated::RADII.control)
                 .hover_fill(p.list_hover)
                 .focus_ring(RING_WIDTH, 2.0, p.focus_ring)
-                .on_press_tx(move |s: &mut S, tx| on_toggle(s, ForkSummaryAction::ToggleOpen, tx))
+                .on_press(move |s: &mut S, tx: &mut rune::Tx| on_toggle(s, ForkSummaryAction::ToggleOpen, tx))
                 .child(chevron)
                 .child(text(FORK_SUMMARY_TITLE).font(t.small_strong).color(p.text));
             if options.open {

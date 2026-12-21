@@ -99,3 +99,21 @@ fn a_typeset_formula_is_never_re_read_as_markdown() {
     let all = texts(&h).join("\n");
     assert!(all.contains("[x](https://example.test/x) a*b*c"), "the formula reads as typeset: {all}");
 }
+
+/// `\[` and `\(` are CommonMark escapes, as remark-math leaves them: Rune Markdown's own bracket
+/// math never draws them. Code keeps every character.
+#[test]
+fn bracket_escapes_stay_text_and_code_keeps_them() {
+    let h = mount(Doc {
+        source:
+            "Set \\[a + b\\] and \\(c\\).\n\n\\[\nd + e\n\\]\n\nRun `\\[ -f x \\] $$`.\n\n```sh\necho \\[ $$ \\]\n```\n"
+                .into(),
+        ..Doc::default()
+    });
+    let all = texts(&h).join("\n");
+    assert!(all.contains("Set [a + b] and (c)."), "{all}");
+    assert!(all.contains("[ d + e ]"), "{all}");
+    assert!(all.contains("\\[ -f x \\] $$"), "{all}");
+    assert!(all.contains("echo \\[ $$ \\]"), "{all}");
+    assert!(!all.to_lowercase().contains("math"), "no kit math block: {all}");
+}

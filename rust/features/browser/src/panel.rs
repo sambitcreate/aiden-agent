@@ -140,7 +140,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                             .label(title.to_owned())
                             .focus_selected(selected)
                             .focusable(true)
-                            .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                            .on_press(move |h: &mut H, tx: &mut Tx| {
                                 h.on_browser_command(BrowserPanelCommand::Select { tab_id: id_select.clone() }, tx);
                             })
                             // NOTE O-browser13: `.browser-tab-select { gap: 7px }` with
@@ -991,7 +991,7 @@ fn browser_empty_state<H: BrowserHost>(
                             .focusable(true)
                             .grow(1.0)
                             .min_w(0.0)
-                            .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                            .on_press(move |h: &mut H, tx: &mut Tx| {
                                 h.on_browser_command(
                                     BrowserPanelCommand::Create { url: Some(url_open.clone()), profile_id: None },
                                     tx,
@@ -1036,7 +1036,7 @@ fn browser_empty_state<H: BrowserHost>(
                     .py(6.0)
                     .radius(RADII.control)
                     .fill(p.control)
-                    .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                    .on_press(move |h: &mut H, tx: &mut Tx| {
                         h.on_browser_command(
                             BrowserPanelCommand::Create { url: Some(url_open.clone()), profile_id: None },
                             tx,

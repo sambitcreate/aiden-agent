@@ -287,19 +287,20 @@ records it in the status file.
 
 ## Rune pin notes
 
-- Rune is pinned at `15041b21d7f9728c9c9284be4871d6c0924f11b9` (`rune`, `rune-kit`, `rune-core`
-  and the `[patch.crates-io]` block of Rune's patched `wgpu-hal`, `winit`, `sctk-adwaita`,
-  `accesskit_*`, `parley_engine` and `naga`, copied from opencode-rune). A dependency's `[patch]`
-  does not apply to its dependents, so the workspace repeats it. Every rev stays equal;
-  arch-check reads the lockfile.
-- The workspace declares `rune` with `default-features = false` and `accessibility`, `dbus`,
-  `metal-backend`, `svg`; members add features locally: `aiden-desktop` adds
-  `native-file-dialog` (rfd on macOS, the XDG desktop portal over zbus on Linux; used by
-  `FileDialog::open_folder` for "Open folder as workspace…", D26), `hunspell` and `tooling`.
+- Rune is pinned at `4742921e0157d2570791a668f265fe8e48da3707` (`rune`, `rune-core`, and
+  `rune-kit`, whose package is now `rune-kit-core`). Rune draws, shapes text, opens windows and
+  serves accessibility with its own crates, so the workspace has no `[patch.crates-io]` block. Every
+  rev stays equal; arch-check reads the lockfile.
+- The workspace declares `rune` with `default-features = false` and names every feature Aiden relies
+  on. At this pin a missing feature fails quietly (no blur, or an image that does not decode), so
+  add one here before using what it gates. Members add features locally: `aiden-desktop` adds
+  `native-file-dialog` (AppKit panels on macOS, the XDG desktop portal on Linux; used by
+  `FileDialog::open_folder` for "Open folder as workspace…", D26), `hunspell`, `tooling`, and the
+  per-platform `macos-media`, `gles` + `x11`, and `windows-media`; tests add `devtools`.
 - Spellcheck (D28): macOS uses `NSSpellChecker` through Rune with no feature. Rune's `hunspell`
-  feature is pure Rust (`spellbook`, MPL-2.0, plus `unicode-segmentation`) reading the installed
-  system dictionaries on Linux; it needs no system libhunspell, so it is enabled and Linux
-  spellcheck is not a deviation. `spellbook` is the one MPL-2.0 crate in the tree.
-- zbus resolves to 5.19, the same major as Rune's own, so `aiden-secrets` reuses it for the
+  feature is pure Rust (its own `rune-hunspell` crate, MIT) reading the installed system
+  dictionaries on Linux; it needs no system libhunspell, so it is enabled and Linux spellcheck is
+  not a deviation.
+- `aiden-secrets` uses zbus 5.19 (Rune now carries its own D-Bus client, `rune-dbus`) for the
   Secret Service and KWallet (D25).
 - Linux has no GPU in CI containers: run headless tests with `RUNE_ALLOW_NO_GPU=1` (README).

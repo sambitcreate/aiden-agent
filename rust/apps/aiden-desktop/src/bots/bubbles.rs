@@ -47,8 +47,8 @@ use aiden_json::Value;
 use aiden_ui::{Motion, Pal, Type};
 use async_trait::async_trait;
 use rune::{
-    Availability, ConfiguredOverlay, El, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement,
-    OverlaySpec, PointerButton, PointerEvent, Tx, el,
+    Availability, El, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec,
+    PointerButton, PointerEvent, Tx, el,
 };
 
 use super::bubble_feed::{self, HeadBoard};
@@ -1242,7 +1242,7 @@ fn overlay_placement(bounds: SharedRect) -> OverlayPlacement {
 
 /// The overlay over one display. It covers the whole free area so a head can go anywhere, but only
 /// what the heads mark as theirs takes the pointer, and it takes the keys only when asked.
-pub fn overlay_spec(bounds: SharedRect) -> ConfiguredOverlay<BotBubbleOverlayWindow> {
+pub fn overlay_spec(bounds: SharedRect) -> OverlaySpec<BotBubbleOverlayWindow> {
     let size = (bounds.width.max(1.0) as f32, bounds.height.max(1.0) as f32);
     let opts = OverlayOptions {
         placement: Some(overlay_placement(bounds)),

@@ -64,7 +64,7 @@ impl Thumb<'_> {
             .focusable(true)
             .focus_default(&p)
             .press_on_return()
-            .on_press_tx(on::<H>(press));
+            .on_press(on::<H>(press));
         if let Some(url) = self.url {
             thumb = thumb.child(picture(h, url, self.alt, Frame::THUMB, &p).w_full().h_full());
         }

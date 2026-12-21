@@ -76,7 +76,10 @@ impl Snap {
 
 /// A mounted view.
 pub struct Harness<S: 'static> {
-    pub rt: Runtime<S>,
+    /// Boxed: an unoptimised build gives every move of a value its own stack slot, and a test
+    /// moves its harness through several frames. By value, the desktop app's runtime needed over
+    /// 8 MiB of stack in a test that launches it twice.
+    pub rt: Box<Runtime<S>>,
     now_ms: f64,
     viewport: (f32, f32),
     scale: f32,
@@ -100,7 +103,7 @@ impl<S: 'static> Harness<S> {
         dark: bool,
         scale: f32,
     ) -> Self {
-        let mut rt = Runtime::new(state, view, viewport, Env::new(dark, scale));
+        let mut rt = Box::new(Runtime::new(state, view, viewport, Env::new(dark, scale)));
         rt.set_system_reduced_motion(false);
         rt.frame(0.0);
         Self { rt, now_ms: 0.0, viewport, scale, gpu: None }
@@ -258,13 +261,24 @@ impl<S: 'static> Harness<S> {
         self.rt.frame(0.0);
     }
 
-    /// Every laid-out element.
+    /// Every laid-out element. Rune leaves a secure field's name out of its element list (and out
+    /// of [`Self::a11y`]), so it is read back here from the tree a screen reader gets. What the
+    /// field holds stays hidden.
     pub fn elements(&self) -> Vec<ElementInfo> {
-        self.rt.elements()
+        let hidden = |e: &ElementInfo| e.role == "textbox" && e.key.is_some() && e.label.is_none() && e.text.is_none();
+        let mut elements = self.rt.elements();
+        if elements.iter().any(hidden) {
+            let spoken = self.rt.accessibility_tree();
+            for e in elements.iter_mut().filter(|e| hidden(e)) {
+                let node = spoken.nodes.iter().find(|(_, node)| node.author_id() == e.key.as_deref());
+                e.label = node.and_then(|(_, node)| node.label()).map(str::to_owned);
+            }
+        }
+        elements
     }
 
     fn first(&self, pred: impl Fn(&ElementInfo) -> bool) -> Option<Node> {
-        self.rt.elements().into_iter().find(|e| !e.inert && pred(e)).map(|info| Node { info })
+        self.elements().into_iter().find(|e| !e.inert && pred(e)).map(|info| Node { info })
     }
 
     /// The element with key `key` (last segment or full path).
@@ -279,7 +293,7 @@ impl<S: 'static> Harness<S> {
 
     /// Every element with `role`.
     pub fn all_by_role(&self, role: &str) -> Vec<Node> {
-        self.rt.elements().into_iter().filter(|e| e.role == role && !e.inert).map(|info| Node { info }).collect()
+        self.elements().into_iter().filter(|e| e.role == role && !e.inert).map(|info| Node { info }).collect()
     }
 
     /// The first element whose accessible name is `name`.
@@ -426,9 +440,8 @@ impl<S: 'static> Harness<S> {
     /// disabled) of every element with a role, in order (unnamed layout groups skipped). States
     /// come from the AccessKit tree by element key, so an unkeyed element reports none.
     pub fn tree(&self) -> serde_json::Value {
-        let states = keyed_states(&self.rt.accessibility_json());
+        let states = keyed_states(&self.a11y());
         let nodes: Vec<serde_json::Value> = self
-            .rt
             .elements()
             .into_iter()
             .filter(|e| {
@@ -455,7 +468,9 @@ impl<S: 'static> Harness<S> {
 
     /// The AccessKit tree as JSON.
     pub fn a11y(&self) -> serde_json::Value {
-        self.rt.accessibility_json()
+        // Rune writes its own JSON type; the goldens and tests read `serde_json`.
+        let tree = self.rt.accessibility_json().to_string();
+        serde_json::from_str(&tree).unwrap_or_else(|error| panic!("Rune's accessibility tree is not JSON: {error}"))
     }
 
     /// Renders the current frame offscreen. The clear colour is the root's fill, so golden views

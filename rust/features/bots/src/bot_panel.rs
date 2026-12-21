@@ -4077,7 +4077,7 @@ fn bot_panel_header_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
                 .focus_default(p)
                 .fill(if selected { p.fill_accent.rest } else { p.control })
                 .child(text(*label).font(t.button).color(if selected { p.fill_accent.foreground } else { p.text }))
-                .on_press_tx(move |s: &mut BotPanelScreen, tx: &mut Tx| {
+                .on_press(move |s: &mut BotPanelScreen, tx: &mut Tx| {
                     s.select_tab(*entry_tab);
                     tx.focus(format!("bot-panel-{}-tab", entry_tab.as_str()), true);
                 })

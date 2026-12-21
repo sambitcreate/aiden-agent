@@ -1131,7 +1131,7 @@ pub fn menu<S: 'static>(
             let sel = select.clone();
             let id = item.id.clone();
             let hi = highlight.clone();
-            row_el = row_el.on_press_tx(move |s: &mut S, tx| sel(s, &id, tx)).on_hover_change(
+            row_el = row_el.on_press(move |s: &mut S, tx: &mut Tx| sel(s, &id, tx)).on_hover_change(
                 move |s: &mut S, inside: bool, _tx: &mut Tx| hi(s, if inside { Some(i) } else { None }),
             );
         }

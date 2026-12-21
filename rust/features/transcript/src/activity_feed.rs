@@ -396,7 +396,7 @@ pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
         } else {
             0.0
         }))
-        .on_press_tx(move |h: &mut H, tx| {
+        .on_press(move |h: &mut H, tx: &mut rune::Tx| {
             let next_open = !open;
             let ui = h.transcript_ui_mut();
             let geom = if open { ui.sticky_geometry(&toggle) } else { None };

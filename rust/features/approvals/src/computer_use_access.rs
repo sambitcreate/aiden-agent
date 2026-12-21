@@ -449,7 +449,7 @@ fn always_allow_menu<H: ApprovalsHost + 'static>(highlight: Option<usize>, m: &M
                 .fill(fill)
                 .child(text("Always allow").font(t.regular).color(ink))
                 .child(text(COMPUTER_USE_ALWAYS_ALLOW_HINT).font(t.small).color(sub).wrap())
-                .on_press_tx(|h: &mut H, _| decide(h, Decision::Allow, Some(ToolApprovalScope::Always)))
+                .on_press(|h: &mut H, _: &mut Tx| decide(h, Decision::Allow, Some(ToolApprovalScope::Always)))
                 .on_hover_change(|h: &mut H, inside: bool, _tx: &mut Tx| {
                     h.approvals_mut().ui.menu_highlight = if inside { Some(0) } else { None };
                 }),

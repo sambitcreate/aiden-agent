@@ -7,7 +7,7 @@ use aiden_tts::{
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{SelectSize, select_trigger};
+use aiden_ui::components::field::{MIN_FIELD_W, SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
@@ -401,9 +401,13 @@ pub fn tts_settings_view<S: 'static>(
                 state.computer_noun
             )),
             row()
+                .w_full()
                 .items_center()
                 .gap(8.0)
-                .child(input_shell("tts-dedicated-key", key_input, state.dedicated_key_focused, p))
+                .child(
+                    input_shell("tts-dedicated-key", key_input.min_w(MIN_FIELD_W), state.dedicated_key_focused, p)
+                        .grow(1.0),
+                )
                 .child(
                     Button::new("tts-save-dedicated-key", "Save key")
                         .size(Size::Small)

@@ -297,7 +297,7 @@ fn browser_select_guarded<H: BrowserHost>(
         }
         let (on_change, value_now, chosen) = (on_change.clone(), value.to_owned(), v.clone());
         item = item
-            .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+            .on_press(move |h: &mut H, tx: &mut Tx| {
                 close(h);
                 if chosen != value_now {
                     on_change(h, &chosen, tx);

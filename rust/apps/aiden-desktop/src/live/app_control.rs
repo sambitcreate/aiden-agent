@@ -28,6 +28,7 @@ use aiden_live::live_session_bus::BoxFuture;
 use aiden_live::signal::AbortSignal;
 use aiden_settings_core::{SettingsSection, SettingsSection as S};
 use aiden_shell_core::app_navigation::NavigationStatus;
+use rune::rune_json::Value;
 use rune::{Key, KeyEvent, Mods, Pick, Picked, Runtime, Tx};
 
 /// Checks every feature crate's Live guard marker on a Rune hit (`approvals`, `composer`,
@@ -434,15 +435,15 @@ struct Reader<'a> {
     out: Vec<Seen>,
 }
 
-fn text_of<'v>(node: &'v serde_json::Value, field: &str) -> &'v str {
-    node.get(field).and_then(serde_json::Value::as_str).unwrap_or_default()
+fn text_of<'v>(node: &'v Value, field: &str) -> &'v str {
+    node.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn children(node: &serde_json::Value) -> &[serde_json::Value] {
-    node.get("children").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default()
+fn children(node: &Value) -> &[Value] {
+    node.get("children").and_then(Value::as_array).unwrap_or_default()
 }
 
-fn count_keys(node: &serde_json::Value, keys: &mut HashMap<String, usize>) {
+fn count_keys(node: &Value, keys: &mut HashMap<String, usize>) {
     let key = text_of(node, "key");
     if !key.is_empty() {
         *keys.entry(key.to_owned()).or_default() += 1;
@@ -455,14 +456,9 @@ fn count_keys(node: &serde_json::Value, keys: &mut HashMap<String, usize>) {
 impl Reader<'_> {
     /// The element a drawn point of `key` hits, with the guards around it. None while it is scrolled
     /// or clipped out of view.
-    fn pick(&self, key: &str, node: &serde_json::Value) -> Option<Picked> {
-        let bounds: Vec<f32> = node
-            .get("bounds")?
-            .as_array()?
-            .iter()
-            .filter_map(serde_json::Value::as_f64)
-            .map(|value| value as f32)
-            .collect();
+    fn pick(&self, key: &str, node: &Value) -> Option<Picked> {
+        let bounds: Vec<f32> =
+            node.get("bounds")?.as_array()?.iter().filter_map(Value::as_f64).map(|value| value as f32).collect();
         let [x, y, w, h] = bounds[..] else { return None };
         if w <= 0.0 || h <= 0.0 {
             return None;
@@ -475,7 +471,7 @@ impl Reader<'_> {
             .find_map(|(x, y)| self.rt.element_at_in_with(key, x, y, pick))
     }
 
-    fn read(&mut self, node: &serde_json::Value, around: &Around) {
+    fn read(&mut self, node: &Value, around: &Around) {
         let ak_role = text_of(node, "role");
         let key = text_of(node, "key");
         let name = text_of(node, "name");
@@ -486,7 +482,7 @@ impl Reader<'_> {
             dialog: around.dialog.clone(),
             scroll: around.scroll.clone(),
         };
-        if let Some(scrolled) = node.get("scroll").and_then(|scroll| scroll.get(1)).and_then(serde_json::Value::as_f64)
+        if let Some(scrolled) = node.get("scroll").and_then(|scroll| scroll.index(1)).and_then(Value::as_f64)
             && !key.is_empty()
         {
             inside.scroll = Some((key.to_owned(), scrolled));
@@ -544,14 +540,9 @@ impl Reader<'_> {
         (LIVE_SAFE_TOGGLE_SECTIONS.contains(&self.section) && key.starts_with("appearance-")).then_some(self.section)
     }
 
-    fn control(&mut self, node: &serde_json::Value, key: &str, role: &str, name: &str, at: &Around) -> Seen {
-        let states: HashSet<&str> = node
-            .get("states")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
+    fn control(&mut self, node: &Value, key: &str, role: &str, name: &str, at: &Around) -> Seen {
+        let states: HashSet<&str> =
+            node.get("states").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
         let ak_role = text_of(node, "role");
         // A key names one control; without one, or with two, Live cannot be sure which it would use.
         let certain = self.keys.get(key) == Some(&1);
@@ -608,7 +599,7 @@ impl Reader<'_> {
         } else {
             None
         };
-        let value = node.get("value").and_then(serde_json::Value::as_str).filter(|value| !value.is_empty());
+        let value = node.get("value").and_then(Value::as_str).filter(|value| !value.is_empty());
         Seen {
             element: AidenWindowElement {
                 id: self.bridge.id(&fingerprint),
@@ -634,7 +625,7 @@ impl Reader<'_> {
             scroll: at.scroll.clone(),
             clickable: node
                 .get("actions")
-                .and_then(serde_json::Value::as_array)
+                .and_then(Value::as_array)
                 .is_some_and(|actions| actions.iter().any(|action| action.as_str() == Some("click"))),
             popup: node.get("hasPopup").is_some() || role == "combobox",
             read_only: states.contains("read-only"),

@@ -97,7 +97,7 @@ impl<S: 'static> Finish for Button<S> {
 }
 
 pub(crate) fn secondary(s: impl Into<String>, p: &Pal, t: &Type) -> El {
-    text(s).font(t.small).color(p.text2)
+    text(s.into()).font(t.small).color(p.text2)
 }
 
 const fn mix(a: f32, b: f32, k: f32) -> f32 {
@@ -235,7 +235,7 @@ pub(crate) fn tab_bar<H: ImagesHost, V: Copy + PartialEq + 'static, const N: usi
                 .hover_fill(p.control)
                 .focus_default(&p)
                 .child(text(name).font(t.button).color(if selected { p.text } else { p.text2 }))
-                .on_press_tx(on::<H>(move |ui, _| select(ui, choice)))
+                .on_press(on::<H>(move |ui, _| select(ui, choice)))
                 .on_key(move |h: &mut H, event: &KeyEvent, tx: &mut Tx| {
                     let to = match event.key {
                         Key::Left => (index + N - 1) % N,

@@ -22,7 +22,7 @@ pub(crate) fn tx_switch<H: 'static>(
     toggle: impl Fn(&mut H, &mut Tx) + 'static,
     p: &Pal,
 ) -> El {
-    let control = switch(key, label, on, |_: &mut H| {}, p).on_press_tx(toggle);
+    let control = switch(key, label, on, |_: &mut H| {}, p).on_press(toggle);
     if disabled { control.opacity(DISABLED_OPACITY).disabled(true) } else { control }
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn tx_segmented<H: 'static>(
             item = item.disabled(true);
         } else {
             item = item
-                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                .on_press(move |h: &mut H, tx: &mut Tx| {
                     if !checked {
                         press(h, id, tx);
                     }

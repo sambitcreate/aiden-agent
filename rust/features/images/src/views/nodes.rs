@@ -154,7 +154,7 @@ fn port<H: ImagesHost>(h: &H, editor: &Editor, at: PortRef, label: &str) -> El {
         .focusable(true)
         .focus_default(&p)
         .press_on_return()
-        .on_press_tx(on::<H>(move |ui, _| ui.edit(|editor| editor.port_pressed(pressed.clone()))))
+        .on_press(on::<H>(move |ui, _| ui.edit(|editor| editor.port_pressed(pressed.clone()))))
         .on_drag(move |h: &mut H, drag: &mut Drag, tx: &mut Tx| {
             let pointer = pointer(drag, tx);
             act(h, tx, |ui, _| ui.edit(|editor| editor.port_pointer(dragged.clone(), pointer)));

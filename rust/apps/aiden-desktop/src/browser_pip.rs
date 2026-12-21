@@ -433,10 +433,9 @@ fn window_spec(tab_id: &str, session: Arc<Mutex<PipSession>>) -> WindowSpec<PipW
         .frame_latency(1)
         .prewarm_effects(rune::PrewarmEffects::NONE)
         .release_gpu_when_closed();
-    let options =
-        WindowOptions { always_on_top: true, min_size: Some(PIP_WINDOW_MIN_SIZE), ..WindowOptions::default() };
+    let options = WindowOptions::default().always_on_top(true).min_size(PIP_WINDOW_MIN_SIZE);
     WindowSpec::from_app(pip_window_key(tab_id), app)
-        .configured_options(options.into())
+        .options(options)
         .on_close(on_close)
         .on_created(|handle| handle.set_always_on_top(true))
 }

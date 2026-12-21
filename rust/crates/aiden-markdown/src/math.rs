@@ -5,6 +5,7 @@
 //! formula in a `streaming` document is typeset without inserting into the cache so partial
 //! streaming updates never evict settled formulas.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
 /// `TYPESET_FORMULA_CACHE_LIMIT`: typeset formulas kept across parses.
@@ -151,16 +152,71 @@ fn code_span_end(bytes: &[u8], from: usize, run: usize, limit: usize) -> Option<
 
 /// Escapes Markdown punctuation in typeset output, so the formula reads exactly as typeset
 /// (KaTeX output in TS is never re-read as Markdown: `$a*b*c$` is not emphasis and
-/// `$[x](y)$` is not a link).
+/// `$[x](y)$` is not a link). Brackets are entities: Rune Markdown reads `\[…\]` as display math.
 fn escape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '~' | '|' | '#' | '!' | '&') {
+        if matches!(c, '[' | ']') {
+            out.push_str(if c == '[' { "&#91;" } else { "&#93;" });
+            continue;
+        }
+        if matches!(c, '\\' | '`' | '*' | '_' | '<' | '>' | '~' | '|' | '#' | '!' | '&') {
             out.push('\\');
         }
         out.push(c);
     }
     out
+}
+
+/// Keeps Rune Markdown from reading math itself, so only [`MathTypesetter`] decides what a formula
+/// looks like: `$$` blocks show as typed while the engine is unloaded, and `\[x\]` and `\(x\)`
+/// stay the CommonMark escapes remark reads (`[x]`, `(x)`). Code keeps its text, and so do lines
+/// indented like code, where an escape would show. Borrows when there is nothing to change.
+pub(crate) fn without_kit_math(content: &str) -> Cow<'_, str> {
+    if !content.contains("$$") && !content.contains("\\[") && !content.contains("\\(") {
+        return Cow::Borrowed(content);
+    }
+    let bytes = content.as_bytes();
+    let fences = fenced_code_ranges(content);
+    let mut out = String::with_capacity(content.len() + 16);
+    let (mut i, mut copied) = (0, 0);
+    while i < bytes.len() {
+        if let Some(&(_, end)) = fences.iter().find(|(start, _)| *start == i) {
+            i = end;
+            continue;
+        }
+        if (i == 0 || bytes[i - 1] == b'\n') && (bytes[i..].starts_with(b"    ") || bytes[i] == b'\t') {
+            i = content[i..].find('\n').map_or(bytes.len(), |rel| i + rel + 1);
+            continue;
+        }
+        let replacement = match (bytes[i], bytes.get(i + 1)) {
+            (b'`', _) => {
+                let run = bytes[i..].iter().take_while(|b| **b == b'`').count();
+                let limit = fences.iter().map(|(start, _)| *start).find(|start| *start > i).unwrap_or(bytes.len());
+                i = code_span_end(bytes, i + run, run, limit).unwrap_or(i + run);
+                continue;
+            }
+            (b'$', Some(b'$')) => "\\$\\$",
+            (b'\\', Some(b'[')) => "&#91;",
+            (b'\\', Some(b']')) => "&#93;",
+            (b'\\', Some(b'(')) => "&#40;",
+            (b'\\', Some(b')')) => "&#41;",
+            (b'\\', _) => {
+                i += 2;
+                continue;
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out.push_str(&content[copied..i]);
+        out.push_str(replacement);
+        i += 2;
+        copied = i;
+    }
+    out.push_str(&content[copied..]);
+    Cow::Owned(out)
 }
 
 /// Typesets a TeX formula into clean readable Unicode math (no external runtime required).

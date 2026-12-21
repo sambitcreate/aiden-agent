@@ -1483,7 +1483,7 @@ fn branch_name_row(s: &App, branch_name: Option<&str>, disabled: bool, p: &Pal, 
         r = r.disabled(true).opacity(0.45);
     } else {
         let current = branch_name.map(str::to_owned);
-        r = r.hover_fill(p.list_hover).on_press_tx(move |s: &mut App, tx| {
+        r = r.hover_fill(p.list_hover).on_press(move |s: &mut App, tx: &mut Tx| {
             s.worktree_sends.branch_name_edit = Some(TextEdit::new(current.as_deref().unwrap_or_default()));
             s.worktree_sends.branch_name_invalid = false;
             tx.focus(BRANCH_NAME_INPUT_KEY, false);

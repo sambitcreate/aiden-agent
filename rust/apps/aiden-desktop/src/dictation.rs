@@ -1140,7 +1140,7 @@ pub fn pill_window_spec(bridge: Arc<PillBridge>) -> rune::WindowSpec<PillWindow>
     let mut app = rune::App::new(spec).init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
     app = app.frame_latency(1).prewarm_effects(rune::PrewarmEffects::NONE).release_gpu_when_closed();
     let opts = rune::WindowOptions::launcher_panel().macos(|native| native.shadow(false));
-    rune::WindowSpec::from_app(PILL_WINDOW_KEY, app).configured_options(opts)
+    rune::WindowSpec::from_app(PILL_WINDOW_KEY, app).options(opts)
 }
 
 fn pill_view(w: &PillWindow, _cx: &mut rune::Cx<PillWindow>) -> rune::El {

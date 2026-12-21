@@ -172,7 +172,7 @@ impl SplitView {
                     .h_full()
                     .fill(p.scrim)
                     .paint_order(20)
-                    .on_press_tx(move |s: &mut S, tx| close(s, SplitEvent::Toggle, tx)),
+                    .on_press(move |s: &mut S, tx: &mut Tx| close(s, SplitEvent::Toggle, tx)),
             );
         }
         root.child(aside).child(spacer).child(divider).child(main)

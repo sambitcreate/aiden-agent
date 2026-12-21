@@ -137,6 +137,16 @@ aiden-studio.workspace = true
 aiden-design-canvas.workspace = true
 aiden-feature-design-mode.workspace = true
 
+# What Rune used to pick per platform by itself.
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { workspace = true, features = ["macos-media"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rune = { workspace = true, features = ["gles", "x11"] }
+
+[target.'cfg(windows)'.dependencies]
+rune = { workspace = true, features = ["windows-media"] }
+
 [dev-dependencies]
 aiden-rune-test.workspace = true
 aiden-e2e.workspace = true

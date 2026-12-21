@@ -12,6 +12,10 @@ use crate::pal::Pal;
 use crate::shape::ShapeExt;
 use crate::typo::Type;
 
+/// The least width of a text field. Rune measures an empty one as 0 wide, and a field with no width
+/// can't be clicked or focused, so a row that shrinks to fit its field would lose it.
+pub const MIN_FIELD_W: f32 = 4.0;
+
 /// A text field's focus: whether it holds focus now and how to record changes. Text entry never
 /// draws a ring; focus deepens the field's fill instead.
 pub struct Focus<S> {
@@ -78,6 +82,7 @@ pub fn input_submitting<S: 'static>(
         .caret(p.text, p.list_selection)
         .color(p.text)
         .grow(1.0)
+        .min_w(MIN_FIELD_W)
         .on_edit(access);
     let field = if invalid { field.invalid(true) } else { field };
     let field = match submit {
@@ -140,6 +145,7 @@ pub fn textarea<S: 'static>(
         .color(p.text)
         .spellcheck(true)
         .grow(1.0)
+        .min_w(MIN_FIELD_W)
         .on_edit(access);
     let field = if invalid { field.invalid(true) } else { field };
     let mut shell = row()
@@ -215,6 +221,7 @@ impl<S: 'static> ListSearch<'_, S> {
             .caret(p.text, p.list_selection)
             .color(p.text)
             .grow(1.0)
+            .min_w(MIN_FIELD_W)
             .on_edit(self.access);
         let mut shell = row()
             .key(self.key.to_owned())
@@ -245,7 +252,7 @@ impl<S: 'static> ListSearch<'_, S> {
                     .hover_group_pointer()
                     .focus_default(p)
                     .child(icon(&aiden_icons::lucide::X, 14.0).color(p.text3).group_color(p.text))
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                         access(s).clear();
                         tx.focus(input_key.clone(), false);
                     }),

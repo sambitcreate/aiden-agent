@@ -98,9 +98,9 @@ pub(crate) fn snapshot_drawn(app: &mut App, result: Result<Vec<u8>, String>, tx:
     }
     let options = rune::FileDialogOptions {
         title: "Save usage profile".to_owned(),
-        directory: None,
         file_name: Some(PROFILE_SHARE_FILE_NAME.to_owned()),
         filters: vec![("PNG image".to_owned(), vec!["png".to_owned()])],
+        ..rune::FileDialogOptions::default()
     };
     tx.save_file(options, move |app: &mut App, result, tx: &mut Tx| {
         let outcome = match result {

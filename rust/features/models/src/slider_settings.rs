@@ -1450,7 +1450,7 @@ fn effort_select<H: SliderSettingsHost + 'static>(
     )
     .w(144.0)
     // Radix `Select` opens with focus on the chosen option (else the first).
-    .on_press_tx({
+    .on_press({
         let id = stop.id.clone();
         let first = value.or(levels.levels.first().copied()).map(|l| effort_option_key(&stop.id, l));
         move |s: &mut H, tx: &mut Tx| {
@@ -1512,7 +1512,7 @@ fn effort_select<H: SliderSettingsHost + 'static>(
                 .no_focus_ring()
                 .child(text(label).font(t.regular).color(p.text).grow(1.0))
                 .child(if selected { icon(&aiden_icons::lucide::CHECK, 14.0).color(p.text) } else { el().w(14.0) })
-                .on_press_tx(move |s: &mut H, tx| {
+                .on_press(move |s: &mut H, tx: &mut Tx| {
                     set_effort(s, &id, &lvl);
                     tx.focus(effort_key(&id), tx.focus_visible());
                 }),

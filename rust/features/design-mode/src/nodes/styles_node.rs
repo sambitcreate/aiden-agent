@@ -1081,7 +1081,7 @@ fn styles_item_el<S: 'static>(
                 s.set_section_stop(section, &key_for_focus);
             }
         })
-        .on_press_tx(on_activate)
+        .on_press(on_activate)
         .on_key(move |host: &mut S, ev: &KeyEvent, tx: &mut Tx| {
             (hooks.state_mut)(host, &lid_key).is_some_and(|s| s.handle_section_key(section, &key_for_key, ev, tx))
         })
@@ -1367,7 +1367,7 @@ fn component_ref_row_view<S: 'static>(
                             s.set_section_stop("Components", &key_focus);
                         }
                     })
-                    .on_press_tx(move |host: &mut S, tx: &mut Tx| {
+                    .on_press(move |host: &mut S, tx: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid_press) {
                             s.activate_component_ref(&ref_clone, tx);
                         }
@@ -1899,7 +1899,7 @@ pub fn styles_frame_view_for<S: 'static>(
                     .py(space::S1_5)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid_remove)
                             && s.frame.locked != Some(true)
                         {

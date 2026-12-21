@@ -533,7 +533,7 @@ fn decode_data_url_bytes(data_url: &str) -> Option<Vec<u8>> {
 /// A picture fitted whole inside its frame (`object-contain`), named `title`.
 pub fn contained_image_el(key: impl Into<String>, title: &str, data_url: &str) -> El {
     let pixels = NODE_IMAGES.with(|cell| cell.borrow_mut().pixels_for_data_url(data_url));
-    el().key(key).role("img").label(title.to_owned()).w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fit)
+    el().key(key.into()).role("img").label(title.to_owned()).w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fit)
 }
 
 /// Renders a decoded data-URL snapshot as a real Rune image element with cover+top fit
@@ -541,7 +541,7 @@ pub fn contained_image_el(key: impl Into<String>, title: &str, data_url: &str) -
 pub fn snapshot_image_el(key: impl Into<String>, title: &str, data_url: &str, dim: bool, p: &Pal) -> El {
     let pixels = NODE_IMAGES.with(|cell| cell.borrow_mut().pixels_for_data_url(data_url));
     let mut img = el()
-        .key(key)
+        .key(key.into())
         .role("img")
         .label(title.to_owned())
         .w_full()
@@ -558,7 +558,7 @@ pub fn snapshot_image_el(key: impl Into<String>, title: &str, data_url: &str, di
 /// Renders a decoded data-URL snapshot at explicit pixel dimensions (used for off-live component cards).
 pub fn sized_snapshot_image_el(key: impl Into<String>, data_url: &str, width_px: f32, height_px: f32, p: &Pal) -> El {
     let pixels = NODE_IMAGES.with(|cell| cell.borrow_mut().pixels_for_data_url(data_url));
-    el().key(key)
+    el().key(key.into())
         .w(width_px)
         .h(height_px)
         .fill(p.well)
@@ -613,7 +613,7 @@ pub fn canvas_node_chrome(
     }
 
     let mut card = col()
-        .key(key)
+        .key(key.into())
         .role("group")
         .label(title.to_owned())
         .w_full()
@@ -664,7 +664,7 @@ impl NodeTitleRow {
 /// Matches TS `w-2/3`, `w-1/2`, and `mt-2 min-h-0 flex-1` using fractional widths and `space::` tokens.
 pub fn frame_skeleton(key: impl Into<String>, title: &str, p: &Pal) -> El {
     col()
-        .key(key)
+        .key(key.into())
         .role("img")
         .label(title.to_owned())
         .w_full()
@@ -1045,7 +1045,7 @@ pub fn app_frame_card(key_prefix: &str, title: &str, snapshot: Option<&str>, con
 
 /// Live-region status element for polite announcements (`role="status"`).
 pub fn live_announcement(key: impl Into<String>, text_val: &str) -> El {
-    sr_only(text(text_val.to_owned()).key(key).role("status").live_region(LiveRegion::Polite))
+    sr_only(text(text_val.to_owned()).key(key.into()).role("status").live_region(LiveRegion::Polite))
 }
 
 /// Ensures announcing the same string twice still mutates the live region text.

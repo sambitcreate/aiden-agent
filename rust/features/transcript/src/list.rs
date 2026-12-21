@@ -69,7 +69,7 @@ pub const ROWS_KEY: &str = "transcript-rows";
 ///
 /// The mounted window keeps Rune's default overscan (2 viewports) with its 32-row floor at the
 /// end, which is TS's `deferOffscreenLayout` rule (all but the last 32 messages deferred).
-/// Chromium lays a deferred row out only within 150% of the viewport, but Rune 15041b2's
+/// Chromium lays a deferred row out only within 150% of the viewport, but Rune 4742921's
 /// `El::virtual_overscan` drops the pinned 32-row floor and never refills a pinned window, so a
 /// long chat mounts a few more offscreen rows than React does.
 pub const ESTIMATED_ROW_HEIGHT: f32 = 200.0;
@@ -1266,6 +1266,9 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         .w_full()
         .gap(20.0)
         .growth(GrowthSpec::default())
+        // A row takes its new height at once, as in React: a followed chat stays at its true end
+        // and a fold's scroll restore lands. A row's contents keep their own motion.
+        .instant_changes()
         // Whole-point row heights, as TanStack Virtual measures them: rows never overlap
         // mid-frame by a fraction while one grows.
         .whole_rows()
@@ -1278,6 +1281,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                     let build = || {
                         let find = row_painter(h, key, &theme.pal);
                         settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_rows())
+                            .animated_changes()
                     };
                     // A settled row reuses its subtree while nothing it reads changes; a row
                     // whose inputs a stamp cannot see builds every pass, as before.
@@ -1286,14 +1290,10 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                         None => build(),
                     }
                 }
-                Some(RowSlot::Live { key }) => live_row(
-                    h,
-                    &built,
-                    key,
-                    resolved_live_timeline(h),
-                    &theme,
-                    row_painter(h, key, &theme.pal).as_ref(),
-                ),
+                Some(RowSlot::Live { key }) => {
+                    let find = row_painter(h, key, &theme.pal);
+                    live_row(h, &built, key, resolved_live_timeline(h), &theme, find.as_ref()).animated_changes()
+                }
                 None => col(),
             },
         )

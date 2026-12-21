@@ -2388,7 +2388,7 @@ fn local_row<S: 'static>(
         button = button.current(Current::Page);
     }
     let bid = bot_id.clone();
-    button = button.on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| s.open_bot(&bid)));
+    button = button.on_press(m.act(move |s: &mut BotSidebarState, _tx| s.open_bot(&bid)));
     let bid = bot_id.clone();
     button = button.on_secondary_press(m.at(move |s: &mut BotSidebarState, _at, tx| {
         s.open_row_menu(&bid);
@@ -2561,7 +2561,7 @@ fn menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t:
             .radius(RADII.control)
             .hover_fill(p.list_hover)
             .fill(aiden_ui::pal::CLEAR)
-            .on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| s.perform_row_action(&bid, action)))
+            .on_press(m.act(move |s: &mut BotSidebarState, _tx| s.perform_row_action(&bid, action)))
             .child(text(label).font(t.regular).color(if action == BotMenuAction::Delete {
                 p.status(Tone::Red).ink
             } else {
@@ -2589,7 +2589,7 @@ fn create_menu_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El 
                 .focusable(true)
                 .px(8.0)
                 .py(4.0)
-                .on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| {
+                .on_press(m.act(move |s: &mut BotSidebarState, _tx| {
                     s.create_dialog = Some(label.to_owned());
                     s.create_open = false;
                 }))
@@ -2789,7 +2789,7 @@ fn remote_row<S: 'static>(
     } else {
         let hid = host_id.clone();
         let bid = bot_id.clone();
-        button = button.on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| s.open_remote_bot(&hid, &bid)));
+        button = button.on_press(m.act(move |s: &mut BotSidebarState, _tx| s.open_remote_bot(&hid, &bid)));
     }
 
     let avatar_el = if let Some(avatar) = &bot.avatar {
@@ -3084,7 +3084,7 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
         .hover_fill(p.list_hover)
         .focusable(true)
         .press_on_return()
-        .on_press_tx(m.act(|s: &mut BotSidebarState, _tx| s.open_profile()))
+        .on_press(m.act(|s: &mut BotSidebarState, _tx| s.open_profile()))
         .child(
             el().key("profile-face")
                 .a11y_hidden()

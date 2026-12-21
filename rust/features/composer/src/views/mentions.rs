@@ -218,7 +218,7 @@ pub fn mention_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> 
                         .focus_fill(p.list_selection)
                         .no_focus_ring()
                         .child(icon(&lucide::X, 14.0).color(p.text3).a11y_hidden())
-                        .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                        .on_press(move |h: &mut H, tx: &mut Tx| {
                             if h.composer().sending {
                                 return;
                             }
@@ -294,7 +294,7 @@ pub fn mention_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
                     h.composer_mut().mention_selected = Some(hover_path.clone());
                 }
             })
-            .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_mention(h, &trigger_clone, &candidate_clone, tx))
+            .on_press(move |h: &mut H, tx: &mut Tx| pick_mention(h, &trigger_clone, &candidate_clone, tx))
             .child(icon(glyph, 16.0).color(if on { p.text2 } else { p.text3 }).a11y_hidden())
             .child(match_text(&candidate.name, ranges, t.regular, p));
         if let Some(parent) = parent {

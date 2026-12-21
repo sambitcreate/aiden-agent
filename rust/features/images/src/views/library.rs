@@ -115,7 +115,7 @@ fn toolbar<H: ImagesHost>(h: &H, home: &Home) -> El {
         },
     );
     let mut filters =
-        row().w_full().flex_wrap().items_center().gap(8.0).child(el().grow(1.0).min_w(192.0).child(search));
+        row().w_full().flex_wrap().items_center().gap(8.0).child(el().grow(1.0).min_w(192.0).child(search.w_full()));
     for (kind, width) in [(FilterKind::Workflow, 176.0), (FilterKind::Model, 176.0), (FilterKind::Sort, 144.0)] {
         let key = filter_key(kind);
         let value = h.images().filter_options(kind).map(|filter| filter.text().to_owned()).unwrap_or_default();
@@ -123,7 +123,7 @@ fn toolbar<H: ImagesHost>(h: &H, home: &Home) -> El {
         let trigger =
             select_trigger::<H>(key, kind.label(), &value, open, (SelectSize::Default, false), |_| {}, &p, &t)
                 .a11y_value(value.clone())
-                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                .on_press(move |h: &mut H, tx: &mut Tx| {
                     act(h, tx, |ui, cx| ui.open_menu(MenuKind::Filter(kind), key, None, cx));
                 })
                 .role("combobox")

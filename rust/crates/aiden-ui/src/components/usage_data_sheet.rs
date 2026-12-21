@@ -215,7 +215,7 @@ pub fn usage_data_sheet<S: 'static>(
         .absolute(0.0, 0.0)
         .size(vw, vh)
         .fill(CLEAR)
-        .on_press_tx(on_close);
+        .on_press(on_close);
     let mut overlay = el()
         .key(format!("{}-overlay", props.dialog_key))
         .absolute(0.0, 0.0)

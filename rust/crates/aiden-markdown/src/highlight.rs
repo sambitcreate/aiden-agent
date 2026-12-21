@@ -313,7 +313,7 @@ pub fn highlight_grammar(grammar: &'static str, code: &str) -> Vec<TokenSpan> {
     }
     let Some(lexer) = lexer(grammar) else { return Vec::new() };
     let mut out: Vec<TokenSpan> = Vec::new();
-    for (range, paint) in rune_kit::syntax::builtin(Some(lexer), code) {
+    for (range, paint) in rune_kit::syntax::Highlighter::builtin().highlight(Some(lexer), code).iter().cloned() {
         let Paint::Kind(kind) = paint else { continue };
         let range = trimmed(code, range);
         let text = code.get(range.clone()).unwrap_or_default();

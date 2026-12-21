@@ -124,7 +124,7 @@ fn hit_row<H: SettingsHost + 'static>(
         .no_focus_ring()
         .child(text(entry.title).font(t.regular).color(p.text).wrap().min_w(0.0))
         .press_on_return()
-        .on_press_tx(move |s: &mut H, tx| crate::reveal::reveal_row(s, &target, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::reveal::reveal_row(s, &target, tx))
         .on_key(move |s: &mut H, event: &KeyEvent, tx: &mut Tx| {
             match (&event.key, &below) {
                 (Key::Up, _) => tx.focus(above.clone(), true),

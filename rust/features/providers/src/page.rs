@@ -771,7 +771,7 @@ fn choice_button<H: ProvidersHost + 'static>(
         .focus_ring(2.0, 2.0, p.focus_ring)
         .child(provider_mark(id, label, 16.0, p))
         .child(text(label.to_owned()).font(t.button).color(l.ink))
-        .on_press_tx(on)
+        .on_press(on)
 }
 
 /// `GuidedProviderChooser`: three methods, then the providers for one.
@@ -823,7 +823,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                             .child(text(label).font(t.small_strong).color(p.text))
                             .child(text(hint).font(t.small).color(p.text2).wrap()),
                     )
-                    .on_press_tx(move |s: &mut H, tx| choose_method(s, Some(m), tx)),
+                    .on_press(move |s: &mut H, tx: &mut Tx| choose_method(s, Some(m), tx)),
             );
         }
         let mut advanced_body = col().gap(8.0).px(16.0).py(12.0);
@@ -862,7 +862,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                         .child(icon(&aiden_icons::lucide::SLIDERS_HORIZONTAL, 12.0).color(p.text2).a11y_hidden()),
                 )
                 .child(text("Other setup methods").font(t.small_strong).color(p.text))
-                .on_press_tx(|s: &mut H, tx| choose_method(s, Some(ChooserMethod::Other), tx)),
+                .on_press(|s: &mut H, tx: &mut Tx| choose_method(s, Some(ChooserMethod::Other), tx)),
         );
         let advanced = settings_disclosure(
             "chooser-advanced",

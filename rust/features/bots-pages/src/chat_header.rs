@@ -285,7 +285,7 @@ pub fn bot_chat_actions<S: 'static>(
                             .label(label.to_owned())
                             .focusable(true)
                             .focus_selected(active)
-                            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                            .on_press(move |s: &mut S, tx: &mut Tx| {
                                 cb(s, action);
                                 tx.return_focus("bot-more-trigger", false);
                             })

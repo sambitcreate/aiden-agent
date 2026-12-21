@@ -178,7 +178,7 @@ pub fn view<H: {Name}Host + 'static>(host: &H, _cx: &Cx<H>) -> El {
         .key({SNAKE}_KEY)
         .role("button")
         .label(label(host))
-        .on_press_tx(|host: &mut H, tx: &mut Tx| activate(host, tx))
+        .on_press(|host: &mut H, tx: &mut Tx| activate(host, tx))
         .child(text(label(host)))
 }
 "#;

@@ -747,7 +747,7 @@ pub fn window_spec(bridge: Arc<QuickChatBridge>) -> WindowSpec<QuickChatWindow> 
         .release_gpu_when_closed();
     let configured = quick_chat_window_options(QuickChatWindowMode::Starter).macos(|native| native.shadow(false));
     let mut win = WindowSpec::from_app(QUICK_CHAT_WINDOW_KEY, app)
-        .configured_options(configured)
+        .options(configured)
         .resize_anchor(ResizeAnchor::Bottom)
         .on_focus(on_focus)
         .on_close_request(on_close_request)
@@ -915,7 +915,7 @@ fn agent_slider_shortcut(qc: &QuickChatWindow, ev: &KeyEvent, tx: &Tx) -> Option
 
 /// Returns the default `WindowOptions::launcher_panel()` configuration for verification/tests.
 #[must_use]
-pub fn launcher_panel_options() -> rune::ConfiguredWindowOptions {
+pub fn launcher_panel_options() -> WindowOptions {
     WindowOptions::launcher_panel().macos(|native| native.shadow(false))
 }
 

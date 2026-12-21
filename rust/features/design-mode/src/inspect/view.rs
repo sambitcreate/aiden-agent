@@ -379,7 +379,7 @@ pub fn design_inspect_canvas_view(state: &DesignInspectState, p: &Pal, t: &Type,
             .h(frame.h.clamp(80.0, 440.0) as f32)
             .radius(RADII.card)
             .fill(if selected { p.list_selection } else { p.popover })
-            .on_press_tx(move |s: &mut DesignInspectState, tx: &mut Tx| {
+            .on_press(move |s: &mut DesignInspectState, tx: &mut Tx| {
                 let cx = s.canvas_rect.left + 300.0;
                 let cy = s.canvas_rect.top + 200.0;
                 let _ = s.on_node_click(&fid, cx, cy, false);
@@ -951,7 +951,7 @@ fn step_button<S: 'static>(
         .hover_fill(p.list_hover)
         .focus_default(p)
         .child(icon(glyph, 16.0).color(p.text).a11y_hidden())
-        .on_press_tx(move |host: &mut S, tx: &mut Tx| {
+        .on_press(move |host: &mut S, tx: &mut Tx| {
             (hooks.state_mut)(host).step(direction);
             apply_host_focus(host, hooks, tx);
             notify_after_action(host, hooks, tx);
@@ -978,7 +978,7 @@ fn keep_parent_button<S: 'static>(can_keep: bool, hooks: InspectViewHooks<S>, p:
         .hover_fill(p.list_hover)
         .focus_default(p)
         .child(icon(&lucide::PIN, 14.0).color(p.text).a11y_hidden())
-        .on_press_tx(move |host: &mut S, tx: &mut Tx| {
+        .on_press(move |host: &mut S, tx: &mut Tx| {
             if can_keep {
                 (hooks.state_mut)(host).keep_to_parent();
                 notify_after_action(host, hooks, tx);
@@ -1183,7 +1183,7 @@ pub fn kept_measures_layers<S: 'static>(
                     .radius(4.0)
                     .fill(bg)
                     .focus_default(p)
-                    .on_press_tx(move |host: &mut S, _tx: &mut Tx| {
+                    .on_press(move |host: &mut S, _tx: &mut Tx| {
                         let km = (hooks.state_mut)(host);
                         let next = if km.open_key.as_deref() == Some(open_key.as_str()) {
                             None

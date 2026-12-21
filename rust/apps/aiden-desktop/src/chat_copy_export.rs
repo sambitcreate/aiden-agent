@@ -644,9 +644,9 @@ pub fn export_chat(app: &mut App, chat_id: &str, tx: &mut Tx) {
     let title = chat.get("title").and_then(Value::as_str).unwrap_or_default();
     let options = rune::FileDialogOptions {
         title: "Export Aiden chat".to_owned(),
-        directory: None,
         file_name: Some(safe_export_file_name(title, None, None)),
         filters: vec![("Aiden chat".to_owned(), vec!["json".to_owned()])],
+        ..rune::FileDialogOptions::default()
     };
     app.chat_copy_export.export_active = true;
     app.composer_snap.session_command_status = Some(EXPORTING_CHAT_STATUS.to_owned());

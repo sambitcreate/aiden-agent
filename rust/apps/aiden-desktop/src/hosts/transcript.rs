@@ -305,9 +305,9 @@ impl TranscriptActions for App {
         };
         let options = rune::FileDialogOptions {
             title: "Export artifact".to_owned(),
-            directory: None,
             file_name: Some(format!("{safe}.html")),
             filters: vec![("HTML".to_owned(), vec!["html".to_owned()])],
+            ..rune::FileDialogOptions::default()
         };
         let media_id = media_id.to_owned();
         tx.save_file(options, move |s: &mut App, result, _tx: &mut Tx| {

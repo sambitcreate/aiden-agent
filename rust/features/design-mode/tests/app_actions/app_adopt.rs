@@ -227,8 +227,7 @@ impl AdoptHarnessState {
 
 fn view(s: &AdoptHarnessState, _cx: &mut Cx<AdoptHarnessState>) -> El {
     let applied = apply(&AppearanceConfig::default(), SystemAppearance::default());
-    let p = Pal::new(&applied);
-    let t = Type::of(&applied);
+    let (p, t) = (Pal::new(&applied), Type::of(&applied));
     let m = Motion::new(true);
     let toaster_el = toaster(
         s.toasts.stack(),
@@ -245,6 +244,7 @@ fn view(s: &AdoptHarnessState, _cx: &mut Cx<AdoptHarnessState>) -> El {
     let composer = text_input(&s.composer_edit, t.regular)
         .key("composer-input")
         .label("Message")
+        .w(240.0)
         .on_edit(|st: &mut AdoptHarnessState| &mut st.composer_edit);
     col()
         .w_full()

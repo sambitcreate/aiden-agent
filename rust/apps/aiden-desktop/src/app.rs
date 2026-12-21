@@ -4584,9 +4584,8 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
                 crate::design::DesignPaneHostEffect::DownloadBackupRequested { json } => {
                     let options = rune::FileDialogOptions {
                         title: "Save design canvas backup".to_owned(),
-                        directory: None,
                         file_name: Some("design-canvas-backup.json".to_owned()),
-                        filters: vec![("JSON".to_owned(), vec!["json".to_owned()])],
+                        ..rune::FileDialogOptions::default().filter("JSON", &["json"])
                     };
                     tx.save_file(options, move |app: &mut App, result, _tx: &mut rune::Tx| {
                         if let Ok(Some(path)) = result
@@ -4650,8 +4649,8 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
                         let dialog_opts = rune::FileDialogOptions {
                             title: "Choose file".to_owned(),
                             directory: (!options.default_path.as_os_str().is_empty()).then_some(options.default_path),
-                            file_name: None,
                             filters: options.filters,
+                            ..rune::FileDialogOptions::default()
                         };
                         tx.open_file(dialog_opts, move |_app: &mut App, result: rune::FileDialogResult, _| {
                             if let Ok(mut guard) = reply.lock()
@@ -4671,6 +4670,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
                                 .map(std::path::Path::to_path_buf),
                             file_name: default_path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
                             filters: options.filters,
+                            ..rune::FileDialogOptions::default()
                         };
                         tx.save_file(dialog_opts, move |_app: &mut App, result: rune::FileDialogResult, _| {
                             if let Ok(mut guard) = reply.lock()

@@ -2691,8 +2691,8 @@ pub fn app_frame_view_titled<S: 'static>(
                 ("handle-br", AppResizeMode::Corner),
             ] {
                 let lid = lookup_id.clone();
-                resizers = resizers.child(el().key(format!("{key_prefix}-resize-{name}")).w(8.0).h(8.0).on_press_tx(
-                    move |host: &mut S, _| {
+                resizers = resizers.child(el().key(format!("{key_prefix}-resize-{name}")).w(8.0).h(8.0).on_press(
+                    move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid) {
                             s.port.on_resize_start(&s.frame.id, mode);
                         }
@@ -2750,7 +2750,7 @@ pub fn app_frame_view_titled<S: 'static>(
                     .py(space::S1_5)
                     .radius(RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |host: &mut S, _| {
+                    .on_press(move |host: &mut S, _: &mut Tx| {
                         if let Some(s) = (hooks.state_mut)(host, &lid) {
                             s.port.on_download(&s.frame.id, fmt);
                             s.download_menu_open = false;
@@ -2786,7 +2786,7 @@ pub fn app_frame_view_titled<S: 'static>(
                         .py(space::S1_5)
                         .radius(RADII.control)
                         .hover_fill(p.list_hover)
-                        .on_press_tx(move |host: &mut S, _| {
+                        .on_press(move |host: &mut S, _: &mut Tx| {
                             if let Some(s) = (hooks.state_mut)(host, &lid_more_dark) {
                                 let next = if s.dark() { None } else { Some(DesignColorScheme::Dark) };
                                 s.frame.color_scheme = next;

@@ -7,7 +7,7 @@ publish.workspace = true
 description = "Rune test harness: mount, query by role/name, input, `tree()`, `snap()` and goldens (`assert_tree`, `assert_rects`, `assert_pixels`). Dev-only."
 
 [dependencies]
-rune.workspace = true
+rune = { workspace = true, features = ["devtools"] }
 rune-core.workspace = true
 aiden-core.workspace = true
 aiden-theme.workspace = true

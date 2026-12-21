@@ -218,7 +218,7 @@ pub fn design_element_chips_view<S: 'static>(host: &S, hooks: DesignElementChips
             } else {
                 remove_btn = remove_btn
                     .focusable(true)
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         remove_chip_and_focus(s, state_mut, on_focus_composer, index, tx);
                     })
                     .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {

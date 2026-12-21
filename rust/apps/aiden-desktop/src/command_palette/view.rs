@@ -188,7 +188,7 @@ pub fn view(s: &App) -> Option<El> {
             let hover_id = id.clone();
             // cmdk selects on pointer move, so rows scrolling under a resting pointer don't steal
             // the keyboard selection.
-            r = r.on_press_tx(move |app: &mut App, tx: &mut Tx| activate_id(app, &id, tx)).on_pointer_move(
+            r = r.on_press(move |app: &mut App, tx: &mut Tx| activate_id(app, &id, tx)).on_pointer_move(
                 move |app: &mut App, _| {
                     if let Some(pal) = &mut app.command_palette
                         && pal.selected_id.as_deref() != Some(hover_id.as_str())

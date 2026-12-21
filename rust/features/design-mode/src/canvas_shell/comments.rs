@@ -1117,7 +1117,7 @@ fn saved_pin<S: HasDesignCanvasShell>(
         .expanded(open)
         .focusable(true)
         .focus_default(pal)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| s.shell_mut().toggle_comment(&id, Some(tx)));
+        .on_press(move |s: &mut S, tx: &mut Tx| s.shell_mut().toggle_comment(&id, Some(tx)));
     if lost { pin.help("Element not found") } else { pin }
 }
 
@@ -1460,7 +1460,7 @@ pub(crate) fn all_comments_popover<S: HasDesignCanvasShell>(
                 .hover_fill(pal.list_hover)
                 .focusable(true)
                 .focus_default(pal)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| s.shell_mut().open_existing_comment(&id, Some(tx)))
+                .on_press(move |s: &mut S, tx: &mut Tx| s.shell_mut().open_existing_comment(&id, Some(tx)))
                 .child(badge)
                 .child(
                     col()

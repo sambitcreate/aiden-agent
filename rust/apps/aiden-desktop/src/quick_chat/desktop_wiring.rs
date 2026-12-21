@@ -73,9 +73,9 @@ pub fn toggle(s: &mut App, source: QuickChatOpenSource) -> bool {
     will_show
 }
 
-/// Build the Rune `ConfiguredWindowOptions` for the Quick Chat floating window (`shell.md` §1.3).
+/// Build the Rune `WindowOptions` for the Quick Chat floating window (`shell.md` §1.3).
 #[must_use]
-pub fn quick_chat_window_options(mode: QuickChatWindowMode) -> rune::ConfiguredWindowOptions {
+pub fn quick_chat_window_options(mode: QuickChatWindowMode) -> rune::WindowOptions {
     let _size = mode.stage_size();
     rune::WindowOptions::launcher_panel()
 }

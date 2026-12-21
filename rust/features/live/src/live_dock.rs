@@ -432,7 +432,7 @@ pub fn live_corner_pill<S: 'static>(
     }
     trigger =
         trigger.hover_motion(motion.popup_exit(), motion.popup_exit()).press_motion(motion.small(), motion.small());
-    trigger.press_on_return().on_press_tx(on_press)
+    trigger.press_on_return().on_press(on_press)
 }
 
 /// A host-provided dictation stop callback that releases the microphone before Live starts

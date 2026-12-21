@@ -171,12 +171,12 @@ fn item_handlers<S: HasDesignCanvasShell>(target: El, frame: &DesignFrame, at: (
     let [click, enter, drag_id, hover] = std::array::from_fn(|_| frame.id.clone());
     let (sx, sy) = (f64::from(at.0), f64::from(at.1));
     let target = target
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             let (x, y) = tx.press_point().map_or((sx, sy), |at| (sx + f64::from(at.x), sy + f64::from(at.y)));
             let shift = tx.mods().shift;
             s.shell_mut().on_frame_click(&click, x, y, shift, Some(tx));
         })
-        .on_double_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_double_press(move |s: &mut S, tx: &mut Tx| {
             if !s.shell().is_inspect_active() {
                 s.shell_mut().start_text_edit(&enter, Some(tx));
             }
@@ -369,11 +369,11 @@ fn item_title<S: HasDesignCanvasShell>(
     let id = frame.id.clone();
     let click = frame.id.clone();
     el().key(format!("frame-title-{}", frame.id))
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             let shift = tx.mods().shift;
             s.shell_mut().on_frame_click(&click, 0.0, 0.0, shift, Some(tx));
         })
-        .on_double_press_tx(move |s: &mut S, tx: &mut Tx| s.shell_mut().start_rename_frame(&id, Some(tx)))
+        .on_double_press(move |s: &mut S, tx: &mut Tx| s.shell_mut().start_rename_frame(&id, Some(tx)))
         .role("none")
         .child(text(frame.title.clone()).font(ty.small).color(if selected { pal.text } else { pal.text2 }).nowrap())
 }

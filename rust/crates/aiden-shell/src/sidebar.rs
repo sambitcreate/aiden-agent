@@ -1015,12 +1015,7 @@ fn add_workspace_entries() -> Vec<MenuEntry> {
 /// Open folder as workspace…: the system folder picker, then the host adds the folder.
 pub fn open_folder_as_workspace<H: SidebarHost>(tx: &mut Tx) {
     tx.open_folder(
-        FileDialogOptions {
-            title: "Open folder as workspace".to_owned(),
-            directory: None,
-            file_name: None,
-            filters: Vec::new(),
-        },
+        FileDialogOptions { title: "Open folder as workspace".to_owned(), ..Default::default() },
         |s: &mut H, answer, tx| {
             if let Ok(Some(path)) = answer {
                 s.add_workspace_folder(path, tx);
@@ -2952,7 +2947,7 @@ fn row_group_with_focus<S: 'static>(
                 .child(icon(glyph, 18.0).color(p.text2)),
         )
         .child(label_child)
-        .on_press_tx(move |s: &mut S, tx| on_toggle(s, tx));
+        .on_press(move |s: &mut S, tx: &mut Tx| on_toggle(s, tx));
     if let Some(drag) = &on_drag {
         let drag = drag.clone();
         header = header.drag_threshold(4.0).on_drag(move |s: &mut S, g, tx| drag(s, g, tx));

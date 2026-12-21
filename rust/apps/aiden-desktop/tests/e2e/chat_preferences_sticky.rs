@@ -579,3 +579,17 @@ fn sticky_thinking_header_sticks_below_toolbar_and_manual_collapse_restores_scro
     }
     assert!(app.h.by_key(&body_key).is_none(), "Thinking body collapsed after fold");
 }
+
+/// Folding the last trail from its stuck header, then opening it again, lands at the chat's end
+/// at once and leaves it following: the next reply still scrolls into view.
+#[test]
+fn toggling_the_tail_trail_keeps_the_chat_following() {
+    let (mut app, feed_key) = launch_with_sticky_chat(0, WorkDetails::Verbose, CollapseTiming::NextInput);
+    app.wait_until("pinned at bottom", at_bottom);
+    for open in [false, true] {
+        app.click_button(ACTIVITY_SUMMARY);
+        assert_eq!(app.h.by_key(&format!("{feed_key}-trail")).is_some(), open, "the header toggles its trail");
+        assert!(at_bottom(&app), "open={open}: the view is at the end in the frame the row changes");
+        assert_eq!(app.h.rt.scroll_pinned(SCROLL_KEY), Some(true), "open={open}: the view still follows its end");
+    }
+}

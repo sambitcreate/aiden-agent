@@ -742,7 +742,7 @@ where
                     .on_press(move |s: &mut S| {
                         access(s).active = at;
                     })
-                    .on_double_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    .on_double_press(move |s: &mut S, tx: &mut Tx| {
                         let place = {
                             let st = access(s);
                             if st.busy {
@@ -1059,7 +1059,7 @@ pub fn design_add_menu<S: 'static>(
             } else {
                 let trig = trigger_key.clone();
                 let filter_key = format!("{picker_prefix}-filter");
-                page_item = page_item.on_press_tx(move |s: &mut S, tx| {
+                page_item = page_item.on_press(move |s: &mut S, tx: &mut Tx| {
                     let st = access(s);
                     st.menu.set_open(&mut st.layers, false, false);
                     let seq = st.picker.open(Some(&trig));

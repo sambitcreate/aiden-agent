@@ -84,7 +84,7 @@ pub(super) fn strip(current: PaletteMode, p: &Pal, t: &Type) -> El {
                 .hover_fill(p.control)
                 .focus_default(p)
                 .child(text(tab_label(mode)).font(t.button).color(if selected { p.text } else { p.text2 }))
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     switch(s, mode);
                     // Typing goes on in the search field.
                     tx.focus(PALETTE_INPUT_KEY, false);

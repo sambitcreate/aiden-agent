@@ -213,7 +213,7 @@ pub fn inline_action_button<S: 'static>(
         .focus_default(p)
         .child(icon(glyph, 14.0).color(ink))
         .press_on_return()
-        .on_press_tx(move |s: &mut S, tx| on_press(s, tx));
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| on_press(s, tx));
     if !theme.reduced_motion {
         b = b.press_offset(0.0, MOTION.press_distance);
     }

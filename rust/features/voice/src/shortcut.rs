@@ -678,7 +678,7 @@ pub fn dictation_shortcut_view<S: 'static>(
                     .py(6.0)
                     .radius(aiden_theme::generated::RADII.control)
                     .hover_fill(p.list_hover)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                         let st = access(s);
                         st.behavior_open = false;
                         // Not disabled while it saves: the trigger keeps focus, and a

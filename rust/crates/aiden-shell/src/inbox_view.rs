@@ -695,7 +695,7 @@ pub fn inbox_row_el_timed<S: 'static>(
         .tab_index(if tab_stop { 0 } else { -1 })
         .child(line1)
         .child(line2)
-        .on_press_tx(move |s: &mut S, tx| on_open(s, tx));
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| on_open(s, tx));
 
     if selected {
         button = button.current(Current::Page);
@@ -932,7 +932,7 @@ pub fn inbox_view_el_with_shelf_max_height<S: 'static>(
                         .focusable(true)
                         .press_on_return()
                         .child(text(more_label).font(t.small).color(p.text3))
-                        .on_press_tx(move |s: &mut S, tx| cb(s, tx)),
+                        .on_press(move |s: &mut S, tx: &mut rune::Tx| cb(s, tx)),
                 );
             }
             let mut section_el = col()

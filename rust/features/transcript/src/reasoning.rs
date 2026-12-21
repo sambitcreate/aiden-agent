@@ -157,7 +157,7 @@ pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
             .a11y_hidden()
             .rotate(if m.expanded { std::f32::consts::FRAC_PI_2 } else { 0.0 });
         let was_expanded = m.expanded;
-        header = header.child(chevron).on_press_tx(move |h: &mut H, tx| {
+        header = header.child(chevron).on_press(move |h: &mut H, tx: &mut rune::Tx| {
             let now = h.now_ms();
             let animate = !h.reduced_motion();
             let ui = h.transcript_ui_mut();

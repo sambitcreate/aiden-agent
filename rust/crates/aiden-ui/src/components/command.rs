@@ -292,7 +292,7 @@ pub fn command_list<S: 'static>(
                 } else {
                     let (select, hover, id, index) = (select.clone(), hover.clone(), id.clone(), *index);
                     item = item
-                        .on_press_tx(move |s: &mut S, tx| select(s, &id, tx))
+                        .on_press(move |s: &mut S, tx: &mut rune::Tx| select(s, &id, tx))
                         .on_hover(move |s: &mut S| hover(s, index));
                 }
                 item

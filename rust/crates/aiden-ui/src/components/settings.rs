@@ -251,7 +251,7 @@ pub fn field_row_button_tx<S: 'static>(
         // `inline-flex shrink-0 items-center gap-1.5 text-small text-secondary`.
         r = r.child(row().items_center().gap(6.0).child(tr));
     }
-    r.on_press_tx(press)
+    r.on_press(press)
 }
 
 /// `FieldRowButton`'s `data-shape`.

@@ -274,7 +274,7 @@ pub fn read_aloud_controls<H: TranscriptHost + 'static>(
             .focus_default(&theme.pal)
             .child(mark)
             .press_on_return()
-            .on_press_tx(|h: &mut H, tx| h.read_aloud_stop(tx))
+            .on_press(|h: &mut H, tx: &mut rune::Tx| h.read_aloud_stop(tx))
     } else {
         inline_action_button::<H>(
             format!("{key}-read-aloud-{name}"),

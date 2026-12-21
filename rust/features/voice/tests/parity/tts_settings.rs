@@ -116,7 +116,8 @@ fn settings_render_shared_accessible_controls_not_native_selects_or_page_heading
             "missing combobox: {label}"
         );
     }
-    assert!(h.elements().iter().any(|e| e.label.as_deref() == Some("Dedicated Google API key")));
+    let key = h.by_role("textbox", "Dedicated Google API key").expect("the key field");
+    assert!(key.info.rect[2] >= 100.0, "an empty key field has room to click and type: {:?}", key.info.rect);
     // `type="password"`: a typed key is never drawn.
     h.update(|s, _| s.state.dedicated_key.text = "AIza-secret".into());
     assert!(!has_text(&h, "AIza-secret"));

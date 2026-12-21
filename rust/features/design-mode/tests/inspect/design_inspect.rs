@@ -289,7 +289,7 @@ fn mount_state_with_composer(state: DesignInspectState) -> Harness<DesignInspect
                     .radius(RADII.control)
                     .fill(p.input)
                     .focus_text_entry(p.control)
-                    .on_press_tx(|_s: &mut DesignInspectState, tx: &mut Tx| {
+                    .on_press(|_s: &mut DesignInspectState, tx: &mut Tx| {
                         tx.focus(COMPOSER_INPUT_KEY, false);
                     })
                     .on_key(|s: &mut DesignInspectState, ev: &KeyEvent, tx: &mut Tx| {

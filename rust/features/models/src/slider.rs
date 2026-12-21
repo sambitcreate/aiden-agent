@@ -126,7 +126,7 @@ pub fn agent_slider<S: 'static>(props: AgentSliderProps<S>, look: &Look) -> El {
         reset.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true)
     } else {
         let select = on_select_stop.clone();
-        reset.on_press_tx(move |s: &mut S, tx| select(s, home, tx))
+        reset.on_press(move |s: &mut S, tx: &mut Tx| select(s, home, tx))
     };
     let header = row()
         .items_center()

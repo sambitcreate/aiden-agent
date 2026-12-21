@@ -370,7 +370,7 @@ fn run_row<H: TranscriptHost + 'static>(
         .radius(RADII.control)
         .hover_fill(p.list_hover)
         .focus_fill(p.list_selection)
-        .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+        .on_press(move |h: &mut H, tx: &mut Tx| {
             h.open_subagent(&open_run_id, tx);
         })
         .on_focus_within_change(move |h: &mut H, within: bool, tx: &mut Tx| {

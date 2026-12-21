@@ -311,7 +311,7 @@ fn pick_row<S: 'static>(
         .fill(if on { p.list_selection } else { aiden_ui::pal::CLEAR })
         .hover_fill(p.control)
         .child(content)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| chosen(s, pick.clone(), tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| chosen(s, pick.clone(), tx))
 }
 
 /// `RemoteProjectPicker`'s `PopoverContent` (`side="top" align="start" sideOffset={8}` `p-0`,

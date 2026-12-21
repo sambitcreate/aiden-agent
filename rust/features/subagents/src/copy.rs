@@ -162,7 +162,7 @@ pub fn copy_button<H: CopyButtonHost>(host: &H, key: &str, copy_text: &str, labe
         .color(p.text3)
         .child(icon(glyph, 14.0).color(ink).a11y_hidden())
         .press_on_return()
-        .on_press_tx(move |host: &mut H, tx: &mut Tx| {
+        .on_press(move |host: &mut H, tx: &mut Tx| {
             let version = host.copy_buttons_mut().begin(&id, &value);
             let id = id.clone();
             tx.copy_then(value.clone(), move |host: &mut H, result, tx: &mut Tx| {

@@ -324,7 +324,7 @@ pub fn remote_chat_header<S: 'static>(
                     .focusable(true)
                     .min_w(0.0)
                     .radius(RADII.control)
-                    .on_press_tx(move |s: &mut S, tx| open(s, &source, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| open(s, &source, tx))
                     .child(text(lineage.label.clone()).font(t.small).color(p.text2).truncate().min_w(0.0))
             }
             _ => text(lineage.label.clone())

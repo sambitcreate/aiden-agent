@@ -672,7 +672,7 @@ pub fn html_visual_view<H: TranscriptHost + 'static>(
         if canvas_busy {
             send_to_canvas_item = send_to_canvas_item.opacity(DISABLED_OPACITY);
         } else {
-            send_to_canvas_item = send_to_canvas_item.on_press_tx(move |h: &mut H, tx: &mut Tx| {
+            send_to_canvas_item = send_to_canvas_item.on_press(move |h: &mut H, tx: &mut Tx| {
                 if h.transcript_ui().visual_canvas_busy.contains(&media_canvas) {
                     return;
                 }
@@ -704,7 +704,7 @@ pub fn html_visual_view<H: TranscriptHost + 'static>(
                         .radius(RADII.control)
                         .fill(aiden_ui::pal::CLEAR)
                         .hover_fill(p.list_hover)
-                        .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                        .on_press(move |h: &mut H, tx: &mut Tx| {
                             h.transcript_ui_mut().visual_menu_open = None;
                             h.export_html_visual(&media_export, &title_export, tx);
                         })
@@ -2391,7 +2391,7 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
                                 .radius(RADII.control)
                                 .fill(aiden_ui::pal::CLEAR)
                                 .hover_fill(p.list_hover)
-                                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                                .on_press(move |h: &mut H, tx: &mut Tx| {
                                     h.transcript_ui_mut().visual_menu_open = None;
                                     h.copy_visual_text(&copy_text, tx);
                                 })
@@ -2410,7 +2410,7 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
                                 .radius(RADII.control)
                                 .fill(aiden_ui::pal::CLEAR)
                                 .hover_fill(p.list_hover)
-                                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                                .on_press(move |h: &mut H, tx: &mut Tx| {
                                     h.transcript_ui_mut().visual_menu_open = None;
                                     let res = h.keep_ui_visual(&chat_id, &mid, &vid_keep, tx);
                                     let feedback = match res {

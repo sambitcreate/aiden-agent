@@ -114,7 +114,7 @@ fn run_row<H: SubagentStatusGroupsHost>(
         .radius(RADII.control)
         .hover_fill(p.list_hover)
         .focus_fill(p.list_selection)
-        .on_press_tx(move |h: &mut H, tx: &mut Tx| h.status_groups_open(&open_id, &open_key, tx))
+        .on_press(move |h: &mut H, tx: &mut Tx| h.status_groups_open(&open_id, &open_key, tx))
         .child(el().size(18.0, 18.0).items_center().justify_center().child(subagent_mark(
             run.role,
             run.state,

@@ -29,8 +29,8 @@ use aiden_live::live_voice_ending::{
 use aiden_live::signal::AbortController;
 use aiden_rune_test::Harness;
 use aiden_ui::focus::FocusExt;
+use rune::shape::{Op, Shape};
 use rune::{Cx, El, Key, col, el};
-use rune_core::shape::{Op, Shape};
 
 use crate::{
     click_key, guard_of_key, has_text, is_checked, node_by_key_any, node_is_checked, status_text, subtree_text,

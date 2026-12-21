@@ -1093,7 +1093,7 @@ fn remember_menu<H: ApprovalsHost + 'static>(
                 .fill(fill)
                 .child(text(label).font(t.regular).color(ink))
                 .child(text(hint).font(t.small).color(sub).wrap())
-                .on_press_tx(move |h: &mut H, _| decide(h, Decision::Allow, Some(scope)))
+                .on_press(move |h: &mut H, _: &mut Tx| decide(h, Decision::Allow, Some(scope)))
                 .on_hover_change(move |h: &mut H, inside: bool, _tx: &mut Tx| {
                     h.approvals_mut().ui.menu_highlight = if inside { Some(i) } else { None };
                 }),

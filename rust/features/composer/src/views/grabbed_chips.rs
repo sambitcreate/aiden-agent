@@ -480,7 +480,7 @@ pub fn grabbed_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> 
             .press_fill(p.list_selection)
             .opacity(if disabled { 0.45 } else { 1.0 })
             .child(icon(&lucide::X, 14.0).color(p.text3).a11y_hidden())
-            .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+            .on_press(move |h: &mut H, tx: &mut Tx| {
                 if h.composer().sending {
                     return;
                 }

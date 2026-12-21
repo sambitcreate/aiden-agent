@@ -110,7 +110,7 @@ pub(crate) fn design_comment_tray<H: ComposerHost + 'static>(host: &H, p: &Pal, 
                         .px(8.0)
                         .py(4.0)
                         .radius(aiden_theme::generated::RADII.control)
-                        .on_press_tx(move |h: &mut H, _tx: &mut Tx| h.open_design_comment(&open_id))
+                        .on_press(move |h: &mut H, _tx: &mut Tx| h.open_design_comment(&open_id))
                         .child(text(comment.label.clone()).font(t.small).color(p.text2).truncate())
                         .child(text(comment.note.clone()).font(t.regular).color(p.text).truncate()),
                 )
@@ -213,7 +213,7 @@ pub(crate) fn design_element_chips<H: ComposerHost + 'static>(host: &H, p: &Pal,
             .hover_fill(p.list_hover)
             .focus_fill(p.list_selection)
             .child(icon(&lucide::X, 14.0).color(p.text3).a11y_hidden())
-            .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+            .on_press(move |h: &mut H, tx: &mut Tx| {
                 if !h.composer().sending && !comment_send_pending_for_open_chat(h) {
                     remove_chip_at(h, index, &remove_label_click, tx);
                 }

@@ -1220,7 +1220,7 @@ fn build_layer_item<S: 'static>(
         .radius(RADII.control)
         .focus_default(p)
         .help("Double-click to rename. Drag, or ⌥↑ and ⌥↓, to bring forward or send back.")
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             let panel = state_mut(s);
             if panel.pointer_drag.take_swallow_click() {
                 return;
@@ -1236,7 +1236,7 @@ fn build_layer_item<S: 'static>(
             }
             on_select(s, ids);
         })
-        .on_double_press_tx({
+        .on_double_press({
             let id = frame.id.clone();
             move |s: &mut S, tx: &mut Tx| state_mut(s).start_layer_rename(&id, tx)
         })

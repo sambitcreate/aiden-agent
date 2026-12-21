@@ -211,12 +211,7 @@ fn open_folder(s: &mut App, tx: &mut Tx) {
     if let Some(reason) = blocked_reason(s, &chat_id) {
         return refuse(s, &reason);
     }
-    let options = FileDialogOptions {
-        title: "Open folder as workspace".to_owned(),
-        directory: None,
-        file_name: None,
-        filters: Vec::new(),
-    };
+    let options = FileDialogOptions { title: "Open folder as workspace".to_owned(), ..FileDialogOptions::default() };
     tx.open_folder(options, move |s: &mut App, answer, _| {
         if s.attach_workspace.chat_id.as_deref() != Some(chat_id.as_str()) {
             return;

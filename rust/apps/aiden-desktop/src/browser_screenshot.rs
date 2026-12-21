@@ -15,10 +15,9 @@ pub const COPY_ACTION_PREFIX: &str = "browser-screenshot-copy:";
 /// `run({ action: "save_image", image })` and the "Screenshot saved" toast.
 pub fn save(image: BrowserImage, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
-        title: String::new(),
-        directory: None,
         file_name: Some("browser-screenshot.png".to_owned()),
         filters: vec![("PNG image".to_owned(), vec!["png".to_owned()])],
+        ..rune::FileDialogOptions::default()
     };
     tx.save_file(options, move |s: &mut App, result, _tx: &mut Tx| {
         let path = match result {

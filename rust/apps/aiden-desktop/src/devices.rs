@@ -4079,10 +4079,9 @@ impl StorageLike for FileWorkspaceStorage {
 fn save_capture(name: String, extension: &str, tx: &mut Tx, chosen: impl FnOnce(&mut App, Option<PathBuf>) + 'static) {
     let filter = if extension == "png" { "PNG image" } else { "MPEG-4 video" };
     let options = rune::FileDialogOptions {
-        title: String::new(),
-        directory: None,
         file_name: Some(name),
         filters: vec![(filter.to_owned(), vec![extension.to_owned()])],
+        ..rune::FileDialogOptions::default()
     };
     tx.save_file(options, move |app: &mut App, result, _tx: &mut Tx| match result {
         Ok(path) => chosen(app, path),

@@ -333,7 +333,7 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
         .grow(1.0)
         .clip_rounded(0.0)
         .instant_changes()
-        .on_press_tx(|s: &mut S, tx: &mut Tx| {
+        .on_press(|s: &mut S, tx: &mut Tx| {
             let at = tx.press_point().map(|at| (f64::from(at.x), f64::from(at.y)));
             s.shell_mut().on_pane_click_at(at, Some(tx));
         })
@@ -817,7 +817,7 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
         })
         .focusable(true)
         .focus_default(pal)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             // Pressed from the keyboard, it counts as a press in its middle.
             let (x, y) = tx.press_point().map_or((sw / 2.0, sh / 2.0), |at| (at.x, at.y));
             let (cx, cy) = (f64::from(sx) + f64::from(x), f64::from(sy) + f64::from(y));
@@ -1232,11 +1232,11 @@ fn title_presses<S: HasDesignCanvasShell>(
     Some(Box::new(move |title: El| {
         let title = title
             .key(format!("frame-title-{id}"))
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 let shift = tx.mods().shift;
                 s.shell_mut().on_frame_click(&click, 0.0, 0.0, shift, Some(tx));
             })
-            .on_double_press_tx(move |s: &mut S, tx: &mut Tx| s.shell_mut().start_rename_frame(&id, Some(tx)))
+            .on_double_press(move |s: &mut S, tx: &mut Tx| s.shell_mut().start_rename_frame(&id, Some(tx)))
             .role("none");
         if locked {
             return title;
