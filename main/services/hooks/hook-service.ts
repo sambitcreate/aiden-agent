@@ -538,6 +538,7 @@ export function createHookService(deps: HookServiceDeps): HookService {
         cwd: context.cwd,
         sessionId: context.sessionId,
         signal: context.signal,
+        killOnExit: context.killOnExit,
         baseEnv: env,
         shell: deps.shell,
         now,
