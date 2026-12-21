@@ -220,6 +220,16 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
   if (path.startsWith("marketing/")) {
     return { areas: noAreas(), kind: "marketing" };
   }
+  // The standalone marketing website has its own CI and Cloudflare deploy
+  // workflows (.github/workflows/website*.yml) and never affects desktop,
+  // mobile, or CLI builds.
+  if (
+    path.startsWith("website/") ||
+    path === ".github/workflows/website.yml" ||
+    path === ".github/workflows/website-preview-cleanup.yml"
+  ) {
+    return { areas: noAreas(), kind: "website" };
+  }
   if (DESKTOP_CONSUMED_DOCUMENTS.has(path)) {
     return scoped("desktop", ["desktop"], path);
   }
@@ -361,7 +371,12 @@ export function analyzeChangedPaths(paths, options = {}) {
         ? "catalog-only"
         : classifications.every(({ kind }) => kind === "documentation" || kind === "marketing")
           ? "marketing-only"
-          : "changed-paths";
+          : classifications.every(
+                ({ kind }) =>
+                  kind === "documentation" || kind === "marketing" || kind === "website",
+              )
+            ? "website-only"
+            : "changed-paths";
   return decision(areas, changedCount, safeDocsOnly, reason);
 }
 
@@ -572,7 +587,9 @@ export function detectChangedAreas(options = {}) {
 
 function outputLines(result) {
   const summary =
-    result.reason === "documentation-only" || result.reason === "marketing-only"
+    result.reason === "documentation-only" ||
+    result.reason === "marketing-only" ||
+    result.reason === "website-only"
       ? `CI changed-area decision: ${result.reason} (${result.changedCount} changed paths).`
       : `CI changed-area decision: ${AREA_NAMES.every((area) => result[area]) ? "full checks" : result.reason === "catalog-only" ? "model catalog only" : "selected checks"} (${result.changedCount} changed paths).`;
   return [

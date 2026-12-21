@@ -8,6 +8,9 @@ on:
       - "**/*.md"
       - "docs/**"
       - "marketing/**"
+      - "website/**"
+      - ".github/workflows/website.yml"
+      - ".github/workflows/website-preview-cleanup.yml"
       # models.dev refresh bot commits change only the bundled catalog.
       - "resources/model-capabilities.json"
   workflow_dispatch:

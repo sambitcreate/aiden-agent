@@ -1,0 +1,256 @@
+name: Website
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "website/**"
+      - ".github/workflows/website.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "website/**"
+      - ".github/workflows/website.yml"
+  workflow_dispatch:
+    inputs:
+      deploy_download_redirect:
+        description: "Also deploy the download.chatwithaiden.com redirect Worker"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_VERSION: "4.176.0"
+
+concurrency:
+  group: website-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Website test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run website tests
+        run: npm test
+
+      - name: Build static site
+        run: npm run build
+
+      - name: Dry-run Cloudflare Worker bundles
+        env:
+          CI: "true"
+          WRANGLER_HIDE_BANNER: "true"
+        run: npm run check:worker
+
+  preview:
+    name: Cloudflare Preview deploy
+    needs: verify
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: website-preview
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build static site
+        run: npm run build
+
+      - name: Install isolated pinned Wrangler
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/wrangler-tools"
+          npm --prefix "${RUNNER_TEMP}/wrangler-tools" install --no-save --ignore-scripts --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"
+
+      - name: Deploy Cloudflare Worker preview
+        env:
+          CI: "true"
+          WRANGLER_HIDE_BANNER: "true"
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-preview-output.ndjson
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN}" || -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+            echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret." >&2
+            exit 1
+          fi
+          rm -f "${WRANGLER_OUTPUT_FILE_PATH}"
+          preview_name="pr-${PR_NUMBER}"
+          short_sha="${HEAD_SHA:0:7}"
+          "${RUNNER_TEMP}/wrangler-tools/node_modules/.bin/wrangler" preview \
+            --worker-name aiden-website \
+            --name "$preview_name" \
+            --message "PR #${PR_NUMBER} (${short_sha})"
+
+      - name: Extract preview URL
+        id: cf-preview
+        env:
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-preview-output.ndjson
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          short_sha="${HEAD_SHA:0:7}"
+          preview_url="$(node scripts/parse-wrangler-preview-url.mjs "${WRANGLER_OUTPUT_FILE_PATH}")"
+          echo "preview_url=${preview_url}" >> "${GITHUB_OUTPUT}"
+          printf '### Cloudflare Preview\n\n- Preview: %s\n- Commit: `%s`\n' "$preview_url" "$short_sha" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Comment preview URL on pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PREVIEW_URL: ${{ steps.cf-preview.outputs.preview_url }}
+        run: |
+          set -euo pipefail
+          marker="<!-- aiden-website-preview -->"
+          short_sha="${HEAD_SHA:0:7}"
+          body="$(printf '%s\n### Website Preview\n\n- **Preview URL:** %s\n- **Commit:** `%s`\n' "$marker" "$PREVIEW_URL" "$short_sha")"
+          existing_id="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate --slurp | jq -r --arg marker "$marker" '[.[][] | select(.user.login == "github-actions[bot]" and ((.body // "") | contains($marker))) | .id] | first // empty')"
+          if [[ -n "$existing_id" ]]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${existing_id}" -f body="$body" >/dev/null
+          else
+            gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$body" >/dev/null
+          fi
+
+  deploy:
+    name: Deploy website to Cloudflare
+    needs: verify
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: website-production
+      url: ${{ steps.cf-deploy-url.outputs.deploy_url }}
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build static site
+        run: npm run build
+
+      - name: Deploy chatwithaiden.com Worker
+        env:
+          CI: "true"
+          WRANGLER_HIDE_BANNER: "true"
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-deploy-output.ndjson
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN}" || -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+            echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret." >&2
+            exit 1
+          fi
+          rm -f "${WRANGLER_OUTPUT_FILE_PATH}"
+          npm run deploy
+
+      - name: Extract deployment URL
+        id: cf-deploy-url
+        env:
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-deploy-output.ndjson
+        run: |
+          set -euo pipefail
+          deploy_url="$(node scripts/parse-wrangler-preview-url.mjs --deploy "${WRANGLER_OUTPUT_FILE_PATH}")"
+          echo "deploy_url=${deploy_url}" >> "${GITHUB_OUTPUT}"
+          printf '### Cloudflare Deployment\n\n- Live URL: %s\n' "$deploy_url" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Detect download-redirect Worker changes
+        id: redirect-check
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_REDIRECT: ${{ inputs.deploy_download_redirect }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          should_deploy="false"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$FORCE_REDIRECT" == "true" ]]; then
+              should_deploy="true"
+            fi
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+              should_deploy="true"
+            elif git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              changed="$(git diff --name-only --no-renames "${BEFORE_SHA}..${HEAD_SHA}" -- website/cloudflare/download-redirect/)"
+              if [[ -n "$changed" ]]; then
+                should_deploy="true"
+              fi
+            else
+              # Fail closed on force pushes or missing base commits so redirect updates are never skipped.
+              should_deploy="true"
+            fi
+          fi
+          echo "deploy=${should_deploy}" >> "${GITHUB_OUTPUT}"
+
+      - name: Deploy download.chatwithaiden.com redirect Worker
+        if: ${{ steps.redirect-check.outputs.deploy == 'true' }}
+        env:
+          CI: "true"
+          WRANGLER_HIDE_BANNER: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run deploy:download-redirect

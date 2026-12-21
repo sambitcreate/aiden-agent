@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "aiden-agent-download-redirect",
+  "main": "./index.mjs",
+  "compatibility_date": "2026-08-17",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "download.chatwithaiden.com/*",
+      "zone_name": "chatwithaiden.com",
+    },
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+  },
+}

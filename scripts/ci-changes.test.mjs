@@ -110,6 +110,13 @@ test("changed-area classification is conservative and table-driven", () => {
     ["marketing/rive/exports/aiden.riv", allFalse],
     ["marketing/rive/README.md", allFalse],
     ["marketing/../main/services/chat.ts", allTrue],
+    ["website/src/App.tsx", allFalse],
+    ["website/package.json", allFalse],
+    ["website/wrangler.jsonc", allFalse],
+    ["website/cloudflare/download-redirect/index.mjs", allFalse],
+    [".github/workflows/website.yml", allFalse],
+    [".github/workflows/website-preview-cleanup.yml", allFalse],
+    ["website/../main/services/chat.ts", allTrue],
   ];
 
   for (const [path, expected] of cases) {
@@ -306,6 +313,48 @@ test("marketing assets skip every check only when nothing else changed", () => {
     assert.match(
       output,
       /^summary=CI changed-area decision: marketing-only \(1 changed paths\)\.$/mu,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("website changes skip app areas only when nothing else changed", () => {
+  assert.deepEqual(
+    analyzeChangedPaths([
+      "website/src/App.tsx",
+      "website/public/_headers",
+      "website/wrangler.jsonc",
+      ".github/workflows/website.yml",
+      ".github/workflows/website-preview-cleanup.yml",
+      "docs/guide.md",
+    ]),
+    {
+      ...allFalse,
+      areas: allFalse,
+      changedCount: 6,
+      safeDocsOnly: false,
+      reason: "website-only",
+    },
+  );
+  assert.deepEqual(analyzeChangedPaths(["website/src/App.tsx", "renderer/components/chat.tsx"]), {
+    ...desktopOnly,
+    areas: desktopOnly,
+    changedCount: 2,
+    safeDocsOnly: false,
+    reason: "changed-paths",
+  });
+  assert.deepEqual(decideChangedAreas(["website/src/App.tsx", "scripts/ci-changes.mjs"]), allTrue);
+
+  const directory = mkdtempSync(join(tmpdir(), "ci-changes-"));
+  try {
+    const outputPath = join(directory, "output");
+    writeChangedAreaOutputs(analyzeChangedPaths(["website/src/App.tsx"]), outputPath);
+    const output = readFileSync(outputPath, "utf8");
+    assert.match(output, /^decision_reason=website-only$/mu);
+    assert.match(
+      output,
+      /^summary=CI changed-area decision: website-only \(1 changed paths\)\.$/mu,
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });

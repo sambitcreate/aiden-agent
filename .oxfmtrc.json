@@ -35,6 +35,10 @@
     "ios/**/*.icon/**",
     "ios/APP_STORE_METADATA.md",
     "gui/themes/**",
-    "docs/**/*.html"
+    "docs/**/*.html",
+    "website/dist/**",
+    "website/.tmp/**",
+    "website/.wrangler/**",
+    "website/public/**"
   ]
 }

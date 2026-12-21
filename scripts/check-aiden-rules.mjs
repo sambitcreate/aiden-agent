@@ -17,7 +17,7 @@ import ts from "typescript";
 
 const ALLOWLIST_PATH = "scripts/aiden-rules-allowlist.json";
 const SKIPPED_DIRS = /(^|\/)(node_modules|dist|out|build|\.git|\.memory|DerivedData|\.gradle)\//u;
-const SKIPPED_PREFIXES = ["packages/cli/dist/", "docs/", "gui/"];
+const SKIPPED_PREFIXES = ["packages/cli/dist/", "docs/", "gui/", "website/"];
 const CODE_FILE = /\.(?:[cm]?[jt]s|tsx|jsx)$/u;
 const TEST_FILE = /(?:\.test\.[cm]?[jt]sx?$|(^|\/)tests?\/)/u;
 const RENDERER_SOURCE = /^renderer\/.*\.(?:ts|tsx)$/u;

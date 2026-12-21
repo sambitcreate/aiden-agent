@@ -13,8 +13,8 @@ Rename detection is disabled so both the removed and added paths select work.
 `android`, `cli`, `linux` and `catalog`. Only explicit prose documentation paths
 (including root community docs such as `README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 and `CODE_OF_CONDUCT.md`, plus `.github/ISSUE_TEMPLATE/`—validated by the always-run
-policy job—and pull request templates) select nothing; contributor-instruction files
-such as `AGENTS.md` and the design guide are not treated as prose. Android-only and iOS-only PRs select their own
+policy job—and pull request templates), `marketing/`, `website/`, and `.github/workflows/website*.yml` select no app areas; contributor-instruction files
+such as `AGENTS.md` and the design guide are not treated as prose. The marketing site under `website/` runs its own tests, static build, Cloudflare Worker previews (PRs), and Cloudflare production deploys (`main`) in `.github/workflows/website.yml` (with closed-PR preview cleanup in `.github/workflows/website-preview-cleanup.yml`), and `ci.yml` ignores `website/**` and `.github/workflows/website*.yml` on `push` to `main` so website merges do not trigger or cancel desktop `main` runs. Android-only and iOS-only PRs select their own
 platform checks, renderer-only PRs select desktop checks, and CLI-only PRs select
 the CLI jobs plus static checks. Desktop changes always imply `catalog`.
 `renderer/shared/` selects `desktop`, `cli` and `linux`; the files native clients
@@ -29,7 +29,7 @@ either cannot be read or the change touches what the Apple and iOS jobs execute:
 `test:native`, `test:form-fill:native`, `test:ios-release`, their hooks and any
 script they reach through `npm run` or `npm run-script`. Policy checks always run.
 
-Every main push and merge-group run is full (reason `forced-full`), including a
+Every main push that triggers CI and every merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
 (`resources/model-capabilities.json`). CI cancels an older main run when a newer
 one starts, so a narrower catalog-only run on the newest commit would leave main

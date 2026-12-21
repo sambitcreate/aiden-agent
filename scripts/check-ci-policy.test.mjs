@@ -46,6 +46,7 @@ const CI_CHECKED_TSCONFIGS = [
   "scripts/tsconfig.json",
   "tests/e2e/tsconfig.json",
   "packages/cli/tsconfig.json",
+  "website/tsconfig.json",
 ];
 const LOCAL_SPLIT_TSCONFIGS = ["tsconfig.main.json", "tsconfig.renderer.json"];
 const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
@@ -3380,6 +3381,7 @@ test("pre-commit shouldRunCiPolicy covers every policy surface enforced by test:
     "packages/cli/package-lock.json",
     "packages/cli/Dockerfile",
     "packages/cli/Dockerfile.dockerignore",
+    "website/package.json",
     "native/linux-managed-payload/Cargo.toml",
     "native/linux-managed-payload/Cargo.lock",
     "native/apple-foundation-models/Package.swift",
@@ -3405,6 +3407,8 @@ test("pre-commit shouldRunCiPolicy covers every policy surface enforced by test:
     "main/services/example.ts",
     "renderer/components/example.tsx",
     "packages/cli/src/example.ts",
+    "website/src/App.tsx",
+    "website/vite.config.ts",
     "resources/design-app-template/src/App.tsx",
     "tests/fixtures/sample-app/src/index.ts",
     "README.md",
@@ -3482,6 +3486,8 @@ test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", as
       "docs/research/covered.ts",
       "tests/generative-ui/covered.spec.ts",
       "packages/cli/src/covered.ts",
+      "website/src/covered.ts",
+      "website/vite.config.ts",
     ];
     for (const relativeFile of baselineCovered) {
       const targetPath = path.join(tempRoot, relativeFile);
@@ -4750,4 +4756,63 @@ test("opencode-pty manifest matches build script pins and every CI/release packa
   assert.match(pkg.scripts["dist:linux"], /npm run terminal:vendor/u);
   assert.match(pkg.scripts["package:linux"], /npm run terminal:vendor/u);
   assert.match(pkg.scripts.package, /npm run terminal:vendor/u);
+});
+
+test("website workflow stays isolated from desktop/release pushes and pins Wrangler to website/package.json", async () => {
+  const ciDoc = parse(await readFile(workflowUrl, "utf8"));
+  const releaseDoc = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const websiteDoc = parse(
+    await readFile(new URL("../.github/workflows/website.yml", import.meta.url), "utf8"),
+  );
+  const cleanupDoc = parse(
+    await readFile(
+      new URL("../.github/workflows/website-preview-cleanup.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const websitePkg = JSON.parse(
+    await readFile(new URL("../website/package.json", import.meta.url), "utf8"),
+  );
+
+  for (const ignoredPath of [
+    "website/**",
+    ".github/workflows/website.yml",
+    ".github/workflows/website-preview-cleanup.yml",
+  ]) {
+    assert.ok(
+      ciDoc.on.push["paths-ignore"]?.includes(ignoredPath),
+      `ci.yml push paths-ignore must include ${ignoredPath}`,
+    );
+    assert.ok(
+      releaseDoc.on.push["paths-ignore"]?.includes(ignoredPath),
+      `release.yml push paths-ignore must include ${ignoredPath}`,
+    );
+  }
+  assert.equal(
+    websiteDoc.env?.WRANGLER_VERSION,
+    websitePkg.devDependencies?.wrangler,
+    "website.yml WRANGLER_VERSION must match website/package.json devDependencies.wrangler",
+  );
+  assert.equal(
+    cleanupDoc.env?.WRANGLER_VERSION,
+    websitePkg.devDependencies?.wrangler,
+    "website-preview-cleanup.yml WRANGLER_VERSION must match website/package.json devDependencies.wrangler",
+  );
+  const verifyRuns = (websiteDoc.jobs.verify?.steps ?? []).map((step) => String(step.run ?? ""));
+  assert.ok(verifyRuns.includes("npm test"), "website.yml verify must run npm test");
+  assert.ok(verifyRuns.includes("npm run build"), "website.yml verify must run npm run build");
+  assert.ok(
+    verifyRuns.includes("npm run check:worker"),
+    "website.yml verify must run npm run check:worker",
+  );
+  assert.match(
+    String(websiteDoc.jobs.preview?.if ?? ""),
+    /head\.repo\.full_name == github\.repository/u,
+    "website.yml preview must only run on same-repo pull requests",
+  );
+  assert.match(
+    String(cleanupDoc.jobs["preview-cleanup"]?.if ?? ""),
+    /head\.repo\.full_name == github\.repository/u,
+    "website-preview-cleanup.yml preview-cleanup must only run on same-repo pull requests",
+  );
 });

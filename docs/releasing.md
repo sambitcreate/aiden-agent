@@ -81,8 +81,8 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
   the versioned DMG name against `sambitcreate/homebrew-tap`, verifies the deployed website points
   at the stable alias, confirms that alias resolves to a non-empty public DMG, and requires the
   historical `download.chatwithaiden.com/Aiden-Agent-Beta.dmg` URL to return a non-cacheable HTTP
-  307 redirect to the same alias. The redirect Worker is owned by `sambitcreate/aiden-website`; its
-  underlying R2 object is rollback fallback only. The release job repeats this check before spending
+  307 redirect to the same alias. The redirect Worker lives in `website/cloudflare/download-redirect/`; its
+  underlying R2 object is a manual rollback fallback if the Worker route is disabled. The release job repeats this check before spending
   signing/notarization resources. If the artifact contract must change, update and deploy the
   consumers first, then change Aiden's release configuration.
 - Aiden checks shortly after launch and every six hours. It owns and observes one full-package
