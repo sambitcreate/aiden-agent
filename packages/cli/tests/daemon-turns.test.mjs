@@ -2384,6 +2384,83 @@ test("a serve compaction whose summary still states a fact across lines is not s
   );
 });
 
+test("a serve compaction in the middle of a turn keeps a tool result the model has not read", async (t) => {
+  const f = await fixture(t);
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  const notes = `NOTES_START ${"n".repeat(12_000)} NOTES_END`;
+  writeFileSync(join(f.dir, "notes.txt"), notes);
+  f.steps.push(reply("Hello."));
+  await beginTurn(f, "unread", { text: "Hello." });
+  await f.daemon.llmClient.waitForChatIdle("unread");
+  const readAtContext = (response) => {
+    response.write(
+      chunk({
+        role: "assistant",
+        tool_calls: [
+          {
+            index: 0,
+            id: "call-notes",
+            type: "function",
+            function: { name: "read_file", arguments: JSON.stringify({ path: "notes.txt" }) },
+          },
+        ],
+      }),
+    );
+    response.write(chunk({}, "tool_calls"));
+    response.write(
+      `data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 20_000, completion_tokens: 4, total_tokens: 20_004 } })}\n\n`,
+    );
+    response.end("data: [DONE]\n\n");
+  };
+  f.steps.push(readAtContext, reply("## Goal\nRead the notes."), reply("Read them."));
+  await beginTurn(f, "unread", { text: "Read notes.txt.", create: false, streamId: "stream-2" });
+  await f.daemon.llmClient.waitForChatIdle("unread");
+  assert.ok(compactionSummaries(f.daemon, "unread").length > 0, "the turn compacted");
+  const afterCompaction = JSON.stringify(f.requests.at(-1).messages);
+  assert.match(afterCompaction, /## Goal/u, "the next request carries the summary");
+  assert.match(afterCompaction, /NOTES_START n+ NOTES_END/u, "and the unread result in full");
+});
+
+test("a serve compaction that keeps no message continues from its summary alone", async (t) => {
+  const f = await fixture(t);
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  f.steps.push(reply("Hello."));
+  await beginTurn(f, "emptied", { text: "Hello." });
+  await f.daemon.llmClient.waitForChatIdle("emptied");
+  f.steps.push(
+    replyAtContext(`LONG_REPLY ${"r".repeat(12_000)}`, 20_000),
+    reply("## Goal\nWrite the long reply."),
+  );
+  await beginTurn(f, "emptied", { text: "Write a lot.", create: false, streamId: "stream-2" });
+  await f.daemon.llmClient.waitForChatIdle("emptied");
+  assert.equal(compactionSummaries(f.daemon, "emptied").length, 1, "the turn compacted");
+  f.steps.push(reply("Continuing."));
+  await beginTurn(f, "emptied", { text: "Carry on.", create: false, streamId: "stream-3" });
+  await f.daemon.llmClient.waitForChatIdle("emptied");
+  const next = JSON.stringify(f.requests.at(-1).messages);
+  assert.match(next, /Write the long reply/u, "the summary is sent");
+  assert.match(next, /Carry on/u);
+  assert.doesNotMatch(next, /LONG_REPLY/u, "the summarized reply is not");
+});
+
+test("a serve compaction on a small window keeps the recent turn that fits", async (t) => {
+  // Pi's default budgets exceed this window; its raw reserve alone leaves no room for a tail.
+  const f = await fixture(t, { model: { contextWindow: 16_000 } });
+  f.steps.push(reply(`FIRST_REPLY ${"f".repeat(60_000)}`));
+  await beginTurn(f, "small", { text: "Hello." });
+  await f.daemon.llmClient.waitForChatIdle("small");
+  f.steps.push(reply(`SECOND_REPLY ${"s".repeat(24_000)}`), reply("## Goal\nWrite two replies."));
+  await beginTurn(f, "small", { text: "And again.", create: false, streamId: "stream-2" });
+  await f.daemon.llmClient.waitForChatIdle("small");
+  assert.equal(compactionSummaries(f.daemon, "small").length, 1, "the turn compacted");
+  f.steps.push(reply("Continuing."));
+  await beginTurn(f, "small", { text: "Carry on.", create: false, streamId: "stream-3" });
+  await f.daemon.llmClient.waitForChatIdle("small");
+  const next = f.requests.map((request) => JSON.stringify(request.messages)).at(-1);
+  assert.doesNotMatch(next, /FIRST_REPLY/u);
+  assert.match(next, /SECOND_REPLY/u, "the turn that fits is kept word for word");
+});
+
 /** An Anthropic Messages reply whose usage reports `inputTokens`, so the turn ends past the compaction threshold. */
 const anthropicReplyAtContext = (text, inputTokens) => (response) => {
   response.write(
