@@ -744,6 +744,12 @@ impl AppHarness {
                 self.quick_chat.advance(16.0);
             }
         }
+        let region_warnings = rune::memo::region_warnings();
+        assert!(
+            region_warnings.is_empty(),
+            "stale rune::region_with detected during AppHarness::pump:\n{}",
+            region_warnings.join("\n")
+        );
     }
 
     /// Pumps frames until `pred` holds, waiting on the app's wake between frames. Panics with

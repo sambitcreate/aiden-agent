@@ -2,6 +2,8 @@
 //! with Back to app, All settings, the search field and the grouped nav, and the content scroll
 //! area with the page heading, the tab strip of a merged page and the active page.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use aiden_core::Platform;
@@ -222,10 +224,79 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root
 }
 
+fn hash_look_color(h: &mut impl Hasher, c: rune::Color) {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()].hash(h);
+}
+
+fn hash_settings_look(h: &mut impl Hasher, look: &Look) {
+    let p = &look.p;
+    p.dark.hash(h);
+    for c in [
+        p.text,
+        p.text2,
+        p.text3,
+        p.background,
+        p.sidebar,
+        p.control,
+        p.control_hover,
+        p.control_active,
+        p.input,
+        p.list_hover,
+        p.list_selection,
+        p.border_field,
+        p.separator,
+        p.accent,
+        p.focus_ring,
+        p.window_base,
+    ] {
+        hash_look_color(h, c);
+    }
+    look.t.ui_font_size.to_bits().hash(h);
+    for s in [&look.t.regular, &look.t.large_strong, &look.t.small, &look.t.small_strong, &look.t.button] {
+        s.size.to_bits().hash(h);
+        s.weight.to_bits().hash(h);
+        s.line_height.to_bits().hash(h);
+        std::mem::discriminant(&s.family).hash(h);
+    }
+    look.m.reduced.hash(h);
+}
+
+fn settings_leading_cluster_stamp<H: SettingsHost + 'static>(host: &H, look: &Look) -> u64 {
+    let mut h = DefaultHasher::new();
+    hash_settings_look(&mut h, look);
+    host.settings_ui().split.state().collapsed.hash(&mut h);
+    host.history().hash(&mut h);
+    std::mem::discriminant(&host.platform()).hash(&mut h);
+    h.finish()
+}
+
+fn settings_sidebar_stamp<H: SettingsHost + 'static>(host: &H, look: &Look) -> u64 {
+    let mut h = DefaultHasher::new();
+    hash_settings_look(&mut h, look);
+    let ui = host.settings_ui();
+    ui.search.hash(&mut h);
+    ui.search_focused.hash(&mut h);
+    std::mem::discriminant(&ui.section).hash(&mut h);
+    let caps = host.settings_capabilities();
+    (caps.computer_use, caps.devices, caps.bot_computers, caps.hooks, caps.mcp_server, caps.gemini_live, caps.bots)
+        .hash(&mut h);
+    for page in available_settings_pages(&caps) {
+        std::mem::discriminant(&page.id).hash(&mut h);
+        page.tabs.len().hash(&mut h);
+    }
+    std::mem::discriminant(&host.platform()).hash(&mut h);
+    h.finish()
+}
+
 /// The leading cluster past the traffic lights: the sidebar toggle (`aria-pressed` while open),
 /// then history back/forward. Reaching an end leaves the button disabled, as React's router
 /// history does.
 fn leading_cluster<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let stamp = settings_leading_cluster_stamp(host, look);
+    rune::region_with(LEADING_KEY, stamp, || leading_cluster_body(host, look))
+}
+
+fn leading_cluster_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let collapsed = host.settings_ui().split.state().collapsed;
     let (back, forward) = host.history();
     let label = if collapsed { "Show sidebar" } else { "Hide sidebar" };
@@ -266,6 +337,11 @@ fn leading_cluster<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
 /// The sidebar column (`px-3 pb-4`).
 pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let stamp = settings_sidebar_stamp(host, look);
+    rune::region_with("settings-sidebar", stamp, || sidebar_body(host, look))
+}
+
+fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.settings_ui();
     let caps = host.settings_capabilities();
@@ -358,6 +434,7 @@ pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         );
     }
     col()
+        .key("settings-sidebar")
         .w_full()
         .h_full()
         // The empty `h-13` actions band: `SplitView.SidebarToggle` portals its buttons past the

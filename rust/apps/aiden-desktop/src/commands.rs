@@ -27,19 +27,41 @@ fn displayed_chats(s: &App) -> Vec<String> {
     aiden_shell::sidebar::SidebarModel::of(s).selectable
 }
 
-/// `chat.previous` / `chat.next` (`sidebarChatNavigationTargets`): the neighbour in the
-/// displayed order; nothing at either end, and nothing when no chat is open.
+/// `chat.previous` / `chat.next` (`sidebarChatNavigationTargets` / `inboxShortcutTargets`):
+/// the neighbour in the displayed order (Inbox order while in Inbox view, Workspaces/Recent order
+/// otherwise). Fresh taps navigate synchronously (`0 ms`); held-key repeats (`tx.key_repeat()`)
+/// advance a virtual cursor and flush once before the frame presents via `tx.request_poll()`.
 fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
     tx.instant();
-    if crate::dock_badge::step_inbox_chat(s, previous) {
-        return;
-    }
-    let rows: Vec<DisplayedChat> = displayed_chats(s).into_iter().map(DisplayedChat).collect();
-    let targets = aiden_keymap::chat_shortcuts::sidebar_chat_navigation_targets(&rows, s.open_chat_id());
-    let target = if previous { targets.previous } else { targets.next };
-    if let Some(DisplayedChat(id)) = target {
-        let id = id.clone();
-        s.navigate(Route::Chat { chat_id: id });
+    let repeat = tx.key_repeat();
+    let current = if repeat { crate::navigation_queue::virtual_chat_id(s) } else { s.open_chat_id() };
+    let target_id = if s.shell.view == aiden_shell_core::sidebar::organize::SidebarView::Inbox {
+        let keys = displayed_chats(s);
+        let last_order = &s.shell.inbox_last_active_order;
+        let targets = aiden_shell_core::inbox::inbox_shortcut_targets(
+            &keys,
+            |k| Some(k.to_owned()),
+            current,
+            (!last_order.is_empty()).then_some(last_order.as_slice()),
+        );
+        if previous { targets.previous } else { targets.next }
+    } else {
+        let rows: Vec<DisplayedChat> = displayed_chats(s).into_iter().map(DisplayedChat).collect();
+        let targets = aiden_keymap::chat_shortcuts::sidebar_chat_navigation_targets(&rows, current);
+        let target = if previous { targets.previous } else { targets.next };
+        target.map(|DisplayedChat(id)| id.clone())
+    };
+    if let Some(id) = target_id {
+        if repeat {
+            crate::navigation_queue::queue_chat_step(s, id, tx);
+        } else {
+            crate::navigation_queue::navigate_from_tx(
+                s,
+                Route::Chat { chat_id: id },
+                crate::navigation_queue::NavTrigger::Immediate,
+                tx,
+            );
+        }
     }
 }
 
@@ -49,7 +71,12 @@ fn jump(s: &mut App, number: usize, tx: &mut Tx) {
     let chats = displayed_chats(s);
     let assignments = aiden_keymap::chat_shortcuts::create_sidebar_chat_shortcut_assignments([chats.as_slice()]);
     if let Some(assignment) = assignments.into_iter().find(|a| a.number == number) {
-        s.navigate(Route::Chat { chat_id: assignment.chat });
+        crate::navigation_queue::navigate_from_tx(
+            s,
+            Route::Chat { chat_id: assignment.chat },
+            crate::navigation_queue::NavTrigger::Immediate,
+            tx,
+        );
     }
 }
 
@@ -73,11 +100,19 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         CommandHandler::new(CommandId::SidebarToggle, |s: &mut App, tx| split_event(s, SplitEvent::Toggle, tx)),
         CommandHandler::new(CommandId::NavigateBack, |s: &mut App, tx| {
             tx.instant();
-            s.traverse_history(-1);
+            if tx.key_repeat() {
+                crate::navigation_queue::queue_history_step(s, -1, tx);
+            } else {
+                crate::navigation_queue::traverse_from_tx(s, -1, crate::navigation_queue::NavTrigger::Immediate, tx);
+            }
         }),
         CommandHandler::new(CommandId::NavigateForward, |s: &mut App, tx| {
             tx.instant();
-            s.traverse_history(1);
+            if tx.key_repeat() {
+                crate::navigation_queue::queue_history_step(s, 1, tx);
+            } else {
+                crate::navigation_queue::traverse_from_tx(s, 1, crate::navigation_queue::NavTrigger::Immediate, tx);
+            }
         }),
         CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| s.navigate(Route::Settings { section: None })),
         // NOTE R-sched-A2: Go → Scheduled (`scheduled.open`) opens the Scheduled view.
@@ -263,12 +298,93 @@ fn desktop_dispatchable(id: CommandId) -> bool {
         )
 }
 
+/// Commands that may coalesce across held-key auto-repeats via [`crate::navigation_queue`].
+pub fn allows_held_repeat(id: CommandId) -> bool {
+    matches!(id, CommandId::ChatPrevious | CommandId::ChatNext | CommandId::NavigateBack | CommandId::NavigateForward)
+}
+
+/// Whether `id` is claimed by the Aiden shell when keyboard focus is inside the embedded browser
+/// viewport (`BROWSER_VIEWPORT_SLOT_KEY`). Web-page shortcuts (`⌘F`, `⌘[`, `⌘]`, etc.) stay
+/// with the page; shell/app navigation and palette shortcuts remain claimed.
+#[must_use]
+pub const fn claims_from_browser(id: CommandId) -> bool {
+    matches!(
+        id,
+        CommandId::CommandPaletteToggle
+            | CommandId::SidebarToggle
+            | CommandId::EnvironmentToggle
+            | CommandId::QuickViewToggle
+            | CommandId::TerminalToggle
+            | CommandId::SettingsOpen
+            | CommandId::ScheduledOpen
+            | CommandId::ImagesOpen
+            | CommandId::ChatNew
+            | CommandId::ChatNewIn
+            | CommandId::ChatPrevious
+            | CommandId::ChatNext
+            | CommandId::ChatJump1
+            | CommandId::ChatJump2
+            | CommandId::ChatJump3
+            | CommandId::ChatJump4
+            | CommandId::ChatJump5
+            | CommandId::ChatJump6
+            | CommandId::ChatJump7
+            | CommandId::ChatJump8
+            | CommandId::ChatJump9
+            | CommandId::FocusSidebar
+            | CommandId::FocusChat
+            | CommandId::ShortcutsShow
+            | CommandId::ModelChange
+            | CommandId::ChatSearch
+            | CommandId::ProviderManage
+            | CommandId::SettingsSearch
+            | CommandId::AssistantOpen
+            | CommandId::SubagentsToggleTray
+            | CommandId::ToolsSubagents
+    )
+}
+
+/// Desktop-dispatchable commands registered outside [`handlers`] (e.g. `providers::register_slider_commands`
+/// or surface-local handlers).
+const EXTERNALLY_HANDLED: [CommandId; 4] =
+    [CommandId::AgentSliderPrevious, CommandId::AgentSliderNext, CommandId::QuickViewToggle, CommandId::TerminalToggle];
+
+/// Validates `handlers` for duplicate registrations and ensures every desktop-dispatchable command
+/// is either registered or explicitly listed in [`EXTERNALLY_HANDLED`].
+pub fn validate_handlers(handlers: &[CommandHandler<App>]) -> Result<(), Vec<String>> {
+    use std::collections::HashSet;
+    let mut seen = HashSet::with_capacity(handlers.len());
+    let mut errors = Vec::new();
+    for handler in handlers {
+        if !seen.insert(handler.id) {
+            errors.push(format!("duplicate command registration: {:?}", handler.id));
+        }
+    }
+    for def in &aiden_keymap::commands::COMMANDS {
+        if desktop_dispatchable(def.id) && !seen.contains(&def.id) && !EXTERNALLY_HANDLED.contains(&def.id) {
+            errors.push(format!("missing desktop command handler for {:?}", def.id));
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// Startup invariant check for the desktop command registry.
+pub fn validate() -> Result<(), Vec<String>> {
+    validate_handlers(&handlers())
+}
+
 /// The assembled kernel over the desktop command surface. Commands outside it are never registered.
 pub fn kernel() -> Kernel<App> {
+    let table = handlers();
+    if let Err(errors) = validate_handlers(&table) {
+        for err in &errors {
+            eprintln!("aiden: command registry validation error: {err}");
+        }
+        debug_assert!(errors.is_empty(), "command registry validation failed: {errors:?}");
+    }
     let mut builder: KernelBuilder<App> = Kernel::builder(CommandSurface::full());
-    for handler in handlers() {
+    for handler in table {
         if desktop_dispatchable(handler.id) {
-            // A duplicate id would be a programming error in the table above; the first wins.
             builder.add_command(handler).ok();
         }
     }
@@ -290,10 +406,24 @@ pub fn command_for_key(s: &App, ev: &KeyEvent, tx: &Tx) -> Option<CommandId> {
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
     let editable = is_typing(s, tx);
     let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
+    let browser_viewport = tx.focus_within(aiden_feature_browser::BROWSER_VIEWPORT_SLOT_KEY);
     let flags =
         DispatchFlags { editable, terminal, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
     let platform = KeyboardPlatform::from_host(s.env.platform);
-    resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform).filter(|id| desktop_dispatchable(*id))
+    let resolved = resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform)
+        .or_else(|| {
+            if !dom.repeat {
+                return None;
+            }
+            let non_repeat = DispatchFlags { repeat: false, ..flags };
+            resolve_command_for_key_event(&dom.event, s.bindings(), &non_repeat, platform)
+                .filter(|id| allows_held_repeat(*id))
+        })
+        .filter(|id| desktop_dispatchable(*id))?;
+    if browser_viewport && !claims_from_browser(resolved) {
+        return None;
+    }
+    Some(resolved)
 }
 
 /// The v0.1 window's text fields, by the key of the focused input: a command that is not
@@ -338,6 +468,12 @@ pub fn area_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Runs the command a key press names. True when one ran.
 pub fn dispatch_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == rune::Key::Escape {
+        let had_nav = crate::navigation_queue::handle_escape(s);
+        if had_nav && !s.modal_open() {
+            return true;
+        }
+    }
     // ⌘B in a note is bold, not the sidebar: the note's field hears its marks first.
     if s.is_open_chat_design_mode_on() && s.design_pane.shell.format_key(ev, tx) {
         return true;
@@ -408,5 +544,38 @@ mod tests {
         assert!(!is_text_field(None));
         assert!(!is_text_field(Some("composer-model-trigger")));
         assert!(!is_text_field(Some("sidebar-search-field")));
+    }
+
+    #[test]
+    fn startup_validate_passes_and_rejects_duplicate_registrations() {
+        assert_eq!(validate(), Ok(()));
+        let mut dup = handlers();
+        dup.push(CommandHandler::new(CommandId::ChatNext, |_s: &mut App, _| {}));
+        let err = validate_handlers(&dup).unwrap_err();
+        assert!(err.iter().any(|m| m.contains("duplicate") && m.contains("ChatNext")), "{err:?}");
+    }
+
+    #[test]
+    fn browser_focus_claims_shell_shortcuts_and_leaves_page_shortcuts_to_browser() {
+        assert!(claims_from_browser(CommandId::CommandPaletteToggle));
+        assert!(claims_from_browser(CommandId::SidebarToggle));
+        assert!(claims_from_browser(CommandId::ChatNext));
+        assert!(claims_from_browser(CommandId::ChatPrevious));
+        assert!(claims_from_browser(CommandId::SettingsOpen));
+        assert!(!claims_from_browser(CommandId::ChatFind));
+        assert!(!claims_from_browser(CommandId::NavigateBack));
+        assert!(!claims_from_browser(CommandId::NavigateForward));
+        assert!(!claims_from_browser(CommandId::ChatDelete));
+    }
+
+    #[test]
+    fn held_repeat_policy_allows_only_chat_and_history_navigation() {
+        assert!(allows_held_repeat(CommandId::ChatPrevious));
+        assert!(allows_held_repeat(CommandId::ChatNext));
+        assert!(allows_held_repeat(CommandId::NavigateBack));
+        assert!(allows_held_repeat(CommandId::NavigateForward));
+        assert!(!allows_held_repeat(CommandId::ChatNew));
+        assert!(!allows_held_repeat(CommandId::ChatDelete));
+        assert!(!allows_held_repeat(CommandId::CommandPaletteToggle));
     }
 }

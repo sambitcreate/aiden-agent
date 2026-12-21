@@ -75,5 +75,5 @@ impl ShellUiAccess for App {
 /// The composer's draft workspace, for tests.
 pub fn active_workspace(s: &App) -> Option<&WorkspaceEntry> {
     let id = s.composer_snap.active_workspace_id.as_deref()?;
-    s.workspaces.iter().find(|w| w.id == id)
+    s.workspace_by_id(id)
 }

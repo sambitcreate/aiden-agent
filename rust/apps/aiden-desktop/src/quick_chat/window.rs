@@ -740,7 +740,11 @@ pub fn window_spec(bridge: Arc<QuickChatBridge>) -> WindowSpec<QuickChatWindow> 
         on_key: Some(on_key),
         ..rune::AppSpec::new("Quick Chat", (initial.width as f32, initial.height as f32), placeholder_qc_init, view)
     };
-    let app = rune::App::new(spec).init(move || QuickChatWindow::new(bridge));
+    let app = rune::App::new(spec)
+        .init(move || QuickChatWindow::new(bridge))
+        .frame_latency(1)
+        .prewarm_effects(rune::PrewarmEffects::NONE)
+        .release_gpu_when_closed();
     let configured = quick_chat_window_options(QuickChatWindowMode::Starter).macos(|native| native.shadow(false));
     let mut win = WindowSpec::from_app(QUICK_CHAT_WINDOW_KEY, app)
         .configured_options(configured)

@@ -428,7 +428,11 @@ fn window_spec(tab_id: &str, session: Arc<Mutex<PipSession>>) -> WindowSpec<PipW
         poll: Some(poll),
         ..rune::AppSpec::new(PIP_WINDOW_TITLE, PIP_WINDOW_SIZE, pip_placeholder, view)
     };
-    let app = rune::App::new(spec).init(move || PipWindow { session });
+    let app = rune::App::new(spec)
+        .init(move || PipWindow { session })
+        .frame_latency(1)
+        .prewarm_effects(rune::PrewarmEffects::NONE)
+        .release_gpu_when_closed();
     let options =
         WindowOptions { always_on_top: true, min_size: Some(PIP_WINDOW_MIN_SIZE), ..WindowOptions::default() };
     WindowSpec::from_app(pip_window_key(tab_id), app)

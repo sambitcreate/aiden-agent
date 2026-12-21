@@ -576,10 +576,9 @@ pub struct App {
     pub ready: bool,
     /// Writes the app made (debug write guard).
     pub writes: Vec<PathBuf>,
-    /// The draft workspace the sidebar last expanded for (`draftWorkspaceId` effect).
-    expanded_for_draft: Option<String>,
-    /// The active workspace was expanded once (`initializedExpansionRef`).
-    expansion_initialized: bool,
+    pub(crate) sidebar_expansion: crate::navigation_queue::SidebarExpansion,
+    /// Held-key navigation coalescing, deferred route side effects, and O(1) workspace index (W2-3).
+    pub navigation: crate::navigation_queue::NavigationState,
     /// The chat the composer's text and attachments belong to (the composer is keyed by chat).
     composer_owner: String,
     /// Unsent text and attachments of the chats the person left.
@@ -1588,8 +1587,8 @@ impl App {
             foundation_models_ui: crate::foundation_models::FoundationModelsUi::default(),
             ready: false,
             writes: Vec::new(),
-            expanded_for_draft: None,
-            expansion_initialized: false,
+            sidebar_expansion: crate::navigation_queue::SidebarExpansion::default(),
+            navigation: crate::navigation_queue::NavigationState::default(),
             composer_owner: String::new(),
             composer_drafts: HashMap::new(),
             detached_sends: HashMap::new(),
@@ -2336,10 +2335,11 @@ impl App {
                 })
             })
             .collect();
+        self.rebuild_workspace_index();
         if self.composer_snap.active_workspace_id.is_none() {
             let last = self.settings.as_ref().and_then(|s| s.last_workspace_id.clone());
             self.composer_snap.active_workspace_id = last
-                .filter(|id| self.workspaces.iter().any(|w| w.id == *id))
+                .filter(|id| self.navigation.workspaces_by_id.contains_key(id))
                 .or_else(|| self.workspaces.first().map(|w| w.id.clone()));
         }
     }
@@ -2606,7 +2606,7 @@ impl App {
         self.top = match &open {
             Some(id) => {
                 let chat = self.sidebar.chats.iter().find(|c| c.id == *id);
-                let workspace = chat.and_then(|c| self.workspaces.iter().find(|w| w.id == c.workspace_id));
+                let workspace = chat.and_then(|c| self.workspace_by_id(&c.workspace_id));
                 TopBarData {
                     chat_id: Some(id.clone()),
                     title: chat.map_or_else(|| "New chat".to_owned(), |c| c.title.clone()),
@@ -2655,8 +2655,12 @@ impl App {
                 self.shell.top_bar_tools_signature = Some(signature);
             }
         }
-        self.sync_environment_ui();
-        crate::github_pr::sync_sidebar_pull_requests(self);
+        if !self.navigation.is_deferring_side_effects() {
+            self.sync_environment_ui();
+            crate::github_pr::sync_sidebar_pull_requests(self);
+        } else {
+            self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
+        }
         crate::child_chats::sync_open_chat(self);
         self.sync_subagents_owner();
         // NOTE R-subcore: persisted subagent history comes back when its chat opens.
@@ -3376,6 +3380,13 @@ impl App {
 
     /// Pushes `route` (replacing forward history) and rebuilds.
     pub fn navigate(&mut self, route: Route) {
+        self.navigate_inner(route, true);
+    }
+
+    pub(crate) fn navigate_inner(&mut self, route: Route, clear_deferred: bool) {
+        if clear_deferred {
+            let _ = self.navigation.cancel_pending();
+        }
         if let Route::NotFound { pathname } = &route
             && let Some(bot_id) = pathname.strip_prefix("/__bot-mark-read/")
             && !bot_id.is_empty()
@@ -3461,6 +3472,7 @@ impl App {
     }
 
     pub(crate) fn after_navigation(&mut self) {
+        self.navigation.route_opens += 1;
         let path = self.route().path();
         self.bots_ui.sidebar_bot_list_requested = self.bot_list_requested();
         match crate::bots::ui::parse_bots_route(&path) {
@@ -3621,40 +3633,6 @@ impl App {
         let text = aiden_composer_core::draft_store::merge_restored_guidance(&edit.text, guidance);
         *edit = rune::TextEdit::new(&text);
         edit.set_caret(text.len());
-    }
-
-    /// `chat-sidebar.tsx`: a draft opened from anywhere shows its workspace expanded, and the
-    /// first active chat's workspace starts expanded. Both only add, so a person can still
-    /// collapse either afterwards.
-    fn expand_active_workspaces(&mut self, open: Option<&str>) {
-        let mut added = false;
-        let draft = if open.is_none() && matches!(self.route(), Route::Home) {
-            self.composer_snap.active_workspace_id.as_deref().map(|id| crate::workspaces::sidebar_group_id(self, id))
-        } else {
-            None
-        };
-        if draft != self.expanded_for_draft {
-            if let Some(id) = &draft {
-                added |= self.shell.expanded.insert(id.clone());
-            }
-            self.expanded_for_draft = draft;
-        }
-        if !self.expansion_initialized {
-            let active = match open {
-                Some(id) => self.sidebar.chats.iter().find(|c| c.id == id).map(|c| c.workspace_id.clone()),
-                None => self.composer_snap.active_workspace_id.clone(),
-            }
-            .map(|id| crate::workspaces::sidebar_group_id(self, &id));
-            if let Some(id) = active.filter(|id| !id.is_empty()) {
-                added |= self.shell.expanded.insert(id);
-                self.expansion_initialized = true;
-            }
-        }
-        // The web stores every change to the set, not only a person's own toggles.
-        if added {
-            let ids = self.shell.expanded.iter().cloned().collect::<Vec<_>>().join(",");
-            crate::ui_state::persist(self, "aiden-agent.sidebar.v1:expandedWorkspaceIds", &ids);
-        }
     }
 
     /// New chat (`chat.new`): the draft on `/`, in `workspace_id` when given.
@@ -3993,7 +3971,7 @@ impl App {
         if let Some(id) = self.open_chat_id()
             && let Some(chat) = self.sidebar.chats.iter().find(|c| c.id == id)
         {
-            return self.workspaces.iter().find(|w| w.id == chat.workspace_id);
+            return self.workspace_by_id(&chat.workspace_id);
         }
         crate::hosts::active_workspace(self)
     }
@@ -4191,6 +4169,7 @@ impl App {
             return Err("Finish or stop the current run before deleting this chat.".to_owned());
         }
         if self.is_draft(id) && self.services.chats.get(id).ok().flatten().is_none() {
+            self.navigation.cancel_for_chat(id);
             self.draft_workspaces.remove(id);
             if self.draft_id == id {
                 self.draft_id = self.env.ids.uuid();
@@ -4220,6 +4199,7 @@ impl App {
     /// The shared deletion's cleanup once `chat_id`'s store removal landed, from the window or a
     /// paired phone (`DELETE /chats/{id}` on the desktop-hosted Remote).
     pub(crate) fn after_chat_removed(&mut self, id: &str, deleted_workspace: Option<&str>) {
+        self.navigation.cancel_for_chat(id);
         if let Some(workspace) = deleted_workspace
             && crate::workspaces::hidden_without_remaining_chats(self, workspace, &[id.to_owned()])
         {
@@ -4347,7 +4327,7 @@ pub fn owner() -> GenerationOwner {
 
 /// `AppSpec::poll`: drains background events, expires toasts, ticks the approval tint.
 pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
-    let mut changed = false;
+    let mut changed = crate::navigation_queue::poll(s, tx);
     // A focused workspace tool that lost its availability (folder access off) hands focus to
     // its neighbour before the frame that paints it leaving (`handOffFocus`).
     if let Some(focused) = s.shell.top_bar_focused_tool.clone()
@@ -4375,14 +4355,11 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     }
     changed |= crate::bots::live::poll(s, tx);
     changed |= crate::hosts::approval_rules::poll(s);
-    // NOTE D-gitmut: Environment → Review rereads Git while its tab or a dialog is open.
-    // NOTE S-final3: poll also lands the background commit/push (it needs `tx` for focus and wakes).
-    changed |= crate::git_review_ui::poll(s, tx);
-    // NOTE R-worktrees: a New worktree draft's first send (progress, failure, ready).
+    if !s.navigation.is_deferring_side_effects() {
+        changed |= crate::git_review_ui::poll(s, tx);
+        changed |= crate::git_queries::poll(s, tx);
+    }
     changed |= crate::worktree_send::poll(s, tx);
-    // NOTE DS-git: Git display queries — the trailing tool-result refresh and the active
-    // repository's metadata watcher (external commits, checkouts and index writes).
-    changed |= crate::git_queries::poll(s, tx);
     // NOTE R-sched-A1: a scheduled turn that ended without a terminal event settles its run.
     changed |= crate::schedule_runtime::poll(s);
     // NOTE O-peers2: pairing match codes/results and project transfers that settled off the UI thread.
@@ -4396,8 +4373,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // when the page goes.
     changed |= aiden_feature_models::slider_settings::tick(s, tx);
     changed |= crate::turns::tick_text_streaming(s, tx);
-    // `useMarkChatRead`: the open chat reads as seen while the window shows.
-    if crate::read_marks::tick(s, tx.window_visible()) {
+    if !s.navigation.is_deferring_side_effects() && crate::read_marks::tick(s, tx.window_visible()) {
         s.sync();
         changed = true;
     }

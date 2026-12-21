@@ -117,6 +117,11 @@ impl RovingState {
         Self::default()
     }
 
+    /// The currently preferred row key, if any.
+    pub fn preferred(&self) -> Option<&str> {
+        self.preferred.as_deref()
+    }
+
     /// TS `syncRovingTabStops`: the row that holds the Tab stop. The preferred row while listed,
     /// else the open row, else the first.
     pub fn stop<'a>(&self, items: &'a [RovingItem]) -> Option<&'a str> {

@@ -825,47 +825,38 @@ fn toggle_group<H: SidebarHost>(s: &mut H, workspace_id: &str) {
     s.persist("aiden-agent.sidebar.v1:expandedWorkspaceIds", ids.join(","));
 }
 
-/// Delay before holding Command (Ctrl on Linux) reveals `⌘1-9` chat hints (`COMMAND_CHAT_SHORTCUT_REVEAL_MS`).
-pub const SHORTCUT_REVEAL_DELAY_MS: f64 = 500.0;
+/// Delay before holding Command (Ctrl on Linux) reveals `⌘1-9` chat hints (400 ms per W2-4).
+pub use crate::held_modifier_reveal::SHORTCUT_REVEAL_DELAY_MS;
 
 /// Updates the shortcut reveal timer when held modifier flags change (TS `useHeldModifierReveal`
-/// over the `chat.jump.N` bindings). Only the modifiers those bindings use are tracked (⌘, or Ctrl
-/// off macOS, unless customized): holding a whole chord arms a 500 ms reveal, and leaving it hides
-/// the hints and disarms the timer. Other modifiers held with it neither arm nor cancel the
-/// reveal, and neither does a key pressed while it is held; a quick chord stays hidden because the
-/// modifiers go up before the delay ends.
+/// over the `chat.jump.N` bindings). Uses [`crate::held_modifier_reveal::HeldModifierReveal`] so
+/// rapid chords stay zero-dirty until the 400 ms keycap actually appears.
 pub fn modifiers_changed<H: ShellUiAccess>(s: &mut H, mods: Mods, tx: &mut Tx) {
     let now_ms = tx.clock() * 1000.0;
     let ui = s.ui_mut();
     let tracked = tracked_modifiers_from_sets(&ui.shortcut_reveal_sets);
     let held = held_modifiers(mods, keyboard_platform(ui.host), &tracked);
-    if complete_held_modifier_set(&held, &ui.shortcut_reveal_sets) {
-        if !ui.shortcuts_revealed && ui.shortcut_reveal_due_ms.is_none() {
-            ui.shortcut_reveal_due_ms = Some(now_ms + SHORTCUT_REVEAL_DELAY_MS);
-            tx.wake_at(tx.clock() + SHORTCUT_REVEAL_DELAY_MS / 1000.0);
-        }
-    } else {
-        ui.shortcut_reveal_due_ms = None;
-        ui.shortcuts_revealed = false;
+    let complete = complete_held_modifier_set(&held, &ui.shortcut_reveal_sets);
+    let update = ui.shortcut_reveal.on_modifiers(complete, now_ms);
+    ui.sync_shortcut_reveal_fields();
+    if let Some(delay_ms) = update.wake_in_ms {
+        tx.wake_at(tx.clock() + delay_ms / 1000.0);
     }
 }
 
 /// Disarms the shortcut-hint reveal and hides the hints (the window blurred or went off screen).
 pub fn cancel_shortcut_reveal<H: ShellUiAccess>(s: &mut H) {
     let ui = s.ui_mut();
-    ui.shortcut_reveal_due_ms = None;
-    ui.shortcuts_revealed = false;
+    ui.shortcut_reveal.cancel();
+    ui.sync_shortcut_reveal_fields();
 }
 
 /// Advances the held-Command shortcut reveal timer on poll. Returns `true` when hints appear.
 pub fn tick_shortcut_reveal<H: ShellUiAccess>(s: &mut H, now_ms: f64) -> bool {
     let ui = s.ui_mut();
-    if ui.shortcut_reveal_due_ms.is_some_and(|due| now_ms >= due) {
-        ui.shortcut_reveal_due_ms = None;
-        ui.shortcuts_revealed = true;
-        return true;
-    }
-    false
+    let revealed = ui.shortcut_reveal.tick(now_ms);
+    ui.sync_shortcut_reveal_fields();
+    revealed
 }
 
 type DeletePayload = (Vec<(String, String)>, Option<String>);
@@ -1069,6 +1060,7 @@ fn row_press<H: SidebarHost>(id: &str, selectable: Rc<Vec<String>>) -> RowAction
             ui.roving.pointer_down();
         }
         if mods.cmd && !keyboard {
+            ui.mark_shortcut_reveal_picked();
             ui.selection.toggle(&id);
             return;
         }
@@ -1809,6 +1801,11 @@ fn list_keys<H: SidebarHost>(
 
 /// The sidebar: header band, search, nav, the list, the selection bar and the footer.
 pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
+    let stamp = crate::region_stamp::sidebar_stamp(h, look);
+    rune::region_with(SIDEBAR_KEY, stamp, || sidebar_body(h, cx, look))
+}
+
+fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let data = h.sidebar();
     let ui = h.ui();
     let p = &look.p;
@@ -2276,7 +2273,6 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     if let Some(reason) = &data.settings_blocked {
         footer = footer.help(reason.clone());
     }
-    let _ = CLEAR;
     sidebar_surface(col().key(SIDEBAR_KEY).w_full().h_full().min_h(0.0).clip_rounded(0.0), look)
         .child(el().key("sidebar-band").w_full().h(HEADER_BAND).window_drag())
         .child(search_field(h, look))

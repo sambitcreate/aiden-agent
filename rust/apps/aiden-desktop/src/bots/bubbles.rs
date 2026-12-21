@@ -1244,15 +1244,14 @@ fn overlay_placement(bounds: SharedRect) -> OverlayPlacement {
 /// what the heads mark as theirs takes the pointer, and it takes the keys only when asked.
 pub fn overlay_spec(bounds: SharedRect) -> ConfiguredOverlay<BotBubbleOverlayWindow> {
     let size = (bounds.width.max(1.0) as f32, bounds.height.max(1.0) as f32);
-    OverlaySpec::new("Bot Bubbles", size, overlay_window_view)
-        .options(OverlayOptions {
-            placement: Some(overlay_placement(bounds)),
-            input: OverlayInput::Regions,
-            keys: KeyPolicy::OnDemand,
-            ..OverlayOptions::default()
-        })
-        .poll(overlay_window_poll)
-        .on_focus(|window, focused, _| window.on_focus(focused))
+    let opts = OverlayOptions {
+        placement: Some(overlay_placement(bounds)),
+        input: OverlayInput::Regions,
+        keys: KeyPolicy::OnDemand,
+        ..OverlayOptions::default()
+    };
+    let spec = OverlaySpec::new("Bot Bubbles", size, overlay_window_view).options(opts).frame_latency(1);
+    spec.release_gpu_after(Duration::from_secs(30)).poll(overlay_window_poll).on_focus(|w, f, _| w.on_focus(f))
 }
 
 /// The longest wait between two looks at a running timer (a peek's delay, a chat leaving).

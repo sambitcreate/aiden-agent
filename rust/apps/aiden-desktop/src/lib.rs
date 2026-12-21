@@ -65,6 +65,7 @@ pub mod links;
 // NOTE H1-live: Live voice desktop wiring (plan §10 v0.5).
 pub mod live;
 pub mod menu;
+pub mod navigation_queue;
 pub mod notice_delivery;
 pub mod notifications;
 pub mod onboarding_reset;
@@ -255,7 +256,10 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
             app
         })
         .tab_visits_controls(true)
-        .maximized(state.maximized);
+        .maximized(state.maximized)
+        .prewarm_effects(rune::PrewarmEffects::NONE)
+        .release_gpu_when_closed()
+        .trim_c_heap_at_rest(true);
     if let Some((titlebar, chrome)) = window_chrome(&options) {
         app = app.titlebar(titlebar).chrome(chrome);
     }

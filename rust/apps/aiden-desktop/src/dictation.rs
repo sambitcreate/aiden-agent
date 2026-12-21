@@ -1135,13 +1135,12 @@ fn pill_placeholder() -> PillWindow {
 
 /// The Rune spec for the pill: a hidden, non-activating, borderless 280×56 panel.
 pub fn pill_window_spec(bridge: Arc<PillBridge>) -> rune::WindowSpec<PillWindow> {
-    let spec = rune::AppSpec {
-        min_size: Some((0.0, 0.0)),
-        ..rune::AppSpec::new("Dictation", (PILL_WIDTH, PILL_HEIGHT), pill_placeholder, pill_view)
-    };
-    let app = rune::App::new(spec).init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
-    rune::WindowSpec::from_app(PILL_WINDOW_KEY, app)
-        .configured_options(rune::WindowOptions::launcher_panel().macos(|native| native.shadow(false)))
+    let mut spec = rune::AppSpec::new("Dictation", (PILL_WIDTH, PILL_HEIGHT), pill_placeholder, pill_view);
+    spec.min_size = Some((0.0, 0.0));
+    let mut app = rune::App::new(spec).init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
+    app = app.frame_latency(1).prewarm_effects(rune::PrewarmEffects::NONE).release_gpu_when_closed();
+    let opts = rune::WindowOptions::launcher_panel().macos(|native| native.shadow(false));
+    rune::WindowSpec::from_app(PILL_WINDOW_KEY, app).configured_options(opts)
 }
 
 fn pill_view(w: &PillWindow, _cx: &mut rune::Cx<PillWindow>) -> rune::El {

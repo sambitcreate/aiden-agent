@@ -74,7 +74,12 @@ impl SidebarHost for App {
             // typed draft row and expects the composer focused with the text back).
             tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
         } else {
-            self.navigate(Route::Chat { chat_id: id.to_owned() });
+            crate::navigation_queue::navigate_from_tx(
+                self,
+                Route::Chat { chat_id: id.to_owned() },
+                crate::navigation_queue::NavTrigger::Immediate,
+                tx,
+            );
         }
     }
     fn new_chat(&mut self, workspace_id: Option<&str>, tx: &mut Tx) {
@@ -84,11 +89,16 @@ impl SidebarHost for App {
     fn new_chat_in(&mut self, tx: &mut Tx) {
         crate::command_palette::open(self, crate::command_palette::PaletteMode::Workspaces, tx);
     }
-    fn navigate(&mut self, path: &str, _tx: &mut Tx) {
+    fn navigate(&mut self, path: &str, tx: &mut Tx) {
         if path == crate::bots::ui::BOTS_PATH {
             self.navigate_to_bot_list();
         } else {
-            App::navigate(self, Route::parse(path));
+            crate::navigation_queue::navigate_from_tx(
+                self,
+                Route::parse(path),
+                crate::navigation_queue::NavTrigger::Immediate,
+                tx,
+            );
         }
     }
     fn rename_chat(&mut self, id: &str, title: &str) -> Result<(), String> {
@@ -133,8 +143,7 @@ impl SidebarHost for App {
     fn workspace_action(&mut self, workspace_id: &str, item: GroupMenuItem, tx: &mut Tx) {
         match item {
             GroupMenuItem::ShowInFileManager => {
-                if let Some(folder) =
-                    self.workspaces.iter().find(|w| w.id == workspace_id).and_then(|w| w.folder_path.as_deref())
+                if let Some(folder) = self.workspace_by_id(workspace_id).and_then(|w| w.folder_path.as_deref())
                     && let Err(err) = self.env.opener.open(OpenRequest::Reveal(PathBuf::from(folder)))
                 {
                     self.toast_error_now("Could not reveal workspace folder.", Some(&err));
@@ -177,7 +186,7 @@ impl SidebarHost for App {
     }
     fn traverse(&mut self, direction: i32, tx: &mut Tx) {
         tx.instant();
-        self.traverse_history(direction);
+        crate::navigation_queue::traverse_from_tx(self, direction, crate::navigation_queue::NavTrigger::Immediate, tx);
     }
     fn regions(&self) -> Vec<RegionSpec> {
         let mut regions = vec![
@@ -280,6 +289,177 @@ impl SidebarHost for App {
             nc.project = ws.to_owned();
         }
         App::navigate(self, Route::parse(&format!("/host/{host_id}/new")));
+    }
+    fn sidebar_stamp_extra(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        use aiden_feature_settings::host::SettingsHost;
+        use aiden_updater::AppUpdateSnapshot;
+
+        let mut h = DefaultHasher::new();
+
+        // 1. Update banner (`update_banner`).
+        let update_snap = self.update_snapshot();
+        let banner_key = aiden_updater::update_banner_key(&update_snap);
+        banner_key.hash(&mut h);
+        if banner_key.is_some() {
+            match &update_snap {
+                AppUpdateSnapshot::Idle { .. } => 0u8.hash(&mut h),
+                AppUpdateSnapshot::Checking { .. } => 1u8.hash(&mut h),
+                AppUpdateSnapshot::Downloading { version, percent, .. } => {
+                    2u8.hash(&mut h);
+                    version.hash(&mut h);
+                    percent.map(f64::to_bits).hash(&mut h);
+                }
+                AppUpdateSnapshot::Ready { version } => {
+                    3u8.hash(&mut h);
+                    version.hash(&mut h);
+                }
+                AppUpdateSnapshot::Error { version, error } => {
+                    4u8.hash(&mut h);
+                    version.hash(&mut h);
+                    error.as_str().hash(&mut h);
+                }
+            }
+            let banner_ui = &self.settings_ui.update_banner;
+            banner_ui.dismissed_key.hash(&mut h);
+            banner_ui.restarting.hash(&mut h);
+            banner_ui.retrying.hash(&mut h);
+            self.environment_ui.git_busy.hash(&mut h);
+        }
+
+        // 2. Paired-host status section (`peer_hosts_section`).
+        let hosts = &self.peers.sidebar_store.data.hosts;
+        hosts.len().hash(&mut h);
+        for host in hosts {
+            host.id.hash(&mut h);
+            host.label.hash(&mut h);
+            std::mem::discriminant(&host.availability).hash(&mut h);
+            host.blocked_reason.as_ref().map(std::mem::discriminant).hash(&mut h);
+        }
+
+        // 3. Remote connection popover accessory (`remote_connection_accessory`).
+        let remote = self.services.remote.snapshot(None);
+        hash_remote_connection_accessory(
+            &mut h,
+            &remote.status,
+            &remote.devices,
+            self.peers.popover.open,
+            self.peers.popover.previous_open,
+            self.peers.platform_str(),
+            self.sidebar.settings_blocked.as_deref(),
+            self.env.clock.now_ms(),
+        );
+
+        h.finish()
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "exact fields read by peers::sidebar_connection_popover")]
+fn hash_remote_connection_accessory(
+    h: &mut impl std::hash::Hasher,
+    status: &aiden_feature_settings::remote_access::RemoteStatusView,
+    devices: &[aiden_feature_settings::remote_access::RemoteDeviceView],
+    popover_open: bool,
+    previous_open: bool,
+    platform: Option<&str>,
+    settings_blocked: Option<&str>,
+    now_ms: i64,
+) {
+    use std::hash::Hash;
+
+    use aiden_feature_settings::remote_access::REMOTE_DEVICE_ACTIVE_WINDOW_MS;
+
+    let remote_visible = status.enabled || !devices.is_empty();
+    remote_visible.hash(h);
+    if !remote_visible {
+        return;
+    }
+    status.enabled.hash(h);
+    status.running.hash(h);
+    status.error.hash(h);
+    devices.len().hash(h);
+    for d in devices {
+        d.id.hash(h);
+        d.name.hash(h);
+        d.device_type.hash(h);
+        d.created_at.hash(h);
+        d.last_seen_at.hash(h);
+        d.revoked_at.hash(h);
+        // Active-vs-inactive grouping boundary (`group_remote_devices` at `lifecycle.rs:225`).
+        let seen_recently =
+            d.revoked_at.is_none() && d.last_seen_at != 0 && d.last_seen_at >= now_ms - REMOTE_DEVICE_ACTIVE_WINDOW_MS;
+        seen_recently.hash(h);
+        // Relative timestamp text (`relative_seen`) only renders when the popover is open and
+        // steps at exact 60-second boundaries per device.
+        if popover_open && (d.revoked_at.is_some() || d.last_seen_at != 0) {
+            let ts = d.revoked_at.unwrap_or(d.last_seen_at);
+            let elapsed_minutes = (now_ms - ts).max(0) / 60_000;
+            elapsed_minutes.hash(h);
+        }
+    }
+    popover_open.hash(h);
+    previous_open.hash(h);
+    platform.hash(h);
+    settings_blocked.hash(h);
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hasher;
+
+    use aiden_feature_settings::remote_access::{REMOTE_DEVICE_ACTIVE_WINDOW_MS, RemoteDeviceView, RemoteStatusView};
+
+    use super::hash_remote_connection_accessory;
+
+    fn device(id: &str, created_at: i64, last_seen_at: i64) -> RemoteDeviceView {
+        RemoteDeviceView {
+            id: id.to_owned(),
+            name: format!("Device {id}"),
+            device_type: "iphone".to_owned(),
+            client_version: String::new(),
+            capabilities: Vec::new(),
+            created_at,
+            last_seen_at,
+            revoked_at: None,
+        }
+    }
+
+    fn stamp(status: &RemoteStatusView, devices: &[RemoteDeviceView], popover_open: bool, now_ms: i64) -> u64 {
+        let mut h = DefaultHasher::new();
+        hash_remote_connection_accessory(&mut h, status, devices, popover_open, false, Some("darwin"), None, now_ms);
+        h.finish()
+    }
+
+    #[test]
+    fn remote_accessory_stamp_stays_stable_across_clock_ticks_when_popover_closed() {
+        let status = RemoteStatusView { enabled: true, running: true, ..Default::default() };
+        let t0 = 1_700_000_000_000i64;
+        let devices = vec![device("d1", t0 - 5_000, t0 - 1_000), device("d2", t0 - 3_000, 0)];
+
+        let s0 = stamp(&status, &devices, false, t0);
+        let s1 = stamp(&status, &devices, false, t0 + 16);
+        let s2 = stamp(&status, &devices, false, t0 + 120_000);
+        assert_eq!(s0, s1, "16ms tick must not invalidate sidebar while remote popover is closed");
+        assert_eq!(s0, s2, "2-minute advance inside active window must not invalidate while closed");
+
+        // Crossing REMOTE_DEVICE_ACTIVE_WINDOW_MS moves d1 from active -> inactive and invalidates.
+        let s_expired = stamp(&status, &devices, false, t0 + REMOTE_DEVICE_ACTIVE_WINDOW_MS);
+        assert_ne!(s0, s_expired, "crossing active-window threshold must invalidate sidebar");
+
+        // Changing a pending device's created_at reorders groups.pending and invalidates.
+        let devices_reordered = vec![device("d1", t0 - 5_000, t0 - 1_000), device("d2", t0 - 1_000, 0)];
+        let s_reordered = stamp(&status, &devices_reordered, false, t0);
+        assert_ne!(s0, s_reordered, "changing pending device created_at must invalidate sidebar");
+
+        // While popover is open, sub-minute ticks stay stable and crossing a minute invalidates.
+        let p0 = stamp(&status, &devices, true, t0);
+        let p_same_min = stamp(&status, &devices, true, t0 + 10_000);
+        let p_next_min = stamp(&status, &devices, true, t0 + 60_000);
+        assert_eq!(p0, p_same_min, "same relative-minute bucket must not invalidate open popover");
+        assert_ne!(p0, p_next_min, "crossing relative-minute boundary must invalidate open popover");
     }
 }
 

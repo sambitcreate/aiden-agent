@@ -21,7 +21,7 @@ use aiden_shell_core::sidebar::organize::{SidebarMachineFilter, SidebarProjectGr
 
 use crate::focus_recovery::FocusRecovery;
 use crate::focus_regions::RegionSpec;
-use crate::held_modifier_reveal::{HeldModifier, chat_jump_reveal_sets, keyboard_platform};
+use crate::held_modifier_reveal::{HeldModifier, HeldModifierReveal, chat_jump_reveal_sets, keyboard_platform};
 use crate::resize::ResizeDrag;
 use crate::roving::RovingState;
 use crate::selection::RangeSelection;
@@ -502,6 +502,8 @@ pub struct ShellUi {
     pub dialog_state: DialogState,
     /// The last failure a dialog or bulk action reported (shown as a toast by the app).
     pub notice: Option<String>,
+    /// Zero-dirty state machine (`Idle | Pending | Shown | Picked`) for held-modifier shortcut hints.
+    pub shortcut_reveal: HeldModifierReveal,
     /// The person holds the shortcut modifier: rows show their ⌘-number hints.
     pub shortcuts_revealed: bool,
     /// The modifier chords that reveal the hints (`chatShortcutRevealModifierSets`), from the
@@ -565,6 +567,20 @@ impl ShellUi {
         self.shortcut_reveal_sets = chat_jump_reveal_sets(bindings, keyboard_platform(self.host));
     }
 
+    /// Synchronises the legacy `shortcuts_revealed` / `shortcut_reveal_due_ms` fields from
+    /// [`Self::shortcut_reveal`].
+    pub fn sync_shortcut_reveal_fields(&mut self) {
+        self.shortcuts_revealed = self.shortcut_reveal.is_shown();
+        self.shortcut_reveal_due_ms = self.shortcut_reveal.due_ms();
+    }
+
+    /// Suppresses held-modifier jump digits after a `⌘`-click multi-select until modifier release.
+    pub fn mark_shortcut_reveal_picked(&mut self) -> bool {
+        let dirty = self.shortcut_reveal.mark_picked();
+        self.sync_shortcut_reveal_fields();
+        dirty
+    }
+
     /// A shell in a `viewport` window, sidebar open at the saved `width` unless `collapsed`.
     pub fn new(host: Host, viewport: (f32, f32), collapsed: bool, width: f32) -> Self {
         Self {
@@ -594,6 +610,7 @@ impl ShellUi {
             dialog: None,
             dialog_state: DialogState::new(),
             notice: None,
+            shortcut_reveal: HeldModifierReveal::new(),
             shortcuts_revealed: false,
             shortcut_reveal_sets: chat_jump_reveal_sets(&effective_bindings(Undefined, None), keyboard_platform(host)),
             shortcut_reveal_due_ms: None,
@@ -819,6 +836,11 @@ pub trait SidebarHost: ShellUiAccess {
     }
     /// `chats:renameWithFoundationModels`: asks Apple Foundation Models to rename `id`.
     fn rename_chat_with_apple(&mut self, _id: &str, _tx: &mut Tx) {}
+    /// Extra host-owned state folded into the sidebar's `rune::region_with` structural stamp
+    /// (`update_banner`, `peer_hosts_section`, `remote_connection_accessory`, etc.).
+    fn sidebar_stamp_extra(&self) -> u64 {
+        0
+    }
 }
 
 /// Apple Foundation Models rename state for a local chat row menu (`chat-sidebar.tsx`).
@@ -911,6 +933,10 @@ pub trait ChatTopBarHost: ShellUiAccess {
     fn toggle_environment(&mut self, _tx: &mut Tx) {}
     fn activate_workspace_tool(&mut self, _tab: TopBarToolTab, _tx: &mut Tx) {}
     fn open_workspace_tool_from_menu(&mut self, _tab: TopBarToolTab, _tx: &mut Tx) {}
+    /// Extra host-owned state folded into the chat top bar's `rune::region_with` structural stamp.
+    fn top_bar_stamp_extra(&self) -> u64 {
+        0
+    }
 }
 
 /// Both halves of the chat shell.

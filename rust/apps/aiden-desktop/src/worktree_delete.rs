@@ -59,12 +59,12 @@ pub struct WorktreeDeleteState {
 
 /// Whether `workspace_id` is an Aiden-managed worktree.
 pub fn is_managed_worktree(s: &App, workspace_id: &str) -> bool {
-    s.workspaces.iter().any(|w| w.id == workspace_id && w.managed_worktree)
+    s.is_managed_worktree_id(workspace_id)
 }
 
 /// "Delete worktree…": `setDeletingWorktree(workspace)`.
 pub fn open(s: &mut App, workspace_id: &str, tx: &mut Tx) {
-    let Some(w) = s.workspaces.iter().find(|w| w.id == workspace_id && w.managed_worktree) else { return };
+    let Some(w) = s.workspace_by_id(workspace_id).filter(|w| w.managed_worktree) else { return };
     s.worktree_delete.target =
         Some(DeleteTarget { id: w.id.clone(), name: w.name.clone(), folder: w.folder_path.clone() });
     tx.focus_when_shown(format!("{DELETE_WORKTREE_DIALOG_KEY}-cancel"), tx.focus_visible());

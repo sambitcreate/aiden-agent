@@ -389,6 +389,11 @@ fn workspace_tool_buttons<H: ShellHost>(
 
 /// The header. `inset` is the left padding while the sidebar is collapsed.
 pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El {
+    let stamp = crate::region_stamp::top_bar_stamp(h, inset, look);
+    rune::region_with(TOP_BAR_KEY, stamp, || chat_top_bar_body(h, inset, look))
+}
+
+fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El {
     let data = h.top_bar();
     let p = &look.p;
     let ui = h.ui();

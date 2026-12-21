@@ -19,6 +19,7 @@ pub mod organize_menu;
 pub mod overflow;
 pub mod parts;
 pub mod primary_nav;
+pub mod region_stamp;
 pub mod resize;
 pub mod roving;
 pub mod row_menus;
