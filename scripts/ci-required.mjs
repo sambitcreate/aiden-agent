@@ -5,10 +5,12 @@ import { AREA_NAMES } from "./ci-changes.mjs";
 import { appendGithubOutput, appendGithubSummary } from "./ci-github-output.mjs";
 
 // A conditional job may be skipped only when every area that selects it is
-// explicitly false. Linux packaging is deliberately not required.
+// explicitly false, or when its event filter excludes the active GitHub event.
+// Linux packaging is deliberately not required.
 export const REQUIRED_JOB_RULES = Object.freeze({
   changes: Object.freeze({ always: true }),
   policy: Object.freeze({ always: true }),
+  "dependency-review": Object.freeze({ events: Object.freeze(["pull_request"]) }),
   static: Object.freeze({ areas: Object.freeze(["desktop", "cli"]) }),
   build: Object.freeze({ areas: Object.freeze(["mac-e2e"]) }),
   "linux-build": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
@@ -100,7 +102,11 @@ function failure(job, reason) {
   return { job, reason };
 }
 
-export function evaluateRequiredGate(needs, changes) {
+export function evaluateRequiredGate(needs, changes, options = {}) {
+  const eventName =
+    typeof options?.eventName === "string" && options.eventName.length > 0
+      ? options.eventName
+      : null;
   const failures = [];
   let decisions;
   try {
@@ -133,6 +139,14 @@ export function evaluateRequiredGate(needs, changes) {
         rule.areas &&
         decisions &&
         rule.areas.every((area) => decisions[area] === false)
+      ) {
+        continue;
+      }
+      if (
+        result === "skipped" &&
+        rule.events &&
+        eventName !== null &&
+        !rule.events.includes(eventName)
       ) {
         continue;
       }
@@ -189,7 +203,8 @@ export function evaluateRequiredEnvironment(environment = process.env) {
     );
   }
 
-  const result = evaluateRequiredGate(needs, changes);
+  const eventName = environment.CI_EVENT_NAME ?? environment.GITHUB_EVENT_NAME ?? "";
+  const result = evaluateRequiredGate(needs, changes, { eventName });
   if (parsingFailures.length > 0) {
     return {
       ...result,

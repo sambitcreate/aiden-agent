@@ -108,6 +108,82 @@ jobs:
       - name: Verify formatting
         run: npm run format:check
 
+  dependency-review:
+    name: Dependency review
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+      - name: Detect changed dependency manifests
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/audit-deps.mjs --prepare-pr-diff --base-dir .osv-base --head-android-lockfile .osv-head-android.lockfile
+      - name: Scan head production lockfiles with OSV-Scanner
+        if: ${{ steps.detect.outputs.should_scan == 'true' }}
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --config=osv-scanner.toml
+            --format=json
+            --output-file=osv-head-results.json
+            -L
+            package-lock.json
+            -L
+            packages/cli/package-lock.json
+            -L
+            native/computer-use-broker/Cargo.lock
+            -L
+            native/linux-managed-payload/Cargo.lock
+            -L
+            gradle.lockfile:.osv-head-android.lockfile
+            -L
+            ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+      - name: Scan base production lockfiles with OSV-Scanner
+        if: ${{ steps.detect.outputs.scan_base == 'true' }}
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --config=osv-scanner.toml
+            --format=json
+            --output-file=osv-base-results.json
+            -L
+            .osv-base/package-lock.json
+            -L
+            .osv-base/packages/cli/package-lock.json
+            -L
+            .osv-base/native/computer-use-broker/Cargo.lock
+            -L
+            .osv-base/native/linux-managed-payload/Cargo.lock
+            -L
+            gradle.lockfile:.osv-base/.osv-base-android.lockfile
+            -L
+            .osv-base/ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+      - name: Fail on newly introduced high or critical advisories
+        if: ${{ steps.detect.outputs.should_scan == 'true' }}
+        env:
+          SCAN_BASE: ${{ steps.detect.outputs.scan_base }}
+        run: |
+          if [ "$SCAN_BASE" = "true" ]; then
+            node scripts/audit-deps.mjs --evaluate-json osv-head-results.json --base-json osv-base-results.json --min-severity high
+          else
+            node scripts/audit-deps.mjs --evaluate-json osv-head-results.json --min-severity high
+          fi
+
   # One macOS production build feeds the macOS E2E shards when mac-e2e is selected.
   # Desktop pull requests with no macOS-only E2E specs skip this job and share
   # linux-build instead. The tarball keeps the native helpers' executable modes,
@@ -1020,6 +1096,7 @@ jobs:
       [
         changes,
         policy,
+        dependency-review,
         static,
         build,
         linux-build,
@@ -1046,6 +1123,7 @@ jobs:
         env:
           CI_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_CHANGES_JSON: ${{ toJSON(needs.changes.outputs) }}
+          CI_EVENT_NAME: ${{ github.event_name }}
         run: node scripts/ci-required.mjs
 
   timings:
