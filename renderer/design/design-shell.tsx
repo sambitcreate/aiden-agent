@@ -1,6 +1,7 @@
 import * as React from "react";
 import { EnvironmentWorkbench, type WorkbenchDesignState } from "../components/environment-panel";
 import { useCommandHandler } from "../lib/command-system";
+import { observeResize } from "../lib/observe-resize";
 import {
   DesignModeControlsContext,
   useDesignMode,
@@ -75,10 +76,9 @@ export function DesignModeBannerSlot() {
     if (!visible || !element) return;
     const measure = () => reportHeight(element.getBoundingClientRect().height);
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
+    const stopObserving = observeResize(element, measure);
     return () => {
-      observer.disconnect();
+      stopObserving();
       reportHeight(0);
     };
   }, [reportHeight, visible]);

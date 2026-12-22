@@ -1,4 +1,5 @@
 import * as React from "react";
+import { observeResize } from "../../lib/observe-resize";
 import type { GalleryItem } from "../../shared/images/ipc-types";
 import { canZoom, clampPan, fitScale, zoomAnchorPan, type Point, type Size } from "./viewer-core";
 
@@ -49,12 +50,10 @@ export function ViewerStage({
 
   React.useEffect(() => {
     const element = stage.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
+    if (!element) return;
+    return observeResize(element, (entry) => {
+      setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
     });
-    observer.observe(element);
-    return () => observer.disconnect();
   }, []);
 
   // A resize can shrink the overhang; keep the pan inside it.

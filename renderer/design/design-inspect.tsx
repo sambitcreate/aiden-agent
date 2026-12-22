@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { Button, Popover, PopoverAnchor, PopoverContent, toast } from "../components/ui";
 import { Tooltip } from "../components/ui-primitives";
 import { designCanvasApi } from "../lib/ipc-design";
+import { observeResize } from "../lib/observe-resize";
 import { cn } from "../lib/ui-utils";
 import { APP_DEFAULT_VIEWPORT } from "../shared/design-canvas/app-frame";
 import { elementChipLabel, type DesignElementChip } from "../shared/design-canvas/element-chips";
@@ -1209,11 +1210,10 @@ function InspectLayer({
     const bump = () => setMoved((value) => value + 1);
     window.addEventListener("resize", bump);
     const node = wrapper.current;
-    const observer = node && typeof ResizeObserver === "function" ? new ResizeObserver(bump) : null;
-    if (node) observer?.observe(node);
+    const stopObserving = node ? observeResize(node, bump) : null;
     return () => {
       window.removeEventListener("resize", bump);
-      observer?.disconnect();
+      stopObserving?.();
     };
   }, [watching, wrapper]);
 

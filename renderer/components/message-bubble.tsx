@@ -20,6 +20,7 @@ import { MessageAttachments } from "./message-attachments";
 import { describeRichLink, MAX_RICH_LINKS_PER_MESSAGE, tokenizeWebLinks } from "../lib/rich-link";
 import { RichLink, RichLinkBudget } from "./rich-link";
 import { cn } from "../lib/ui-utils";
+import { observeResize } from "../lib/observe-resize";
 import {
   USER_MESSAGE_FOLD_LINES,
   userMessageFolds,
@@ -198,29 +199,6 @@ function VoiceInputLabel() {
   );
 }
 
-const userBodyResizeCallbacks = new WeakMap<Element, () => void>();
-let sharedUserBodyResizeObserver: ResizeObserver | null = null;
-let sharedResizeObserverCtor: typeof ResizeObserver | null = null;
-
-function observeUserBodyResize(body: HTMLElement, onResize: () => void): () => void {
-  if (typeof ResizeObserver === "undefined") return () => {};
-  if (!sharedUserBodyResizeObserver || sharedResizeObserverCtor !== ResizeObserver) {
-    sharedUserBodyResizeObserver?.disconnect();
-    sharedResizeObserverCtor = ResizeObserver;
-    sharedUserBodyResizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        userBodyResizeCallbacks.get(entry.target)?.();
-      }
-    });
-  }
-  userBodyResizeCallbacks.set(body, onResize);
-  sharedUserBodyResizeObserver.observe(body);
-  return () => {
-    userBodyResizeCallbacks.delete(body);
-    sharedUserBodyResizeObserver?.unobserve(body);
-  };
-}
-
 const USER_LINE_HEIGHT_CACHE_LIMIT = 64;
 const userBodyLineHeightCache = new Map<string, number>();
 let cachedComputedStyleFn: typeof getComputedStyle | null = null;
@@ -328,7 +306,7 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
   React.useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
-    return observeUserBodyResize(body, () => {
+    return observeResize(body, () => {
       const lineHeight = measureUserBodyLineHeight(body);
       setFoldable(userMessageFolds(body.scrollHeight, lineHeight));
     });

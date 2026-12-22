@@ -229,7 +229,7 @@ test("floating preview uses the live browser portal independently of sidebar vis
     new URL("../lib/use-floating-container-bounds.ts", import.meta.url),
     "utf8",
   );
-  assert.ok(bounds.includes("ResizeObserver"));
+  assert.ok(bounds.includes("observeResize"));
   const composer = readFileSync(new URL("./composer.tsx", import.meta.url), "utf8");
   assert.ok(composer.includes('data-browser-composer-inset="true"'));
   assert.ok(!composer.includes("data-browser-composer-inset={hasMessages"));

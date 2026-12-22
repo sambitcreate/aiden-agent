@@ -17,6 +17,7 @@ import { AppWindow, Component } from "lucide-react";
 import * as React from "react";
 import { Button, Callout, toast } from "../components/ui";
 import { isDismissKey } from "../lib/dismiss-key";
+import { observeResize } from "../lib/observe-resize";
 import { designAppApi } from "../lib/ipc-design";
 import {
   DESIGN_APP_ATTACH_SCOPE,
@@ -151,10 +152,8 @@ function useMoreBelow(box: React.RefObject<HTMLElement | null>): [boolean, () =>
   React.useLayoutEffect(() => {
     measure();
     const element = box.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    if (!element) return;
+    return observeResize(element, measure);
   }, [box, measure]);
   return [more, measure];
 }

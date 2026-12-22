@@ -18,6 +18,7 @@ import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { noteDesignCanvasView } from "../lib/design-mode";
 import { focusRegionEntry } from "../lib/focus-regions";
 import { browserApi } from "../lib/ipc";
+import { observeResize } from "../lib/observe-resize";
 import { onNotification } from "../lib/ipc-bridge";
 import { designAppApi, designCanvasApi } from "../lib/ipc-design";
 import { designAppRootText } from "../shared/design-app";
@@ -684,10 +685,7 @@ function LoadedDesignCanvas({
       );
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeResize(element, measure);
   }, []);
   React.useEffect(
     () => () => {

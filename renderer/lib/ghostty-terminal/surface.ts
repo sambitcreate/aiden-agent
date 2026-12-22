@@ -718,6 +718,7 @@ export class GhosttyTerminalSurface {
     this.fontFamily = fontFamily;
     this.requestedFontFamily = options.font?.family;
     this.fontSize = terminalFontSize(options.font?.size);
+    // eslint-disable-next-line no-restricted-syntax -- Pure imperative terminal canvas fit(); must not depend on react-dom.
     this.resizeObserver = new ResizeObserver(() => this.fit());
     this.toggleEvents(true);
     this.watchDevicePixelRatio();

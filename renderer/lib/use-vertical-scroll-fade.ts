@@ -1,5 +1,6 @@
 import * as React from "react";
 import { prefersReducedMotion } from "./appearance-runtime";
+import { observeResize } from "./observe-resize";
 
 export interface VerticalScrollFade {
   top: boolean;
@@ -7,41 +8,6 @@ export interface VerticalScrollFade {
 }
 
 const EDGE_TOLERANCE_PX = 3;
-
-// Single shared ResizeObserver across all mounted vertical scrollers; tears down
-// cleanly once the last scroller unmounts so idle memory and wakeups stay zero.
-let sharedVerticalObserver: ResizeObserver | null = null;
-const observedElements = new WeakMap<Element, (entry: ResizeObserverEntry) => void>();
-let observedCount = 0;
-
-function ensureVerticalObserver(): ResizeObserver | null {
-  if (typeof ResizeObserver === "undefined") return null;
-  if (!sharedVerticalObserver) {
-    sharedVerticalObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        observedElements.get(entry.target)?.(entry);
-      }
-    });
-  }
-  return sharedVerticalObserver;
-}
-
-function observeElement(el: Element, callback: (entry: ResizeObserverEntry) => void): () => void {
-  const observer = ensureVerticalObserver();
-  if (!observer) return () => {};
-  observedElements.set(el, callback);
-  observer.observe(el);
-  observedCount += 1;
-  return () => {
-    observedElements.delete(el);
-    sharedVerticalObserver?.unobserve(el);
-    observedCount = Math.max(0, observedCount - 1);
-    if (observedCount === 0 && sharedVerticalObserver) {
-      sharedVerticalObserver.disconnect();
-      sharedVerticalObserver = null;
-    }
-  };
-}
 
 function entryBlockSize(entry: ResizeObserverEntry): number {
   const box = entry.borderBoxSize?.[0];
@@ -61,7 +27,10 @@ function entryBlockSize(entry: ResizeObserverEntry): number {
 export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const contentRef = React.useRef<HTMLDivElement | null>(null);
-  const [fade, setFade] = React.useState<VerticalScrollFade>({ top: false, bottom: false });
+  const [fade, setFade] = React.useState<VerticalScrollFade>({
+    top: false,
+    bottom: false,
+  });
   const fadeRef = React.useRef<VerticalScrollFade>(fade);
   const maxScrollRef = React.useRef(0);
   const maxScrollDirtyRef = React.useRef(false);
@@ -134,19 +103,27 @@ export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
     pendingFullRef.current = false;
     measureFull();
     if (!enabled) return;
+    const handleResize = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        dirtyWhileHiddenRef.current = true;
+        return;
+      }
+      if (rafRef.current !== null && typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      pendingFullRef.current = false;
+      measureFull();
+    };
     const scrollEl = scrollRef.current;
     const contentEl = contentRef.current;
     const cleanups: Array<() => void> = [];
     if (scrollEl) {
-      cleanups.push(
-        observeElement(scrollEl, () => {
-          scheduleMeasure(true);
-        }),
-      );
+      cleanups.push(observeResize(scrollEl, handleResize));
     }
     if (contentEl) {
       cleanups.push(
-        observeElement(contentEl, (entry) => {
+        observeResize(contentEl, (entry) => {
           const nextHeight = entryBlockSize(entry);
           const grew = nextHeight >= lastContentHeightRef.current;
           lastContentHeightRef.current = nextHeight;
@@ -157,7 +134,7 @@ export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
             maxScrollDirtyRef.current = true;
             return;
           }
-          scheduleMeasure(true);
+          handleResize();
         }),
       );
     }

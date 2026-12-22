@@ -15,6 +15,7 @@ import {
   type FollowState,
 } from "../lib/scroll-follow";
 import { cn } from "../lib/ui-utils";
+import { observeResize } from "../lib/observe-resize";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
 import { useSplitViewCollapsedHeaderInset } from "./split-view-inset";
 import { Button } from "./ui-core";
@@ -197,9 +198,11 @@ export function ScrollArea({
   // The follow latch lives in a ref so scroll, wheel, and resize handlers read
   // the latest decision synchronously; React state only mirrors it for paint.
   const followRef = React.useRef<FollowState>(INITIAL_FOLLOW_STATE);
-  const scrollSampleRef = React.useRef<{ top: number; height: number; viewport: number } | null>(
-    null,
-  );
+  const scrollSampleRef = React.useRef<{
+    top: number;
+    height: number;
+    viewport: number;
+  } | null>(null);
   // Upward movement too small to count yet. Kept apart from the sample, which
   // content snaps overwrite, so fractional scrolls add up across a stream.
   const upwardDriftRef = React.useRef(0);
@@ -374,7 +377,12 @@ export function ScrollArea({
         // break follow nor drag the freshly pinned view away.
         event.preventDefault();
       }
-      dispatchFollow({ type: "userIntent", intent: "wheelUp", at, canScrollUp: overflows() });
+      dispatchFollow({
+        type: "userIntent",
+        intent: "wheelUp",
+        at,
+        canScrollUp: overflows(),
+      });
     };
     const onTouchStart = () => {
       // Touching the viewport ends a smooth jump without breaking follow.
@@ -417,7 +425,10 @@ export function ScrollArea({
     };
     const onPointerUp = () => {
       if (!followRef.current.scrollbarHeld) return;
-      const next = dispatchFollow({ type: "scrollbarRelease", distance: measureDistance(element) });
+      const next = dispatchFollow({
+        type: "scrollbarRelease",
+        distance: measureDistance(element),
+      });
       // If still following after release (unmoved hold, or released near the end),
       // snap to the new bottom to settle any growth that was deferred while held.
       if (followNeedsSnap(next)) snapIfFollowing(element);
@@ -504,13 +515,15 @@ export function ScrollArea({
       }
     };
     measure();
-    const observer = new ResizeObserver(measure);
+    const unsubscribes: Array<() => void> = [];
     if (alignFooterToScrollContent && !lockViewport && viewport.current) {
-      observer.observe(viewport.current);
+      unsubscribes.push(observeResize(viewport.current, measure));
     }
-    if (toolbarRef.current) observer.observe(toolbarRef.current);
-    if (footerRef.current) observer.observe(footerRef.current);
-    return () => observer.disconnect();
+    if (toolbarRef.current) unsubscribes.push(observeResize(toolbarRef.current, measure));
+    if (footerRef.current) unsubscribes.push(observeResize(footerRef.current, measure));
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
     // Content changes inside the toolbar/footer surface through the observer;
     // only their presence decides which elements are observed.
   }, [alignFooterToScrollContent, hasToolbar, hasFooter, lockViewport, scheduleFollowBottom]);
@@ -537,14 +550,13 @@ export function ScrollArea({
     // then jumps; the frame after still catches late layout (fonts, images).
     snapIfFollowing(element);
     const frame = requestAnimationFrame(update);
-    const resizeObserver = new ResizeObserver(update);
-    resizeObserver.observe(element);
-    if (contentElement) resizeObserver.observe(contentElement);
+    const unsubscribes = [observeResize(element, update)];
+    if (contentElement) unsubscribes.push(observeResize(contentElement, update));
     return () => {
       cancelAnimationFrame(frame);
       if (followFrameRef.current) cancelAnimationFrame(followFrameRef.current);
       followFrameRef.current = 0;
-      resizeObserver.disconnect();
+      for (const unsubscribe of unsubscribes) unsubscribe();
     };
   }, [
     autoScrollToBottom,
@@ -599,7 +611,11 @@ export function ScrollArea({
       className={cn("relative isolate h-full min-h-0 overflow-hidden bg-background", className)}
       // Sticky descendants (transcript section headers) rest just below the
       // overlaid toolbar instead of sliding underneath it.
-      style={{ "--scroll-area-sticky-top": `${toolbarHeight}px` } as React.CSSProperties}
+      style={
+        {
+          "--scroll-area-sticky-top": `${toolbarHeight}px`,
+        } as React.CSSProperties
+      }
     >
       {resolvedToolbar ? (
         <div ref={toolbarRef} className="absolute inset-x-0 top-0 z-30">
@@ -614,107 +630,112 @@ export function ScrollArea({
         aria-hidden={bodyHidden || undefined}
       >
         <SurfaceCovered covered={bodyHidden}>
-          <div
-            ref={viewport}
-            data-scroll-restoration-id={scrollRestorationId}
-            data-scroll-top={effectiveAtTop}
-            data-scroll-bottom={effectiveAtScrollEnd}
-            data-follow={autoScrollToBottom ? following : undefined}
-            {...(focusRegion
-              ? {
-                  "data-focus-region": focusRegion,
-                  "data-focus-region-entry": "",
-                  role: "region",
-                  "aria-label": "Conversation",
-                  tabIndex: -1,
-                }
-              : {})}
-            className={cn(
-              "relative z-0 h-full w-full overscroll-contain",
-              lockViewport ? "overflow-hidden" : "scroll-edge-mask overflow-y-auto",
-              focusRegion && "conversation-scrollport",
-            )}
-            style={{
-              paddingTop: toolbarHeight,
-              paddingBottom: footerHeight + Math.max(0, scrollContentBottomOffset),
-              // While following, the latch owns the bottom edge; browser scroll
-              // anchoring would fight it by holding a mid-transcript node still.
-              // A reader who has scrolled away keeps anchoring, so content changing
-              // above their place does not shift what they are reading.
-              overflowAnchor: autoScrollToBottom && following ? "none" : undefined,
-            }}
-            onScroll={
-              lockViewport
-                ? undefined
-                : (event) => {
-                    const element = event.currentTarget;
-                    const sample = {
-                      top: element.scrollTop,
-                      height: element.scrollHeight,
-                      viewport: element.clientHeight,
-                    };
-                    const previous = scrollSampleRef.current;
-                    const clamped =
-                      previous !== null &&
-                      (sample.height < previous.height || sample.viewport !== previous.viewport);
-                    // Sandboxed frame input cannot reach our wheel/touch listeners. Its
-                    // chained host scroll can still reveal the reader moving upward.
-                    // Fractional upward movement adds up across events, including across
-                    // a streaming snap; a downward move or a jump starts over.
-                    if (
-                      !previous ||
-                      clamped ||
-                      followRef.current.jumpPending ||
-                      sample.top > previous.top
-                    ) {
-                      upwardDriftRef.current = 0;
-                    } else {
-                      upwardDriftRef.current += previous.top - sample.top;
-                    }
-                    const movedUp = upwardDriftRef.current > 1;
-                    if (movedUp) upwardDriftRef.current = 0;
-                    scrollSampleRef.current = sample;
-                    if (
-                      autoScrollRef.current &&
-                      movedUp &&
-                      !followRef.current.jumpPending &&
-                      !followRef.current.scrollbarHeld
-                    ) {
+          {/* Keep viewport deeper than footerRef in the DOM tree so synchronous
+              footerHeight -> paddingBottom updates inside flushSync do not
+              create a same-depth ResizeObserver skipped observation. */}
+          <div className="contents">
+            <div
+              ref={viewport}
+              data-scroll-restoration-id={scrollRestorationId}
+              data-scroll-top={effectiveAtTop}
+              data-scroll-bottom={effectiveAtScrollEnd}
+              data-follow={autoScrollToBottom ? following : undefined}
+              {...(focusRegion
+                ? {
+                    "data-focus-region": focusRegion,
+                    "data-focus-region-entry": "",
+                    role: "region",
+                    "aria-label": "Conversation",
+                    tabIndex: -1,
+                  }
+                : {})}
+              className={cn(
+                "relative z-0 h-full w-full overscroll-contain",
+                lockViewport ? "overflow-hidden" : "scroll-edge-mask overflow-y-auto",
+                focusRegion && "conversation-scrollport",
+              )}
+              style={{
+                paddingTop: toolbarHeight,
+                paddingBottom: footerHeight + Math.max(0, scrollContentBottomOffset),
+                // While following, the latch owns the bottom edge; browser scroll
+                // anchoring would fight it by holding a mid-transcript node still.
+                // A reader who has scrolled away keeps anchoring, so content changing
+                // above their place does not shift what they are reading.
+                overflowAnchor: autoScrollToBottom && following ? "none" : undefined,
+              }}
+              onScroll={
+                lockViewport
+                  ? undefined
+                  : (event) => {
+                      const element = event.currentTarget;
+                      const sample = {
+                        top: element.scrollTop,
+                        height: element.scrollHeight,
+                        viewport: element.clientHeight,
+                      };
+                      const previous = scrollSampleRef.current;
+                      const clamped =
+                        previous !== null &&
+                        (sample.height < previous.height || sample.viewport !== previous.viewport);
+                      // Sandboxed frame input cannot reach our wheel/touch listeners. Its
+                      // chained host scroll can still reveal the reader moving upward.
+                      // Fractional upward movement adds up across events, including across
+                      // a streaming snap; a downward move or a jump starts over.
+                      if (
+                        !previous ||
+                        clamped ||
+                        followRef.current.jumpPending ||
+                        sample.top > previous.top
+                      ) {
+                        upwardDriftRef.current = 0;
+                      } else {
+                        upwardDriftRef.current += previous.top - sample.top;
+                      }
+                      const movedUp = upwardDriftRef.current > 1;
+                      if (movedUp) upwardDriftRef.current = 0;
+                      scrollSampleRef.current = sample;
+                      if (
+                        autoScrollRef.current &&
+                        movedUp &&
+                        !followRef.current.jumpPending &&
+                        !followRef.current.scrollbarHeld
+                      ) {
+                        dispatchFollow({
+                          type: "userIntent",
+                          intent: "drag",
+                          at: performance.now(),
+                          canScrollUp: true,
+                        });
+                      }
                       dispatchFollow({
-                        type: "userIntent",
-                        intent: "drag",
-                        at: performance.now(),
-                        canScrollUp: true,
+                        type: clamped ? "contentResize" : "settle",
+                        distance: measureDistance(element),
+                        scrollTop: element.scrollTop,
                       });
                     }
-                    dispatchFollow({
-                      type: clamped ? "contentResize" : "settle",
-                      distance: measureDistance(element),
-                      scrollTop: element.scrollTop,
-                    });
-                  }
-            }
-          >
-            <div
-              ref={content}
-              data-scroll-content
-              className={lockViewport ? "h-full" : "min-h-full"}
+              }
             >
-              <ScrollAreaContentGrowthContext.Provider
-                value={autoScrollToBottom ? scheduleFollowBottom : null}
+              <div
+                ref={content}
+                data-scroll-content
+                className={lockViewport ? "h-full" : "min-h-full"}
               >
-                {children}
-              </ScrollAreaContentGrowthContext.Provider>
+                <ScrollAreaContentGrowthContext.Provider
+                  value={autoScrollToBottom ? scheduleFollowBottom : null}
+                >
+                  {children}
+                </ScrollAreaContentGrowthContext.Provider>
+              </div>
             </div>
+            {focusRegion ? (
+              // The conversation's keyboard focus ring, drawn below the overlaid toolbar.
+              <div
+                aria-hidden
+                className="conversation-focus-ring pointer-events-none absolute inset-x-0 bottom-0 z-20"
+                style={{ top: toolbarHeight }}
+              />
+            ) : null}
           </div>
-          {focusRegion ? (
-            // The conversation's keyboard focus ring, drawn below the overlaid toolbar.
-            <div
-              aria-hidden
-              className="conversation-focus-ring pointer-events-none absolute inset-x-0 bottom-0 z-20"
-              style={{ top: toolbarHeight }}
-            />
-          ) : null}
           {overlay && !replaced ? (
             <div
               className="pointer-events-none absolute inset-x-0 z-30 flex justify-end px-4"
@@ -748,7 +769,9 @@ export function ScrollArea({
                   }}
                   aria-label="Scroll to bottom"
                   className="pointer-events-auto absolute left-1/2 -translate-x-1/2 bg-popover/95 shadow-popover hover:bg-popover"
-                  style={{ bottom: footerHeight + 12 + Math.max(0, scrollToBottomButtonOffset) }}
+                  style={{
+                    bottom: footerHeight + 12 + Math.max(0, scrollToBottomButtonOffset),
+                  }}
                 >
                   <ArrowDownToLine />
                 </Button>

@@ -22,6 +22,33 @@ const reactLegacyRefSelectors = (name, { includeRuntime = false } = {}) => {
   return selectors.join(", ");
 };
 
+const reactLegacyRefRestrictions = [
+  {
+    selector: reactLegacyRefSelectors("forwardRef", { includeRuntime: true }),
+    message:
+      "Accept `ref` directly as a prop in React 19 instead of wrapping components in `forwardRef`.",
+  },
+  {
+    selector: reactLegacyRefSelectors("ElementRef"),
+    message:
+      "Use `React.ComponentPropsWithRef` or `React.ComponentRef` instead of deprecated `ElementRef`.",
+  },
+  {
+    selector: reactLegacyRefSelectors("MutableRefObject"),
+    message: "Use `React.RefObject` instead of deprecated `MutableRefObject` in React 19.",
+  },
+];
+
+const rawResizeObserverRestriction = {
+  selector: [
+    "NewExpression[callee.type='Identifier'][callee.name='ResizeObserver']",
+    "NewExpression[callee.type='MemberExpression'][callee.object.type='Identifier'][callee.object.name=/^(window|globalThis|self)$/][callee.computed=false][callee.property.type='Identifier'][callee.property.name='ResizeObserver']",
+    "NewExpression[callee.type='MemberExpression'][callee.object.type='Identifier'][callee.object.name=/^(window|globalThis|self)$/][callee.computed=true][callee.property.type='Literal'][callee.property.value='ResizeObserver']",
+  ].join(", "),
+  message:
+    "Use `observeResize` from `renderer/lib/observe-resize` instead of constructing a raw `ResizeObserver` so resize updates batch inside `flushSync` before paint.",
+};
+
 const tsRecommendedRules = Object.assign(
   {},
   ...tsPlugin.configs["flat/recommended"].map((config) => config.rules ?? {}),
@@ -87,21 +114,15 @@ export default [
       "react-hooks/exhaustive-deps": "warn",
       "no-restricted-syntax": [
         "error",
-        {
-          selector: reactLegacyRefSelectors("forwardRef", { includeRuntime: true }),
-          message:
-            "Accept `ref` directly as a prop in React 19 instead of wrapping components in `forwardRef`.",
-        },
-        {
-          selector: reactLegacyRefSelectors("ElementRef"),
-          message:
-            "Use `React.ComponentPropsWithRef` or `React.ComponentRef` instead of deprecated `ElementRef`.",
-        },
-        {
-          selector: reactLegacyRefSelectors("MutableRefObject"),
-          message: "Use `React.RefObject` instead of deprecated `MutableRefObject` in React 19.",
-        },
+        ...reactLegacyRefRestrictions,
+        rawResizeObserverRestriction,
       ],
+    },
+  },
+  {
+    files: ["renderer/lib/observe-resize.ts"],
+    rules: {
+      "no-restricted-syntax": ["error", ...reactLegacyRefRestrictions],
     },
   },
   {

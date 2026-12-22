@@ -482,3 +482,58 @@ test("packages/cli lint runs from the repository root so CLI import bans and dis
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("renderer ESLint rejects raw ResizeObserver construction while exempting renderer/lib/observe-resize.ts", async () => {
+  const disallowedCases = [
+    {
+      label: "bare new ResizeObserver",
+      code: "export const observer = new ResizeObserver(() => {});\n",
+    },
+    {
+      label: "new window.ResizeObserver",
+      code: "export const observer = new window.ResizeObserver(() => {});\n",
+    },
+    {
+      label: "new globalThis.ResizeObserver",
+      code: "export const observer = new globalThis.ResizeObserver(() => {});\n",
+    },
+    {
+      label: "new self.ResizeObserver",
+      code: "export const observer = new self.ResizeObserver(() => {});\n",
+    },
+    {
+      label: "computed globalThis['ResizeObserver']",
+      code: 'export const observer = new globalThis["ResizeObserver"](() => {});\n',
+    },
+  ];
+
+  for (const { label, code } of disallowedCases) {
+    const messages = await lintRenderer(code);
+    const restricted = messages.filter((message) => message.ruleId === "no-restricted-syntax");
+    assert.equal(
+      restricted.length,
+      1,
+      `${label}: expected 1 restricted-syntax error, got ${JSON.stringify(messages)}`,
+    );
+    assert.match(restricted[0].message, /observeResize/u, label);
+  }
+
+  const exemptMessages = await lintRenderer(
+    "export const observer = new ResizeObserver(() => {});\n",
+    "renderer/lib/observe-resize.ts",
+  );
+  assert.deepEqual(exemptMessages, [], "renderer/lib/observe-resize.ts is exempt");
+
+  const allowedMessages = await lintRenderer(
+    [
+      "const Custom = { ResizeObserver: class {} };",
+      "export const custom = new Custom.ResizeObserver();",
+      "export type Entry = ResizeObserverEntry;",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    allowedMessages,
+    [],
+    "non-global ResizeObserver members and type references stay allowed",
+  );
+});
