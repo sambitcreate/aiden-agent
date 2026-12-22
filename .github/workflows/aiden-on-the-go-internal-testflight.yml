@@ -36,7 +36,6 @@ jobs:
     env:
       APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
       APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
       EXPORT_OPTIONS_PLIST: ios/ci/TestFlightExportOptions.plist
       PROJECT_PATH: ios/AidenOnTheGo.xcodeproj
       SCHEME: AidenOnTheGo
@@ -64,7 +63,7 @@ jobs:
           set -euo pipefail
 
           missing=0
-          for name in APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_PRIVATE_KEY; do
+          for name in APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID; do
             if [[ -z "${!name}" ]]; then
               echo "Missing required secret: ${name}" >&2
               missing=1
@@ -75,6 +74,8 @@ jobs:
 
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Set output paths
         run: |
@@ -109,8 +110,15 @@ jobs:
           echo "Using marketing version ${marketing_version}"
 
       - name: Write App Store Connect key
+        env:
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+
+          if [[ -z "${APP_STORE_CONNECT_PRIVATE_KEY}" ]]; then
+            echo "Missing required secret: APP_STORE_CONNECT_PRIVATE_KEY" >&2
+            exit 1
+          fi
 
           key_path="${RUNNER_TEMP}/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
           if [[ "${APP_STORE_CONNECT_PRIVATE_KEY}" == *"\\n"* ]]; then
@@ -196,3 +204,7 @@ jobs:
             -authenticationKeyPath "${APP_STORE_CONNECT_KEY_PATH}" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID}" \
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID}"
+
+      - name: Clean up App Store Connect key
+        if: ${{ always() }}
+        run: rm -f "${RUNNER_TEMP}"/AuthKey_*.p8
