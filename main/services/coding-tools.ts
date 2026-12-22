@@ -2727,6 +2727,7 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
                       kind: "command_output_chunk",
                       stream,
                       text: redacted.text,
+                      redacted: true,
                       ...(redacted.kind === "rewrite_suffix"
                         ? { replaceTailChars: redacted.removeChars }
                         : {}),

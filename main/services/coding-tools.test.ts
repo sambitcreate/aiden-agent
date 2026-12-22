@@ -4851,6 +4851,7 @@ test("run_command redacts secrets and multiline PEM blocks from streaming onUpda
     const tools = buildCodingTools(dir);
     const runCommand = tools.find((tool) => tool.name === "run_command")!;
     const streamed: string[] = [];
+    const redactedFlags: unknown[] = [];
     await runCommand.execute(
       "call-stream-redact",
       {
@@ -4858,13 +4859,18 @@ test("run_command redacts secrets and multiline PEM blocks from streaming onUpda
       },
       undefined,
       (partial) => {
-        const details = partial.details as { kind?: unknown; text?: unknown } | undefined;
+        const details = partial.details as
+          | { kind?: unknown; text?: unknown; redacted?: unknown }
+          | undefined;
         if (details?.kind === "command_output_chunk" && typeof details.text === "string") {
           streamed.push(details.text);
+          redactedFlags.push(details.redacted);
         }
       },
     );
     const combined = streamed.join("");
+    assert.ok(redactedFlags.length > 0);
+    assert.ok(redactedFlags.every((flag) => flag === true));
     assert.match(combined, /OPENAI_API_KEY=\[REDACTED\]/u);
     assert.match(combined, /\[REDACTED PRIVATE KEY\]/u);
     assert.match(combined, /visible-line/u);

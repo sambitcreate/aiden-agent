@@ -92,3 +92,110 @@ test("CommandOutputRedactor redacts env assignments and bare tokens split across
   assert.equal(splitToken, "found [REDACTED] in log\n");
   assert.equal(splitToken.includes("ghp_12345678"), false);
 });
+
+test("CommandOutputRedactor treats standalone CR outside key blocks as line boundaries and preserves CRLF inside PEM and PuTTY blocks", () => {
+  // Standalone `\r` progress updates both within a chunk and across chunk boundaries.
+  const crProgress = runStream([
+    "Downloading 10%\rDownloading 20%\r",
+    "Downloading 30% OPENAI_API_KEY=sk-proj-CRSECRET1234567890\r",
+    "Downloading 100%\n",
+  ]);
+  assert.equal(
+    crProgress,
+    "Downloading 10%\rDownloading 20%\rDownloading 30% OPENAI_API_KEY=[REDACTED]\rDownloading 100%\n",
+  );
+  assert.equal(crProgress.includes("sk-proj-CRSECRET1234567890"), false);
+
+  // CRLF inside PEM key blocks (including chunk boundary between `\r` and `\n`).
+  const crlfPem = runStream([
+    "before\r\n-----BEGIN RSA PRIVATE KEY-----\r",
+    "\nMIIEowIBAAKCAQEAsecretPemLine1\r\n",
+    "MIIEowIBAAKCAQEAsecretPemLine2\r\n",
+    "-----END RSA PRIVATE KEY-----\r\nafter\r\n",
+  ]);
+  assert.equal(crlfPem, "before\r\n[REDACTED PRIVATE KEY]after\r\n");
+  assert.equal(crlfPem.includes("secretPemLine1"), false);
+  assert.equal(crlfPem.includes("secretPemLine2"), false);
+
+  // CRLF inside PuTTY key blocks must not falsely terminate on a split `\r` + `\n` header.
+  const crlfPutty = runStream([
+    "header\r\nPuTTY-User-Key-File-2: ssh-rsa\r",
+    "\nEncryption: none\r\n",
+    "Private-Lines: 1\r\n",
+    "secretPuttyBodyPayload\r\n",
+    "\r\nvisible-after-putty\r\n",
+  ]);
+  assert.equal(crlfPutty, "header\r\n[REDACTED PRIVATE KEY]\n\r\nvisible-after-putty\r\n");
+  assert.equal(crlfPutty.includes("Encryption: none"), false);
+  assert.equal(crlfPutty.includes("secretPuttyBodyPayload"), false);
+});
+
+test("CommandOutputRedactor redacts split secrets across chunk boundaries past the sliding window", () => {
+  // Exceed the 4,096-char sliding window with a long newline-free line, then split secrets across chunks.
+  const prefix = `${"word ".repeat(900)}`; // 4,500 chars
+  const splitToken = runStream([
+    prefix.slice(0, 2500),
+    `${prefix.slice(2500)}ghp_12345678`,
+    "90abcdef123456 tail\n",
+  ]);
+  assert.equal(splitToken, `${prefix}[REDACTED] tail\n`);
+  assert.equal(splitToken.includes("ghp_12345678"), false);
+
+  const splitEnv = runStream([
+    prefix.slice(0, 2500),
+    `${prefix.slice(2500)}GITHUB_TOKEN=`,
+    "super_secret_after_window\n",
+  ]);
+  assert.equal(splitEnv, `${prefix}GITHUB_TOKEN=[REDACTED]\n`);
+  assert.equal(splitEnv.includes("super_secret_after_window"), false);
+
+  // Even without whitespace in the prefix, a PEM header split past the sliding window is caught.
+  const densePrefix = "x".repeat(4500);
+  const splitPem = runStream([
+    densePrefix.slice(0, 2500),
+    `${densePrefix.slice(2500)}-----BEGIN RSA `,
+    "PRIVATE KEY-----\nsecretBodyAfterLongLine\n-----END RSA PRIVATE KEY-----\ndone\n",
+  ]);
+  assert.equal(splitPem, `${densePrefix}[REDACTED PRIVATE KEY]\ndone\n`);
+  assert.equal(splitPem.includes("secretBodyAfterLongLine"), false);
+});
+
+test("CommandOutputRedactor scales linearly on 60 KB carriage-return and single-line streams", () => {
+  const crChunks: string[] = [];
+  for (let i = 0; i < 240; i += 1) {
+    crChunks.push(`Progress ${String(i).padStart(4, "0")} ${"=".repeat(240)}\r`);
+  }
+  const crStart = performance.now();
+  const crOut = runStream(crChunks);
+  const crElapsedMs = performance.now() - crStart;
+  assert.equal(
+    crOut.length,
+    crChunks.reduce((sum, c) => sum + c.length, 0),
+  );
+  assert.ok(
+    crElapsedMs < 500,
+    `expected 60 KB CR stream to stay bounded (< 500 ms), took ${crElapsedMs.toFixed(1)} ms`,
+  );
+
+  // Measure 8 KB vs 60 KB single-line stream to verify sliding-window linear scaling (no O(L^2) blowup).
+  const singleChunks60k: string[] = [];
+  for (let i = 0; i < 240; i += 1) {
+    singleChunks60k.push(`item_${String(i).padStart(4, "0")} ${"a".repeat(245)}`);
+  }
+  const single8kStart = performance.now();
+  runStream(singleChunks60k.slice(0, 32));
+  const single8kMs = Math.max(1, performance.now() - single8kStart);
+
+  const single60kStart = performance.now();
+  const singleOut = runStream(singleChunks60k);
+  const single60kMs = performance.now() - single60kStart;
+  assert.equal(
+    singleOut.length,
+    singleChunks60k.reduce((sum, c) => sum + c.length, 0),
+  );
+  // 60 KB is 7.5x larger than 8 KB; quadratic would be ~56x, linear should be well under 25x.
+  assert.ok(
+    single60kMs < Math.max(1500, single8kMs * 25),
+    `expected linear scaling on 60 KB single-line stream (8 KB: ${single8kMs.toFixed(1)} ms, 60 KB: ${single60kMs.toFixed(1)} ms)`,
+  );
+});

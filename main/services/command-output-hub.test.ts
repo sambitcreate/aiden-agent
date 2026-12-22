@@ -460,3 +460,115 @@ test("rebindOwner and releaseStream clean up old window subscribers and timers",
     hub.dispose();
   }
 });
+
+test("preRedacted: true bypasses duplicate hub redaction while default callers still redact secrets", () => {
+  const hub = new CommandOutputHub();
+  try {
+    hub.begin("stream-pre", "call-pre", "doc-1");
+    hub.append("stream-pre", "call-pre", "OPENAI_API_KEY=sk-proj-SENTINEL1234567890\n", "doc-1", {
+      preRedacted: true,
+    });
+    const preSnap = hub.subscribe("stream-pre", "call-pre", {
+      id: "doc-1:sub-pre",
+      ownerDocumentId: "doc-1",
+      send: () => undefined,
+    });
+    assert.equal(preSnap.text, "OPENAI_API_KEY=sk-proj-SENTINEL1234567890\n");
+
+    hub.begin("stream-raw", "call-raw", "doc-1");
+    hub.append("stream-raw", "call-raw", "OPENAI_API_KEY=sk-proj-RAWSECRET1234567890\n", "doc-1");
+    const rawSnap = hub.subscribe("stream-raw", "call-raw", {
+      id: "doc-1:sub-raw",
+      ownerDocumentId: "doc-1",
+      send: () => undefined,
+    });
+    assert.equal(rawSnap.text, "OPENAI_API_KEY=[REDACTED]\n");
+  } finally {
+    hub.dispose();
+  }
+});
+
+test("chunk-queue UTF-8 trimming preserves exact multi-byte boundaries across chunks and oversized appends", () => {
+  const referenceTrimFront = (text: string, maxBytes: number): string => {
+    const buf = Buffer.from(text, "utf8");
+    if (buf.length <= maxBytes) return text;
+    let start = buf.length - maxBytes;
+    while (start < buf.length && (buf[start]! & 0xc0) === 0x80) {
+      start += 1;
+    }
+    return buf.subarray(start).toString("utf8");
+  };
+
+  const maxTailBytes = 10;
+  const hub = new CommandOutputHub({ maxTailBytes });
+  try {
+    // Mix 1-byte ('a'), 2-byte ('é'), 3-byte ('中'), and 4-byte ('🚀') UTF-8 characters across chunks.
+    const chunks = ["ab", "é", "🚀", "中", "cd", "🚀", "ef", "é中"];
+    let full = "";
+    hub.begin("stream-utf8", "call-utf8", "doc-1");
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      full += chunk;
+      hub.append("stream-utf8", "call-utf8", chunk, "doc-1", { preRedacted: true });
+      const snap = hub.subscribe("stream-utf8", "call-utf8", {
+        id: `doc-1:sub-${i}`,
+        ownerDocumentId: "doc-1",
+        send: () => undefined,
+      });
+      const expected = referenceTrimFront(full, maxTailBytes);
+      assert.equal(snap.text, expected, `mismatch at step ${i}`);
+      assert.ok(Buffer.byteLength(snap.text, "utf8") <= maxTailBytes);
+      hub.unsubscribe("stream-utf8", "call-utf8", `doc-1:sub-${i}`, "doc-1");
+    }
+
+    // Single chunk larger than maxTailBytes clears queue and trims on UTF-8 boundary.
+    const oversized = "prefix🚀中é12345";
+    hub.append("stream-utf8", "call-utf8", oversized, "doc-1", { preRedacted: true });
+    const oversizedSnap = hub.subscribe("stream-utf8", "call-utf8", {
+      id: "doc-1:sub-over",
+      ownerDocumentId: "doc-1",
+      send: () => undefined,
+    });
+    assert.equal(oversizedSnap.text, referenceTrimFront(oversized, maxTailBytes));
+    assert.equal(oversizedSnap.truncated, true);
+    assert.ok(Buffer.byteLength(oversizedSnap.text, "utf8") <= maxTailBytes);
+  } finally {
+    hub.dispose();
+  }
+});
+
+test("replaceTailChars trims accurately across multiple chunk-queue boundaries", () => {
+  const hub = new CommandOutputHub({ maxTailBytes: 1024 });
+  try {
+    hub.begin("stream-replace", "call-replace", "doc-1");
+    hub.append("stream-replace", "call-replace", "hello ", "doc-1", { preRedacted: true });
+    hub.append("stream-replace", "call-replace", "ghp_", "doc-1", { preRedacted: true });
+    hub.append("stream-replace", "call-replace", "12345678", "doc-1", { preRedacted: true });
+    // Replace across the last two chunks ("ghp_" + "12345678" = 12 chars).
+    hub.append("stream-replace", "call-replace", "[REDACTED]\n", "doc-1", {
+      preRedacted: true,
+      replaceTailChars: 12,
+    });
+
+    const snap = hub.subscribe("stream-replace", "call-replace", {
+      id: "doc-1:sub-1",
+      ownerDocumentId: "doc-1",
+      send: () => undefined,
+    });
+    assert.equal(snap.text, "hello [REDACTED]\n");
+
+    // Replacing more chars than the entire tail clears it cleanly before appending.
+    hub.append("stream-replace", "call-replace", "fresh\n", "doc-1", {
+      preRedacted: true,
+      replaceTailChars: 999,
+    });
+    const snap2 = hub.subscribe("stream-replace", "call-replace", {
+      id: "doc-1:sub-2",
+      ownerDocumentId: "doc-1",
+      send: () => undefined,
+    });
+    assert.equal(snap2.text, "fresh\n");
+  } finally {
+    hub.dispose();
+  }
+});

@@ -13,7 +13,9 @@ import { redactCredentialTokens, redactUrlCredentials } from "./redaction.js";
 const REDACTED = "[REDACTED]";
 const REDACTED_PRIVATE_KEY = "[REDACTED PRIVATE KEY]";
 
-const MAX_OPEN_LINE_CHARS = 64 * 1024;
+const MAX_OPEN_LINE_CHARS = 4096;
+const OPEN_LINE_CARRY_CHARS = 1024;
+const MIN_OPEN_LINE_CARRY_CHARS = 512;
 const MAX_PEM_END_CARRY_CHARS = 128;
 
 /**
@@ -64,21 +66,35 @@ export type CommandOutputRedactionStep =
 export class CommandOutputRedactor {
   private inPrivateKeyBlock = false;
   private inPuttyKeyBlock = false;
+  private puttyHeaderLineComplete = false;
   private openLineRaw = "";
   private openLineEmitted = "";
 
   push(chunk: string): CommandOutputRedactionStep {
     if (!chunk) return { kind: "noop" };
 
+    // If the previous incomplete line ended with `\r` outside a key block and
+    // the next chunk does not start with `\n`, that `\r` was a standalone
+    // carriage return (e.g. progress bar update), so flush the completed line.
+    if (
+      !this.inPrivateKeyBlock &&
+      !this.inPuttyKeyBlock &&
+      this.openLineRaw.endsWith("\r") &&
+      chunk.charCodeAt(0) !== 10 /* \n */
+    ) {
+      this.openLineRaw = "";
+      this.openLineEmitted = "";
+    }
+
     let removeChars: number | null = null;
     let out = "";
     let cursor = 0;
 
     while (cursor < chunk.length) {
-      const nl = chunk.indexOf("\n", cursor);
-      if (nl !== -1) {
-        const segment = chunk.slice(cursor, nl + 1);
-        cursor = nl + 1;
+      const lineEnd = this.findNextLineEnd(chunk, cursor);
+      if (lineEnd !== -1) {
+        const segment = chunk.slice(cursor, lineEnd + 1);
+        cursor = lineEnd + 1;
         const rawLine = this.openLineRaw + segment;
         const prevEmitted = this.openLineEmitted;
         this.openLineRaw = "";
@@ -111,8 +127,17 @@ export class CommandOutputRedactor {
             this.openLineEmitted = "";
           } else {
             // Key block ended mid-line; keep the remainder after END as the new open line.
-            this.openLineRaw = redactedPartial.remainderRaw;
-            this.openLineEmitted = redactedPartial.emitted;
+            if (redactedPartial.remainderRaw.length > MAX_OPEN_LINE_CHARS) {
+              const compacted = this.compactOpenLine(
+                redactedPartial.remainderRaw,
+                redactedPartial.emitted,
+              );
+              this.openLineRaw = compacted.raw;
+              this.openLineEmitted = compacted.emitted;
+            } else {
+              this.openLineRaw = redactedPartial.remainderRaw;
+              this.openLineEmitted = redactedPartial.emitted;
+            }
             out += redactedPartial.emitted;
           }
         } else {
@@ -131,10 +156,11 @@ export class CommandOutputRedactor {
               out = redactedPartial;
             }
           } else {
-            // Keep openLineRaw bounded on huge single-line streams without newlines.
+            // Keep openLineRaw bounded with a sliding carry window on huge single-line streams.
             if (rawLine.length > MAX_OPEN_LINE_CHARS) {
-              this.openLineRaw = "";
-              this.openLineEmitted = "";
+              const compacted = this.compactOpenLine(rawLine, redactedPartial);
+              this.openLineRaw = compacted.raw;
+              this.openLineEmitted = compacted.emitted;
             } else {
               this.openLineRaw = rawLine;
               this.openLineEmitted = redactedPartial;
@@ -166,6 +192,85 @@ export class CommandOutputRedactor {
     return step.kind === "noop" ? "" : step.text;
   }
 
+  private findNextLineEnd(chunk: string, cursor: number): number {
+    const nl = chunk.indexOf("\n", cursor);
+    if (this.inPrivateKeyBlock || this.inPuttyKeyBlock) {
+      return nl;
+    }
+    const cr = chunk.indexOf("\r", cursor);
+    if (cr === -1 || (nl !== -1 && nl < cr)) {
+      return nl;
+    }
+    // `cr` appears before `nl` (or there is no `nl`). Keep `\r\n` together as one line;
+    // split standalone `\r` immediately unless it is the last character of `chunk`, in
+    // which case wait for the next chunk to distinguish `\r` from split `\r\n`.
+    if (cr + 1 < chunk.length) {
+      return chunk.charCodeAt(cr + 1) === 10 /* \n */ ? cr + 1 : cr;
+    }
+    return -1;
+  }
+
+  private compactOpenLine(
+    rawLine: string,
+    redactedPartial: string,
+  ): { raw: string; emitted: string } {
+    const targetStart = Math.max(0, rawLine.length - OPEN_LINE_CARRY_CHARS);
+    const searchEnd = Math.max(targetStart, rawLine.length - MIN_OPEN_LINE_CARRY_CHARS);
+    const candidateStarts: number[] = [];
+
+    // Prefer a whitespace boundary within the leading half of the carry window so we
+    // keep at least MIN_OPEN_LINE_CARRY_CHARS without slicing inside a token or header.
+    for (let i = targetStart; i < searchEnd; i += 1) {
+      const code = rawLine.charCodeAt(i);
+      if (code === 32 /* ' ' */ || code === 9 /* '\t' */) {
+        candidateStarts.push(i + 1);
+        break;
+      }
+    }
+
+    // Secondary delimiter boundary for compact structured output without spaces.
+    if (candidateStarts.length === 0) {
+      for (let i = targetStart; i < searchEnd; i += 1) {
+        const code = rawLine.charCodeAt(i);
+        if (
+          code === 44 /* ',' */ ||
+          code === 59 /* ';' */ ||
+          code === 123 /* '{' */ ||
+          code === 125 /* '}' */ ||
+          code === 91 /* '[' */ ||
+          code === 93 /* ']' */
+        ) {
+          candidateStarts.push(i + 1);
+          break;
+        }
+      }
+    }
+
+    // Fallback: exact carry window start (avoid splitting a UTF-16 surrogate pair).
+    let fallbackStart = targetStart;
+    if (
+      fallbackStart > 0 &&
+      fallbackStart < rawLine.length &&
+      rawLine.charCodeAt(fallbackStart) >= 0xdc00 &&
+      rawLine.charCodeAt(fallbackStart) <= 0xdfff
+    ) {
+      fallbackStart += 1;
+    }
+    if (fallbackStart < rawLine.length && !candidateStarts.includes(fallbackStart)) {
+      candidateStarts.push(fallbackStart);
+    }
+
+    for (const start of candidateStarts) {
+      const carryRaw = rawLine.slice(start);
+      const carryRedacted = redactCommandOutputLine(carryRaw);
+      if (redactedPartial.endsWith(carryRedacted)) {
+        return { raw: carryRaw, emitted: carryRedacted };
+      }
+    }
+
+    return { raw: "", emitted: "" };
+  }
+
   private processLine(line: string, isCompleteLine: boolean): string {
     if (this.inPrivateKeyBlock || this.inPuttyKeyBlock) {
       return this.processInsideKeyBlock(line, isCompleteLine).emitted;
@@ -195,8 +300,16 @@ export class CommandOutputRedactor {
 
     // PuTTY key blocks terminate on an empty line or at end of stream.
     if (this.inPuttyKeyBlock) {
+      if (!this.puttyHeaderLineComplete) {
+        if (isCompleteLine) {
+          this.puttyHeaderLineComplete = true;
+          return { emitted: line.endsWith("\n") ? "\n" : "", remainderRaw: "" };
+        }
+        return { emitted: "", remainderRaw: "" };
+      }
       if (isCompleteLine && (line === "\n" || line === "\r\n")) {
         this.inPuttyKeyBlock = false;
+        this.puttyHeaderLineComplete = false;
         return { emitted: line, remainderRaw: "" };
       }
       return { emitted: "", remainderRaw: "" };
@@ -225,6 +338,7 @@ export class CommandOutputRedactor {
     if (puttyBegin) {
       const before = redactCommandOutputLine(line.slice(0, puttyBegin.index));
       this.inPuttyKeyBlock = true;
+      this.puttyHeaderLineComplete = isCompleteLine;
       const suffix = isCompleteLine && line.endsWith("\n") ? "\n" : "";
       return `${before}${REDACTED_PRIVATE_KEY}${suffix}`;
     }
