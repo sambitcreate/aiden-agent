@@ -1,0 +1,86 @@
+name: Website preview cleanup
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_VERSION: "4.176.0"
+
+concurrency:
+  group: website-preview-cleanup-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  preview-cleanup:
+    name: Clean up Cloudflare Preview
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: website-preview
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check whether pull request created a website preview
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          marker="<!-- aiden-website-preview -->"
+          existing_id="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate --slurp | jq -r --arg marker "$marker" '[.[][] | select(.user.login == "github-actions[bot]" and ((.body // "") | contains($marker))) | .id] | first // empty')"
+          if [[ -n "$existing_id" ]]; then
+            echo "has_preview=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_preview=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Use Node.js 22
+        if: ${{ steps.check.outputs.has_preview == 'true' }}
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+
+      - name: Install isolated pinned Wrangler
+        if: ${{ steps.check.outputs.has_preview == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/wrangler-tools"
+          npm --prefix "${RUNNER_TEMP}/wrangler-tools" install --no-save --ignore-scripts --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"
+
+      - name: Delete Cloudflare Worker preview
+        if: ${{ steps.check.outputs.has_preview == 'true' }}
+        env:
+          CI: "true"
+          WRANGLER_HIDE_BANNER: "true"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN}" || -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+            echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret." >&2
+            exit 1
+          fi
+          output_log="${RUNNER_TEMP}/wrangler-preview-delete.log"
+          set +e
+          "${RUNNER_TEMP}/wrangler-tools/node_modules/.bin/wrangler" preview delete \
+            --worker-name aiden-website \
+            --name "pr-${PR_NUMBER}" \
+            --skip-confirmation >"$output_log" 2>&1
+          status=$?
+          set -e
+          cat "$output_log"
+          if [[ "$status" -ne 0 ]]; then
+            if grep -qiE "was not found|10007|10025" "$output_log"; then
+              echo "Preview pr-${PR_NUMBER} does not exist; nothing to delete."
+              exit 0
+            fi
+            exit "$status"
+          fi

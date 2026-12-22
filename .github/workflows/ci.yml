@@ -6,6 +6,10 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "website/**"
+      - ".github/workflows/website.yml"
+      - ".github/workflows/website-preview-cleanup.yml"
 
 permissions:
   contents: read
