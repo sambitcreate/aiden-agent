@@ -5,13 +5,11 @@
 // read goes through a connection the person already opened in Settings.
 
 import { randomUUID } from "node:crypto";
-import {
-  mcpToolsOfferedToModel,
-  mcpServerOffersTools,
-} from "../../renderer/shared/mcp-exposure.js";
+import { mcpToolsOfferedToModel } from "../../renderer/shared/mcp-exposure.js";
 import type { BotConnectorWatchCondition } from "../../renderer/shared/bot-connector-watches.js";
 import { createComposioCalendarHost } from "./bot-routine-events/composio-calendar-host.js";
 import { composioCalendarHostTransport } from "./bot-routine-events/composio-calendar-host-port.js";
+import { discoverTaskConnectorSources } from "./bot-routine-events/connector-discovery.js";
 import {
   sourceFingerprint,
   trustedComposioServer,
@@ -37,7 +35,6 @@ import {
   readImcpWatch,
   type ConnectorWatchBaseline,
 } from "./bot-routine-events/connector-watch-imcp.js";
-import { isComposioServiceServer } from "./composio-service-tool.js";
 import { configStore } from "./config-store.js";
 import { mcpConfigurationLeases } from "./mcp-config-lease.js";
 import { withBotConnectorMcpClient } from "./mcp.js";
@@ -134,58 +131,12 @@ const calendar = createComposioCalendarHost({
 
 async function discover(signal: AbortSignal) {
   const owner = `find:${randomUUID()}`;
-  const assertActive = async () => {
-    signal.throwIfAborted();
-  };
-  const configured = await configStore.listMcpServers();
-  const mailServers = configured.filter(
-    (server) =>
-      process.platform === "darwin" &&
-      server.presetId === "imcp" &&
-      server.enabled &&
-      mcpServerOffersTools(server),
-  );
-  const composioServers = configured.filter(
-    (server) => server.enabled && mcpServerOffersTools(server) && isComposioServiceServer(server),
-  );
-  const bindings: BotConnectorWatchBinding[] = [];
-  const unavailableReasons: string[] = [];
-  for (const server of mailServers) {
-    try {
-      bindings.push(...(await mail.discover(owner, server.id, signal, assertActive)));
-    } catch (error) {
-      if (signal.aborted) throw error;
-      unavailableReasons.push(
-        error instanceof BotConnectorWatchError
-          ? error.message
-          : "Mail sources are unavailable. Finish existing access in Settings → Connectors.",
-      );
-    }
-  }
-  if (calendar.available()) {
-    for (const server of composioServers) {
-      try {
-        bindings.push(...(await calendar.discover(owner, server.id, signal, assertActive)));
-      } catch (error) {
-        if (signal.aborted) throw error;
-        unavailableReasons.push(
-          error instanceof BotConnectorWatchError
-            ? error.message
-            : "Calendar sources are unavailable. Review Composio in Settings → Connectors.",
-        );
-      }
-    }
-  } else if (composioServers.length) {
-    unavailableReasons.push("Calendar sources aren't available on this computer yet.");
-  }
-  if (!mailServers.length && !composioServers.length) {
-    unavailableReasons.push(
-      process.platform === "darwin"
-        ? "Connect iMCP or Composio in Settings → Connectors first."
-        : "Connect Composio in Settings → Connectors first.",
-    );
-  }
-  return { bindings, unavailableReasons };
+  return discoverTaskConnectorSources(owner, signal, {
+    listMcpServers: () => configStore.listMcpServers(),
+    discoverMail: mail.discover,
+    calendarAvailable: calendar.available,
+    discoverCalendar: calendar.discover,
+  });
 }
 
 async function read(

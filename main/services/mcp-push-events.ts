@@ -15,6 +15,7 @@ import {
   type ServerCapabilities,
 } from "@earendil-works/pi-mcp";
 import type { ScheduledTaskMcpEventTrigger } from "../../renderer/shared/scheduled-task-trigger.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import { isRecord } from "../shared/guards.js";
 
 /** Maximum UTF-8 JSON bytes allowed for `McpPushEventEnvelope.data`. */
@@ -29,6 +30,7 @@ export const MCP_PUSH_EVENTS_MAX_CUSTOM = 50;
 const MCP_PUSH_REQUEST_TIMEOUT_MS = 10_000;
 const MCP_PUSH_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
 const MCP_PUSH_MAX_RESOURCE_PAGES = 4;
+const MCP_EVENTS_LIST_CONCURRENCY = 4;
 const MAX_CURSOR_CHARS = 512;
 const MAX_EVENT_ID_CHARS = 180;
 
@@ -671,20 +673,43 @@ export function createListMcpEventsTool(deps: ListMcpEventsToolDependencies): Ag
         return { content: [{ type: "text", text }], details: null };
       }
 
+      type ListedServerOutcome =
+        | { ok: true; events: McpPushEventDescriptor[] }
+        | { ok: false; error: { serverId: string; error: string } };
+
+      const outcomes = await mapWithConcurrency(
+        targets,
+        MCP_EVENTS_LIST_CONCURRENCY,
+        async (entry): Promise<ListedServerOutcome> => {
+          throwIfAborted(signal);
+          try {
+            const listed = await listMcpPushEvents(entry.serverId, entry.client, signal);
+            return { ok: true, events: listed };
+          } catch (error) {
+            if (signal?.aborted) throw error;
+            return {
+              ok: false,
+              error: {
+                serverId: entry.serverId,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            };
+          }
+        },
+        { signal },
+      );
+
+      throwIfAborted(signal);
+
       const events: McpPushEventDescriptor[] = [];
       const errors: Array<{ serverId: string; error: string }> = [];
 
-      for (const entry of targets) {
-        throwIfAborted(signal);
-        try {
-          const listed = await listMcpPushEvents(entry.serverId, entry.client, signal);
-          events.push(...listed);
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          errors.push({
-            serverId: entry.serverId,
-            error: error instanceof Error ? error.message : String(error),
-          });
+      for (const outcome of outcomes) {
+        if (!outcome) continue;
+        if (outcome.ok) {
+          events.push(...outcome.events);
+        } else {
+          errors.push(outcome.error);
         }
       }
 

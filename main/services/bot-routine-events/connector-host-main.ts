@@ -19,6 +19,7 @@ import {
   botConnectorSourceSelectionIds,
   resolveBotRuntimeMcpConnectionIdentities,
 } from "../bot-capability-services-main.js";
+import { discoverBotConnectorSources } from "./connector-discovery.js";
 import {
   BotConnectorWatchError,
   createBotConnectorWatchService,
@@ -33,7 +34,7 @@ import {
 } from "./connector-source-admission.js";
 import { createComposioCalendarHost } from "./composio-calendar-host.js";
 import { composioCalendarHostTransport } from "./composio-calendar-host-port.js";
-import type { BotConnectorWatchBinding, ComposioCalendarWatchBinding } from "./connector-types.js";
+import type { ComposioCalendarWatchBinding } from "./connector-types.js";
 import type { BotRuntimeAuthorityAdmission } from "../bot-runtime-authority.js";
 import type { McpServer } from "../types.js";
 import { isComposioServiceServer } from "../composio-service-tool.js";
@@ -279,62 +280,14 @@ export function productionConnectorWatchService(
         return calendar.authorize(botId, binding, signal);
       return mail.authorize(botId, binding, signal);
     },
-    discover: async (botId, signal, assertActive) => {
-      await assertActive();
-      const configuredServers = await configStore.listMcpServers();
-      const servers = configuredServers.filter(
-        (server) =>
-          process.platform === "darwin" &&
-          server.presetId === "imcp" &&
-          server.enabled &&
-          mcpServerOffersTools(server),
-      );
-      const composioServers = configuredServers.filter(
-        (server) =>
-          server.enabled && mcpServerOffersTools(server) && isComposioServiceServer(server),
-      );
-      const bindings: BotConnectorWatchBinding[] = [];
-      const unavailableReasons: string[] = [];
-      for (const configured of servers) {
-        await assertActive();
-        try {
-          bindings.push(...(await mail.discover(botId, configured.id, signal, assertActive)));
-        } catch (error) {
-          if (signal.aborted) throw error;
-          unavailableReasons.push(
-            error instanceof BotConnectorWatchError
-              ? error.message
-              : "Mail sources are unavailable. Finish existing access in Settings → Connectors.",
-          );
-        }
-        await assertActive();
-      }
-      for (const server of composioServers) {
-        await assertActive();
-        try {
-          if (calendar.available())
-            bindings.push(...(await calendar.discover(botId, server.id, signal, assertActive)));
-          else
-            unavailableReasons.push(
-              await inspectComposioSource(botId, server, signal, assertActive),
-            );
-        } catch (error) {
-          if (signal.aborted) throw error;
-          unavailableReasons.push(
-            error instanceof BotConnectorWatchError
-              ? error.message
-              : "Composio sources are unavailable. Review its existing setup in Settings → Connectors.",
-          );
-        }
-      }
-      if (!servers.length && !composioServers.length)
-        unavailableReasons.push("Connect and allow an app in Settings → Connectors first.");
-      if (!calendar.available())
-        unavailableReasons.push(
-          "Calendar watches await verified Composio account routing, schemas and read-response acceptance.",
-        );
-      return { bindings, unavailableReasons };
-    },
+    discover: (botId, signal, assertActive) =>
+      discoverBotConnectorSources(botId, signal, assertActive, {
+        listMcpServers: () => configStore.listMcpServers(),
+        discoverMail: mail.discover,
+        calendarAvailable: calendar.available,
+        discoverCalendar: calendar.discover,
+        inspectComposio: inspectComposioSource,
+      }),
   });
 }
 
