@@ -1,5 +1,6 @@
 import { ipcMain } from "../platform.js";
 import { configStore } from "./config-store.js";
+import { assertManagedWorktreeAdmission } from "./managed-worktree-admission.js";
 import { selectedMcpServers } from "./mcp-selection.js";
 import { listScheduledScripts } from "./schedule-script.js";
 import { scheduleService } from "./schedule-service.js";
@@ -11,6 +12,8 @@ import {
 } from "./schedule-store.js";
 import { scheduledSettingsPatch } from "./scheduled-settings-core.js";
 import { createScheduledTaskApplicationService } from "./scheduled-task-application-service.js";
+import { webSearchService } from "./web-search-main.js";
+import { assertWorkspaceFolderPresent } from "./workspace-folder-presence.js";
 
 export const scheduledTaskApplicationService = createScheduledTaskApplicationService({
   store: scheduleStore,
@@ -18,7 +21,12 @@ export const scheduledTaskApplicationService = createScheduledTaskApplicationSer
   getSettings: () => configStore.getSettings(),
   setSettings: (patch) => configStore.setSettings(patch),
   getWorkspace: (id) => configStore.getWorkspace(id),
+  assertWorkspaceReady: async (workspace) => {
+    await assertWorkspaceFolderPresent(workspace);
+    await assertManagedWorktreeAdmission(workspace);
+  },
   listMcpServers: () => configStore.listMcpServers(),
+  webSearchAvailability: () => webSearchService.availability(),
   validateMcpSelection: (configured, selected, workspaceId) => {
     selectedMcpServers(configured, selected, { workspaceId });
   },

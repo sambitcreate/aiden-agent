@@ -9,6 +9,7 @@ import {
   FORBIDDEN_SCHEDULED_CODEMODE_TOOLS,
   assertScheduledCodemodeBinding,
   createScheduledCodemodeBinding,
+  createScheduledCodemodeToolExecutor,
   decodeScheduledCodemodeResult,
   runScheduledCodemodeCheck,
   scanScheduledCodemodeAst,
@@ -704,4 +705,140 @@ test("runScheduledCodemodeCheck handles AbortSignal, runtime errors, invalid ret
   assert.equal(idMatch.ok, true);
   assert.deepEqual(idMatch.toolCalls, ["my-tool"]);
   assert.deepEqual(idMatch.state, { text: "my-tool:5", now: 999, arg: "v" });
+});
+
+test("createScheduledCodemodeToolExecutor normalizes args, runs prepareArguments, propagates isError, records durationMs, and catches errors", async () => {
+  const seenArgs: unknown[] = [];
+  const preparedTool: AgentTool = {
+    name: "prep_tool",
+    label: "prep_tool",
+    description: "Prepares arguments",
+    parameters: Type.Object({}),
+    prepareArguments: (args) => ({ ...(args as Record<string, unknown>), normalized: true }),
+    execute: async (_id, args) => {
+      seenArgs.push(args);
+      return { content: [{ type: "text", text: JSON.stringify(args) }], details: null };
+    },
+  };
+  const errorResultTool: AgentTool = {
+    name: "error_result_tool",
+    label: "error_result_tool",
+    description: "Returns isError: true",
+    parameters: Type.Object({}),
+    execute: async () => ({
+      content: [{ type: "text", text: "soft failure" }],
+      details: null,
+      isError: true,
+    }),
+  };
+  const throwingTool: AgentTool = {
+    name: "throwing_tool",
+    label: "throwing_tool",
+    description: "Throws on execute",
+    parameters: Type.Object({}),
+    execute: async () => {
+      throw new Error("hard failure");
+    },
+  };
+
+  const executeTool = createScheduledCodemodeToolExecutor([
+    preparedTool,
+    errorResultTool,
+    throwingTool,
+  ]);
+  const signal = new AbortController().signal;
+
+  const nonObjectOutcome = await executeTool("prep_tool", ["not-an-object"], signal);
+  assert.equal(nonObjectOutcome.isError, false);
+  assert.deepEqual(nonObjectOutcome.toolCall.arguments, {});
+  assert.deepEqual(seenArgs[0], { normalized: true });
+  assert.equal(typeof nonObjectOutcome.durationMs, "number");
+  assert.ok((nonObjectOutcome.durationMs ?? -1) >= 0);
+
+  const objectOutcome = await executeTool("prep_tool", { value: 42 }, signal);
+  assert.equal(objectOutcome.isError, false);
+  assert.deepEqual(seenArgs[1], { value: 42, normalized: true });
+
+  const softErr = await executeTool("error_result_tool", null, signal);
+  assert.equal(softErr.isError, true);
+  assert.equal(typeof softErr.durationMs, "number");
+
+  const hardErr = await executeTool("throwing_tool", {}, signal);
+  assert.equal(hardErr.isError, true);
+  assert.equal(hardErr.result.isError, true);
+  assert.equal(hardErr.result.content[0]?.type, "text");
+  assert.equal(
+    hardErr.result.content[0]?.type === "text" ? hardErr.result.content[0].text : "",
+    "hard failure",
+  );
+  assert.equal(typeof hardErr.durationMs, "number");
+
+  const unknownOutcome = await executeTool("missing_tool", {}, signal);
+  assert.equal(unknownOutcome.isError, true);
+  assert.equal(unknownOutcome.result.isError, true);
+});
+
+test("runScheduledCodemodeCheck and testScheduledCodemodeCheck dispatch tools via default executor when executeTool is omitted", async () => {
+  const tool: AgentTool = {
+    name: "echo_tool",
+    label: "echo_tool",
+    description: "Echoes prepared input",
+    parameters: Type.Object({}),
+    prepareArguments: (args) => ({ ...(args as Record<string, unknown>), viaDefault: true }),
+    execute: async (_id, args) => ({
+      content: [{ type: "text", text: JSON.stringify(args) }],
+      details: null,
+    }),
+  };
+  const failingTool: AgentTool = {
+    name: "fail_tool",
+    label: "fail_tool",
+    description: "Returns isError: true",
+    parameters: Type.Object({}),
+    execute: async () => ({
+      content: [{ type: "text", text: "denied" }],
+      details: null,
+      isError: true,
+    }),
+  };
+
+  const code = `
+    const okRes = await tools.echo_tool({ msg: "hi" });
+    const errRes = await tools.fail_tool({});
+    return {
+      state: {
+        echo: JSON.parse(okRes.content[0].text),
+        errFlag: errRes.isError,
+        errText: errRes.content[0].text,
+      },
+    };
+  `;
+
+  const runOutcome = await runScheduledCodemodeCheck({
+    code,
+    skipBindingCheck: true,
+    now: 100,
+    runs: 1,
+    tools: [tool, failingTool],
+  });
+  assert.equal(runOutcome.ok, true);
+  assert.deepEqual(runOutcome.toolCalls, ["echo_tool", "fail_tool"]);
+  assert.deepEqual(runOutcome.state, {
+    echo: { msg: "hi", viaDefault: true },
+    errFlag: true,
+    errText: "denied",
+  });
+
+  const testOutcome = await testScheduledCodemodeCheck({
+    code,
+    now: 100,
+    runs: 0,
+    tools: [tool, failingTool],
+  });
+  assert.equal(testOutcome.ok, true);
+  assert.deepEqual(testOutcome.nextState, {
+    echo: { msg: "hi", viaDefault: true },
+    errFlag: true,
+    errText: "denied",
+  });
 });
