@@ -45,12 +45,17 @@ parentPort.on('message', (msg) => {
       if (activeKind === 'glob') {
         parentPort.postMessage({ id: msg.id, result: activeGlobStep(msg.request) });
       } else if (activeKind === 'grep') {
-        const indices = [];
-        const { values, limit } = msg.request;
-        for (let i = 0; i < values.length && indices.length < limit; i++) {
-          if (activeRegex.test(values[i])) indices.push(i);
+        const hits = [];
+        const { texts, limit } = msg.request;
+        for (let text = 0; text < texts.length && hits.length < limit; text++) {
+          const lines = texts[text].split('\\n');
+          for (let i = 0; i < lines.length && hits.length < limit; i++) {
+            if (activeRegex.test(lines[i])) {
+              hits.push({ text, line: i + 1, preview: lines[i].trim().slice(0, 200) });
+            }
+          }
         }
-        parentPort.postMessage({ id: msg.id, result: indices });
+        parentPort.postMessage({ id: msg.id, result: hits });
       } else {
         parentPort.postMessage({ id: msg.id, error: 'Matcher is not initialized.' });
       }
@@ -67,15 +72,24 @@ parentPort.on('message', (msg) => {
 });
 `;
 
+export interface CodingGrepHit {
+  /** Index into the texts of this step. */
+  text: number;
+  /** 1-based. */
+  line: number;
+  preview: string;
+}
+
+/** Whole texts go to the worker: copying one string is far cheaper than copying its lines. */
 export function withCodingToolMatcher<T>(
   kind: "grep",
   pattern: string,
   deadline: number,
   signal: AbortSignal | undefined,
-  run: (match: (values: string[], limit: number) => Promise<number[]>) => Promise<T>,
+  run: (match: (texts: string[], limit: number) => Promise<CodingGrepHit[]>) => Promise<T>,
 ): Promise<T> {
   return withWorker(kind, pattern, deadline, signal, (send) =>
-    run((values, limit) => send({ values, limit }) as Promise<number[]>),
+    run((texts, limit) => send({ texts, limit }) as Promise<CodingGrepHit[]>),
   );
 }
 
