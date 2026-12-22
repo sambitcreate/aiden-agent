@@ -30,7 +30,7 @@ The report uses the same format as the inline-visual and design-canvas checks (`
 
 Aiden fixes those with another update. It doesn't press a button that changes something just to test it. The check only sees what the page draws with this data, so it also says what it couldn't cover: a source that didn't load, a list that was empty, an `<If>` branch hidden with this data, or a page too large to draw in full. Reads behind a guard, such as `<If test={$pulls.error}>` or `$x.note || "none"`, are not flagged. The check is a hint for Aiden, not a guarantee that the page is right.
 
-The tab is in the tools launcher next to the terminal, files and browser once the workspace's pages have loaded, including before there are any: a workspace without pages shows the empty state with **New page…** and **Import page…**. The tab closes when the last page is deleted, and when you switch to a workspace without pages.
+The tab is in the tools launcher next to the terminal, files and browser for any active workspace, including before there are any pages: a workspace without pages shows the empty state with **New page…** and **Import page…**. The tab closes when the last page is deleted, and when you switch to a workspace without pages.
 
 ## How pages get their data
 

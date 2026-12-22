@@ -15,7 +15,7 @@ import { subscribeStagedComposerText } from "../lib/composer-draft-store";
 import { WorkspaceTerminalProvider } from "./terminal-drawer";
 import { WorkspaceToolLauncher } from "./workspace-tool-launcher";
 import { Toaster, TooltipProvider } from "./ui";
-import { WorkspaceProvider } from "../lib/workspace-context";
+import { useActiveWorkspace, WorkspaceProvider } from "../lib/workspace-context";
 import { CommandSystemProvider } from "../lib/command-system";
 import type { Workspace } from "../lib/types";
 import {
@@ -964,6 +964,7 @@ test("the launcher offers Artifacts only when told the workspace's list is ready
 
 function PanelProbe({ chatId }: { chatId: string }) {
   const panel = useEnvironmentPanel();
+  const { activeId, select, workspaces } = useActiveWorkspace();
   React.useEffect(() => panel.setActiveChat(chatId, WORKSPACE.id), [chatId, panel.setActiveChat]);
   return (
     <>
@@ -975,6 +976,8 @@ function PanelProbe({ chatId }: { chatId: string }) {
           selected: panel.selectedArtifactId,
           loaded: panel.artifacts.loaded,
           workspaceId: panel.artifacts.workspaceId,
+          activeWorkspaceId: activeId ?? null,
+          views: panel.artifacts.views.map((entry) => entry.artifact.id),
           error: panel.artifacts.error,
         })}
       </output>
@@ -986,6 +989,11 @@ function PanelProbe({ chatId }: { chatId: string }) {
       <button type="button" onClick={() => panel.artifacts.reload()}>
         Reload artifacts
       </button>
+      {workspaces.map((ws) => (
+        <button key={ws.id} type="button" onClick={() => select(ws.id)}>
+          {`Select ${ws.id}`}
+        </button>
+      ))}
     </>
   );
 }
@@ -998,6 +1006,8 @@ function probe() {
     selected: string | null;
     loaded: boolean;
     workspaceId: string | null;
+    activeWorkspaceId: string | null;
+    views: string[];
     error: string | null;
   };
 }
@@ -1423,13 +1433,9 @@ test("opened on a workspace with no pages, the Artifacts tab stays to offer New 
     "workspaces:artifacts:list": () => [],
   });
   await mountProvider();
-  await waitFor(() =>
-    assert.deepEqual(
-      { loaded: probe().loaded, workspaceId: probe().workspaceId },
-      { loaded: true, workspaceId: WORKSPACE.id },
-    ),
-  );
+  await waitFor(() => assert.equal(probe().workspaceId, WORKSPACE.id));
   fireEvent.click(screen.getByRole("button", { name: "Open Artifacts" }));
+  await waitFor(() => assert.equal(probe().loaded, true));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.deepEqual({ open: probe().open, tab: probe().tab }, { open: true, tab: "artifacts" });
   assert.ok(probe().tabs.includes("artifacts"));
@@ -1445,13 +1451,9 @@ test("a tab opened while the list failed stays when Try again finds no pages", a
     },
   });
   await mountProvider();
-  await waitFor(() =>
-    assert.deepEqual(
-      { loaded: probe().loaded, workspaceId: probe().workspaceId },
-      { loaded: true, workspaceId: WORKSPACE.id },
-    ),
-  );
+  await waitFor(() => assert.equal(probe().workspaceId, WORKSPACE.id));
   fireEvent.click(screen.getByRole("button", { name: "Open Artifacts" }));
+  await waitFor(() => assert.match(probe().error ?? "", /disk busy/u));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.ok(probe().tabs.includes("artifacts"));
   fail = false;
@@ -1462,6 +1464,120 @@ test("a tab opened while the list failed stays when Try again finds no pages", a
     { tab: probe().tab, tabs: probe().tabs.includes("artifacts") },
     { tab: "artifacts", tabs: true },
   );
+});
+
+const WORKSPACE_TWO: Workspace = {
+  id: "ws-2",
+  name: "second",
+  folderPath: "/Users/test/second",
+  permission: "ask",
+  createdAt: 0,
+  updatedAt: 0,
+};
+
+test("closed Artifacts tab triggers 0 list IPC calls on mount and workspace switch, then 1 call when opened", async () => {
+  const calls = installBotTestIpc({
+    "workspaces:list": () => [WORKSPACE, WORKSPACE_TWO],
+    "workspaces:artifacts:list": (workspaceId: unknown) =>
+      workspaceId === WORKSPACE_TWO.id
+        ? [view("art2", "Second workspace", { approved: true })]
+        : [view("art1", "First workspace", { approved: true })],
+  });
+  const listCalls = () => calls.filter((call) => call.channel === "workspaces:artifacts:list");
+
+  await mountProvider();
+  await waitFor(() => assert.equal(probe().activeWorkspaceId, WORKSPACE.id));
+  assert.equal(listCalls().length, 0);
+
+  fireEvent.click(screen.getByRole("button", { name: `Select ${WORKSPACE_TWO.id}` }));
+  await waitFor(() => assert.equal(probe().activeWorkspaceId, WORKSPACE_TWO.id));
+  assert.equal(listCalls().length, 0);
+
+  // An unrelated chat's artifact change while closed does not fetch either.
+  await act(async () =>
+    emitBotTestNotification("workspaces:artifacts-changed", {
+      workspaceId: WORKSPACE_TWO.id,
+      artifactId: "art2",
+      reason: "updated",
+      chatId: "chat-other",
+    }),
+  );
+  assert.equal(listCalls().length, 0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Artifacts" }));
+  await waitFor(() =>
+    assert.deepEqual(
+      { loaded: probe().loaded, workspaceId: probe().workspaceId, views: probe().views },
+      { loaded: true, workspaceId: WORKSPACE_TWO.id, views: ["art2"] },
+    ),
+  );
+  assert.equal(listCalls().length, 1);
+  assert.deepEqual(listCalls()[0]?.args, [WORKSPACE_TWO.id]);
+});
+
+test("revealing an artifact while the tab is closed opens it and fetches the list once", async () => {
+  const listed = [view("art1", "Open PRs", { approved: true })];
+  const calls = installBotTestIpc({
+    "workspaces:list": () => [WORKSPACE],
+    "workspaces:artifacts:list": () => listed,
+  });
+  const listCalls = () => calls.filter((call) => call.channel === "workspaces:artifacts:list");
+
+  await mountProvider();
+  await waitFor(() => assert.equal(probe().activeWorkspaceId, WORKSPACE.id));
+  assert.equal(listCalls().length, 0);
+
+  await act(async () =>
+    emitBotTestNotification("workspaces:artifacts-changed", {
+      workspaceId: WORKSPACE.id,
+      artifactId: "art1",
+      reason: "created",
+      chatId: "chat-1",
+    }),
+  );
+  await waitFor(() =>
+    assert.deepEqual(
+      {
+        open: probe().open,
+        tab: probe().tab,
+        selected: probe().selected,
+        loaded: probe().loaded,
+        views: probe().views,
+      },
+      {
+        open: true,
+        tab: "artifacts",
+        selected: "art1",
+        loaded: true,
+        views: ["art1"],
+      },
+    ),
+  );
+  assert.equal(listCalls().length, 1);
+});
+
+test("switching from a workspace with an open Artifacts tab to an empty workspace closes the tab", async () => {
+  const calls = installBotTestIpc({
+    "workspaces:list": () => [WORKSPACE, WORKSPACE_TWO],
+    "workspaces:artifacts:list": (workspaceId: unknown) =>
+      workspaceId === WORKSPACE.id ? [view("art1", "Open PRs", { approved: true })] : [],
+  });
+  await mountProvider();
+  await waitFor(() => assert.equal(probe().activeWorkspaceId, WORKSPACE.id));
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Artifacts" }));
+  await waitFor(() =>
+    assert.deepEqual(
+      { loaded: probe().loaded, views: probe().views },
+      { loaded: true, views: ["art1"] },
+    ),
+  );
+  assert.ok(probe().tabs.includes("artifacts"));
+
+  fireEvent.click(screen.getByRole("button", { name: `Select ${WORKSPACE_TWO.id}` }));
+  await waitFor(() => assert.equal(probe().tabs.includes("artifacts"), false));
+  assert.notEqual(probe().tab, "artifacts");
+  assert.equal(calls.filter((call) => call.channel === "workspaces:artifacts:list").length, 2);
 });
 
 const MERGE: WorkspaceArtifactActionV1 = {

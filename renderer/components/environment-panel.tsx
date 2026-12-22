@@ -464,11 +464,30 @@ function EnvironmentArtifactsProvider({
     setSelectedArtifactId(event.artifactId);
     showToolsRef.current("artifacts");
   }, []);
-  const artifacts = useWorkspaceArtifacts(activeId ?? null, onArtifactsChanged);
-  // The launcher and ⌘K offer the tab once this workspace's list has loaded, pages or not.
-  const artifactsOffered =
-    artifacts.loaded && artifacts.workspaceId !== null && artifacts.workspaceId === activeId;
+  const artifacts = useWorkspaceArtifacts(activeId ?? null, onArtifactsChanged, artifactsTabOpen);
+  // The launcher and ⌘K offer Artifacts for any active workspace without
+  // eagerly fetching its list while the tab is closed.
+  const artifactsOffered = activeId !== undefined;
   const artifactsSeenRef = React.useRef<{ workspaceId: string | null; count: number } | null>(null);
+  const prevTabStateRef = React.useRef<{ activeId: string | undefined; open: boolean }>({
+    activeId,
+    open: artifactsTabOpen,
+  });
+  const openedOnActiveWorkspaceRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const previous = prevTabStateRef.current;
+    prevTabStateRef.current = { activeId, open: artifactsTabOpen };
+    if (
+      activeId !== undefined &&
+      previous.activeId === activeId &&
+      !previous.open &&
+      artifactsTabOpen
+    ) {
+      openedOnActiveWorkspaceRef.current = activeId;
+    } else if (!artifactsTabOpen || previous.activeId !== activeId) {
+      openedOnActiveWorkspaceRef.current = null;
+    }
+  }, [activeId, artifactsTabOpen]);
   React.useEffect(() => {
     // Wait for a workspace and a list that actually loaded: a restored tab must
     // survive startup, and a failed read is not an empty workspace.
@@ -487,9 +506,14 @@ function EnvironmentArtifactsProvider({
     }
     const count = artifacts.views.length;
     artifactsSeenRef.current = { workspaceId: artifacts.workspaceId, count };
-    // The tab closes when the last page is deleted, or on a workspace that has
-    // none. Opened from the launcher on an empty workspace, it stays to show
+    // Opened from the launcher on an empty workspace, the tab stays to show
     // how to start a page.
+    if (openedOnActiveWorkspaceRef.current === artifacts.workspaceId) {
+      openedOnActiveWorkspaceRef.current = null;
+      return;
+    }
+    // The tab closes when the last page is deleted, or on a workspace that has
+    // none.
     const emptied = previous?.workspaceId !== artifacts.workspaceId || previous.count > 0;
     if (count === 0 && emptied && artifactsTabOpen) closeArtifactsTab();
   }, [
