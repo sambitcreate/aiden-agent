@@ -33,11 +33,11 @@ import {
   parseMediaRequestType,
   parseMediaStatusType,
 } from "./native-ipc-core.js";
-import { rendererDocumentOwner } from "./services/renderer-document-owner.js";
-import { createIpcCaptureScope } from "./handlers/lazy-ipc-core.js";
+import { createIpcCaptureScope, type LazyIpcPorts } from "./handlers/lazy-ipc-core.js";
 import {
   assertTrustedIpcSender,
   createTrustedIpcRegistrar,
+  singleArg,
   type TrustedIpcRegistrar,
   type TrustedIpcSenderGuards,
   type TrustedIpcSenderPolicy,
@@ -162,10 +162,6 @@ export const ipcMain = {
   broadcast,
 };
 
-/** Registers an invoke handler; the shared `handle` registrar for register functions. */
-export const handleIpc: IpcMain["handle"] = (channel, listener) =>
-  ipcMain.handle(channel, listener);
-
 const unconfiguredTrustedIpcGuards: TrustedIpcSenderGuards<IpcMainInvokeEvent> = {
   assertMainWindow: () => {
     throw new Error("Untrusted IPC sender.");
@@ -206,6 +202,10 @@ function resolveTrustedIpcGuards(
         (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.approvalBotId(waitId) ??
         null,
     },
+    isQuickChatEvent: (event) =>
+      (overrides?.isQuickChatEvent ?? activeTrustedIpcGuards.isQuickChatEvent)?.(event) ?? false,
+    isPillEvent: (event) =>
+      (overrides?.isPillEvent ?? activeTrustedIpcGuards.isPillEvent)?.(event) ?? false,
   };
 }
 
@@ -220,6 +220,18 @@ export function assertTrustedIpcEvent(
   rawArgs: readonly unknown[],
 ): void {
   assertTrustedIpcSender(channel, policy, resolveTrustedIpcGuards(), event, rawArgs);
+}
+
+/**
+ * Returns the low-level ports needed by `createLazyIpcGroup` so lazy forwarders
+ * register through `platform.ts` without exposing raw `ipcMain.handle` to callers.
+ */
+export function createLazyIpcPorts(): LazyIpcPorts<IpcMainInvokeEvent> {
+  return {
+    handle: (channel, listener) => ipcMain.handle(channel, listener),
+    capture: captureIpcHandlers,
+    beforeLoad: assertTrustedIpcEvent,
+  };
 }
 
 /**
@@ -249,59 +261,75 @@ async function waitForAccessibilityTrust(): Promise<boolean> {
   return systemPreferences.isTrustedAccessibilityClient(false);
 }
 
-/** Native requests come only from the active main frame of an Aiden window. */
-function requireNativeSender(event: IpcMainInvokeEvent): void {
-  rendererDocumentOwner(event, () => new Error("Native request came from an inactive renderer."));
+function parseNativeThemeSource(raw: unknown): "system" | "light" | "dark" {
+  if (raw !== "system" && raw !== "light" && raw !== "dark") {
+    throw new Error("Invalid native theme source.");
+  }
+  return raw;
 }
 
 export function registerNativeHandlers(): void {
   if (nativeHandlersRegistered) return;
   nativeHandlersRegistered = true;
 
-  electronIpcMain.handle("aiden:theme:get", () => ({
-    themeSource: nativeTheme.themeSource,
-    shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
-    shouldUseHighContrastColors: nativeTheme.shouldUseHighContrastColors,
-    shouldUseInvertedColorScheme: nativeTheme.shouldUseInvertedColorScheme,
-  }));
-  electronIpcMain.handle("aiden:theme:set", (_event, source: unknown) => {
-    if (source !== "system" && source !== "light" && source !== "dark") {
-      throw new Error("Invalid native theme source.");
-    }
-    nativeTheme.themeSource = source;
-    return true;
+  const trustedIpc = createTrustedIpc();
+
+  trustedIpc.handle("aiden:theme:get", {
+    policy: "main-window",
+    handle: () => ({
+      themeSource: nativeTheme.themeSource,
+      shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+      shouldUseHighContrastColors: nativeTheme.shouldUseHighContrastColors,
+      shouldUseInvertedColorScheme: nativeTheme.shouldUseInvertedColorScheme,
+    }),
   });
-  electronIpcMain.handle("aiden:media:status", (event, input: unknown) => {
-    requireNativeSender(event);
-    const mediaType = parseMediaStatusType(input);
-    return process.platform === "darwin"
-      ? systemPreferences.getMediaAccessStatus(mediaType)
-      : "unknown";
+  trustedIpc.handle("aiden:theme:set", {
+    policy: "main-window",
+    decode: singleArg(parseNativeThemeSource),
+    handle: (_event, source: "system" | "light" | "dark") => {
+      nativeTheme.themeSource = source;
+      return true;
+    },
   });
-  electronIpcMain.handle("aiden:media:request", (event, input: unknown) => {
-    requireNativeSender(event);
-    const mediaType = parseMediaRequestType(input);
-    return process.platform === "darwin" ? systemPreferences.askForMediaAccess(mediaType) : true;
+  trustedIpc.handle("aiden:media:status", {
+    policy: "main-window",
+    decode: singleArg(parseMediaStatusType),
+    handle: (_event, mediaType: ReturnType<typeof parseMediaStatusType>) =>
+      process.platform === "darwin" ? systemPreferences.getMediaAccessStatus(mediaType) : "unknown",
   });
-  electronIpcMain.handle("aiden:accessibility:status", () =>
-    hostPlatformCapabilities().accessibilityPaste
-      ? systemPreferences.isTrustedAccessibilityClient(false)
-      : false,
-  );
-  electronIpcMain.handle("aiden:accessibility:request", async (event) => {
-    if (!hostPlatformCapabilities().accessibilityPaste) return false;
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    parent?.show();
-    parent?.focus();
-    app.focus({ steal: true });
-    if (systemPreferences.isTrustedAccessibilityClient(false)) return true;
-    systemPreferences.isTrustedAccessibilityClient(true);
-    return waitForAccessibilityTrust();
+  trustedIpc.handle("aiden:media:request", {
+    policy: "main-window",
+    decode: singleArg(parseMediaRequestType),
+    handle: (_event, mediaType: ReturnType<typeof parseMediaRequestType>) =>
+      process.platform === "darwin" ? systemPreferences.askForMediaAccess(mediaType) : true,
   });
-  electronIpcMain.handle("aiden:accessibility:open-settings", async () => {
-    if (!hostPlatformCapabilities().accessibilityPaste) return false;
-    await shell.openExternal(ACCESSIBILITY_SETTINGS_URL);
-    return true;
+  trustedIpc.handle("aiden:accessibility:status", {
+    policy: "main-window",
+    handle: () =>
+      hostPlatformCapabilities().accessibilityPaste
+        ? systemPreferences.isTrustedAccessibilityClient(false)
+        : false,
+  });
+  trustedIpc.handle("aiden:accessibility:request", {
+    policy: "main-window",
+    handle: async (event) => {
+      if (!hostPlatformCapabilities().accessibilityPaste) return false;
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      parent?.show();
+      parent?.focus();
+      app.focus({ steal: true });
+      if (systemPreferences.isTrustedAccessibilityClient(false)) return true;
+      systemPreferences.isTrustedAccessibilityClient(true);
+      return waitForAccessibilityTrust();
+    },
+  });
+  trustedIpc.handle("aiden:accessibility:open-settings", {
+    policy: "main-window",
+    handle: async () => {
+      if (!hostPlatformCapabilities().accessibilityPaste) return false;
+      await shell.openExternal(ACCESSIBILITY_SETTINGS_URL);
+      return true;
+    },
   });
 
   nativeTheme.on("updated", () => {

@@ -596,6 +596,165 @@ test("registrar with real isMainWindow and rendererDocumentOwner rejects subfram
   assert.equal(handleCalls, 2);
 });
 
+test("all 4 trusted surfaces (main, bubble overlay, Quick Chat, pill) are enforced accurately across all multi-surface policies", async () => {
+  type SurfaceEvent = {
+    readonly kind:
+      | "main"
+      | "overlay"
+      | "overlay-untrusted"
+      | "quick-chat"
+      | "pill"
+      | "subframe"
+      | "other";
+    readonly heads?: readonly string[];
+  };
+
+  const makeSurfaceHarness = (opts: { includeSecondaryGuards?: boolean } = {}) => {
+    const handlers = new Map<string, (event: SurfaceEvent, ...args: unknown[]) => unknown>();
+    const guards: TrustedIpcSenderGuards<SurfaceEvent> = {
+      assertMainWindow: (event) => {
+        if (event.kind !== "main") throw new Error(`Rejected non-main: ${event.kind}`);
+      },
+      ...(opts.includeSecondaryGuards !== false
+        ? {
+            bubbleOverlay: {
+              isOverlayEvent: (event) =>
+                event.kind === "overlay" || event.kind === "overlay-untrusted",
+              isTrustedOverlayEvent: (event) => event.kind === "overlay",
+              bubbledBotIds: (event) => new Set(event.heads ?? []),
+              approvalBotId: () => null,
+            },
+            isQuickChatEvent: (event) => event.kind === "quick-chat",
+            isPillEvent: (event) => event.kind === "pill",
+          }
+        : {}),
+    };
+    const registrar = createTrustedIpcRegistrar<SurfaceEvent>((channel, listener) => {
+      handlers.set(channel, listener);
+    }, guards);
+    const invoke = async (channel: string, event: SurfaceEvent) => {
+      const fn = handlers.get(channel);
+      assert.ok(fn, `Missing handler for ${channel}`);
+      return await fn(event);
+    };
+    return { registrar, invoke };
+  };
+
+  const { registrar, invoke } = makeSurfaceHarness();
+  const cases = [
+    {
+      channel: "test:main-or-qc",
+      policy: "main-or-quick-chat" as const,
+      allowed: ["main", "quick-chat"] as const,
+    },
+    {
+      channel: "test:qc-only",
+      policy: "quick-chat-only" as const,
+      allowed: ["quick-chat"] as const,
+    },
+    {
+      channel: "test:pill-only",
+      policy: "pill-only" as const,
+      allowed: ["pill"] as const,
+    },
+    {
+      channel: "test:main-or-qc-or-pill",
+      policy: "main-or-quick-chat-or-pill" as const,
+      allowed: ["main", "quick-chat", "pill"] as const,
+    },
+    {
+      // settings:get is in BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS so trusted overlay is allowed.
+      channel: "settings:get",
+      policy: "main-or-bubble-overlay-or-quick-chat" as const,
+      allowed: ["main", "overlay", "quick-chat"] as const,
+    },
+    {
+      // app:getInfo is in BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS so all 4 trusted surfaces are allowed.
+      channel: "app:getInfo",
+      policy: "any-trusted-window" as const,
+      allowed: ["main", "overlay", "quick-chat", "pill"] as const,
+    },
+  ];
+
+  for (const c of cases) {
+    registrar.handle(c.channel, {
+      policy: c.policy,
+      handle: () => "ok",
+    });
+  }
+
+  const allKinds: readonly SurfaceEvent["kind"][] = [
+    "main",
+    "overlay",
+    "overlay-untrusted",
+    "quick-chat",
+    "pill",
+    "subframe",
+    "other",
+  ];
+
+  for (const c of cases) {
+    const allowedSet = new Set<string>(c.allowed);
+    for (const kind of allKinds) {
+      if (allowedSet.has(kind)) {
+        assert.equal(
+          await invoke(c.channel, { kind }),
+          "ok",
+          `${c.policy} should allow ${kind} on ${c.channel}`,
+        );
+      } else {
+        await assert.rejects(
+          () => invoke(c.channel, { kind }),
+          /.+/u,
+          `${c.policy} should reject ${kind} on ${c.channel}`,
+        );
+      }
+    }
+  }
+
+  // When secondary-window guards are absent (unloaded windows), secondary-only and shared policies fail closed.
+  const unloaded = makeSurfaceHarness({ includeSecondaryGuards: false });
+  unloaded.registrar.handle("quickChat:hide", { policy: "quick-chat-only", handle: () => "ok" });
+  unloaded.registrar.handle("pill:stop", { policy: "pill-only", handle: () => "ok" });
+  unloaded.registrar.handle("app:getInfo", { policy: "any-trusted-window", handle: () => "ok" });
+
+  await assert.rejects(
+    () => unloaded.invoke("quickChat:hide", { kind: "quick-chat" }),
+    /Quick Chat/u,
+  );
+  await assert.rejects(() => unloaded.invoke("pill:stop", { kind: "pill" }), /dictation pill/u);
+  await assert.rejects(
+    () => unloaded.invoke("app:getInfo", { kind: "quick-chat" }),
+    /Rejected non-main/u,
+  );
+  await assert.rejects(
+    () => unloaded.invoke("app:getInfo", { kind: "pill" }),
+    /Rejected non-main/u,
+  );
+  assert.equal(await unloaded.invoke("app:getInfo", { kind: "main" }), "ok");
+});
+
+test("createLazyIpcGroup throws synchronously at registration time when any channel lacks a sender policy", () => {
+  const scope = createIpcCaptureScope<IpcInvokeHandler<FakeEvent>>();
+  assert.throws(
+    () =>
+      createLazyIpcGroup<FakeEvent>(
+        {
+          handle: () => undefined,
+          capture: (run) => scope.capture(run),
+          beforeLoad: () => undefined,
+        },
+        {
+          name: "incomplete",
+          channels: ["incomplete:one", "incomplete:two"],
+          policies: { "incomplete:one": "main-window" },
+        },
+        async () => () => undefined,
+      ),
+    /missing a sender policy for "incomplete:two"/u,
+  );
+});
+
 // Compile-time contract verification (checked by `npm run type-check`, never executed at runtime).
 export function _compileTimeContracts(registrar: TrustedIpcRegistrar<FakeEvent>): void {
   const sampleGroup = defineIpcGroup<

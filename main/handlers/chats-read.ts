@@ -2,7 +2,8 @@
 
 import type { ChatWindowRequest } from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import { peekLoadedSubsystem } from "../loaded-subsystems.js";
-import { ipcMain } from "../platform.js";
+import { createTrustedIpc } from "../platform.js";
+import { noArgs, singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
 import { chatActivityRegistry } from "../services/chat-activity.js";
 import {
   listRegularDesktopChats,
@@ -14,6 +15,8 @@ import { chatReadMarkers } from "../services/chat-read-markers-main.js";
 import { chatTriage } from "../services/chat-triage-main.js";
 import { MAX_CHAT_SEARCH_QUERY_CHARS } from "../services/visible-chat-projection.js";
 import { asString } from "../shared/guards.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { CHAT_READ_IPC_GROUP } from "./core-lazy-groups.js";
 
 const CHAT_SEARCH_RATE_WINDOW_MS = 1_000;
 const CHAT_SEARCH_RATE_LIMIT_PER_WINDOW = 30;
@@ -84,55 +87,73 @@ function parseChatWindowRequest(raw: unknown): ChatWindowRequest | undefined {
 }
 
 export function registerChatReadHandlers(): void {
-  ipcMain.handle("chats:activitySnapshot", () => chatActivityRegistry.snapshot());
-  ipcMain.handle("chats:readMarkers", () => chatReadMarkers.snapshot());
-  ipcMain.handle("chats:triage", () => chatTriage.snapshot());
-
-  ipcMain.handle("chats:list", async (_event, workspaceId?: unknown) =>
-    listRegularDesktopChats(
-      typeof workspaceId === "string" && workspaceId ? workspaceId : undefined,
-    ),
-  );
-
-  ipcMain.handle("chats:get", async (event, id: unknown) => {
-    const chatId = asString(id, "id");
-    assertQuickChatConversationAccess(event, chatId);
-    return readDesktopChatForRenderer(chatId);
-  });
-
-  ipcMain.handle("chats:getWindow", async (event, id: unknown, rawRequest?: unknown) => {
-    const chatId = asString(id, "id");
-    assertQuickChatConversationAccess(event, chatId);
-    const request = parseChatWindowRequest(rawRequest);
-    return readDesktopChatWindowForRenderer(chatId, request);
-  });
-
-  ipcMain.handle(
-    "chats:search",
-    async (event, id: unknown, rawQuery: unknown, rawOptions?: unknown) => {
-      const chatId = asString(id, "id");
-      assertQuickChatConversationAccess(event, chatId);
-      if (typeof rawQuery !== "string") {
-        throw new Error("Invalid 'query' value.");
-      }
-      if (rawQuery.length > MAX_CHAT_SEARCH_QUERY_CHARS) {
-        throw new Error("Search query is too long.");
-      }
-      assertChatSearchRateLimit(event.sender?.id ?? 0);
-      let limit: number | undefined;
-      if (rawOptions !== undefined && rawOptions !== null) {
-        if (typeof rawOptions !== "object" || Array.isArray(rawOptions)) {
-          throw new Error("Invalid search options.");
-        }
-        const rawLimit = (rawOptions as Record<string, unknown>).limit;
-        if (rawLimit !== undefined) {
-          if (typeof rawLimit !== "number" || !Number.isFinite(rawLimit) || rawLimit < 1) {
-            throw new Error("Invalid search 'limit' value.");
-          }
-          limit = Math.floor(rawLimit);
-        }
-      }
-      return searchDesktopChatForRenderer(chatId, rawQuery, limit);
+  bindTrustedIpcGroup(CHAT_READ_IPC_GROUP, createTrustedIpc(), {
+    "chats:activitySnapshot": {
+      decode: noArgs,
+      handle: () => chatActivityRegistry.snapshot(),
     },
-  );
+    "chats:readMarkers": {
+      decode: noArgs,
+      handle: () => chatReadMarkers.snapshot(),
+    },
+    "chats:triage": {
+      decode: noArgs,
+      handle: () => chatTriage.snapshot(),
+    },
+    "chats:list": {
+      decode: singleArg((workspaceId) =>
+        typeof workspaceId === "string" && workspaceId ? workspaceId : undefined,
+      ),
+      handle: async (_event, workspaceId) => listRegularDesktopChats(workspaceId),
+    },
+    "chats:get": {
+      decode: singleArg((id) => asString(id, "id")),
+      handle: async (event, chatId) => {
+        assertQuickChatConversationAccess(event, chatId);
+        return readDesktopChatForRenderer(chatId);
+      },
+    },
+    "chats:getWindow": {
+      decode: tupleArgs((id) => asString(id, "id"), parseChatWindowRequest),
+      handle: async (event, chatId, request) => {
+        assertQuickChatConversationAccess(event, chatId);
+        return readDesktopChatWindowForRenderer(chatId, request);
+      },
+    },
+    "chats:search": {
+      decode: tripleArgs(
+        (id) => asString(id, "id"),
+        (rawQuery) => {
+          if (typeof rawQuery !== "string") {
+            throw new Error("Invalid 'query' value.");
+          }
+          if (rawQuery.length > MAX_CHAT_SEARCH_QUERY_CHARS) {
+            throw new Error("Search query is too long.");
+          }
+          return rawQuery;
+        },
+        (rawOptions) => {
+          let limit: number | undefined;
+          if (rawOptions !== undefined && rawOptions !== null) {
+            if (typeof rawOptions !== "object" || Array.isArray(rawOptions)) {
+              throw new Error("Invalid search options.");
+            }
+            const rawLimit = (rawOptions as Record<string, unknown>).limit;
+            if (rawLimit !== undefined) {
+              if (typeof rawLimit !== "number" || !Number.isFinite(rawLimit) || rawLimit < 1) {
+                throw new Error("Invalid search 'limit' value.");
+              }
+              limit = Math.floor(rawLimit);
+            }
+          }
+          return limit;
+        },
+      ),
+      handle: async (event, chatId, query, limit) => {
+        assertQuickChatConversationAccess(event, chatId);
+        assertChatSearchRateLimit(event.sender?.id ?? 0);
+        return searchDesktopChatForRenderer(chatId, query, limit);
+      },
+    },
+  });
 }

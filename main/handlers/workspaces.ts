@@ -2,7 +2,10 @@
 
 import * as fs from "node:fs/promises";
 import type { IpcMainInvokeEvent, OpenDialogOptions } from "electron";
-import { BrowserWindow, dialog, handleIpc, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, createTrustedIpc, dialog, ipcMain, shell } from "../platform.js";
+import { noArgs, quadArgs, singleArg, tupleArgs } from "../trusted-ipc-core.js";
+import { WORKSPACE_IPC_GROUP } from "./core-lazy-groups.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
 import { asString } from "../shared/guards.js";
 import type { createWorkspaceMemoryFacts } from "../services/workspace-memory-facts.js";
 import { listExternalEditors, openFolderInExternalEditor } from "../services/external-editors.js";
@@ -49,7 +52,7 @@ import {
 } from "../services/workspace-files.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { parseWorktreeCreateParams } from "./worktree-create-params.js";
-import { registerWorkspaceIntakeHandlers } from "./workspace-intake.js";
+import { createWorkspaceIntakeHandlers } from "./workspace-intake.js";
 import { workspaceIntakeService } from "../services/workspace-intake-main.js";
 import { workspaceEnvironmentApplicationService } from "../services/workspace-environment-application-service-main.js";
 import type { WorkspaceEnvironmentDirectory } from "../services/workspace-environment-application-service.js";
@@ -187,337 +190,410 @@ export function registerWorkspaceHandlers(): void {
     });
     return memoryFactsService;
   };
-  ipcMain.handle("workspaces:memoryFacts", async (_event, workspaceId: unknown) =>
-    (await memoryFacts()).list(workspaceId),
-  );
-  ipcMain.handle(
-    "workspaces:deleteMemoryFact",
-    async (_event, workspaceId: unknown, factId: unknown) =>
-      (await memoryFacts()).remove(workspaceId, factId),
-  );
-
-  ipcMain.handle("workspaces:get", async (_event, id: unknown) =>
-    workspaceApplicationService.get(asString(id, "id")),
-  );
-
-  ipcMain.handle("workspaces:create", async (_event, input: unknown) =>
-    workspaceApplicationService.create(input),
-  );
-
-  ipcMain.handle("workspaces:createFromFolder", async (event) => {
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    // createDirectory adds Finder's New Folder button on macOS, so a workspace
-    // can start in a folder that doesn't exist yet.
-    const options: OpenDialogOptions = { properties: ["openDirectory", "createDirectory"] };
-    const result = parent
-      ? await dialog.showOpenDialog(parent, options)
-      : await dialog.showOpenDialog(options);
-    if (result.canceled || !result.filePaths[0]) return null;
-    return workspaceApplicationService.createFromFolder(result.filePaths[0]);
-  });
-
-  // Workspace menu: typed paths and repository clones.
-  registerWorkspaceIntakeHandlers<IpcMainInvokeEvent>({
-    handle: handleIpc,
-    owner: (event) => {
-      const owner = workspaceOwner(event);
-      return {
-        key: `${owner.id}:${owner.documentId}`,
-        isDestroyed: owner.isDestroyed,
-        onInvalidated: owner.onInvalidated,
-        send: owner.send,
-      };
+  bindTrustedIpcGroup(WORKSPACE_IPC_GROUP, createTrustedIpc(), {
+    ...createWorkspaceIntakeHandlers<IpcMainInvokeEvent>({
+      owner: (event) => {
+        const owner = workspaceOwner(event);
+        return {
+          key: `${owner.id}:${owner.documentId}`,
+          isDestroyed: owner.isDestroyed,
+          onInvalidated: owner.onInvalidated,
+          send: owner.send,
+        };
+      },
+      service: () => workspaceIntakeService,
+      notifyChanged: () => ipcMain.broadcast("workspaces:changed", {}),
+    }),
+    "workspaces:memoryFacts": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (_event, workspaceId) => (await memoryFacts()).list(workspaceId),
     },
-    service: () => workspaceIntakeService,
-    notifyChanged: () => ipcMain.broadcast("workspaces:changed", {}),
-  });
-
-  ipcMain.handle("workspaces:createScratch", async () =>
-    workspaceApplicationService.createScratch(),
-  );
-
-  ipcMain.handle("workspaces:createNoWorkspace", async () => {
-    const workspace = await workspaceApplicationService.createNoWorkspace();
-    ipcMain.broadcast("workspaces:changed", {});
-    return workspace;
-  });
-
-  ipcMain.handle("workspaces:update", async (_event, id: unknown, patch: unknown) =>
-    workspaceApplicationService.update(asString(id, "id"), patch),
-  );
-
-  ipcMain.handle("workspaces:remove", async (_event, id: unknown) =>
-    workspaceApplicationService.remove(asString(id, "id")),
-  );
-
-  ipcMain.handle("workspaces:gitInfo", async (event, workspaceId: unknown) =>
-    withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
-      observeGitRepository(resolved);
-      return resolved ? gitInfo(resolved.folderPath, signal) : { isRepo: false };
-    }),
-  );
-
-  // Credential-free repository identity for cross-machine sidebar grouping.
-  // Reuses the shared Git info read, which records the identity as it goes.
-  ipcMain.handle("workspaces:repositoryIdentity", async (event, workspaceId: unknown) =>
-    withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
-      if (!resolved) return null;
-      const info = await gitInfo(resolved.folderPath, signal);
-      return info.isRepo ? (gitCachedRepositoryIdentity(resolved.folderPath) ?? null) : null;
-    }),
-  );
-
-  ipcMain.handle(
-    "git:pullRequestStatus",
-    async (event, workspaceId: unknown, interactive?: unknown) =>
-      withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
-        if (!resolved)
-          return {
-            availability: "not-repo" as const,
-            message: "This workspace has no accessible folder.",
-          };
-        const info = await gitInfo(resolved.folderPath, signal);
-        if (!info.isRepo) {
-          return {
-            availability: "not-repo" as const,
-            message: "This workspace is not a Git repository.",
-          };
-        }
-        if (!info.hasRemote) {
-          return {
-            availability: "no-pull-request" as const,
-            message: "This repository has no remote to inspect for pull requests.",
-          };
-        }
-        return githubCurrentPullRequest(
-          resolved.folderPath,
-          signal,
-          interactive === true ? { interactive: true } : undefined,
-        );
-      }),
-  );
-
-  // ── Environment panel: Files + Review ────────────────────────────────
-  ipcMain.handle("workspaces:files", async (event, workspaceId: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      listWorkspaceFiles(resolved.folderPath, signal),
-    ),
-  );
-
-  ipcMain.handle("workspaces:readFile", async (event, workspaceId: unknown, filePath: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      readWorkspaceFile(resolved.folderPath, asString(filePath, "path"), signal),
-    ),
-  );
-
-  ipcMain.handle(
-    "workspaces:writeFile",
-    async (
-      event,
-      workspaceId: unknown,
-      filePath: unknown,
-      content: unknown,
-      expectedVersion: unknown,
-    ) =>
-      withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-        writeWorkspaceFile(
-          resolved.folderPath,
-          asString(filePath, "path"),
-          asText(content, "content"),
-          asString(expectedVersion, "expectedVersion"),
-          signal,
-        ).then(
-          (document) => ({ ok: true as const, document }),
-          (error: unknown) => ({
-            ok: false as const,
-            code: error instanceof WorkspaceFileError ? error.code : ("io_error" as const),
-            message: error instanceof Error ? error.message : "Aiden could not save this file.",
-          }),
-        ),
+    "workspaces:deleteMemoryFact": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (factId) => factId,
       ),
-  );
-
-  ipcMain.handle("git:review", async (event, workspaceId: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) => {
-      observeGitRepository(resolved);
-      return gitReview(resolved.folderPath, signal);
-    }),
-  );
-
-  ipcMain.handle("git:diff", async (event, workspaceId: unknown, input: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitDiff(resolved.folderPath, asGitDiffInput(input), signal),
-    ),
-  );
-
-  ipcMain.handle("git:commit", async (event, workspaceId: unknown, input: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitCommit(resolved.folderPath, asGitCommitInput(input), signal),
-    ),
-  );
-
-  ipcMain.handle("git:pushCapability", async (event, workspaceId: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) => {
-      observeGitRepository(resolved);
-      return gitPushCapability(resolved.folderPath, signal);
-    }),
-  );
-
-  ipcMain.handle("git:push", async (event, workspaceId: unknown, input: unknown) => {
-    const result = await withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitPush(resolved.folderPath, asGitPushInput(input), signal),
-    );
-    // A followed pull request on this repository may have news: read it soon.
-    pullRequestBranchPushed(result.pullRequestRepository);
-    return result;
-  });
-
-  ipcMain.handle("git:compare", async (event, workspaceId: unknown, targetRef: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitCompare(resolved.folderPath, asString(targetRef, "targetRef"), signal),
-    ),
-  );
-
-  ipcMain.handle("git:comparisonDiff", async (event, workspaceId: unknown, input: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitComparisonDiff(resolved.folderPath, asGitComparisonDiffInput(input), signal),
-    ),
-  );
-
-  // ── Git branch picker ────────────────────────────────────────────────
-  ipcMain.handle("git:branches", async (event, workspaceId: unknown) =>
-    withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) =>
-      resolved
-        ? gitBranches(resolved.folderPath, signal)
-        : { isRepo: false, branches: [], remoteBranches: [], uncommitted: 0 },
-    ),
-  );
-
-  ipcMain.handle("git:checkout", async (event, workspaceId: unknown, name: unknown) => {
-    await withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitCheckout(resolved.folderPath, asString(name, "name"), signal),
-    );
-  });
-
-  ipcMain.handle("git:createBranch", async (event, workspaceId: unknown, name: unknown) => {
-    await withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitCreateBranch(resolved.folderPath, asString(name, "name"), signal),
-    );
-  });
-
-  ipcMain.handle("git:worktrees", async (event, workspaceId: unknown) =>
-    withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
-      gitWorktrees(resolved.folderPath, signal),
-    ),
-  );
-
-  ipcMain.handle("git:createWorktree", async (event, workspaceId: unknown, name: unknown) => {
-    const { workspaceId: sourceWorkspaceId, branch } = parseWorktreeCreateParams(workspaceId, name);
-    const owner = workspaceOwner(event);
-    return workspaceWorktreeApplicationService.create(owner, sourceWorkspaceId, branch);
-  });
-
-  ipcMain.handle(
-    "git:deleteManagedWorktree",
-    async (event, workspaceId: unknown, options: unknown) => {
-      const id = asString(workspaceId, "workspaceId");
-      const force =
-        typeof options === "object" &&
-        options !== null &&
-        (options as { force?: unknown }).force === true;
-      const owner = workspaceOwner(event);
-      return workspaceWorktreeApplicationService.remove(owner, id, undefined, { force });
+      handle: async (_event, workspaceId, factId) =>
+        (await memoryFacts()).remove(workspaceId, factId),
     },
-  );
-
-  // Whether the workspace's folder is still on disk, so the composer can say it
-  // was moved or deleted before a send fails inside a tool.
-  ipcMain.handle("workspaces:folderPresence", async (_event, workspaceId: unknown) => {
-    if (typeof workspaceId !== "string" || !workspaceId)
-      throw new Error("A workspace id is required.");
-    const workspace = await workspaceApplicationService.get(workspaceId);
-    if (!workspace || !workspaceFolderCheckApplies(workspace)) {
-      return { presence: "none" } satisfies WorkspaceFolderPresenceResult;
-    }
-    const folder = checkedWorkspaceFolder(workspace)!;
-    const presence = await workspaceFolderPresence(folder);
-    const worktree =
-      presence === "missing"
-        ? await missingWorktreeOptions(workspace, await workspaceApplicationService.list(), {
-            branchHead: gitManagedWorktreeBranchHead,
-            worktrees: (repositoryPath) => gitWorktrees(repositoryPath),
-            deletionPending: (managed) =>
-              managed.worktreeGitDir && managed.ownershipToken
-                ? gitManagedWorktreeDeletionPending(
-                    managed.worktreePath,
-                    managed.worktreeGitDir,
-                    managed.ownershipToken,
-                  )
-                : Promise.resolve(false),
-            folderExists: async (folder) => {
-              try {
-                return (await fs.lstat(folder)).isDirectory();
-              } catch {
-                return false;
-              }
-            },
-          })
-        : undefined;
-    return {
-      presence,
-      folder: displayWorkspaceFolder(folder),
-      ...(worktree ? { worktree } : {}),
-    } satisfies WorkspaceFolderPresenceResult;
-  });
-
-  // Point a workspace whose folder is missing at another folder. The folder
-  // comes only from this picker, never from renderer input.
-  ipcMain.handle("workspaces:changeMissingFolder", async (event, workspaceId: unknown) => {
-    const id = asString(workspaceId, "workspaceId");
-    workspaceOwner(event);
-    // Refuse before the picker opens: a folder that is still there, or one Aiden manages.
-    const workspace = await workspaceApplicationService.assertMissingFolderReplaceable(id);
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    const options: OpenDialogOptions = {
-      title: `Choose the folder for “${workspace.name}”`,
-      buttonLabel: "Use Folder",
-      properties: ["openDirectory", "createDirectory"],
-    };
-    const result = parent
-      ? await dialog.showOpenDialog(parent, options)
-      : await dialog.showOpenDialog(options);
-    if (result.canceled || !result.filePaths[0]) return null;
-    const saved = await workspaceApplicationService.changeMissingFolder(id, result.filePaths[0]);
-    ipcMain.broadcast("workspaces:changed", {});
-    return saved;
-  });
-
-  // Put back a managed worktree whose folder was deleted outside Aiden.
-  ipcMain.handle("workspaces:restoreDeletedWorktree", async (event, workspaceId: unknown) => {
-    const id = asString(workspaceId, "workspaceId");
-    const owner = workspaceOwner(event);
-    return workspaceWorktreeApplicationService.restoreDeleted(owner, id);
-  });
-
-  // Reveal the workspace folder in Finder. shell.openPath opens a directory itself.
-  ipcMain.handle("workspaces:openFolder", async (event, workspaceId: unknown) =>
-    withWorkspaceOperation(event, workspaceId, async (resolved) => {
-      const error = await shell.openPath(resolved.folderPath);
-      if (error) throw new Error(`Could not open folder: ${error}`);
-    }),
-  );
-
-  ipcMain.handle("workspaces:externalEditors", async (_event, forceRefresh: unknown) =>
-    listExternalEditors(forceRefresh === true),
-  );
-
-  ipcMain.handle(
-    "workspaces:openInEditor",
-    async (event, workspaceId: unknown, editorId: unknown) =>
-      withWorkspaceOperation(event, workspaceId, async (resolved) => {
-        await openFolderInExternalEditor(resolved.folderPath, asString(editorId, "editorId"));
+    "workspaces:get": {
+      decode: singleArg((id) => asString(id, "id")),
+      handle: async (_event, id) => workspaceApplicationService.get(id),
+    },
+    "workspaces:create": {
+      decode: singleArg((input) => input),
+      handle: async (_event, input) => workspaceApplicationService.create(input),
+    },
+    "workspaces:createFromFolder": {
+      decode: noArgs,
+      handle: async (event) => {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        // createDirectory adds Finder's New Folder button on macOS, so a workspace
+        // can start in a folder that doesn't exist yet.
+        const options: OpenDialogOptions = { properties: ["openDirectory", "createDirectory"] };
+        const result = parent
+          ? await dialog.showOpenDialog(parent, options)
+          : await dialog.showOpenDialog(options);
+        if (result.canceled || !result.filePaths[0]) return null;
+        return workspaceApplicationService.createFromFolder(result.filePaths[0]);
+      },
+    },
+    "workspaces:createScratch": {
+      decode: noArgs,
+      handle: async () => workspaceApplicationService.createScratch(),
+    },
+    "workspaces:createNoWorkspace": {
+      decode: noArgs,
+      handle: async () => {
+        const workspace = await workspaceApplicationService.createNoWorkspace();
+        ipcMain.broadcast("workspaces:changed", {});
+        return workspace;
+      },
+    },
+    "workspaces:update": {
+      decode: tupleArgs(
+        (id) => asString(id, "id"),
+        (patch) => patch,
+      ),
+      handle: async (_event, id, patch) => workspaceApplicationService.update(id, patch),
+    },
+    "workspaces:remove": {
+      decode: singleArg((id) => asString(id, "id")),
+      handle: async (_event, id) => workspaceApplicationService.remove(id),
+    },
+    "workspaces:gitInfo": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
+          observeGitRepository(resolved);
+          return resolved ? gitInfo(resolved.folderPath, signal) : { isRepo: false };
+        }),
+    },
+    // Credential-free repository identity for cross-machine sidebar grouping.
+    // Reuses the shared Git info read, which records the identity as it goes.
+    "workspaces:repositoryIdentity": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
+          if (!resolved) return null;
+          const info = await gitInfo(resolved.folderPath, signal);
+          return info.isRepo ? (gitCachedRepositoryIdentity(resolved.folderPath) ?? null) : null;
+        }),
+    },
+    "git:pullRequestStatus": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (interactive) => interactive,
+      ),
+      handle: async (event, workspaceId, interactive) =>
+        withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
+          if (!resolved)
+            return {
+              availability: "not-repo" as const,
+              message: "This workspace has no accessible folder.",
+            };
+          const info = await gitInfo(resolved.folderPath, signal);
+          if (!info.isRepo) {
+            return {
+              availability: "not-repo" as const,
+              message: "This workspace is not a Git repository.",
+            };
+          }
+          if (!info.hasRemote) {
+            return {
+              availability: "no-pull-request" as const,
+              message: "This repository has no remote to inspect for pull requests.",
+            };
+          }
+          return githubCurrentPullRequest(
+            resolved.folderPath,
+            signal,
+            interactive === true ? { interactive: true } : undefined,
+          );
+        }),
+    },
+    // ── Environment panel: Files + Review ────────────────────────────────
+    "workspaces:files": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          listWorkspaceFiles(resolved.folderPath, signal),
+        ),
+    },
+    "workspaces:readFile": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (filePath) => filePath,
+      ),
+      handle: async (event, workspaceId, filePath) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          readWorkspaceFile(resolved.folderPath, asString(filePath, "path"), signal),
+        ),
+    },
+    "workspaces:writeFile": {
+      decode: quadArgs(
+        (workspaceId) => workspaceId,
+        (filePath) => filePath,
+        (content) => content,
+        (expectedVersion) => expectedVersion,
+      ),
+      handle: async (event, workspaceId, filePath, content, expectedVersion) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          writeWorkspaceFile(
+            resolved.folderPath,
+            asString(filePath, "path"),
+            asText(content, "content"),
+            asString(expectedVersion, "expectedVersion"),
+            signal,
+          ).then(
+            (document) => ({ ok: true as const, document }),
+            (error: unknown) => ({
+              ok: false as const,
+              code: error instanceof WorkspaceFileError ? error.code : ("io_error" as const),
+              message: error instanceof Error ? error.message : "Aiden could not save this file.",
+            }),
+          ),
+        ),
+    },
+    "git:review": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) => {
+          observeGitRepository(resolved);
+          return gitReview(resolved.folderPath, signal);
+        }),
+    },
+    "git:diff": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (input) => input,
+      ),
+      handle: async (event, workspaceId, input) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitDiff(resolved.folderPath, asGitDiffInput(input), signal),
+        ),
+    },
+    "git:commit": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (input) => input,
+      ),
+      handle: async (event, workspaceId, input) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitCommit(resolved.folderPath, asGitCommitInput(input), signal),
+        ),
+    },
+    "git:pushCapability": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) => {
+          observeGitRepository(resolved);
+          return gitPushCapability(resolved.folderPath, signal);
+        }),
+    },
+    "git:push": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (input) => input,
+      ),
+      handle: async (event, workspaceId, input) => {
+        const result = await withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitPush(resolved.folderPath, asGitPushInput(input), signal),
+        );
+        // A followed pull request on this repository may have news: read it soon.
+        pullRequestBranchPushed(result.pullRequestRepository);
+        return result;
+      },
+    },
+    "git:compare": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (targetRef) => targetRef,
+      ),
+      handle: async (event, workspaceId, targetRef) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitCompare(resolved.folderPath, asString(targetRef, "targetRef"), signal),
+        ),
+    },
+    "git:comparisonDiff": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (input) => input,
+      ),
+      handle: async (event, workspaceId, input) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitComparisonDiff(resolved.folderPath, asGitComparisonDiffInput(input), signal),
+        ),
+    },
+    // ── Git branch picker ────────────────────────────────────────────────
+    "git:branches": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) =>
+          resolved
+            ? gitBranches(resolved.folderPath, signal)
+            : { isRepo: false, branches: [], remoteBranches: [], uncommitted: 0 },
+        ),
+    },
+    "git:checkout": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (name) => name,
+      ),
+      handle: async (event, workspaceId, name) => {
+        await withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitCheckout(resolved.folderPath, asString(name, "name"), signal),
+        );
+      },
+    },
+    "git:createBranch": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (name) => name,
+      ),
+      handle: async (event, workspaceId, name) => {
+        await withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitCreateBranch(resolved.folderPath, asString(name, "name"), signal),
+        );
+      },
+    },
+    "git:worktrees": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
+          gitWorktrees(resolved.folderPath, signal),
+        ),
+    },
+    "git:createWorktree": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (name) => name,
+      ),
+      handle: async (event, workspaceId, name) => {
+        const { workspaceId: sourceWorkspaceId, branch } = parseWorktreeCreateParams(
+          workspaceId,
+          name,
+        );
+        const owner = workspaceOwner(event);
+        return workspaceWorktreeApplicationService.create(owner, sourceWorkspaceId, branch);
+      },
+    },
+    "git:deleteManagedWorktree": {
+      decode: tupleArgs(
+        (workspaceId) => asString(workspaceId, "workspaceId"),
+        (options) => options,
+      ),
+      handle: async (event, id, options) => {
+        const force =
+          typeof options === "object" &&
+          options !== null &&
+          (options as { force?: unknown }).force === true;
+        const owner = workspaceOwner(event);
+        return workspaceWorktreeApplicationService.remove(owner, id, undefined, { force });
+      },
+    },
+    // Whether the workspace's folder is still on disk, so the composer can say it
+    // was moved or deleted before a send fails inside a tool.
+    "workspaces:folderPresence": {
+      decode: singleArg((workspaceId) => {
+        if (typeof workspaceId !== "string" || !workspaceId)
+          throw new Error("A workspace id is required.");
+        return workspaceId;
       }),
-  );
+      handle: async (_event, workspaceId) => {
+        const workspace = await workspaceApplicationService.get(workspaceId);
+        if (!workspace || !workspaceFolderCheckApplies(workspace)) {
+          return { presence: "none" } satisfies WorkspaceFolderPresenceResult;
+        }
+        const folder = checkedWorkspaceFolder(workspace)!;
+        const presence = await workspaceFolderPresence(folder);
+        const worktree =
+          presence === "missing"
+            ? await missingWorktreeOptions(workspace, await workspaceApplicationService.list(), {
+                branchHead: gitManagedWorktreeBranchHead,
+                worktrees: (repositoryPath) => gitWorktrees(repositoryPath),
+                deletionPending: (managed) =>
+                  managed.worktreeGitDir && managed.ownershipToken
+                    ? gitManagedWorktreeDeletionPending(
+                        managed.worktreePath,
+                        managed.worktreeGitDir,
+                        managed.ownershipToken,
+                      )
+                    : Promise.resolve(false),
+                folderExists: async (folder) => {
+                  try {
+                    return (await fs.lstat(folder)).isDirectory();
+                  } catch {
+                    return false;
+                  }
+                },
+              })
+            : undefined;
+        return {
+          presence,
+          folder: displayWorkspaceFolder(folder),
+          ...(worktree ? { worktree } : {}),
+        } satisfies WorkspaceFolderPresenceResult;
+      },
+    },
+    // Point a workspace whose folder is missing at another folder. The folder
+    // comes only from this picker, never from renderer input.
+    "workspaces:changeMissingFolder": {
+      decode: singleArg((workspaceId) => asString(workspaceId, "workspaceId")),
+      handle: async (event, id) => {
+        workspaceOwner(event);
+        // Refuse before the picker opens: a folder that is still there, or one Aiden manages.
+        const workspace = await workspaceApplicationService.assertMissingFolderReplaceable(id);
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        const options: OpenDialogOptions = {
+          title: `Choose the folder for “${workspace.name}”`,
+          buttonLabel: "Use Folder",
+          properties: ["openDirectory", "createDirectory"],
+        };
+        const result = parent
+          ? await dialog.showOpenDialog(parent, options)
+          : await dialog.showOpenDialog(options);
+        if (result.canceled || !result.filePaths[0]) return null;
+        const saved = await workspaceApplicationService.changeMissingFolder(
+          id,
+          result.filePaths[0],
+        );
+        ipcMain.broadcast("workspaces:changed", {});
+        return saved;
+      },
+    },
+    // Put back a managed worktree whose folder was deleted outside Aiden.
+    "workspaces:restoreDeletedWorktree": {
+      decode: singleArg((workspaceId) => asString(workspaceId, "workspaceId")),
+      handle: async (event, id) => {
+        const owner = workspaceOwner(event);
+        return workspaceWorktreeApplicationService.restoreDeleted(owner, id);
+      },
+    },
+    // Reveal the workspace folder in Finder. shell.openPath opens a directory itself.
+    "workspaces:openFolder": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (event, workspaceId) =>
+        withWorkspaceOperation(event, workspaceId, async (resolved) => {
+          const error = await shell.openPath(resolved.folderPath);
+          if (error) throw new Error(`Could not open folder: ${error}`);
+        }),
+    },
+    "workspaces:externalEditors": {
+      decode: singleArg((forceRefresh) => forceRefresh === true),
+      handle: async (_event, forceRefresh) => listExternalEditors(forceRefresh),
+    },
+    "workspaces:openInEditor": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (editorId) => editorId,
+      ),
+      handle: async (event, workspaceId, editorId) =>
+        withWorkspaceOperation(event, workspaceId, async (resolved) => {
+          await openFolderInExternalEditor(resolved.folderPath, asString(editorId, "editorId"));
+        }),
+    },
+  });
 }
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";

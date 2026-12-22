@@ -3,7 +3,9 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { BrowserWindow, app, clipboard, dialog, ipcMain } from "../platform.js";
+import { BrowserWindow, app, clipboard, createTrustedIpc, dialog } from "../platform.js";
+import { bindTrustedIpcGroup, collectHandlersForGroup } from "./define-ipc-group.js";
+import { DEVICE_IPC_GROUP } from "./feature-lazy-groups.js";
 import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 import { createDeviceFeatures, type DeviceFeatures } from "../services/devices/device-features.js";
 import { registerDeviceFeatureHandlersWith } from "../services/devices/device-feature-ipc.js";
@@ -191,45 +193,53 @@ export function registerDeviceHandlers(): void {
   registerSimulatorShareHost((audience) =>
     devicesEnabled() ? defaultDeviceService().shareHost(audience) : null,
   );
-  registerDeviceHandlersWith({
-    handle: (channel, listener) =>
-      ipcMain.handle(channel, (event, ...args) => listener(event, ...args)),
-    enabled: () => devicesEnabled(),
-    owner: (event) =>
-      rendererDocumentOwner(
-        event as Electron.IpcMainInvokeEvent,
-        () => new Error("Simulator access requires the active application document."),
-      ),
-    service: defaultDeviceService,
-  });
-  registerDeviceFeatureHandlersWith({
-    handle: (channel, listener) =>
-      ipcMain.handle(channel, (event, ...args) => listener(event, ...args)),
-    enabled: () => devicesEnabled(),
-    owner: (event) =>
-      rendererDocumentOwner(
-        event as Electron.IpcMainInvokeEvent,
-        () => new Error("Simulator access requires the active application document."),
-      ),
-    features: defaultDeviceFeatures,
-    chooseSavePath: async (event, { defaultName, kind }) => {
-      const parent = BrowserWindow.fromWebContents((event as Electron.IpcMainInvokeEvent).sender);
-      if (!parent || parent.isDestroyed()) throw new Error("The window is unavailable.");
-      const result = await dialog.showSaveDialog(parent, {
-        title: kind === "mp4" ? "Save screen recording" : "Save screenshot",
-        defaultPath: path.join(app.getPath("downloads"), defaultName),
-        filters:
-          kind === "mp4"
-            ? [{ name: "MPEG-4 video", extensions: ["mp4"] }]
-            : [{ name: "PNG image", extensions: ["png"] }],
-        properties: ["createDirectory", "showOverwriteConfirmation"],
+  bindTrustedIpcGroup(
+    DEVICE_IPC_GROUP,
+    createTrustedIpc(),
+    collectHandlersForGroup(DEVICE_IPC_GROUP, (handle) => {
+      registerDeviceHandlersWith({
+        handle: (channel, listener) =>
+          handle(channel, (event, ...args) => listener(event, ...args)),
+        enabled: () => devicesEnabled(),
+        owner: (event) =>
+          rendererDocumentOwner(
+            event as Electron.IpcMainInvokeEvent,
+            () => new Error("Simulator access requires the active application document."),
+          ),
+        service: defaultDeviceService,
       });
-      return result.canceled || !result.filePath ? null : result.filePath;
-    },
-    revealInFinder: (file) => {
-      void showItemInFolderWithFallback(file).catch(() => undefined);
-    },
-  });
+      registerDeviceFeatureHandlersWith({
+        handle: (channel, listener) =>
+          handle(channel, (event, ...args) => listener(event, ...args)),
+        enabled: () => devicesEnabled(),
+        owner: (event) =>
+          rendererDocumentOwner(
+            event as Electron.IpcMainInvokeEvent,
+            () => new Error("Simulator access requires the active application document."),
+          ),
+        features: defaultDeviceFeatures,
+        chooseSavePath: async (event, { defaultName, kind }) => {
+          const parent = BrowserWindow.fromWebContents(
+            (event as Electron.IpcMainInvokeEvent).sender,
+          );
+          if (!parent || parent.isDestroyed()) throw new Error("The window is unavailable.");
+          const result = await dialog.showSaveDialog(parent, {
+            title: kind === "mp4" ? "Save screen recording" : "Save screenshot",
+            defaultPath: path.join(app.getPath("downloads"), defaultName),
+            filters:
+              kind === "mp4"
+                ? [{ name: "MPEG-4 video", extensions: ["mp4"] }]
+                : [{ name: "PNG image", extensions: ["png"] }],
+            properties: ["createDirectory", "showOverwriteConfirmation"],
+          });
+          return result.canceled || !result.filePath ? null : result.filePath;
+        },
+        revealInFinder: (file) => {
+          void showItemInFolderWithFallback(file).catch(() => undefined);
+        },
+      });
+    }),
+  );
 }
 
 import * as loadedSubsystems from "../loaded-subsystems.js";

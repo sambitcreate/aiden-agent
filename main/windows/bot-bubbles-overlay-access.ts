@@ -40,6 +40,10 @@ export const BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS: ReadonlySet<string> = new Set
   "bots:bubbles:overlayInfo",
   "bots:bubbles:transitionShown",
   "bots:live:unsubscribe",
+  "chat:loadTranscriptImage",
+  "app:getInfo",
+  "settings:get",
+  "settings:getAppearance",
 ]);
 
 /** Overlay-reachable channels that require head scoping, and where each names its Bot. */
