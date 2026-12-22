@@ -58,6 +58,7 @@ import {
   type AidenRemoteProviderService,
 } from "./aiden-remote-providers.js";
 import { AidenRemoteTtsService, REMOTE_TTS_FEATURE } from "./aiden-remote-tts.js";
+import { allowLongUpload } from "./http-server-guards.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -5036,8 +5037,16 @@ export function createAidenRemoteRequestHandler(
       if (botConversationFileMatch && request.method === "PUT") {
         requireNoQuery(query);
         route = "botFile";
-        // Complete the bounded upload before acquiring the paired-device and
-        // Bot runtime leases, so stalled clients cannot delay revocation.
+        // Verify the paired-device credential before exempting the upload from
+        // the 30 s requestTimeout, then re-authenticate after reading the body
+        // so stalled clients never hold device runtime leases or delay revocation.
+        const credentialDevice = await authenticateCredential(
+          request,
+          dependencies.devices,
+          "files:write",
+        );
+        requireDeviceCapabilities(credentialDevice, ["bot:read", "bot:write"]);
+        allowLongUpload(request);
         const body = await readJsonBody(request, MAX_FILE_REQUEST_BODY_BYTES);
         const device = await authenticate(request, dependencies.devices, "files:write");
         requireDeviceCapabilities(device, ["bot:read", "bot:write"]);
@@ -5079,8 +5088,16 @@ export function createAidenRemoteRequestHandler(
       if (botAvatarMatch && request.method === "PUT") {
         requireNoQuery(query);
         route = "botAvatar";
-        // Bound and parse the body before taking a device runtime lease. A
-        // slow or stalled phone upload must not hold the revocation drain.
+        // Verify the paired-device credential before exempting the upload from
+        // the 30 s requestTimeout, then bound and parse the body before taking
+        // a device runtime lease so a stalled upload cannot hold revocation drain.
+        const credentialDevice = await authenticateCredential(
+          request,
+          dependencies.devices,
+          "bot:write",
+        );
+        requireDeviceCapabilities(credentialDevice, ["bot:read"]);
+        allowLongUpload(request);
         const body = await readJsonBody(request, MAX_FILE_REQUEST_BODY_BYTES);
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read"]);
@@ -5472,6 +5489,13 @@ export function createAidenRemoteRequestHandler(
       if (botAttachmentsMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botAttachment";
+        const credentialDevice = await authenticateCredential(
+          request,
+          dependencies.devices,
+          "bot:write",
+        );
+        requireDeviceCapabilities(credentialDevice, ["bot:read", "chat:write"]);
+        allowLongUpload(request);
         const { body, raw } = await readAttachmentUploadBody(request);
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read", "chat:write"]);
@@ -7025,6 +7049,8 @@ export function createAidenRemoteRequestHandler(
       if (workspaceFileMatch && request.method === "PUT") {
         requireNoQuery(query);
         route = "workspaceFile";
+        await authenticateCredential(request, dependencies.devices, "files:write");
+        allowLongUpload(request);
         const body = await readJsonBody(request, MAX_FILE_REQUEST_BODY_BYTES);
         const device = await authenticate(request, dependencies.devices, "files:write");
         if (!dependencies.files)
@@ -7837,6 +7863,7 @@ export function createAidenRemoteRequestHandler(
         // Re-authenticate through the mutation fence after parsing so revocation
         // that races the upload still prevents application-service admission.
         await authenticateCredential(request, dependencies.devices, "chat:write");
+        allowLongUpload(request);
         const encoding = speechRequestEncoding(request);
         const body = await readJsonBody(request, AIDEN_REMOTE_MAX_SPEECH_REQUEST_BYTES, encoding);
         await authenticate(request, dependencies.devices, "chat:write");
@@ -8532,6 +8559,8 @@ export function createAidenRemoteRequestHandler(
       if (attachmentCollectionMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "chatAttachment";
+        await authenticateCredential(request, dependencies.devices, "chat:write");
+        allowLongUpload(request);
         const { body, raw } = await readAttachmentUploadBody(request);
         const device = await authenticate(request, dependencies.devices, "chat:write");
         if (raw) requireDeviceCapabilities(device, AIDEN_REMOTE_RAW_UPLOAD_CAPABILITIES);

@@ -36,6 +36,11 @@ import type { Duplex } from "node:stream";
 import { BOT_COMPUTER_VIEWER_SCROLL_TAG } from "../../../renderer/shared/bot-computers.js";
 import { DEVICE_ID_PATTERN } from "../../../renderer/shared/devices.js";
 import { registerListeningPort } from "../loopback-ports.js";
+import {
+  drainAndCloseHttpServer,
+  guardHttpResponseWriteErrors,
+  keepIdleConnections,
+} from "../http-server-guards.js";
 import { keysymForHidUsage } from "./keysyms.js";
 import type { BotComputerLiveScreen } from "./rfb-screen.js";
 import type { BotComputerControl } from "./types.js";
@@ -65,6 +70,7 @@ const MJPEG_BOUNDARY = "frame";
 const STREAM_PATH = /^\/vendor\/serve-sim\/helper\/([^/]+)\/stream\.mjpeg$/u;
 const SOCKET_PATH = "/vendor/serve-sim/helper/ws";
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const VIEWER_HUB_CLOSE_GRACE_MS = 1_500;
 
 export interface BotComputerViewerHubOptions {
   /** Per-launch secret the proxy sends in `BOT_COMPUTER_VIEWER_KEY_HEADER`. */
@@ -744,6 +750,8 @@ export async function startBotComputerViewerHub(
 
   const server = createServer((request, response) => void handleRequest(request, response));
   server.on("upgrade", (request, socket, head) => void handleUpgrade(request, socket, head));
+  guardHttpResponseWriteErrors(server);
+  keepIdleConnections(server);
   server.on("connection", (socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -779,14 +787,18 @@ export async function startBotComputerViewerHub(
         .filter((target) => deviceMatchesBot(target, botId))
         .reduce((sum, target) => sum + viewerCount(target), 0),
     closeVm,
-    close: () =>
-      new Promise<void>((resolve) => {
-        closed = true;
-        unsubscribeControl();
-        for (const vmName of [...devices.keys()]) closeVm(vmName);
-        for (const socket of sockets) socket.destroy();
-        unregisterPort();
-        server.close(() => resolve());
-      }),
+    close: async () => {
+      closed = true;
+      unsubscribeControl();
+      for (const vmName of [...devices.keys()]) closeVm(vmName);
+      unregisterPort();
+      await drainAndCloseHttpServer(server, {
+        graceMs: VIEWER_HUB_CLOSE_GRACE_MS,
+        onForceClose: () => {
+          for (const socket of sockets) socket.destroy();
+          sockets.clear();
+        },
+      });
+    },
   };
 }
