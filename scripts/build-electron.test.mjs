@@ -326,6 +326,7 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     { outfile: "build/main/pi-vcc-worker.js", splitting: false },
     { outfile: "build/main/design-md-lint-worker.js", splitting: false },
     { outfile: "build/main/sqlite-preflight-worker.js", splitting: false },
+    { outfile: "build/main/memory-fts-indexer-worker.js", splitting: false },
     { outfile: "build/main/design-board-runner.mjs", splitting: false },
     { outfile: "build/main/subagent-inference-worker.js", splitting: false },
     { outfile: "build/main/subagent-inference-worker-runtime.js", splitting: false },

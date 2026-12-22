@@ -887,7 +887,7 @@ export class PiRuntimeEffectStore {
       }
 
       db.exec(
-        "PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256;",
+        "PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=256;",
       );
       if (version === 0) {
         db.exec("BEGIN IMMEDIATE;");

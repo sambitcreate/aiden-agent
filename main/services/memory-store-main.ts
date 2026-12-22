@@ -5,6 +5,8 @@ import { MemoryStore } from "./memory-store.js";
 
 /** Cap main-thread lock waits so concurrent CLI writes cannot stall desktop IPC. */
 export const MAIN_MEMORY_BUSY_TIMEOUT_MS = 100;
+/** Short bounded wait for the background FTS5 worker before desktop recall queries. */
+export const MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS = 150;
 
 export function createMainMemoryStore(
   deps: {
@@ -18,6 +20,7 @@ export function createMainMemoryStore(
   return new MemoryStore({
     root: deps.root ?? (() => path.join(aidenConfigDir(), "memory")),
     busyTimeoutMs: MAIN_MEMORY_BUSY_TIMEOUT_MS,
+    recallDrainTimeoutMs: MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS,
     imports: async () => [
       {
         file: path.join(

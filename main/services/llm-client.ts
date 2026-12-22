@@ -662,7 +662,7 @@ import {
   memoryScopeForChat,
   FORGET_MEMORY_TOOL_NAME,
 } from "./memory-context.js";
-import { memoryStore } from "./memory-store-main.js";
+import { MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS, memoryStore } from "./memory-store-main.js";
 import { memoryEnabledForChat } from "./memory-policy.js";
 import { piUpgradeRolloutStore } from "./pi-upgrade-rollout-main.js";
 import {
@@ -7771,11 +7771,28 @@ export const llmClient = {
                   options.turnId,
                   owner.id !== 0,
                 );
+                const waitBeforeRecall = async (): Promise<void> => {
+                  let timer: ReturnType<typeof setTimeout> | undefined;
+                  const deadline = new Promise<void>((resolve) => {
+                    timer = setTimeout(resolve, MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS);
+                    timer.unref?.();
+                  });
+                  try {
+                    await Promise.race([
+                      syncChatMetadata().then(() =>
+                        memoryStore.waitForDocumentIndexDrain(MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS),
+                      ),
+                      deadline,
+                    ]);
+                  } finally {
+                    if (timer !== undefined) clearTimeout(timer);
+                  }
+                };
                 const created = await createMemoryExtension({
                   store: memoryStore,
                   enabled: () => memoryEnabledForChat(configStore, generationChat),
                   scope,
-                  beforeRecall: syncChatMetadata,
+                  beforeRecall: waitBeforeRecall,
                   onChanged: () =>
                     ipcMain.broadcast("memory:changed", {
                       workspaceId: resolvedMemoryWorkspace?.id ?? scope.id,

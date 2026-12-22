@@ -185,6 +185,10 @@ test("the Bot SQLite preflight worker ships beside the app bundle", () => {
   assert.ok(existsSync(join(appDir, "sqlite-preflight-worker.js")));
 });
 
+test("the memory FTS5 indexer worker ships beside the app bundle", () => {
+  assert.ok(existsSync(join(appDir, "memory-fts-indexer-worker.js")));
+});
+
 test("the speech worker ships beside the Silero VAD model it trims silence with", () => {
   assert.ok(existsSync(join(appDir, "speech-worker.js")));
   const vad = readFileSync(join(appDir, "speech", "silero_vad.onnx"));
