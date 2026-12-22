@@ -62,18 +62,23 @@ export interface SubagentMessageReferenceItemV1 {
   state: Exclude<SubagentRunState, "queued" | "starting" | "running">;
 }
 
-const ROLES = new Set<SubagentSnapshotRole>(["scout", "planner", "reviewer", "implementer"]);
+export const SUBAGENT_SNAPSHOT_ROLES: ReadonlySet<SubagentSnapshotRole> = new Set([
+  "scout",
+  "planner",
+  "reviewer",
+  "implementer",
+]);
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/u;
 const IDENTIFIER_ENCODING_SEPARATOR = /[._:-]/u;
 const IDENTIFIER_ENCODING_SEPARATORS = /[._:-]/gu;
 const MAX_IDENTIFIER_ENCODING_SLICES = 512;
 const NON_INTRAWORD_UNDERSCORES = /(?:^|(?<=[._:-]))_+|_+(?=$|[._:-])/gu;
 
-function nonNegativeInteger(value: unknown): value is number {
+export function nonNegativeSubagentInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function hasControl(value: string, allowNewlines: boolean): boolean {
+export function hasSubagentControlChar(value: string, allowNewlines: boolean): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (allowNewlines && (code === 10 || code === 13)) continue;
@@ -84,39 +89,29 @@ function hasControl(value: string, allowNewlines: boolean): boolean {
   return false;
 }
 
+function identifierCandidateIsUnsafe(candidate: string): boolean {
+  if (nonMarkdownPolicyIsUnsafe(candidate, true)) return true;
+  if (REDACTED_MARKER_TRIGGER.test(candidate)) {
+    const stripped = stripGeneratedRedactions(candidate);
+    if (stripped !== candidate && nonMarkdownPolicyIsUnsafe(stripped, true)) return true;
+  }
+  return false;
+}
+
 function isSafeNonMarkdownIdentifierText(value: string): boolean {
   if (settledSanitizeVariant(value, true) !== value) return false;
-  if (nonMarkdownPolicyIsUnsafe(value, true)) return false;
-  if (REDACTED_MARKER_TRIGGER.test(value)) {
-    const stripped = stripGeneratedRedactions(value);
-    if (stripped !== value && nonMarkdownPolicyIsUnsafe(stripped, true)) return false;
-  }
+  if (identifierCandidateIsUnsafe(value)) return false;
   if (hasPairedUnderscores(value)) {
-    const withoutBoundaryUnderscores = value.replace(NON_INTRAWORD_UNDERSCORES, "");
-    if (withoutBoundaryUnderscores !== value) {
-      if (nonMarkdownPolicyIsUnsafe(withoutBoundaryUnderscores, true)) return false;
-      if (REDACTED_MARKER_TRIGGER.test(withoutBoundaryUnderscores)) {
-        const stripped = stripGeneratedRedactions(withoutBoundaryUnderscores);
-        if (stripped !== withoutBoundaryUnderscores && nonMarkdownPolicyIsUnsafe(stripped, true)) {
-          return false;
-        }
-      }
-    }
-    const withoutAllUnderscores = value.replace(/_/gu, "");
-    if (withoutAllUnderscores !== value) {
-      if (nonMarkdownPolicyIsUnsafe(withoutAllUnderscores, true)) return false;
-      if (REDACTED_MARKER_TRIGGER.test(withoutAllUnderscores)) {
-        const stripped = stripGeneratedRedactions(withoutAllUnderscores);
-        if (stripped !== withoutAllUnderscores && nonMarkdownPolicyIsUnsafe(stripped, true)) {
-          return false;
-        }
-      }
+    for (const stripped of [
+      value.replace(NON_INTRAWORD_UNDERSCORES, ""),
+      value.replace(/_/gu, ""),
+    ]) {
+      if (stripped !== value && identifierCandidateIsUnsafe(stripped)) return false;
     }
   }
-  if (GFM_WWW_AUTOLINK_TRIGGER.test(value)) {
-    if (nonMarkdownPolicyIsUnsafe(`http://${value}`, true)) return false;
-  }
-  return true;
+  return !(
+    GFM_WWW_AUTOLINK_TRIGGER.test(value) && nonMarkdownPolicyIsUnsafe(`http://${value}`, true)
+  );
 }
 
 function identifierEncodingSlicesAreSafe(value: string): boolean {
@@ -175,7 +170,7 @@ function safeReferenceLabel(value: unknown, maximum: number): value is string {
     typeof value !== "string" ||
     value.trim().length === 0 ||
     value.length > maximum ||
-    hasControl(value, false)
+    hasSubagentControlChar(value, false)
   ) {
     return false;
   }
@@ -216,11 +211,11 @@ export function parseSubagentMessageReferenceV1(
     value.runIds.length > MAX_SUBAGENT_RUNS_PER_GENERATION ||
     value.runIds.some((runId) => !isSafeSubagentIdentifier(runId)) ||
     new Set(value.runIds).size !== value.runIds.length ||
-    !nonNegativeInteger(value.total) ||
-    !nonNegativeInteger(value.completed) ||
-    !nonNegativeInteger(value.failed) ||
-    !nonNegativeInteger(value.timedOut) ||
-    !nonNegativeInteger(value.interrupted)
+    !nonNegativeSubagentInteger(value.total) ||
+    !nonNegativeSubagentInteger(value.completed) ||
+    !nonNegativeSubagentInteger(value.failed) ||
+    !nonNegativeSubagentInteger(value.timedOut) ||
+    !nonNegativeSubagentInteger(value.interrupted)
   ) {
     return undefined;
   }
@@ -245,7 +240,7 @@ export function parseSubagentMessageReferenceV1(
         item.runId !== value.runIds[index] ||
         !safeReferenceLabel(item.label, MAX_SUBAGENT_LABEL_CHARS) ||
         typeof item.role !== "string" ||
-        !ROLES.has(item.role as SubagentSnapshotRole) ||
+        !SUBAGENT_SNAPSHOT_ROLES.has(item.role as SubagentSnapshotRole) ||
         typeof item.state !== "string" ||
         !SUBAGENT_TERMINAL_STATES.has(item.state as SubagentRunState)
       ) {

@@ -1,10 +1,13 @@
 import { sanitizeSubagentSnapshotText } from "./subagent-safe-text.js";
 import {
+  hasSubagentControlChar as hasControl,
   isSafeSubagentIdentifier,
   MAX_SUBAGENT_LABEL_CHARS,
   MAX_SUBAGENT_RUNS_PER_GENERATION,
+  nonNegativeSubagentInteger as nonNegativeInteger,
   parseSubagentMessageReferenceV1,
   SUBAGENT_RUN_SNAPSHOT_VERSION,
+  SUBAGENT_SNAPSHOT_ROLES as ROLES,
   SUBAGENT_TERMINAL_STATES,
   type SubagentMessageReferenceItemV1,
   type SubagentMessageReferenceV1,
@@ -266,7 +269,6 @@ const RUN_STATES = new Set<SubagentRunState>([
   ...SUBAGENT_ACTIVE_STATES,
   ...SUBAGENT_TERMINAL_STATES,
 ]);
-const ROLES = new Set<SubagentSnapshotRole>(["scout", "planner", "reviewer", "implementer"]);
 const V1_MILESTONE_KINDS = new Set<SubagentMilestoneKindV1>(SUBAGENT_V1_MILESTONE_KINDS);
 const MILESTONE_KINDS = new Set<SubagentMilestoneKind>(SUBAGENT_MILESTONE_KINDS);
 const PROJECTION_NOTICE_KINDS = new Set<SubagentProjectionNoticeKind>(
@@ -308,21 +310,6 @@ const OPTIONAL_SNAPSHOT_KEYS = new Set([
 
 function finiteTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function nonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function hasControl(value: string, allowNewlines: boolean): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (allowNewlines && (code === 10 || code === 13)) continue;
-    if (code <= 31 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function safeText(
