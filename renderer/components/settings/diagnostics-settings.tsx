@@ -3,7 +3,7 @@ import { FileArchive, FolderOpen, Loader2, ShieldAlert, Trash2 } from "lucide-re
 
 import { diagnosticsApi } from "../../lib/ipc-diagnostics";
 import { quarantinedChatsNotice, type DiagnosticSupportStatusView } from "../../shared/diagnostics";
-import { AlertDialog, Button, Field, FieldSet, toast } from "../ui";
+import { AlertDialog, Button, Field, FieldSet, SettingsDisclosure, toast } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { UsageDataSettings } from "../usage-data";
 
@@ -109,10 +109,26 @@ export function DiagnosticsSettings() {
   };
 
   const busy = action !== null;
+  const storageSummary = loadFailed
+    ? "Storage unavailable"
+    : !status
+      ? "Checking local storage…"
+      : `${formatBytes(status.retainedBytes)} across ${status.fileCount} ${status.fileCount === 1 ? "file" : "files"}`;
+  const crashCaptureSummary = status?.diagnosticMode.enabled
+    ? "Crash capture active"
+    : "Crash capture off";
+  const diagnosticsSummary = `${storageSummary} · ${crashCaptureSummary}`;
+  const diagnosticsNeedsAttention = Boolean(
+    loadFailed || status?.diagnosticMode.enabled || status?.sinkFailed || status?.droppedWrites,
+  );
   return (
     <>
       <UsageDataSettings />
-      <FieldSet title="Diagnostics">
+      <SettingsDisclosure
+        title="Diagnostics"
+        summary={diagnosticsSummary}
+        defaultOpen={diagnosticsNeedsAttention}
+      >
         <Field label="Local evidence" description={statusDescription(status, loadFailed)}>
           <div className="flex flex-wrap justify-end gap-2 @max-[540px]:justify-start">
             <Button size="small" variant="filled" disabled={busy} onClick={() => void reveal()}>
@@ -181,6 +197,18 @@ export function DiagnosticsSettings() {
             </Button>
           </div>
         </Field>
+        {status?.sinkFailed || status?.droppedWrites ? (
+          <p
+            role="status"
+            className="relative px-4 py-3 text-small text-secondary before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator"
+          >
+            Some diagnostic evidence could not be retained. Product data and normal app behavior are
+            unaffected.
+          </p>
+        ) : null}
+      </SettingsDisclosure>
+
+      <FieldSet>
         <Field
           label="Delete diagnostic data"
           description="Removes journals, aggregates, and crash dumps only. Chats, settings, credentials, projects, and models stay untouched."
@@ -198,15 +226,6 @@ export function DiagnosticsSettings() {
             </Button>
           </div>
         </Field>
-        {status?.sinkFailed || status?.droppedWrites ? (
-          <p
-            role="status"
-            className="relative px-4 py-3 text-small text-secondary before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator"
-          >
-            Some diagnostic evidence could not be retained. Product data and normal app behavior are
-            unaffected.
-          </p>
-        ) : null}
       </FieldSet>
 
       <AlertDialog

@@ -42,6 +42,7 @@ test("production profile retains, exports, and deletes only bounded local diagno
     .getByRole("button", { name: "Storage & About", exact: true })
     .click();
   await page.getByRole("tab", { name: "About", exact: true }).click();
+  await page.locator("summary", { hasText: "Diagnostics" }).click();
   await page.getByRole("button", { name: "Export…", exact: true }).click();
   await expect(
     page.getByText("Diagnostics exported. Aiden did not send the file anywhere."),

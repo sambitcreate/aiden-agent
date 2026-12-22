@@ -105,10 +105,14 @@ async function openConnector(name: string) {
   return screen.findByRole("heading", { level: 1, name });
 }
 
-/** Opens a saved connector's page and its Advanced section (model access, Edit or Manage, Remove). */
+/** Opens a saved connector's page and its Advanced SettingsDisclosure (model access, Edit or Manage). */
 async function openAdvanced(name: string) {
   await openConnector(name);
-  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  const summary = screen.getByText("Advanced").closest("summary");
+  assert.ok(summary, "Advanced should render as a SettingsDisclosure summary");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  if (!details.open) fireEvent.click(summary);
 }
 
 test("the directory starts with a few connectors, shows all on request, and searching narrows it", async () => {
@@ -208,6 +212,34 @@ test("a connector's page names the server its controls act on", async () => {
   assert.ok(screen.getByRole("button", { name: "Edit Files" }));
   assert.ok(screen.getByRole("button", { name: "Remove Files" }));
   assert.ok(screen.getByRole("switch", { name: "Enable Files" }));
+});
+
+test("connector detail folds Advanced in SettingsDisclosure with live summary, opens when hidden, and keeps Remove outside", async () => {
+  mount();
+  await openConnector("Files");
+  const summary = screen.getByText("Advanced").closest("summary");
+  assert.ok(summary);
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+  assert.match(summary.textContent ?? "", /On demand · Command, arguments and environment/u);
+  const removeButton = screen.getByRole("button", { name: "Remove Files" });
+  assert.equal(details.contains(removeButton), false, "Remove must stay outside the Advanced fold");
+  cleanup();
+
+  mount({
+    "mcp:list": () => [{ ...localServer, exposure: "hidden" }],
+  });
+  await openConnector("Files");
+  const hiddenSummary = screen.getByText("Advanced").closest("summary");
+  assert.ok(hiddenSummary);
+  const hiddenDetails = hiddenSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(hiddenDetails);
+  assert.equal(hiddenDetails.open, true, "Advanced opens automatically when Off for the model");
+  assert.match(
+    hiddenSummary.textContent ?? "",
+    /Off for the model · Command, arguments and environment/u,
+  );
 });
 
 test("a failed toggle reports the error and blocks a second toggle while pending", async () => {
@@ -1879,7 +1911,9 @@ test("a pending connector keeps values masked and requires the explicit launch r
     assert.match((await findTile("Files")).textContent ?? "", /Needs approval/u),
   );
   await openConnector("Files");
-  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  const advancedSummary = screen.getByText("Advanced").closest("summary");
+  assert.ok(advancedSummary);
+  fireEvent.click(advancedSummary);
   const group = await screen.findByRole("group", { name: "Files needs approval" });
   assert.match(group.textContent ?? "", /Added outside Aiden — Approve to run/u);
   assert.match(

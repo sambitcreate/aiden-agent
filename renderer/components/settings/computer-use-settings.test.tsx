@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
 import { ComputerUseSettings } from "./computer-use-settings";
+import { TooltipProvider } from "../ui";
 import type { AppSettings, ComputerUseStatus } from "../../lib/types";
 
 afterEach(cleanup);
@@ -40,9 +41,11 @@ function mount(settings: Partial<AppSettings>, formFillState = "not-downloaded")
     },
   });
   render(
-    <QueryClientProvider client={createBotTestQueryClient()}>
-      <ComputerUseSettings />
-    </QueryClientProvider>,
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <ComputerUseSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
   );
   return calls;
 }
@@ -110,4 +113,13 @@ test("the form fill row appears only when there is a downloaded model to remove"
 
   mount({ computerUseEnabled: true }, "ready");
   await screen.findByRole("button", { name: "Remove model" });
+});
+
+test("the refresh button uses Tooltip instead of a native title attribute and keeps its aria-label", async () => {
+  mount({ computerUseEnabled: true });
+  const refreshButton = await screen.findByRole("button", { name: "Check Computer Use again" });
+  assert.equal(refreshButton.getAttribute("title"), null);
+  fireEvent.focus(refreshButton);
+  const tooltip = await screen.findByRole("tooltip");
+  assert.match(tooltip.textContent ?? "", /Check again/u);
 });
