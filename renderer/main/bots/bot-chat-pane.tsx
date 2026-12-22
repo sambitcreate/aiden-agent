@@ -9,7 +9,7 @@ import {
 } from "./bot-resume-journal";
 import { AccessRequestCard } from "../../components/bots/access-request-card";
 import { useBotAccessRequestActions } from "./use-bot-access-request-actions";
-// A Bot's one conversation, rendered from the durable projection (`useBotLive`).
+// A Bot's one conversation, rendered from the durable projection (`useBotLiveCommitted`).
 // Sends go through `bots:send` with a fresh request UUID per message, so a retried
 // send never doubles. Stop, Resume and Dismiss map to their runtime actions.
 

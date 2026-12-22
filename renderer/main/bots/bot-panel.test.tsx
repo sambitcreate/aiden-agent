@@ -29,7 +29,7 @@ import {
 } from "@tanstack/react-router";
 import type { BotLiveSnapshot, BotTranscriptEntry } from "../../shared/bot-live";
 import type { BotMemoryView } from "../../shared/bot-memory";
-import { useBotLive } from "../../lib/use-bot-live";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import { useBotNotificationsSync } from "../../lib/bot-notifications-sync";
 import { manualFrames } from "../../lib/frames-test-support";
 import {
@@ -352,7 +352,7 @@ const liveCalls = (calls: { channel: string }[], channel: "subscribe" | "unsubsc
   calls.filter((call) => call.channel === `bots:live:${channel}`).length;
 
 function LiveProbe({ label }: { label: string }) {
-  const live = useBotLive("bot-1");
+  const live = useBotLiveCommitted("bot-1");
   return (
     <p aria-label={label}>
       {live.snapshot ? `${live.snapshot.entries.length} entries` : "loading"}
@@ -394,7 +394,7 @@ test("a Bot's chat and its Activity tab share one live subscription, and closing
 });
 
 function Standalone({ label }: { label: string }) {
-  const live = useBotLive("bot-1");
+  const live = useBotLiveCommitted("bot-1");
   return <p aria-label={label}>{live.snapshot ? "ready" : live.failed ? "failed" : "loading"}</p>;
 }
 
@@ -421,7 +421,7 @@ test("independent consumers of one Bot still make a single subscribe, and the la
 });
 
 function SwitchProbe({ botId }: { botId: string }) {
-  const live = useBotLive(botId);
+  const live = useBotLiveCommitted(botId);
   const seen = live.snapshot
     ? `${live.snapshot.botId}:${live.snapshot.entries.map((entry) => entry.id).join(",")}`
     : "loading";
@@ -550,7 +550,7 @@ test("a gap that cannot be re-subscribed keeps the last view, flagged as failed,
       "bots:live:unsubscribe": () => undefined,
     });
     function Last() {
-      const live = useBotLive("bot-1");
+      const live = useBotLiveCommitted("bot-1");
       return (
         <p aria-label="Last">{`${live.snapshot ? live.snapshot.entries.length : "none"} ${live.failed ? "failed" : "ok"}`}</p>
       );
@@ -649,7 +649,7 @@ test("a joining consumer's retry that fails too keeps the last view on screen, f
       "bots:live:unsubscribe": () => undefined,
     });
     function Kept({ label }: { label: string }) {
-      const live = useBotLive("bot-1");
+      const live = useBotLiveCommitted("bot-1");
       return (
         <p
           aria-label={label}
@@ -2349,7 +2349,7 @@ test("coming back to a Bot shows its last view at once, marked stale, until the 
     "bots:live:unsubscribe": () => undefined,
   });
   function StaleProbe() {
-    const live = useBotLive("bot-1");
+    const live = useBotLiveCommitted("bot-1");
     return (
       <p aria-label="Reopened">
         {live.snapshot
@@ -2399,7 +2399,7 @@ test("reload keeps the conversation on screen, marked stale, instead of blanking
     "bots:live:unsubscribe": () => undefined,
   });
   function ReloadProbe() {
-    const live = useBotLive("bot-1");
+    const live = useBotLiveCommitted("bot-1");
     return (
       <>
         <p aria-label="View">
