@@ -9060,6 +9060,7 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
     }),
     notifyBotsChanged: () => {},
     projectorIdleMs: 60_000,
+    coalesceWindowMs: 0,
   });
 
   const expectSnapshot = async (
@@ -9232,6 +9233,201 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
       assert.equal(postRewriteReplay.frames[0]!.payload.text, "Post-rewrite partial");
     } finally {
       await postRewriteReplay.close();
+    }
+  } finally {
+    await service.close();
+  }
+});
+
+test("Remote SSE coalesces rapid partial updates within one window with contiguous seq and replay support", async () => {
+  const history: RawEntry[] = [user(1, "Stream a long answer")];
+  const driven = drivenConversation(history);
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
+  const service = new AidenRemoteBotSessionService({
+    bots: botService(),
+    runtime: async () => ({
+      ...fake.runtime,
+      conversation: async () => driven.conversation as never,
+    }),
+    notifyBotsChanged: () => {},
+    projectorIdleMs: 60_000,
+    coalesceWindowMs: 40,
+  });
+
+  const stream = await openResumableStream(service, { cards: true }, DEVICE_ID);
+  try {
+    await stream.until(() => stream.frames.length === 1, "initial snapshot");
+    const epoch = stream.frames[0]!.epoch;
+    const baseSeq = stream.frames[0]!.seq;
+
+    // Emit 25 rapid partial updates inside a single 40 ms coalescing window.
+    for (let index = 1; index <= 25; index += 1) {
+      await driven.emit(history, `Token ${index}`);
+    }
+
+    await stream.until(
+      () =>
+        stream.frames.some(
+          (frame) => frame.type === "partial" && frame.payload.text === "Token 25",
+        ),
+      "coalesced final partial",
+    );
+
+    const partials = stream.frames.filter((frame) => frame.type === "partial");
+    assert.equal(partials.length, 1, "25 rapid updates coalesce into one partial frame");
+    assert.equal(partials[0]!.seq, baseSeq + 1, "coalescing allocates only one seq increment");
+    assert.deepEqual(partials[0]!.payload, { text: "Token 25" });
+
+    // Reconnecting with Last-Event-ID replays cleanly without snapshot fallback.
+    const replay = await openResumableStream(
+      service,
+      { cards: true, lastEventId: `${epoch}:${baseSeq}` },
+      DEVICE_ID,
+    );
+    try {
+      await replay.until(() => replay.frames.length === 1, "replayed coalesced partial");
+      assert.equal(replay.frames[0]!.type, "partial");
+      assert.equal(replay.frames[0]!.seq, baseSeq + 1);
+      assert.equal(replay.frames[0]!.payload.text, "Token 25");
+    } finally {
+      await replay.close();
+    }
+  } finally {
+    await stream.close();
+    await service.close();
+  }
+});
+
+test("Remote SSE flushes pending partial before lifecycle frames and flushes partial clear immediately", async () => {
+  const history: RawEntry[] = [user(1, "Question")];
+  const driven = drivenConversation(history);
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
+  const service = new AidenRemoteBotSessionService({
+    bots: botService(),
+    runtime: async () => ({
+      ...fake.runtime,
+      conversation: async () => driven.conversation as never,
+    }),
+    notifyBotsChanged: () => {},
+    projectorIdleMs: 60_000,
+    coalesceWindowMs: 5_000, // Long window: only lifecycle barriers and clears flush.
+  });
+
+  const stream = await openResumableStream(service, { cards: true }, DEVICE_ID);
+  try {
+    await stream.until(() => stream.frames.length === 1, "initial snapshot");
+    const baseSeq = stream.frames[0]!.seq;
+
+    // Stage a pending partial inside the long window.
+    await driven.emit(history, "Drafting...");
+    assert.equal(stream.frames.length, 1, "partial stays buffered before lifecycle barrier");
+
+    // Emit turn-ending assistant entry, clear partial, and transition to idle.
+    fake.setState({ kind: "idle" });
+    await driven.emit([...history, assistant(2, "Done.")]);
+
+    await stream.until(
+      () => stream.frames.some((frame) => frame.type === "state" && frame.payload.state === "idle"),
+      "idle state frame",
+    );
+
+    const liveFrames = stream.frames.slice(1);
+    assert.deepEqual(
+      liveFrames.map((frame) => frame.type),
+      ["partial", "entry", "partial", "state"],
+      "pending partial flushes before entry, then partial clear flushes before state",
+    );
+    assert.equal(liveFrames[0]!.payload.text, "Drafting...");
+    assert.equal(liveFrames[2]!.payload.text, "");
+    assert.deepEqual(
+      liveFrames.map((frame) => frame.seq),
+      [baseSeq + 1, baseSeq + 2, baseSeq + 3, baseSeq + 4],
+    );
+  } finally {
+    await stream.close();
+    await service.close();
+  }
+});
+
+test("slow Remote SSE subscriber exceeding maxPendingBytes disconnects cleanly so reconnect gets a snapshot", async () => {
+  const history: RawEntry[] = [user(1, "Start")];
+  const driven = drivenConversation(history);
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
+  const service = new AidenRemoteBotSessionService({
+    bots: botService(),
+    runtime: async () => ({
+      ...fake.runtime,
+      conversation: async () => driven.conversation as never,
+    }),
+    notifyBotsChanged: () => {},
+    projectorIdleMs: 60_000,
+    coalesceWindowMs: 0,
+    maxPendingBytes: 1_024,
+  });
+
+  // Backpressured mock ServerResponse: first write returns false (simulating a stalled TCP socket).
+  const written: string[] = [];
+  let destroyed = false;
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const slowResponse = {
+    destroyed: false,
+    writableEnded: false,
+    writeHead() {},
+    flushHeaders() {},
+    write(chunk: string) {
+      written.push(chunk);
+      return false;
+    },
+    end() {
+      this.writableEnded = true;
+    },
+    destroy() {
+      destroyed = true;
+      this.destroyed = true;
+      for (const fn of [...(listeners.get("close") ?? [])]) fn();
+    },
+    on(event: string, fn: (...args: unknown[]) => void) {
+      let set = listeners.get(event);
+      if (!set) listeners.set(event, (set = new Set()));
+      set.add(fn);
+      return this;
+    },
+    once(event: string, fn: (...args: unknown[]) => void) {
+      const wrapped = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    },
+    off(event: string, fn: (...args: unknown[]) => void) {
+      listeners.get(event)?.delete(fn);
+      return this;
+    },
+  };
+
+  try {
+    await service.openEvents("device_slow", BOT_ID, slowResponse as never);
+    assert.equal(written.length, 1, "initial snapshot written before backpressure blocks stream");
+    assert.equal(destroyed, false);
+
+    // Emit two large partial frames (> 1 KiB total, well below MAX_PENDING_FRAMES = 256).
+    await driven.emit(history, `1:${"b".repeat(700)}`);
+    await driven.emit(history, `2:${"b".repeat(700)}`);
+
+    assert.equal(
+      destroyed,
+      true,
+      "stalled subscriber exceeding maxPendingBytes is disconnected cleanly",
+    );
+
+    // Client reconnects cleanly and receives a fresh snapshot with the latest partial.
+    const reconnected = await openResumableStream(service, { cards: true }, "device_slow");
+    try {
+      await reconnected.until(() => reconnected.frames.length >= 1, "fresh snapshot on reconnect");
+      assert.equal(reconnected.frames[0]!.type, "snapshot");
+      assert.equal(reconnected.frames[0]!.payload.session.partial, `2:${"b".repeat(700)}`);
+    } finally {
+      await reconnected.close();
     }
   } finally {
     await service.close();
