@@ -49,13 +49,15 @@ export function createWorkspaceMemoryFacts(deps: WorkspaceMemoryFactsDeps) {
       : { kind: "workspace", id: persistedChatWorkspaceId(workspace.id) };
   };
   return {
-    /** Active, unexpired facts, newest first. Replaced versions are not shown. */
+    /** Active, unexpired, unarchived facts, newest first. Replaced versions are not shown. */
     async list(workspaceId: unknown): Promise<WorkspaceMemoryFactView[]> {
       const now = (deps.now ?? Date.now)();
       return (await deps.store.list(await scopeFor(workspaceId)))
         .filter(
           (fact) =>
-            fact.state === "active" && (fact.expiresAt === undefined || fact.expiresAt > now),
+            fact.state === "active" &&
+            fact.archivedAt === undefined &&
+            (fact.expiresAt === undefined || fact.expiresAt > now),
         )
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .map((fact) => ({

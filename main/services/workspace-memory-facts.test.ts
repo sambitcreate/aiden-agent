@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { MemoryStore } from "./memory-store.js";
 import { sharedWorkspaceScopeId } from "./memory-shared.js";
@@ -28,6 +29,7 @@ async function fixture(t: TestContext) {
     now: () => clock,
   });
   return {
+    root,
     store,
     facts,
     advance: (ms: number) => {
@@ -172,4 +174,34 @@ test("every No workspace chat recalls the facts the folderless default workspace
     );
   }
   assert.deepEqual(await f.facts.list("project"), []);
+});
+
+test("archived facts are excluded from workspace memory list until restored", async (t) => {
+  const f = await fixture(t);
+  await f.store.put({
+    id: "active-fact",
+    scope: f.projectScope,
+    text: "Keep builds reproducible.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+  });
+  await f.store.put({
+    id: "archived-fact",
+    scope: f.projectScope,
+    text: "Archived note about velvetlantern.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-2" },
+  });
+  const db = new DatabaseSync(path.join(f.root, "memory-v1.sqlite"));
+  db.prepare("UPDATE memory_facts SET archived_at = 900 WHERE id = 'archived-fact'").run();
+  db.close();
+
+  assert.deepEqual(
+    (await f.facts.list("project")).map(({ id }) => id),
+    ["active-fact"],
+  );
+
+  await f.store.search(f.projectScope, "velvetlantern");
+  assert.deepEqual((await f.facts.list("project")).map(({ id }) => id).sort(), [
+    "active-fact",
+    "archived-fact",
+  ]);
 });
