@@ -38,6 +38,7 @@ import {
 } from "../../../renderer/shared/bot-settings-changes.js";
 import { botSessionDirectory, createKeyedSerial } from "../bot-routine-notes.js";
 import { writeJsonAtomic } from "../durable-fs.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const BOT_SETTINGS_CHANGES_FILE = "settings-changes.json";
 const SETTLED_KEPT = 50;
@@ -175,7 +176,7 @@ export function createBotSettingsChangeService(ports: BotSettingsPorts) {
     )
       return undefined;
     return models.length === 0
-      ? "No other models are connected on this device. The person adds providers in Settings → Providers."
+      ? `No other models are connected on this device. The person adds providers in ${settingsPathLabel("providers")}.`
       : `That model isn't one of the connected ones. Choose from: ${models.map((option) => `${option.label} (${option.providerId} / ${option.modelId})`).join("; ")}.`;
   }
 

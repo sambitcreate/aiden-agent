@@ -207,7 +207,7 @@ test("a selected server switched off for the model is shown as unavailable with 
     visibleMcpServers.map(({ id, enabled, unavailableReason }) => [id, enabled, unavailableReason]),
     [
       ["gmail", true, undefined],
-      ["drive", false, "Off for the model in Settings → Connectors"],
+      ["drive", false, "Off for the model in Settings → Skills & Connectors → Connectors"],
     ],
   );
 });

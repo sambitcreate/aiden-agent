@@ -147,7 +147,7 @@ test("slash availability combines the dispatcher with composer-specific state", 
   );
   assert.equal(
     slashCommandAvailability(command("visualize"), { ...context, inlineVisualsOff: true }).reason,
-    "Inline visuals are off. Turn them on in Settings → Appearance.",
+    "Inline visuals are off. Turn them on in Settings → Preferences → Appearance.",
   );
   assert.match(
     slashCommandAvailability(command("btw"), { ...context, hasCompletedTurn: false }).reason ?? "",

@@ -167,6 +167,7 @@ import {
   type BotToolFacts,
 } from "./bot-tool-policy.js";
 import type { BotToolCall, ToolReplay } from "./tool-adapter.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 /** One admission of the Bot's current authority. Release it when done. */
 export interface BotAdmission {
@@ -405,8 +406,7 @@ function operationIdentity(
   }
 }
 
-const PAGE_RULE_BLOCK =
-  "A Block rule in Settings → Approvals stops this. Don't try it another way; tell the person if it matters.";
+const PAGE_RULE_BLOCK = `A Block rule in ${settingsPathLabel("approvals")} stops this. Don't try it another way; tell the person if it matters.`;
 
 /** A natural-language page rule, as the Bot rules classifier reads one. */
 export function pageTextBotRule(rule: ApprovalRule): BotRule {

@@ -66,6 +66,7 @@ import type { Attachment } from "../lib/types";
 import { localComputerNoun } from "../shared/computer-noun";
 import type { PeerHostFeedSnapshot, PeerHostStatus, PeerHostView } from "../shared/peer-host";
 import { RemoteFolderList } from "./remote-folder-list";
+import { settingsPathLabel } from "../lib/settings-section";
 
 /**
  * `/host/$hostId/new`: a new chat that runs on a paired host. The project,
@@ -508,7 +509,7 @@ export function RemoteNewChatRoute({
       <div className="flex h-full min-h-0 items-center justify-center">
         <EmptyState
           title="That computer isn't connected"
-          description="Pair it again or turn it back on in Settings → Connections → Control other devices to start chats on it."
+          description={`Pair it again or turn it back on in ${settingsPathLabel("peerHosts")} to start chats on it.`}
         />
       </div>
     );

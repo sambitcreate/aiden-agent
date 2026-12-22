@@ -1,5 +1,6 @@
 import type { McpServer } from "./types.js";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export interface SelectedMcpServersOptions {
   /** Active workspace ID, if any. Workspace-only servers fail closed unless this matches `allowedWorkspaceIds`. */
@@ -23,7 +24,7 @@ export function selectedMcpServers(
     if (!server.enabled) throw new Error(`MCP server "${server.name}" is disabled.`);
     if (!mcpServerOffersTools(server))
       throw new Error(
-        `MCP server "${server.name}" is off for the model. Turn it on in Settings → Connectors or edit this task.`,
+        `MCP server "${server.name}" is off for the model. Turn it on in ${settingsPathLabel("mcp")} or edit this task.`,
       );
     if (
       server.allowedWorkspaceIds?.length &&

@@ -17,6 +17,7 @@ import { settingsApi, type ApprovalPrompt } from "./ipc";
 import { isUsable } from "./model-picker-data";
 import { queryKeys, useProviders, useSettings } from "./queries";
 import type { AppSettings } from "./types";
+import { settingsPathLabel } from "./settings-section";
 
 /** Allows of one kind of action in one workspace before its card offers Auto. */
 export const WORKSPACE_REPEAT_THRESHOLD = 3;
@@ -90,7 +91,7 @@ export function useSwitchToAutoOffer(followsGlobalMode = true): SwitchToAutoOffe
       .then((saved) => {
         queryClient.setQueryData<AppSettings>(queryKeys.settings, saved);
         toast.success(
-          "Auto is on. This card still needs your answer; from now on a model checks routine actions like it. Change it in Settings → Approvals.",
+          `Auto is on. This card still needs your answer; from now on a model checks routine actions like it. Change it in ${settingsPathLabel("approvals")}.`,
         );
       })
       .catch(() => toast.error("Couldn’t switch to Auto."))

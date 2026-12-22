@@ -18,6 +18,7 @@ import { IMAGE_WORKFLOW_LIMITS } from "../../../renderer/shared/images/schema.js
 import { parseGeneratedImages, type ParsedGeneratedImages } from "../pi-model-image-output.js";
 import { resolvePiModelImageInputs, type PiModelToolsHost } from "../pi-model-tools.js";
 import { isStudioAssetMediaType } from "../studio-assets/contract.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export type ImageOperationUsage = Parameters<NonNullable<PiModelToolsHost["onUsage"]>>[0];
 
@@ -99,7 +100,7 @@ export function createPiImageGenerationPort(options: PiImagePortOptions): ImageG
       if (request.signal.aborted) return failed("aborted", "Stopped before sending.");
       return failed(
         "unknown-model",
-        "Image models could not be loaded. Check Settings → Image Generation.",
+        `Image models could not be loaded. Check ${settingsPathLabel("imageGeneration")}.`,
       );
     }
     if (!model || AUTO_ROUTER.test(model.id)) {
@@ -199,7 +200,7 @@ export function createPiImageGenerationPort(options: PiImagePortOptions): ImageG
         return failed("request-limit", "This run already used every request it was approved for.");
       return failed(
         "unknown-model",
-        "This image model is unavailable. Check Settings → Image Generation.",
+        `This image model is unavailable. Check ${settingsPathLabel("imageGeneration")}.`,
       );
     }
     const stopped =

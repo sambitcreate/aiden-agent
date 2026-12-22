@@ -338,7 +338,8 @@ test("parent file tools refuse to write hook and agent settings files but still 
     const edit = tools.find((tool) => tool.name === "edit_file");
     const read = tools.find((tool) => tool.name === "read_file");
     assert.ok(write && edit && read);
-    const refusal = /cannot change hook or agent settings files[\s\S]*Settings → Hooks/u;
+    const refusal =
+      /cannot change hook or agent settings files[\s\S]*Settings → Skills & Connectors → Hooks/u;
 
     for (const target of [
       ".claude/settings.json",

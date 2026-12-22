@@ -28,6 +28,7 @@ import { withPromptCacheBreakpoints } from "./prompt-cache-breakpoints.js";
 import type { RuntimeModelLimits } from "./models-catalog-core.js";
 import type { StoredProvider } from "./types.js";
 import { customModelThinkingLevels } from "../../renderer/shared/custom-model-options.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const openaiStreams = openAICompletionsApi();
@@ -294,7 +295,9 @@ export async function resolveModelRuntimeWith(
   const storedApiKey = provider.needsKey ? await dependencies.getApiKey(provider) : null;
   const apiKey = resolveRuntimeApiKey(provider, storedApiKey);
   if (provider.needsKey && !apiKey) {
-    throw new Error(`No API key set for ${provider.label}. Add one in Settings → Providers.`);
+    throw new Error(
+      `No API key set for ${provider.label}. Add one in ${settingsPathLabel("providers")}.`,
+    );
   }
 
   const limits = await dependencies.resolveRuntimeLimits(provider, modelId);

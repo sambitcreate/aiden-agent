@@ -24,14 +24,14 @@ import {
 } from "./pi-model-image-output.js";
 import { copyBoundedJson, utf8Size } from "./bounded-json.js";
 import { SAVE_PATH_EXTENSION, checkImageSavePath } from "./image-save-path.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { checkImageSavePath };
 
-export const IMAGE_GENERATION_SETUP_HINT = "Add an image key in Settings → Image Generation.";
+export const IMAGE_GENERATION_SETUP_HINT = `Add an image key in ${settingsPathLabel("imageGeneration")}.`;
 
 /** System prompt for a folderless chat whose image generation is not set up (no image tools are registered). */
-export const IMAGE_GENERATION_UNAVAILABLE_PROMPT =
-  "Image generation isn't set up. If the user asks for an image, tell them to add an image key in Settings → Image Generation.";
+export const IMAGE_GENERATION_UNAVAILABLE_PROMPT = `Image generation isn't set up. If the user asks for an image, tell them to add an image key in ${settingsPathLabel("imageGeneration")}.`;
 
 /** The default image model as the image runtime's cached snapshot reports it. */
 export interface PiModelOperationsDefaultImageModel {
@@ -59,7 +59,7 @@ export function piModelOperationsSystemPrompt(
     defaultImageModel
       ? `Default image model: ${defaultImageModel.provider}/${defaultImageModel.id} (${defaultImageModel.name}). Use it unless the user asks for another.`
       : `No image model is available yet. If the user asks for an image, tell them: ${IMAGE_GENERATION_SETUP_HINT}`,
-    "Image-generation keys and models are managed in Settings → Image Generation, separately from chat providers.",
+    `Image-generation keys and models are managed in ${settingsPathLabel("imageGeneration")}, separately from chat providers.`,
   ].join(" ");
 }
 
@@ -598,8 +598,8 @@ export function createPiModelTools(host: PiModelToolsHost): AgentTool[] {
     name: "list_operation_models",
     label: "List image and classifier models",
     description: classifierModels
-      ? "List available image-generation models (enabled in Settings → Image Generation, with a key) and configured classifier models. Does not refresh catalogs, download models or reveal credentials."
-      : "List available image-generation models (enabled in Settings → Image Generation, with a key). Does not refresh catalogs, download models or reveal credentials.",
+      ? `List available image-generation models (enabled in ${settingsPathLabel("imageGeneration")}, with a key) and configured classifier models. Does not refresh catalogs, download models or reveal credentials.`
+      : `List available image-generation models (enabled in ${settingsPathLabel("imageGeneration")}, with a key). Does not refresh catalogs, download models or reveal credentials.`,
     parameters: Type.Object(
       {
         type: Type.Optional(
@@ -665,7 +665,7 @@ export function createPiModelTools(host: PiModelToolsHost): AgentTool[] {
     name: "generate_image",
     label: "Generate image",
     description:
-      "Send a prompt to an image-generation model and display its generated images. Uses the image key saved in Settings → Image Generation and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default." +
+      `Send a prompt to an image-generation model and display its generated images. Uses the image key saved in ${settingsPathLabel("imageGeneration")} and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default.` +
       (host.saveImage
         ? " To keep the image as a file (an asset a page uses, a hero or an icon), pass savePath, a path in the workspace folder such as design/assets/hero.png. Only a file at that exact path is replaced. An image of another type gets its own extension and further images get -2, -3; those are always new files, and one that would land on an existing file is not saved, so to replace hero.jpg or hero-2.png pass that path as savePath."
         : "") +

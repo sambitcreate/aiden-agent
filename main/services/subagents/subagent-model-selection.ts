@@ -22,6 +22,7 @@ import {
   parseSubagentModelResponseAliasesLenient,
   parseSubagentModelResponseAliasesStrict,
 } from "./subagent-model-verification.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 /** The tool schema lists at most this many models, parent first. */
 export const MAX_SUBAGENT_MODEL_CHOICES = 6;
@@ -767,7 +768,7 @@ export function planSubagentModel(
     if (!matchesModelScope(scope, chosenKey, parentKey, sliderKeys)) {
       return {
         ok: false,
-        error: `Model ${chosenKey} is outside the strict subagent model scope. Update Settings → Subagents → Models & Scope or allow "inherit".`,
+        error: `Model ${chosenKey} is outside the strict subagent model scope. Update ${settingsPathLabel("subagentModels")} or allow "inherit".`,
       };
     }
   }

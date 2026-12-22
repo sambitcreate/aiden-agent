@@ -4142,7 +4142,8 @@ test("rules page: Block on a connected app refuses its reads and sends in every 
   assert.deepEqual(outcome.approvals, []);
   assert.equal(outcome.sent, 0);
   assert.equal(outcome.read, 0);
-  for (const text of outcome.results) assert.match(text, /Block rule in Settings → Approvals/u);
+  for (const text of outcome.results)
+    assert.match(text, /Block rule in Settings → Approvals & Automation → Approvals/u);
 });
 
 test("rules page: Always allow runs a send without a card, Always ask makes a card for a read that needed none", async () => {

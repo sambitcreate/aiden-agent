@@ -64,7 +64,7 @@ test("Settings wins over the workspace switch for a connector that is off there"
     ].map(({ on, lockedBySettings, note }) => [on, lockedBySettings, note]),
     [
       [false, true, "Off in Settings"],
-      [false, true, "Off for the model in Settings → Connectors"],
+      [false, true, "Off for the model in Settings → Skills & Connectors → Connectors"],
     ],
   );
   assert.equal(connectorRowView(server(), true).on, false);

@@ -8,6 +8,7 @@ import { Field, Switch, toast } from "../ui";
 import { providersApi } from "../../lib/ipc";
 import { queryKeys } from "../../lib/queries";
 import type { Provider } from "../../lib/types";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 export function providerKeyShareable(
   provider: Pick<Provider, "isBuiltin" | "hasKey" | "credentialType">,
@@ -41,7 +42,7 @@ export function ProviderConnectorKeySharing({ provider }: { provider: Provider }
   return (
     <Field
       label="Let custom connectors use this key"
-      description="Off by default. Each custom connector still needs your approval in Settings → Connectors on this device."
+      description={`Off by default. Each custom connector still needs your approval in ${settingsPathLabel("mcp")} on this device.`}
     >
       <Switch
         aria-label={`Let custom connectors use the ${provider.label} key`}

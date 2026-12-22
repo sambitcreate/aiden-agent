@@ -65,6 +65,7 @@ import {
   type BotConnectorWatchSourceList,
 } from "../shared/bot-connector-watches";
 import { formatBotWatchInterval, parseBotWatchUrl } from "../shared/bot-routine-trigger";
+import { settingsPathLabel } from "../lib/settings-section";
 
 function upcomingLabel(timestamp: number): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -256,7 +257,7 @@ export function scheduledTaskMcpServerChoices(
               id,
               name,
               enabled: false,
-              unavailableReason: "Off for the model in Settings → Connectors",
+              unavailableReason: `Off for the model in ${settingsPathLabel("mcp")}`,
             }
           : { id, name, enabled },
       ),
@@ -929,7 +930,7 @@ export function ConnectorTriggerFields({
     <>
       <Field
         label="Watch"
-        description="Mail reads a mailbox through iMCP on a Mac. Calendar reads a calendar through Composio. Checks use only connections you already opened in Settings → Connectors and never sign in."
+        description={`Mail reads a mailbox through iMCP on a Mac. Calendar reads a calendar through Composio. Checks use only connections you already opened in ${settingsPathLabel("mcp")} and never sign in.`}
       >
         <Select
           value={condition.kind}
@@ -997,7 +998,7 @@ export function ConnectorTriggerFields({
           ) : (
             <Text variant="small" color="tertiary">
               No {condition.kind === "email" ? "mailboxes" : "calendars"} found. Open the connector
-              in Settings → Connectors, then try again.
+              in {settingsPathLabel("mcp")}, then try again.
             </Text>
           )}
           {sources.unavailableReasons.map((reason, index) => (
@@ -2538,7 +2539,7 @@ export function ScheduledTaskEditor({
                   </Callout>
                 ) : visibleMcpServers.length === 0 ? (
                   <Text variant="small" color="tertiary">
-                    No connectors are enabled. Connect one in Settings → Connectors.
+                    No connectors are enabled. Connect one in {settingsPathLabel("mcp")}.
                   </Text>
                 ) : (
                   <ul className="max-h-48 divide-y divide-separator overflow-y-auto rounded-control bg-background">

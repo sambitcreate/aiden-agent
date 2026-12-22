@@ -32,6 +32,7 @@ import {
   type RunPlan,
 } from "./scheduler-core.js";
 import type { ImageWorkflowStore } from "./workflow-store.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export type PrepareRunResult = { plan: ImageRunConsentPlan } | { issues: PlanIssue[] };
 export type StartRunResult =
@@ -161,8 +162,7 @@ export class ImageRunCoordinator {
         issues: missing.map((item) => ({
           code: "model_unavailable",
           nodeId: item.nodeId,
-          message:
-            "This image model is not available. Choose another model, or add an image key in Settings → Image Generation.",
+          message: `This image model is not available. Choose another model, or add an image key in ${settingsPathLabel("imageGeneration")}.`,
         })),
       };
     }

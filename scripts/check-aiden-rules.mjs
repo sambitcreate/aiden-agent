@@ -1114,6 +1114,57 @@ function noRawColorLiteral(file, text) {
   return hits;
 }
 
+// stale-settings-path — User-facing Settings paths come from `settingsPathLabel` in
+// `renderer/shared/settings-section.ts`, never hardcoded `Settings →` strings, so page renames and
+// tab moves never leave stale wayfinding behind. macOS `System Settings →` strings are ignored.
+const SETTINGS_PATH_OWNER = "renderer/shared/settings-section.ts";
+const SETTINGS_PATH_ARROW = /Settings\s*→/gu;
+const SYSTEM_SETTINGS_PREFIX = /\bSystem\s+$/u;
+
+function hasHardcodedSettingsPath(chunk) {
+  SETTINGS_PATH_ARROW.lastIndex = 0;
+  let match;
+  while ((match = SETTINGS_PATH_ARROW.exec(chunk)) !== null) {
+    const before = chunk.slice(0, match.index);
+    if (!SYSTEM_SETTINGS_PREFIX.test(before)) return true;
+  }
+  return false;
+}
+
+function staleSettingsPath(file, text) {
+  if (
+    !/^(?:main|renderer)\/.*\.[cm]?tsx?$/u.test(file) ||
+    file.endsWith(".d.ts") ||
+    isTest(file) ||
+    /fixture/u.test(file) ||
+    file === SETTINGS_PATH_OWNER ||
+    !text.includes("→") ||
+    !text.includes("Settings")
+  ) {
+    return [];
+  }
+  const sourceFile = parse(file, text);
+  const hits = [];
+  walk(sourceFile, (node) => {
+    const isTextNode =
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node) ||
+      ts.isJsxText(node);
+    if (!isTextNode || isModuleSpecifier(node)) return;
+    if (hasHardcodedSettingsPath(node.text)) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message:
+          'hardcodes a "Settings →" path; use settingsPathLabel() from renderer/shared/settings-section.ts',
+      });
+    }
+  });
+  return hits;
+}
+
 // no-render-ref-write — mutating a React ref's `.current` during render makes renders impure,
 // retains stale closures, and breaks concurrent rendering. Use `useStableCallback` for handlers
 // or synchronize non-callable refs in a commit-phase effect (`useInsertionEffect`/`useLayoutEffect`).
@@ -1501,6 +1552,7 @@ export const RULES = {
   "no-decorative-status-border": noDecorativeStatusBorder,
   "no-stacked-focus-ring": noStackedFocusRing,
   "no-raw-color-literal": noRawColorLiteral,
+  "stale-settings-path": staleSettingsPath,
   "no-render-ref-write": noRenderRefWrite,
   "no-unreasoned-state-sync": noUnreasonedStateSync,
   "no-hookless-use-function": noHooklessUseFunction,

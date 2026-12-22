@@ -76,6 +76,7 @@ import type {
   HookRunRecord,
   HookScope,
 } from "./hook-types.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const MAX_PENDING_HOOK_PROPOSALS = 50;
 export const HOOK_PROPOSAL_TTL_MS = 60 * 60 * 1000;
@@ -717,7 +718,7 @@ export function createHookService(deps: HookServiceDeps): HookService {
               active.push({
                 ...missingGuardListing(scope, record),
                 event,
-                refusal: `${name} changed or is missing, so its tools are blocked until you approve it again or remove it in Settings → Hooks`,
+                refusal: `${name} changed or is missing, so its tools are blocked until you approve it again or remove it in ${settingsPathLabel("hooks")}`,
               });
             }
           }

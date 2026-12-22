@@ -10,6 +10,7 @@ import {
   APP_PROPOSALS_CHANGED_CHANNEL,
   isAppProposalKind,
 } from "../../../renderer/shared/app-proposals.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 import { DataStore } from "../data-store.js";
 import { AppProposalService, computeProposalDigest, type StoredAppProposal } from "./service.js";
 import { providerEditDigest } from "./provider-edit-digest.js";
@@ -668,7 +669,7 @@ appProposalService.registerHandler("bot.create", async ({ payload, isCurrent }) 
     const notice = await botApplicationService.noticeStatus(BOT_DESKTOP_AUDIENCE_ID);
     if (notice.requiresAcknowledgement || notice.acceptedDecision !== "continue_full") {
       throw new Error(
-        "Full computer access for Bots has not been confirmed yet. Create a Custom-access Bot or confirm Full access in Settings → Bots first.",
+        `Full computer access for Bots has not been confirmed yet. Create a Custom-access Bot or confirm Full access in ${settingsPathLabel("bots")} first.`,
       );
     }
     // Omit `access` so `createBot` uses its built-in foreground Full-access default in one catalog snapshot.

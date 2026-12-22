@@ -9,6 +9,7 @@ import * as fs from "node:fs/promises";
 import { mcpStdioLaunchFingerprint } from "./mcp-field-secrets-core.js";
 import { writeJsonAtomic } from "./durable-fs.js";
 import type { McpServer } from "./types.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 const MAX_APPROVALS = 256;
 // The configured launch plus editor saves whose publication is not confirmed yet.
@@ -19,7 +20,7 @@ export class McpStdioApprovalRequiredError extends Error {
   readonly code = "mcp-stdio-approval-required";
   constructor(serverName: string) {
     super(
-      `“${serverName}” was added outside Aiden. Approve it in Settings → Connectors before it can run.`,
+      `“${serverName}” was added outside Aiden. Approve it in ${settingsPathLabel("mcp")} before it can run.`,
     );
   }
 }

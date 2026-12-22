@@ -5,6 +5,7 @@
  * shape; the renderer accepts nothing else.
  */
 
+import { settingsPathLabel } from "./settings-section.js";
 export const ACP_HARNESS_STATUS_CHANNEL = "providers:harness:changed";
 
 export type AcpHarnessRuntimeStatus =
@@ -237,7 +238,7 @@ export function acpHarnessReadinessMessage(
   const blocked = acpHarnessChatReason(provider.id, provider.label, surface);
   if (blocked) return blocked;
   if (provider.needsKey && !provider.hasKey)
-    return `Sign in to ${provider.label} in Settings → Providers to use it.`;
+    return `Sign in to ${provider.label} in ${settingsPathLabel("providers")} to use it.`;
   return undefined;
 }
 

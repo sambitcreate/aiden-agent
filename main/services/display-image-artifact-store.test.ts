@@ -357,7 +357,7 @@ test("main blocks new sends and copies until staged artifacts are recovered", as
   assert.match(chatRead, /deps\.displayImageArtifactStore\.hasPending\(chatId\)/u);
   assert.match(chatRead, /deps\.generativeUiArtifactStore\.hasPending\(chatId\)/u);
   assert.match(recovery, /Delete this chat to discard it/iu);
-  assert.match(recovery, /Settings → About → Diagnostics and choose Reveal/iu);
+  assert.match(recovery, /settingsPathLabel\("about",\s*"Diagnostics"\)\} and choose Reveal/iu);
   const exportHandler = handlers.slice(handlers.indexOf('ipcMain.handle("chats:export"'));
   assert.match(exportHandler, /unresolvedGuiArtifactMessage\(chatId\)/u);
   assert.ok(

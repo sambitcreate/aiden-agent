@@ -44,6 +44,7 @@ import { withBotConnectorMcpClient } from "./mcp.js";
 import { scheduleService } from "./schedule-service.js";
 import { scheduleStore } from "./schedule-store.js";
 import { createTaskConnectorTriggers } from "./scheduled-task-connector-trigger.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 const fail = (message: string): never => {
   throw new BotConnectorWatchError("unavailable", message);
@@ -158,7 +159,7 @@ async function discover(signal: AbortSignal) {
       unavailableReasons.push(
         error instanceof BotConnectorWatchError
           ? error.message
-          : "Mail sources are unavailable. Finish existing access in Settings → Connectors.",
+          : `Mail sources are unavailable. Finish existing access in ${settingsPathLabel("mcp")}.`,
       );
     }
   }
@@ -171,7 +172,7 @@ async function discover(signal: AbortSignal) {
         unavailableReasons.push(
           error instanceof BotConnectorWatchError
             ? error.message
-            : "Calendar sources are unavailable. Review Composio in Settings → Connectors.",
+            : `Calendar sources are unavailable. Review Composio in ${settingsPathLabel("mcp")}.`,
         );
       }
     }
@@ -181,8 +182,8 @@ async function discover(signal: AbortSignal) {
   if (!mailServers.length && !composioServers.length) {
     unavailableReasons.push(
       process.platform === "darwin"
-        ? "Connect iMCP or Composio in Settings → Connectors first."
-        : "Connect Composio in Settings → Connectors first.",
+        ? `Connect iMCP or Composio in ${settingsPathLabel("mcp")} first.`
+        : `Connect Composio in ${settingsPathLabel("mcp")} first.`,
     );
   }
   return { bindings, unavailableReasons };
