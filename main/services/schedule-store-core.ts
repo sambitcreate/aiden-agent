@@ -43,7 +43,7 @@ import {
   type ScheduledTaskCodemodePrecheck,
   type ScheduledTaskTrigger,
 } from "../../renderer/shared/scheduled-task-trigger.js";
-import type { ScheduleRunLedger } from "./schedule-run-ledger.js";
+import type { ListRunsFinishedSinceOptions, ScheduleRunLedger } from "./schedule-run-ledger.js";
 
 export const RUNS_PER_TASK = 50;
 const STORED_OUTPUT_LIMIT = 64 * 1024;
@@ -1762,6 +1762,59 @@ export function createScheduleStore(
         .filter((run): run is ScheduledRun => run?.taskId === taskId)
         .sort((a, b) => b.startedAt - a.startedAt)
         .slice(0, RUNS_PER_TASK);
+    },
+
+    async runsFinishedSince(options: ListRunsFinishedSinceOptions): Promise<ScheduledRun[]> {
+      const limit = Math.floor(options.limit);
+      if (!Number.isFinite(limit) || limit <= 0) return [];
+      if (options.taskIds !== undefined && options.taskIds.size === 0) return [];
+
+      if (isScheduleRunLedger(runs)) {
+        if (typeof runs.listRunsFinishedSince === "function") {
+          return runs.listRunsFinishedSince({ ...options, limit });
+        }
+        const taskIds =
+          options.taskIds !== undefined
+            ? [...options.taskIds]
+            : (await list()).map((task) => task.id);
+        const excluded = options.excludeResults ? new Set(options.excludeResults) : undefined;
+        const matched: ScheduledRun[] = [];
+        for (const taskId of taskIds) {
+          const taskRuns = await runs.listRuns(taskId, RUNS_PER_TASK);
+          for (const run of taskRuns) {
+            if (options.since !== undefined && run.finishedAt < options.since) continue;
+            if (excluded?.has(run.result)) continue;
+            matched.push(run);
+          }
+        }
+        matched.sort(
+          (a, b) =>
+            a.finishedAt - b.finishedAt ||
+            a.result.localeCompare(b.result) ||
+            a.taskId.localeCompare(b.taskId) ||
+            a.id.localeCompare(b.id),
+        );
+        return matched.slice(0, limit);
+      }
+
+      const excluded = options.excludeResults ? new Set(options.excludeResults) : undefined;
+      return (await runs.load())
+        .map(normalizeStoredRun)
+        .filter((run): run is ScheduledRun => {
+          if (run === null) return false;
+          if (options.since !== undefined && run.finishedAt < options.since) return false;
+          if (excluded?.has(run.result)) return false;
+          if (options.taskIds !== undefined && !options.taskIds.has(run.taskId)) return false;
+          return true;
+        })
+        .sort(
+          (a, b) =>
+            a.finishedAt - b.finishedAt ||
+            a.result.localeCompare(b.result) ||
+            a.taskId.localeCompare(b.taskId) ||
+            a.id.localeCompare(b.id),
+        )
+        .slice(0, limit);
     },
 
     /** Subscribe to newly recorded pending Bot routine fires or delayed retries. */

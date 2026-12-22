@@ -690,3 +690,120 @@ test("one-shot runAt tasks stay hidden without includeTriggers and redact secret
   assert.ok(projected.precheck);
   assert.doesNotMatch(JSON.stringify(projected.precheck), /sk-12345678901234567890123456/u);
 });
+
+test("notifications uses single runsFinishedSince query without per-task runs(), preserves oldest-100 overflow, and excludes triggers", async () => {
+  const value = fixture();
+  const visibleA = await value.service.create("device-1", "create-key-notif-a", {
+    ...llmMutation,
+    name: "Digest A",
+  });
+  const visibleB = await value.service.create("device-1", "create-key-notif-b", {
+    ...llmMutation,
+    name: "Digest B",
+  });
+  const triggered = await value.service.create("device-1", "create-key-notif-t", {
+    ...llmMutation,
+    name: "Watch trigger",
+  });
+  value.tasks.set(triggered.id, {
+    ...value.tasks.get(triggered.id)!,
+    cron: "",
+    trigger: {
+      kind: "watch",
+      source: { type: "url", url: "https://example.com/feed" },
+      everyMinutes: 15,
+    },
+  });
+
+  // Populate 120 eligible runs across visibleA and visibleB plus trigger/silent/skipped runs.
+  const allRuns: ScheduledRun[] = [];
+  for (let i = 1; i <= 120; i += 1) {
+    const taskId = i % 2 === 0 ? visibleB.id : visibleA.id;
+    allRuns.push({
+      id: `run-${String(i).padStart(3, "0")}`,
+      taskId,
+      startedAt: i * 10,
+      finishedAt: i * 10 + 5,
+      result: i % 10 === 0 ? "error" : "success",
+      output: i % 10 === 0 ? "" : `summary-${i}`,
+      ...(i % 10 === 0 ? { error: `failed-${i}` } : {}),
+    });
+  }
+  allRuns.push(
+    {
+      id: "run-trigger",
+      taskId: triggered.id,
+      startedAt: 1,
+      finishedAt: 5,
+      result: "success",
+      output: "trigger fired",
+    },
+    {
+      id: "run-silent",
+      taskId: visibleA.id,
+      startedAt: 2,
+      finishedAt: 6,
+      result: "silent",
+      output: "",
+    },
+    {
+      id: "run-skipped",
+      taskId: visibleA.id,
+      startedAt: 3,
+      finishedAt: 7,
+      result: "skipped",
+      reason: "chat_busy",
+      output: "busy",
+    },
+  );
+
+  let perTaskRunsCalls = 0;
+  let rangeQueryCalls = 0;
+  const service = new AidenRemoteScheduleService({
+    application: {
+      ...value.application,
+      runs: async (id: string) => {
+        perTaskRunsCalls += 1;
+        return value.histories.get(id) ?? [];
+      },
+      runsFinishedSince: async (options) => {
+        rangeQueryCalls += 1;
+        const excluded = new Set(options.excludeResults ?? []);
+        return allRuns
+          .filter(
+            (run) =>
+              (options.since === undefined || run.finishedAt >= options.since) &&
+              !excluded.has(run.result) &&
+              (options.taskIds === undefined || options.taskIds.has(run.taskId)),
+          )
+          .sort((a, b) => a.finishedAt - b.finishedAt)
+          .slice(0, options.limit);
+      },
+    },
+    models: {
+      resolve: async () => ({
+        providerId: "provider-1",
+        modelId: "model-1",
+        thinkingLevels: [],
+        supportsImages: true,
+      }),
+    },
+    now: () => 9_999_999,
+  });
+
+  const feed = await service.notifications(15);
+  assert.equal(perTaskRunsCalls, 0, "notifications must not call per-task runs(taskId)");
+  assert.equal(rangeQueryCalls, 1, "notifications must issue one runsFinishedSince query");
+  assert.equal(feed.notifications.length, 100);
+  assert.equal(feed.now, 9_999_999);
+  // Oldest 100 runs at/after 15 (run-001..run-100) returned newest-first (run-100..run-001).
+  assert.equal(feed.notifications[0]?.id, "run-100");
+  assert.equal(feed.notifications[0]?.status, "failed");
+  assert.equal(feed.notifications[0]?.errorCode, "execution_failed");
+  assert.equal(feed.notifications[99]?.id, "run-001");
+  assert.ok(
+    feed.notifications.every(
+      (item) => item.id !== "run-trigger" && item.id !== "run-silent" && item.id !== "run-skipped",
+    ),
+  );
+});
