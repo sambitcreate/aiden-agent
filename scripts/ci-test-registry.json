@@ -1328,6 +1328,8 @@
         "renderer/components/workspace-terminal-provider.test.tsx",
         "renderer/components/scroll-area-follow.test.tsx",
         "renderer/components/message-list-settle.test.tsx",
+        "main/services/chat-read.test.ts",
+        "renderer/lib/virtual-message-list.test.ts",
         "renderer/components/message-list.test.tsx",
         "renderer/components/fork-message-button.test.tsx",
         "renderer/components/provider-failure-callout.test.tsx",

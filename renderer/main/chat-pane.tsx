@@ -1286,6 +1286,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
       .catch(() => undefined);
   }, [localWindowPagingContext, openedDraft]);
 
+  const [revealMessage, setRevealMessage] = React.useState<{
+    chatId: string;
+    messageId: string;
+    request: number;
+  } | null>(null);
+  const revealRequestCounterRef = React.useRef(0);
+  const activeRevealMessage = React.useMemo(
+    () =>
+      revealMessage?.chatId === chatId
+        ? { messageId: revealMessage.messageId, request: revealMessage.request }
+        : null,
+    [chatId, revealMessage],
+  );
+
   const handleJumpToMessage = React.useCallback(
     async (messageId: string) => {
       if (openedDraft) return;
@@ -1297,6 +1311,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
       }
       const applied = await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
       if (!applied || chatIdRef.current !== initiatingChatId) return;
+      revealRequestCounterRef.current += 1;
+      setRevealMessage({
+        chatId: initiatingChatId,
+        messageId,
+        request: revealRequestCounterRef.current,
+      });
       setTurnJump((current) => ({
         chatId: initiatingChatId,
         messageId,
@@ -6276,6 +6296,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   onLoadNewer={openedDraft ? undefined : handleLoadNewer}
                   onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
                   onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
+                  revealMessage={activeRevealMessage}
                   forkSummary={turnDeckForkSummary}
                   error={
                     imageArtifactRecoveryUnavailable
