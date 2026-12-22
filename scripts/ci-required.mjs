@@ -13,6 +13,7 @@ export const REQUIRED_JOB_RULES = Object.freeze({
   build: Object.freeze({ areas: Object.freeze(["mac-e2e"]) }),
   "linux-build": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
   verify: Object.freeze({ areas: Object.freeze(["desktop"]) }),
+  "wire-budget": Object.freeze({ areas: Object.freeze(["desktop"]) }),
   catalog: Object.freeze({ areas: Object.freeze(["catalog"]) }),
   unit: Object.freeze({ areas: Object.freeze(["desktop", "catalog"]) }),
   // macOS E2E follows its own plan: every desktop run outside pull requests,

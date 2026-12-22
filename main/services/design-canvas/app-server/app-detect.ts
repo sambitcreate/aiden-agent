@@ -275,7 +275,7 @@ async function enclosingSignals(
 
 function packageName(pkg: PackageJson | null): string | undefined {
   if (typeof pkg?.name !== "string") return undefined;
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- strip control characters from detected package names
   const name = pkg.name.replace(/[\u0000-\u001f\u007f-\u009f]/gu, "").slice(0, MAX_NAME);
   return name || undefined;
 }

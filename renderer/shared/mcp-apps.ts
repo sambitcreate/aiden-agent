@@ -68,7 +68,7 @@ function uiMeta(meta: unknown): Record<string, unknown> | undefined {
 
 function boundedText(value: unknown, limit: number): string | undefined {
   if (typeof value !== "string" || value.length === 0 || value.length > limit) return undefined;
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- reject control characters in MCP app metadata
   return /[\u0000-\u001f\u007f]/u.test(value) ? undefined : value;
 }
 

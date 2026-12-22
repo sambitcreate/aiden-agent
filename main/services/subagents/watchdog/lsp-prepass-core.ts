@@ -30,7 +30,7 @@ export const LSP_SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([
 
 const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([".git", ".aiden", "node_modules"]);
 
-/* eslint-disable no-control-regex */
+/* eslint-disable no-control-regex -- reject control and bidi characters in LSP prepass diagnostics */
 const DISALLOWED_CONTROL_OR_BIDI =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
 /* eslint-enable no-control-regex */

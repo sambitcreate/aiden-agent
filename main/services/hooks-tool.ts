@@ -257,7 +257,7 @@ function text(value: string): AgentToolResult<null> {
 }
 
 // C0/C1 controls, bidi marks and overrides, and line/paragraph separators.
-/* eslint-disable no-control-regex */
+/* eslint-disable no-control-regex -- reject control and bidi characters in hook output lines */
 const UNSAFE_LINE_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2028\u2029\u2066-\u2069]+/gu;
 /* eslint-enable no-control-regex */

@@ -4,6 +4,75 @@ import tsPlugin from "@typescript-eslint/eslint-plugin";
 import reactHooksPlugin from "eslint-plugin-react-hooks";
 import globals from "globals";
 
+const SUPPRESSION_DIRECTIVE_PATTERN =
+  /^(eslint-disable(?:-next-line|-line)?|@ts-(?:ignore|expect-error|nocheck))(?=$|[\s:,])/u;
+const NON_EXPLANATORY_DIRECTIVE_PATTERN =
+  /^(?:eslint-(?:disable|enable)(?:-next-line|-line)?|@ts-(?:ignore|expect-error|nocheck))(?=$|[\s:,])/u;
+
+function hasInlineSuppressionReason(commentText, directive) {
+  const rest = commentText.slice(directive.length);
+  const match = /(?:^|\s)--\s*(\S.*)$/su.exec(rest);
+  return match !== null && match[1].trim().length > 0;
+}
+
+function isExplanatorySuppressionComment(comment) {
+  const trimmed = comment.value.trim();
+  if (trimmed.length === 0) return false;
+  return !NON_EXPLANATORY_DIRECTIVE_PATTERN.test(trimmed);
+}
+
+const requireSuppressionReasonRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Require an explicit reason on eslint-disable and @ts-* suppression directives.",
+    },
+    schema: [],
+    messages: {
+      missingReason:
+        'Suppression directive "{{directive}}" must include a reason (add "-- <reason>" or an explanatory comment on the line above).',
+    },
+  },
+  create(context) {
+    const sourceCode = context.sourceCode;
+    return {
+      Program() {
+        const comments = sourceCode.getAllComments();
+        for (let index = 0; index < comments.length; index += 1) {
+          const comment = comments[index];
+          const trimmed = comment.value.trim();
+          const match = SUPPRESSION_DIRECTIVE_PATTERN.exec(trimmed);
+          if (!match) continue;
+
+          const directive = match[1];
+          if (hasInlineSuppressionReason(trimmed, directive)) continue;
+
+          const previousLine = comment.loc.start.line - 1;
+          const hasPrecedingExplanation = comments.some(
+            (candidate) =>
+              candidate !== comment &&
+              candidate.loc.end.line === previousLine &&
+              isExplanatorySuppressionComment(candidate),
+          );
+          if (hasPrecedingExplanation) continue;
+
+          context.report({
+            loc: comment.loc,
+            messageId: "missingReason",
+            data: { directive },
+          });
+        }
+      },
+    };
+  },
+};
+
+const aidenPlugin = {
+  rules: {
+    "require-suppression-reason": requireSuppressionReasonRule,
+  },
+};
+
 const reactLegacyRefSelectors = (name, { includeRuntime = false } = {}) => {
   const selectors = [
     `ImportDeclaration[source.value='react'] ImportSpecifier[imported.name='${name}']`,
@@ -44,6 +113,12 @@ export default [
     ],
   },
   js.configs.recommended,
+  {
+    plugins: { aiden: aidenPlugin },
+    rules: {
+      "aiden/require-suppression-reason": "error",
+    },
+  },
   {
     files: ["*.js", "**/*.mjs"],
     // Next.js component-card shims run in the browser, not Node.
