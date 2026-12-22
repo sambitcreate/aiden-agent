@@ -1487,6 +1487,7 @@ final class AidenRemoteClient: @unchecked Sendable {
     }
     private let serverFeatureLock = NSLock()
     private var speechRequestGzipSupported = false
+    private var workspaceFileByPathUnsupported = false
 
     /// Shares a host connection's LRU conditional response cache across its
     /// interactive and probe clients under the same credential lease.
@@ -4067,6 +4068,25 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     func workspaceLinkedFile(workspaceId: String, reference: String) async throws -> AidenWorkspaceFileDocument {
         guard let path = AidenWorkspaceFileLink.path(reference) else { throw AidenRemoteClientError.invalidResponse }
+        if !serverFeatureLock.withLock({ workspaceFileByPathUnsupported }) {
+            do {
+                let value: AidenWorkspaceFileDocument = try await send(
+                    method: "GET",
+                    path: ["workspaces", workspaceId, "files", "by-path"],
+                    query: [URLQueryItem(name: "path", value: path)],
+                    maximumResponseBytes: AidenRemoteProtocol.maxFileJSONBodyBytes
+                )
+                return try AidenWorkspaceEnvironmentValidation.validatedSave(value, expectedDisplayPath: path)
+            } catch let AidenRemoteClientError.server(statusCode: 404, body: body) where body.code.rawValue == "not_found" {
+                serverFeatureLock.withLock {
+                    workspaceFileByPathUnsupported = true
+                }
+            }
+        }
+        return try await workspaceLinkedFileLegacyWalk(workspaceId: workspaceId, path: path)
+    }
+
+    private func workspaceLinkedFileLegacyWalk(workspaceId: String, path: String) async throws -> AidenWorkspaceFileDocument {
         let parts = path.split(separator: "/")
         var directory: String?
         var requests = 0

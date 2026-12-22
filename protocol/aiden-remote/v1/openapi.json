@@ -5316,6 +5316,48 @@
         }
       }
     },
+    "/workspaces/{workspaceId}/files/by-path": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkspaceId"
+        },
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "readWorkspaceFileByPath",
+        "x-aiden-capability": "files:read",
+        "description": "Contract revision 77. Direct workspace file read by workspace-relative path under files:read. Returns a bounded UTF-8 FileDocument with a live opaque file_ handle ready for editing. Rejects missing, repeated, or extra query keys with HTTP 400 (invalid_request) and rejects missing, excluded (.git or SKIP_DIRECTORIES), traversal, non-regular, binary, or oversized paths with HTTP 409 (workspace_unavailable).",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Readable text document with a live opaque file handle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileDocument"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/workspaces/{workspaceId}/files/{fileId}": {
       "parameters": [
         {
