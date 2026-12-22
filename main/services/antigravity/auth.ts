@@ -141,7 +141,10 @@ export function signInFailureMessage(error: unknown): string {
   if (agentErrorCode(error) === -32603) {
     return "Antigravity signed in but could not start a session. Try again in a moment.";
   }
-  if (error instanceof AcpHarnessError && (error.code === "install" || error.code === "timeout"))
+  if (
+    error instanceof AcpHarnessError &&
+    (error.code === "install" || error.code === "timeout" || error.code === "process_exit")
+  )
     return error.message;
   return "Google sign-in did not finish. Start sign-in again.";
 }

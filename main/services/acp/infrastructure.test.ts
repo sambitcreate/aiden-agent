@@ -27,7 +27,12 @@ import {
   AcpConnection,
   agentErrorCode,
 } from "./connection.js";
-import { redactSecrets } from "./errors.js";
+import {
+  AcpHarnessError,
+  MAX_STDERR_CAUSE_CODE_POINTS,
+  extractStderrCrashCause,
+  redactSecrets,
+} from "./errors.js";
 import { replaceSecretGroup } from "../../shared/redaction.js";
 import { AcpMcpBridge, sanitizeSchema } from "./mcp-bridge.js";
 import { AcpPidLedger } from "./pid-ledger.js";
@@ -917,4 +922,156 @@ test("the tool bridge requires its bearer token and validates arguments against 
   bridge.setTools([]);
   assert.match(await call({ value: "x" }), /not available/u);
   await bridge.close();
+});
+
+test("extractStderrCrashCause prioritizes panic, OOM, fatal headers, and error lines over stack frames", () => {
+  const goPanic = [
+    "I1006 agent starting",
+    "panic: runtime error: invalid memory address or nil pointer dereference",
+    "[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x104a]",
+    "",
+    "goroutine 1 [running]:",
+    "main.handlePrompt(0x1400012345)",
+    "\t/app/cmd/agent/main.go:88 +0x1c",
+  ].join("\n");
+  assert.equal(
+    extractStderrCrashCause(goPanic),
+    "panic: runtime error: invalid memory address or nil pointer dereference",
+  );
+
+  const goOom = [
+    "runtime: out of memory: cannot allocate 67108864-byte block (268435456 in use)",
+    "fatal error: runtime: out of memory",
+    "",
+    "runtime stack:",
+    "runtime.throw({0x104a1b2c0?, 0x16?})",
+    "\t/usr/local/go/src/runtime/panic.go:1023 +0x5c",
+  ].join("\n");
+  assert.equal(extractStderrCrashCause(goOom), "fatal error: runtime: out of memory");
+
+  const nodeFatal = [
+    "<--- Last few GCs --->",
+    "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
+    " 1: 0x104a1b2c0 node::Abort()",
+  ].join("\n");
+  assert.equal(
+    extractStderrCrashCause(nodeFatal),
+    "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
+  );
+
+  const pythonFatal = [
+    "Fatal Python error: Segmentation fault",
+    "Current thread 0x00000001 (most recent call first):",
+    '  File "/app/agent.py", line 42 in run',
+  ].join("\n");
+  assert.equal(extractStderrCrashCause(pythonFatal), "Fatal Python error: Segmentation fault");
+
+  const signalOnly = [
+    "SIGSEGV: segmentation violation",
+    "PC=0x104a m=0 sigcode=1",
+    "goroutine 0 [idle]:",
+  ].join("\n");
+  assert.equal(extractStderrCrashCause(signalOnly), "SIGSEGV: segmentation violation");
+
+  const jsError = [
+    "Error: connect ECONNREFUSED 127.0.0.1:8080",
+    "    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1605:16)",
+  ].join("\n");
+  assert.equal(extractStderrCrashCause(jsError), "Error: connect ECONNREFUSED 127.0.0.1:8080");
+
+  assert.equal(
+    extractStderrCrashCause("first line\n   second   line\twith   spaces  "),
+    "second line with spaces",
+  );
+  assert.equal(extractStderrCrashCause(""), undefined);
+  assert.equal(extractStderrCrashCause("   \n\t\r\n  "), undefined);
+  assert.equal(extractStderrCrashCause("\x1b[31m   \x1b[0m\n"), undefined);
+});
+
+test("extractStderrCrashCause redacts secrets, URLs, and ANSI before bounding to 300 code points", (t) => {
+  const group = "test:acp-stderr-crash-cause-opaque";
+  const opaque = "opaque-crash-secret-token-8821";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const raw = [
+    `\x1b[31mError: proxy failed at https://user:pw@proxy.internal/v1?token=qs123 Bearer super_secret_token_9999 ${opaque}\x1b[0m`,
+    "    at main (/app/index.js:12:3)",
+  ].join("\n");
+  const cause = extractStderrCrashCause(raw);
+  assert.ok(cause);
+  assert.equal(cause.includes("\x1b["), false);
+  assert.doesNotMatch(
+    cause,
+    /proxy\.internal|user:pw|qs123|super_secret_token_9999|opaque-crash-secret-token-8821/u,
+  );
+  assert.ok(cause.includes("[redacted]"));
+
+  // A secret straddling the 300-code-point boundary is redacted before truncation.
+  const longWithBoundarySecret = `Error: ${"a".repeat(285)} Bearer boundary_secret_value_1234567890 trailing`;
+  const bounded = extractStderrCrashCause(longWithBoundarySecret);
+  assert.ok(bounded);
+  assert.ok([...bounded].length <= MAX_STDERR_CAUSE_CODE_POINTS);
+  assert.ok(bounded.endsWith("…"));
+  assert.doesNotMatch(bounded, /boundary_secret/u);
+
+  // Astral code points are counted as single code points and never split.
+  const emojiLine = `Error: ${"🚀".repeat(310)}`;
+  const boundedEmoji = extractStderrCrashCause(emojiLine);
+  assert.ok(boundedEmoji);
+  assert.equal([...boundedEmoji].length, MAX_STDERR_CAUSE_CODE_POINTS);
+  assert.ok(boundedEmoji.endsWith("…"));
+});
+
+test("AcpConnection appends prioritized redacted stderr cause on process_exit and omits it when stderr is empty", async (t) => {
+  const group = "test:acp-connection-exit-cause";
+  const opaque = "conn-exit-opaque-secret-3317";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const runCrash = async (stderrScript: string, exitCode = 2) => {
+    const child = new AcpProcess({
+      command: process.execPath,
+      args: ["-e", `${stderrScript} process.exit(${exitCode});`],
+      cwd: tempDir(),
+      env: { PATH: process.env.PATH ?? "" },
+    });
+    const connection = new AcpConnection(child);
+    let caught: unknown;
+    try {
+      await connection.initialize();
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof AcpHarnessError);
+    assert.equal(caught.code, "process_exit");
+    return caught.message;
+  };
+
+  const emptyMessage = await runCrash("", 1);
+  assert.equal(emptyMessage, "The agent stopped unexpectedly (code 1).");
+
+  const panicMessage = await runCrash(
+    `process.stderr.write(${JSON.stringify(
+      `\x1b[31mpanic: boom at https://u:p@secret.example/x Bearer tok_12345678 ${opaque}\x1b[0m\ngoroutine 1 [running]:\nmain.main()\n\t/app/main.go:10 +0x1\n`,
+    )});`,
+    2,
+  );
+  assert.ok(panicMessage.startsWith("The agent stopped unexpectedly (code 2). panic: boom"));
+  assert.equal(panicMessage.includes("\x1b["), false);
+  assert.doesNotMatch(
+    panicMessage,
+    /goroutine 1|secret\.example|tok_12345678|conn-exit-opaque-secret-3317/u,
+  );
+
+  const oomMessage = await runCrash(
+    `process.stderr.write(${JSON.stringify(
+      "fatal error: runtime: out of memory\nruntime stack:\nruntime.throw()\n",
+    )});`,
+    2,
+  );
+  assert.equal(
+    oomMessage,
+    "The agent stopped unexpectedly (code 2). fatal error: runtime: out of memory",
+  );
 });

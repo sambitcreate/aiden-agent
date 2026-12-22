@@ -27,7 +27,7 @@ import {
   type WriteTextFileResponse,
 } from "@agentclientprotocol/sdk";
 
-import { AcpHarnessError, abortError, errorMessage } from "./errors.js";
+import { AcpHarnessError, abortError, errorMessage, extractStderrCrashCause } from "./errors.js";
 import type { AcpProcess } from "./process.js";
 
 export const INITIALIZE_TIMEOUT_MS = 60_000;
@@ -97,7 +97,11 @@ export class AcpConnection {
     this.connection = app.connect(stream);
     this.exitFailure = process.exited.then((exit) => {
       const detail = exit.signal ? `signal ${exit.signal}` : `code ${exit.code ?? "unknown"}`;
-      throw new AcpHarnessError("process_exit", `The agent stopped unexpectedly (${detail}).`);
+      const cause = extractStderrCrashCause(exit.stderrTail);
+      const message = cause
+        ? `The agent stopped unexpectedly (${detail}). ${cause}`
+        : `The agent stopped unexpectedly (${detail}).`;
+      throw new AcpHarnessError("process_exit", message);
     });
     this.exitFailure.catch((error: unknown) => {
       this.exitError = error;
@@ -323,7 +327,7 @@ export class AcpConnection {
       operation().then(
         (value) => finish(() => resolve(value)),
         (error: unknown) => {
-          if (!this.process.alive) {
+          if (!this.process.alive || rpcCodeOf(error) === undefined) {
             void this.preferExitError(error).catch((exit: unknown) => finish(() => reject(exit)));
             return;
           }

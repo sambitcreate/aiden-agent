@@ -61,7 +61,8 @@ const saveState = (state) => {
 
 if (process.env.FAKE_AGENT_NOISE === "1")
   process.stdout.write("Opening in existing browser session.\n");
-process.stderr.write("I1006 fake agent starting\n");
+if (process.env.FAKE_AGENT_QUIET_STDERR !== "1")
+  process.stderr.write("I1006 fake agent starting\n");
 
 const MODELS = ["fake-flash-low", "fake-flash-high", "fake-pro"];
 const MODES = ["default", "auto_edit", "yolo"];
@@ -599,6 +600,7 @@ agent()
         return { stopReason: "cancelled" };
       case "crash":
         await say("about to crash");
+        if (argument) process.stderr.write(`${argument}\n`);
         setTimeout(() => process.exit(3), 20);
         await new Promise(() => {});
         break;

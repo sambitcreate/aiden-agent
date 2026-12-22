@@ -5,6 +5,7 @@ import test from "node:test";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 
 import { buildChildEnvironment } from "../acp/environment.js";
+import { AcpHarnessError } from "../acp/errors.js";
 import { AcpPidLedger } from "../acp/pid-ledger.js";
 import { AcpRuntimeLauncher } from "../acp/launcher.js";
 import { FAKE_AGENT, fakeDefinition, tempDir } from "../acp/test-support.js";
@@ -75,6 +76,24 @@ test("agent failures become specific, actionable messages", () => {
   );
   assert.match(signInFailureMessage(new Error("access_denied")), /not approved/u);
   assert.match(signInFailureMessage(new Error("boom")), /did not finish/u);
+  assert.equal(
+    signInFailureMessage(
+      new AcpHarnessError(
+        "process_exit",
+        "The agent stopped unexpectedly (code 1). proxyconnect tcp: dial tcp 127.0.0.1:3128: connect: connection refused",
+      ),
+    ),
+    "The agent stopped unexpectedly (code 1). proxyconnect tcp: dial tcp 127.0.0.1:3128: connect: connection refused",
+  );
+  assert.match(
+    signInFailureMessage(
+      new AcpHarnessError(
+        "process_exit",
+        "The agent stopped unexpectedly (code 1). SUBSCRIPTION_REQUIRED",
+      ),
+    ),
+    /eligible Antigravity subscription/u,
+  );
 });
 
 function launcherFor(stateDir: string) {
