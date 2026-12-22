@@ -425,6 +425,34 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     false,
     `expected OpenAPI chunk ${openapiChunks[0]} to stay out of the pre-window startup graph`,
   );
+
+  const forbiddenStartupParserMarkers = [
+    "htmlDecodeTree",
+    "require_decode_data_html",
+    "SNAPSHOT_MARKDOWN_PARSER",
+    "remarkParse",
+  ];
+  for (const chunkName of startupChunks) {
+    const code = codeByFile.get(chunkName);
+    for (const marker of forbiddenStartupParserMarkers) {
+      assert.equal(
+        code.includes(marker),
+        false,
+        `expected ${marker} to stay out of pre-window startup chunk ${chunkName}`,
+      );
+    }
+  }
+  const lazyParserChunks = [...codeByFile.entries()]
+    .filter(
+      ([name, code]) =>
+        !startupChunks.has(name) &&
+        (code.includes("htmlDecodeTree") || code.includes("remarkParse")),
+    )
+    .map(([name]) => name);
+  assert.ok(
+    lazyParserChunks.length > 0,
+    "expected entities/remark parser markers to remain present in lazy non-startup chunks",
+  );
 });
 
 test(
