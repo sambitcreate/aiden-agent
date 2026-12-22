@@ -2996,7 +2996,7 @@ test("traversal caps preserve prefix matches and report incomplete empty searche
     );
     assert.match(
       text(grepEmpty),
-      /^\[no matches in the part searched\]\n… \[truncated after (?:10000 entries|4500 ms)\]\n… \[set path/,
+      /^\[no matches in the part searched\]\n… \[truncated after (?:10000 entries|4500 ms)\]\n… \[not fully searched: /,
       "grep may correctly reach either its entry or wall-clock budget first",
     );
 
@@ -5102,6 +5102,121 @@ test("edit_file explains a failed match that includes read_file line numbers", a
       edit.execute("edit", { path: "a.txt", old_string, new_string: "x" });
     await assert.rejects(attempt("1\tone\n2\ttwo"), /Leave out the line numbers/);
     await assert.rejects(attempt("missing"), /not found in a\.txt\.$/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a grep cut off inside a folder keeps the hits it already had there", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-partial-step-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "aa\n");
+    await fs.writeFile(path.join(root, "slow.txt"), `${"a".repeat(100_000)}!\n`);
+    await fs.mkdir(path.join(root, "zeta"));
+    await fs.writeFile(path.join(root, "zeta", "b.txt"), "aa\n");
+    assert.equal(
+      await foregroundText(root, "grep", { pattern: "^(a+)+$" }),
+      [
+        "a.txt:1: aa",
+        "… [search stopped after 4500 ms]",
+        `… [not fully searched: slow.txt, zeta${path.sep}; set path to search one]`,
+      ].join("\n"),
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("grep takes one file as its path and does not report a line after the final newline", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-file-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "one\n\nneedle\n");
+    await fs.writeFile(path.join(root, "b.txt"), "needle\n");
+    await fs.writeFile(path.join(root, "credentials.json"), "needle\n");
+    const subagent = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const parent = buildCodingTools(root).find((tool) => tool.name === "grep")!;
+    for (const grep of [parent, subagent]) {
+      const search = async (pattern: string) => {
+        const block = (await grep.execute("file", { pattern, path: "a.txt" })).content[0];
+        return block?.type === "text" ? block.text : "";
+      };
+      assert.equal(await search("needle"), "a.txt:3: needle");
+      assert.equal(await search("^$"), "a.txt:2: ");
+    }
+    await assert.rejects(
+      subagent.execute("file", { pattern: "needle", path: "credentials.json" }),
+      /credential files is disabled/,
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("subagent grep can be cancelled while it is matching", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-yield-"));
+  try {
+    await fs.writeFile(path.join(root, "dense.txt"), "ab\n".repeat(690_000));
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("stopped by the user")), 50);
+    try {
+      // An absolute anchor makes RE2 test every line, which takes seconds here.
+      await assert.rejects(
+        grep.execute("yield", { pattern: "\\A\\d" }, controller.signal),
+        /stopped by the user/,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("subagent searches release their patterns from the fixed RE2 heap", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-release-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "needle\n");
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    for (let round = 0; round < 600; round++) {
+      const block = (await grep.execute("release", { pattern: "needle|[a-z]{300}x" })).content[0];
+      assert.equal(block?.type === "text" ? block.text : "", "a.txt:1: needle");
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("grep results match a line-by-line RE2 search when blocks of lines are tested first", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-blocks-"));
+  try {
+    const lines = Array.from({ length: 5_000 }, (_, index) =>
+      index % 997 === 0 ? `Mark ${index}` : `filler ${index}`,
+    );
+    await fs.writeFile(path.join(root, "a.txt"), lines.join("\n"));
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const { RE2 } = createRequire(import.meta.url)("re2-wasm") as typeof import("re2-wasm");
+    for (const pattern of [
+      "[M]\\w+ \\d+$",
+      "^[M]",
+      "\\A[M]",
+      "[7]9\\z",
+      "(?-m)^[M]",
+      "(?i)MARK",
+      "[r]\\s[M]",
+      "[^filer\\d ]{3}",
+    ]) {
+      const regex = new RE2(pattern, "u");
+      const expected = lines.flatMap((line, index) =>
+        regex.test(line) ? [`a.txt:${index + 1}: ${line}`] : [],
+      );
+      const block = (await grep.execute("blocks", { pattern })).content[0];
+      assert.equal(
+        block?.type === "text" ? block.text : "",
+        expected.join("\n") || "[no matches]",
+        pattern,
+      );
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

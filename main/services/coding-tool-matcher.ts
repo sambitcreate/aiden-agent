@@ -45,17 +45,23 @@ parentPort.on('message', (msg) => {
       if (activeKind === 'glob') {
         parentPort.postMessage({ id: msg.id, result: activeGlobStep(msg.request) });
       } else if (activeKind === 'grep') {
-        const hits = [];
         const { texts, limit } = msg.request;
-        for (let text = 0; text < texts.length && hits.length < limit; text++) {
+        let found = 0;
+        for (let text = 0; text < texts.length && found < limit; text++) {
+          const hits = [];
           const lines = texts[text].split('\\n');
-          for (let i = 0; i < lines.length && hits.length < limit; i++) {
+          // A final newline ends the last line; it does not start another.
+          if (lines[lines.length - 1] === '') lines.pop();
+          for (let i = 0; i < lines.length && found < limit; i++) {
             if (activeRegex.test(lines[i])) {
+              found++;
               hits.push({ text, line: i + 1, preview: lines[i].trim().slice(0, 200) });
             }
           }
+          // Sent per text, so they survive if a later text runs out of time.
+          if (hits.length) parentPort.postMessage({ id: msg.id, hits });
         }
-        parentPort.postMessage({ id: msg.id, result: hits });
+        parentPort.postMessage({ id: msg.id });
       } else {
         parentPort.postMessage({ id: msg.id, error: 'Matcher is not initialized.' });
       }
@@ -80,16 +86,25 @@ export interface CodingGrepHit {
   preview: string;
 }
 
-/** Whole texts go to the worker: copying one string is far cheaper than copying its lines. */
+/**
+ * Whole texts go to the worker: copying one string is far cheaper than copying
+ * its lines. `hits` fills up text by text and is also the result; pass one in to
+ * keep what was found when the search is cut off.
+ */
 export function withCodingToolMatcher<T>(
   kind: "grep",
   pattern: string,
   deadline: number,
   signal: AbortSignal | undefined,
-  run: (match: (texts: string[], limit: number) => Promise<CodingGrepHit[]>) => Promise<T>,
+  run: (
+    match: (texts: string[], limit: number, hits?: CodingGrepHit[]) => Promise<CodingGrepHit[]>,
+  ) => Promise<T>,
 ): Promise<T> {
   return withWorker(kind, pattern, deadline, signal, (send) =>
-    run((texts, limit) => send({ texts, limit }) as Promise<CodingGrepHit[]>),
+    run(async (texts, limit, hits = []) => {
+      await send({ texts, limit }, hits);
+      return hits;
+    }),
   );
 }
 
@@ -209,7 +224,10 @@ async function withWorker<T>(
   pattern: string,
   deadline: number,
   signal: AbortSignal | undefined,
-  run: (send: (request?: unknown) => Promise<unknown>, ready: unknown) => Promise<T>,
+  run: (
+    send: (request: unknown, hits?: CodingGrepHit[]) => Promise<unknown>,
+    ready: unknown,
+  ) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted();
   if (activeMatchers >= MAX_ACTIVE_MATCHERS) {
@@ -262,6 +280,7 @@ async function withWorker<T>(
     payload:
       | { type: "init"; kind: "grep" | "glob"; pattern: string }
       | { type: "step"; request: unknown },
+    hits?: CodingGrepHit[],
   ) =>
     new Promise<unknown>((resolve, reject) => {
       if (failure) return reject(failure);
@@ -283,8 +302,17 @@ async function withWorker<T>(
         tainted = true;
         finish(signal?.reason ?? new Error("File search cancelled."));
       };
-      const message = (reply: { id?: number; error?: string; result: unknown }) => {
+      const message = (reply: {
+        id?: number;
+        error?: string;
+        hits?: CodingGrepHit[];
+        result?: unknown;
+      }) => {
         if (reply.id !== requestId) return;
+        if (reply.hits) {
+          hits?.push(...reply.hits);
+          return;
+        }
         finish(
           reply.error
             ? new Error(
@@ -305,7 +333,7 @@ async function withWorker<T>(
     });
   try {
     const ready = await sendRequest({ type: "init", kind, pattern });
-    return await run((request) => sendRequest({ type: "step", request }), ready);
+    return await run((request, hits) => sendRequest({ type: "step", request }, hits), ready);
   } finally {
     clearTimeout(lifetimeTimer);
     signal?.removeEventListener("abort", abortWorker);
