@@ -1,11 +1,8 @@
-import { isSubagentRunStoreGeneration as safeGeneration } from "./subagent-run-store-io.js";
 import { hasExactKeys, isRecord } from "../../shared/guards.js";
 import { createHash } from "node:crypto";
 import { TextDecoder } from "node:util";
 import {
   adaptSubagentRunSnapshotV1ToV2,
-  isSafeSubagentIdentifier,
-  parseSubagentRunSnapshotV2,
   type SubagentRunSnapshotV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
@@ -73,83 +70,6 @@ export interface SubagentRunStoreV1CheckpointEvidenceV2 {
   sourceSha256: string;
 }
 
-function safeTimestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function parseMigration(value: unknown): SubagentRunMigrationV2 | undefined {
-  if (
-    !isRecord(value) ||
-    !hasExactKeys(value, [
-      "status",
-      "adapterVersion",
-      "source",
-      "sourceGeneration",
-      "sourceSha256",
-      "migratedAt",
-    ]) ||
-    (value.status !== "prepared" && value.status !== "committed") ||
-    value.adapterVersion !== MIGRATION_ADAPTER_VERSION ||
-    (value.source !== "missing" && value.source !== "v1") ||
-    !safeGeneration(value.sourceGeneration) ||
-    typeof value.sourceSha256 !== "string" ||
-    !/^[a-f0-9]{64}$/u.test(value.sourceSha256) ||
-    !safeTimestamp(value.migratedAt) ||
-    (value.source === "missing" && value.sourceGeneration !== "missing") ||
-    (value.source === "v1" && value.sourceGeneration === "missing")
-  ) {
-    return undefined;
-  }
-  return {
-    status: value.status,
-    adapterVersion: MIGRATION_ADAPTER_VERSION,
-    source: value.source,
-    sourceGeneration: value.sourceGeneration,
-    sourceSha256: value.sourceSha256,
-    migratedAt: value.migratedAt,
-  };
-}
-
-function parseManifest(value: unknown): SubagentPrivateRunManifestV2 | undefined {
-  if (
-    !isRecord(value) ||
-    !hasExactKeys(value, [
-      "version",
-      "provenance",
-      "runId",
-      "generationId",
-      "childId",
-      "chatId",
-      "workspaceId",
-      "task",
-      "reusableAuthority",
-    ]) ||
-    value.version !== STORE_VERSION_V2 ||
-    value.provenance !== "v1_import" ||
-    ![value.runId, value.generationId, value.childId, value.chatId, value.workspaceId].every(
-      isSafeSubagentIdentifier,
-    ) ||
-    typeof value.task !== "string" ||
-    value.task.trim().length === 0 ||
-    value.task.length > 8_000 ||
-    value.task.includes("\0") ||
-    value.reusableAuthority !== false
-  ) {
-    return undefined;
-  }
-  return {
-    version: STORE_VERSION_V2,
-    provenance: "v1_import",
-    runId: value.runId as string,
-    generationId: value.generationId as string,
-    childId: value.childId as string,
-    chatId: value.chatId as string,
-    workspaceId: value.workspaceId as string,
-    task: value.task,
-    reusableAuthority: false,
-  };
-}
-
 export function parseSubagentRunDatabaseV2(value: unknown): SubagentRunDatabaseV2 | undefined {
   if (
     !isRecord(value) ||
@@ -163,69 +83,31 @@ export function parseSubagentRunDatabaseV2(value: unknown): SubagentRunDatabaseV
       "effects",
       "pendingChatDeletions",
       "deletionTransactions",
-    ]) ||
-    value.version !== STORE_VERSION_V2 ||
-    !Number.isSafeInteger(value.storeRevision) ||
-    (value.storeRevision as number) < 1 ||
-    !Array.isArray(value.snapshots) ||
-    !Array.isArray(value.manifests) ||
-    value.snapshots.length > 512 ||
-    value.manifests.length !== value.snapshots.length ||
-    !Array.isArray(value.approvals) ||
-    value.approvals.length !== 0 ||
-    !Array.isArray(value.effects) ||
-    value.effects.length !== 0 ||
-    !Array.isArray(value.pendingChatDeletions) ||
-    !Array.isArray(value.deletionTransactions) ||
-    value.deletionTransactions.length !== 0
+    ])
   ) {
     return undefined;
   }
-  const migration = parseMigration(value.migration);
-  const snapshots = value.snapshots.map(parseSubagentRunSnapshotV2);
-  const manifests = value.manifests.map(parseManifest);
-  if (
-    !migration ||
-    snapshots.some((snapshot) => snapshot === undefined) ||
-    manifests.some((manifest) => manifest === undefined) ||
-    value.pendingChatDeletions.length > 512 ||
-    value.pendingChatDeletions.some((chatId) => !isSafeSubagentIdentifier(chatId)) ||
-    new Set(value.pendingChatDeletions).size !== value.pendingChatDeletions.length
-  ) {
+  const parsed = parseMutableSubagentRunDatabaseV2(value);
+  if (!parsed || parsed.approvals.length !== 0 || parsed.effects.length !== 0) {
     return undefined;
   }
-  const parsedSnapshots = snapshots as SubagentRunSnapshotV2[];
-  const parsedManifests = manifests as SubagentPrivateRunManifestV2[];
-  const pendingChatDeletions = value.pendingChatDeletions as string[];
-  const snapshotByRun = new Map(parsedSnapshots.map((snapshot) => [snapshot.runId, snapshot]));
+  const manifests = parsed.manifests;
   if (
-    snapshotByRun.size !== parsedSnapshots.length ||
-    new Set(parsedManifests.map(({ runId }) => runId)).size !== parsedManifests.length ||
-    parsedManifests.some((manifest) => {
-      const snapshot = snapshotByRun.get(manifest.runId);
-      return (
-        !snapshot ||
-        snapshot.generationId !== manifest.generationId ||
-        snapshot.childId !== manifest.childId ||
-        snapshot.chatId !== manifest.chatId ||
-        snapshot.workspaceId !== manifest.workspaceId ||
-        snapshot.taskPreview !== manifest.task ||
-        snapshot.authorityRevision !== 0
-      );
-    }) ||
-    parsedSnapshots.some(({ chatId }) => pendingChatDeletions.includes(chatId))
+    !manifests.every(
+      (manifest): manifest is SubagentPrivateRunManifestV2 => manifest.provenance === "v1_import",
+    )
   ) {
     return undefined;
   }
   return {
-    version: STORE_VERSION_V2,
-    storeRevision: value.storeRevision as number,
-    migration,
-    snapshots: parsedSnapshots,
-    manifests: parsedManifests,
+    version: parsed.version,
+    storeRevision: parsed.storeRevision,
+    migration: parsed.migration,
+    snapshots: parsed.snapshots,
+    manifests,
     approvals: [],
     effects: [],
-    pendingChatDeletions: [...pendingChatDeletions],
+    pendingChatDeletions: parsed.pendingChatDeletions,
     deletionTransactions: [],
   };
 }
