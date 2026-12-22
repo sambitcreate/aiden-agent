@@ -16,6 +16,7 @@ import { createBotRoutinesTool, type BotRoutinesToolDependencies } from "../bot-
 import { formatBotRoutineTriggerLabel } from "../../../renderer/shared/bot-routine-trigger.js";
 import type { BotEventRoutine, BotEventRoutineStore } from "../bot-routine-events/store.js";
 import { botRoutineTaskIdOf } from "../scheduled-bot-routines.js";
+import type { ForegroundReadOperations } from "../foreground-read-scope.js";
 import { createShareImageTool } from "../share-image-tool.js";
 import type { Attachment } from "../types.js";
 import {
@@ -90,12 +91,23 @@ export function suggestConnectionCandidate(
  */
 export function shareImageCandidate(
   authority: Readonly<BotRuntimeEffectiveAuthority>,
+  options?: {
+    ownerKey?: string;
+    foregroundReads?: ForegroundReadOperations;
+    readTimeoutMs?: number;
+  },
 ): BotToolCandidate {
+  const ownerKey = options?.ownerKey ?? (authority.botId ? `bot:${authority.botId}` : undefined);
   const build = (share: (attachment: Attachment) => void) =>
     createShareImageTool({
       workspaceRoot: authority.workingDirectory,
       expectedWorkspaceIdentity: authority.managedHome.incarnation,
       scopeToWorkspace: true,
+      ownerKey,
+      ...(options?.foregroundReads !== undefined
+        ? { foregroundReads: options.foregroundReads }
+        : {}),
+      ...(options?.readTimeoutMs !== undefined ? { readTimeoutMs: options.readTimeoutMs } : {}),
       share,
     });
   return {

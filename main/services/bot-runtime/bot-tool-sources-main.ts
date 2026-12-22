@@ -576,10 +576,12 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
 
       // A routine's own files must not fire its folder trigger again.
       const boundFileLocations = await botFileLocations(admission);
+      const botOwnerKey = `bot:${botId}`;
       tools.push(
         ...botFileCandidates(boundFileLocations, {
           routine: routineRun || peerRun,
           recordOwnWrite: (written) => botOwnWrites.record(botId, written),
+          ownerKey: botOwnerKey,
           ...(authority.accessMode === "custom" && authority.files.mode === "scoped"
             ? {
                 runAccess: {
@@ -605,7 +607,9 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
             : {}),
         }),
       );
-      if (authority.files.botHome) tools.push(shareImageCandidate(authority));
+      if (authority.files.botHome) {
+        tools.push(shareImageCandidate(authority, { ownerKey: botOwnerKey }));
+      }
       if (authority.shell.enabled) {
         const shell = buildPinnedCodingTools(authority.workingDirectory).find(
           ({ name }) => name === "run_command",
