@@ -1,8 +1,7 @@
 // The searchable model list: a filter field, pinned and recent groups, one row
 // per model with its Pin toggle, a Show more row, and the read-only detail
-// card that sits beside it. Shared by the Bot chat's model picker, the
-// composer's model popover (its "Other models" and reassign sub-view) and the
-// Agent Slider editor's model chooser.
+// card that sits beside it. Shared by the composer's model popover (its "Other
+// models" and reassign sub-view) and the Agent Slider editor's model chooser.
 
 import * as React from "react";
 import {

@@ -744,7 +744,7 @@ test("planMacE2E covers Picture in Picture, Settings model picker, and Live surf
 
   for (const [changed, expectedSpec] of [
     ["main/services/browser/pip-feed.ts", "browser-throttling.spec.ts"],
-    ["renderer/components/model-picker.tsx", "settings-model-picker.spec.ts"],
+    ["renderer/components/model-list-panel.tsx", "settings-model-picker.spec.ts"],
     ["renderer/shared/assistant.ts", "assistant-scheduled-profile.spec.ts"],
   ]) {
     const e2e = selectRelatedE2ESpecs({ changedPaths: [changed], specs, map });
