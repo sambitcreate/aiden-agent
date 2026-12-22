@@ -162,17 +162,19 @@ function base64Encode(value: string): string {
   return output;
 }
 
-function expandSecretForms(raw: string): string[] {
+function expandSecretForms(raw: string, minFormLength = MIN_REGISTERED_SECRET_LENGTH): string[] {
+  const effectiveMinLength = Math.max(1, minFormLength);
+  if (raw.length < effectiveMinLength) return [];
   const forms = new Set<string>([raw]);
   const jsonEscaped = JSON.stringify(raw).slice(1, -1);
-  if (jsonEscaped.length >= MIN_REGISTERED_SECRET_LENGTH) forms.add(jsonEscaped);
+  if (jsonEscaped.length >= effectiveMinLength) forms.add(jsonEscaped);
   let uriEncoded: string | undefined;
   try {
     uriEncoded = encodeURIComponent(raw);
   } catch {
     // Lone surrogates cannot be URI-encoded; the raw form still matches.
   }
-  if (uriEncoded !== undefined && uriEncoded.length >= MIN_REGISTERED_SECRET_LENGTH) {
+  if (uriEncoded !== undefined && uriEncoded.length >= effectiveMinLength) {
     forms.add(uriEncoded);
   }
   let queryEncoded: string | undefined;
@@ -181,36 +183,87 @@ function expandSecretForms(raw: string): string[] {
   } catch {
     queryEncoded = undefined;
   }
-  if (queryEncoded !== undefined && queryEncoded.length >= MIN_REGISTERED_SECRET_LENGTH) {
+  if (queryEncoded !== undefined && queryEncoded.length >= effectiveMinLength) {
     forms.add(queryEncoded);
   }
   const base64 = base64Encode(raw);
-  if (base64.length >= MIN_REGISTERED_SECRET_LENGTH) {
+  if (base64.length >= effectiveMinLength) {
     forms.add(base64);
     const base64url = base64.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
-    if (base64url.length >= MIN_REGISTERED_SECRET_LENGTH) forms.add(base64url);
+    if (base64url.length >= effectiveMinLength) forms.add(base64url);
   }
   return [...forms];
 }
 
-function getCompiledSecretEntries(): readonly CompiledSecretEntry[] {
-  if (compiledSecretEntries !== undefined) return compiledSecretEntries;
+function compileSecretEntries(
+  rawSecrets: Iterable<string>,
+  minFormLength = MIN_REGISTERED_SECRET_LENGTH,
+): readonly CompiledSecretEntry[] {
   const allForms = new Set<string>();
-  for (const group of secretGroups.values()) {
-    for (const raw of group) {
-      for (const form of expandSecretForms(raw)) {
-        allForms.add(form);
-      }
+  for (const raw of rawSecrets) {
+    for (const form of expandSecretForms(raw, minFormLength)) {
+      allForms.add(form);
     }
   }
   const sorted = [...allForms].sort(
     (left, right) => right.length - left.length || left.localeCompare(right),
   );
-  compiledSecretEntries = sorted.map((literal) => ({
+  return sorted.map((literal) => ({
     literal,
     ...(literal.includes("%") ? { percentPattern: percentEncodedPattern(literal) } : {}),
   }));
+}
+
+function applyCompiledSecretEntries(
+  text: string,
+  entries: readonly CompiledSecretEntry[],
+  placeholder: string,
+): string {
+  if (!text || entries.length === 0) return text;
+  let redacted = text;
+  for (const entry of entries) {
+    if (redacted.includes(entry.literal)) {
+      redacted = redacted.split(entry.literal).join(placeholder);
+    }
+    if (entry.percentPattern) {
+      redacted = redacted.replace(entry.percentPattern, () => placeholder);
+    }
+  }
+  return redacted;
+}
+
+function getCompiledSecretEntries(): readonly CompiledSecretEntry[] {
+  if (compiledSecretEntries !== undefined) return compiledSecretEntries;
+  const allRawSecrets: string[] = [];
+  for (const group of secretGroups.values()) {
+    for (const raw of group) {
+      allRawSecrets.push(raw);
+    }
+  }
+  compiledSecretEntries = compileSecretEntries(allRawSecrets, MIN_REGISTERED_SECRET_LENGTH);
   return compiledSecretEntries;
+}
+
+export interface CreateSecretRedactorOptions {
+  /** Placeholder replacing matched secret forms. Default: `"[REDACTED]"`. */
+  placeholder?: string;
+  /** Minimum length required for raw and expanded secret forms. Default: `8`. */
+  minFormLength?: number;
+}
+
+/**
+ * Compile an isolated secret-redaction closure for `rawSecrets` without reading
+ * or mutating the module-level runtime secret registry.
+ */
+export function createSecretRedactor(
+  rawSecrets: Iterable<string>,
+  options: CreateSecretRedactorOptions = {},
+): (text: string) => string {
+  const placeholder = options.placeholder ?? "[REDACTED]";
+  const minFormLength = options.minFormLength ?? MIN_REGISTERED_SECRET_LENGTH;
+  const entries = compileSecretEntries(rawSecrets, minFormLength);
+  if (entries.length === 0) return (text: string) => text;
+  return (text: string) => applyCompiledSecretEntries(text, entries, placeholder);
 }
 
 /**
@@ -267,18 +320,7 @@ export function replaceSecretGroup(
 /** Replace every registered runtime secret form in `text` with `placeholder`. */
 export function redactRegisteredSecrets(text: string, placeholder: string): string {
   if (!text || secretGroups.size === 0) return text;
-  const entries = getCompiledSecretEntries();
-  if (entries.length === 0) return text;
-  let redacted = text;
-  for (const entry of entries) {
-    if (redacted.includes(entry.literal)) {
-      redacted = redacted.split(entry.literal).join(placeholder);
-    }
-    if (entry.percentPattern) {
-      redacted = redacted.replace(entry.percentPattern, () => placeholder);
-    }
-  }
-  return redacted;
+  return applyCompiledSecretEntries(text, getCompiledSecretEntries(), placeholder);
 }
 
 /** Credential shapes that are unambiguous wherever they appear. */

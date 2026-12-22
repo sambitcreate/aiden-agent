@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { createSecretRedactor } from "../../shared/redaction.js";
 import type { McpOAuthSession } from "../mcp-oauth-session.js";
 
 const REVISION = /^[a-f0-9]{64}$/u;
@@ -361,35 +362,11 @@ function uniqueRawSecrets(values: readonly unknown[]): string[] {
   return raw;
 }
 
-function secretValues(raw: readonly string[]): string[] {
-  const forms = raw.flatMap((value) => {
-    const queryEncoded = new URLSearchParams([["value", value]]).toString().slice("value=".length);
-    const base64 = Buffer.from(value, "utf8").toString("base64");
-    return [
-      value,
-      encodeURIComponent(value),
-      queryEncoded,
-      JSON.stringify(value).slice(1, -1),
-      base64,
-      base64.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, ""),
-    ];
-  });
-  return [...new Set(forms.filter(Boolean))].sort(
-    (left, right) => right.length - left.length || left.localeCompare(right),
-  );
-}
-
 function redactorForRawSecrets(raw: readonly string[]): SubagentMcpCredentialRedactor {
-  const secrets = secretValues(raw);
-  const percentPatterns = [...new Set(secrets.filter((value) => value.includes("%")))]
-    .map(percentEncodedPattern)
-    .filter((pattern): pattern is RegExp => pattern !== undefined);
-  return (text: string) => {
-    let redacted = text;
-    for (const secret of secrets) redacted = redacted.split(secret).join(REDACTION);
-    for (const pattern of percentPatterns) redacted = redacted.replace(pattern, REDACTION);
-    return redacted;
-  };
+  return createSecretRedactor(raw, {
+    placeholder: REDACTION,
+    minFormLength: MIN_REDACTABLE_CREDENTIAL_CHARS,
+  });
 }
 
 /** Build a closure for OAuth tokens observed by the host transport. Raw values never leave it. */
@@ -429,35 +406,6 @@ export function createSubagentMcpOAuthTokenObserver(
     register(createSubagentMcpOAuthTokenRedactor(tokens));
     observed.add(fingerprint);
   };
-}
-
-function regexLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
-
-function percentEncodedPattern(value: string): RegExp | undefined {
-  let source = "";
-  let containsEscape = false;
-  for (let index = 0; index < value.length; index += 1) {
-    if (
-      value[index] === "%" &&
-      /^[0-9a-f]$/iu.test(value[index + 1] ?? "") &&
-      /^[0-9a-f]$/iu.test(value[index + 2] ?? "")
-    ) {
-      containsEscape = true;
-      const first = value[index + 1]!;
-      const second = value[index + 2]!;
-      const hex = (character: string) =>
-        /[a-f]/iu.test(character)
-          ? `[${character.toLowerCase()}${character.toUpperCase()}]`
-          : character;
-      source += `%${hex(first)}${hex(second)}`;
-      index += 2;
-    } else {
-      source += regexLiteral(value[index]!);
-    }
-  }
-  return containsEscape ? new RegExp(source, "gu") : undefined;
 }
 
 export function createSubagentMcpCredentialBoundary(
