@@ -3,7 +3,9 @@ import {
   getCurrentSystemPrompt,
   getSystemMessageText,
   renderSystemMessageUpdate,
+  type AssistantMessage,
   type SystemMessage,
+  type ToolCall,
   type ToolResultMessage,
   type UserMessage,
 } from "@earendil-works/pi-ai";
@@ -36,11 +38,33 @@ import { lookupPdfFilename } from "./generation-messages.js";
 import { extractPdfTextFromBase64ForPrompt } from "./pdf-extract.js";
 
 const TOOL_RESULT_TEXT_LIMIT_CHARS = 32_000;
+const TOOL_CALL_ARG_TEXT_LIMIT_CHARS = 2_000;
+const TOOL_CALL_ARG_TOTAL_LIMIT_CHARS = 4_000;
+const TOOL_CALL_ARG_COMPACT_STRING_CHARS = 200;
+const MAX_TOOL_ARG_DEPTH = 8;
+const LARGE_THINKING_SIGNATURE_CHARS = 512;
+const PRIORITY_TOOL_ARG_KEYS = new Set([
+  "path",
+  "file",
+  "filePath",
+  "filepath",
+  "target",
+  "command",
+  "url",
+  "name",
+  "id",
+]);
 const RECENT_TOOL_OUTPUT_BUDGET_TOKENS = 40_000;
 const MIN_RECENT_TOOL_RESULTS = 2;
 const RESPONSE_RESERVE_RATIO = 0.2;
 const SAFETY_RESERVE_RATIO = 0.05;
 const MIN_RESERVE_TOKENS = 1_024;
+const OMITTED_THINKING_TEXT = "[Prior reasoning omitted to stay within the model context window.]";
+const PLAIN_TEXT_THINKING_SIGNATURES = new Set([
+  "reasoning",
+  "reasoning_content",
+  "reasoning_text",
+]);
 const CONTEXT_FALLBACK_TEXT =
   "[Aiden context notice: The active conversation could not be safely retained within this model's context window. Explain that the user should retry with a larger-context model or fewer/lower-size attachments. Do not call tools for this notice.]";
 
@@ -104,6 +128,7 @@ export interface GenerationContextCompaction {
   inputBudgetTokens: number;
   truncatedToolResults: number;
   compactedToolResults: number;
+  reducedAssistantPayloads: number;
   removedHistoryMessages: number;
   removedCurrentTurnMessages: number;
   usedContextFallback: boolean;
@@ -121,6 +146,7 @@ export type GenerationEmergencyProjection =
       kind: "active_payload_reduced";
       truncatedToolResults: number;
       compactedToolResults: number;
+      reducedAssistantPayloads?: number;
       requiresDurableCheckpoint: false;
     }
   | {
@@ -625,6 +651,292 @@ function lastUserIndex(messages: AgentMessage[]): number {
   return -1;
 }
 
+function lastSummaryIndex(messages: AgentMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const role = messages[index]?.role;
+    if (role === "compactionSummary" || role === "branchSummary") return index;
+  }
+  return -1;
+}
+
+/**
+ * Start boundary for active-turn tool/batch reduction. Anchors on the latest
+ * user prompt or summary checkpoint (whichever comes last) so active-turn
+ * reduction never splices across a `compactionSummary`, falling back to any
+ * leading `system` prefix when neither is present.
+ */
+function activeTurnBoundaryIndex(messages: AgentMessage[]): number {
+  const anchor = Math.max(lastUserIndex(messages), lastSummaryIndex(messages));
+  if (anchor >= 0) return anchor;
+  let boundary = -1;
+  for (let index = 0; index < messages.length; index += 1) {
+    if (messages[index]?.role === "system") {
+      boundary = index;
+      continue;
+    }
+    break;
+  }
+  return boundary;
+}
+
+/**
+ * A retained assistant message from before a compaction checkpoint still holds
+ * pre-compaction provider usage, which no longer measures the compacted request.
+ */
+function hasCompactionAtOrAfterAnchor(
+  messages: readonly AgentMessage[],
+  anchorIndex: number,
+): boolean {
+  const anchor = messages[anchorIndex];
+  const anchorTimestamp =
+    anchor && "timestamp" in anchor && Number.isFinite(anchor.timestamp)
+      ? anchor.timestamp
+      : undefined;
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message?.role !== "compactionSummary") continue;
+    if (index > anchorIndex) return true;
+    if (index < anchorIndex) {
+      const summaryTimestamp =
+        "timestamp" in message && Number.isFinite(message.timestamp)
+          ? message.timestamp
+          : undefined;
+      if (
+        anchorTimestamp === undefined ||
+        summaryTimestamp === undefined ||
+        summaryTimestamp >= anchorTimestamp
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isSignedThinkingPart(part: AssistantMessage["content"][number]): boolean {
+  if (part.type !== "thinking") return false;
+  const signature = part.thinkingSignature?.trim();
+  return Boolean(signature && !PLAIN_TEXT_THINKING_SIGNATURES.has(signature));
+}
+
+function stripThinkingFromAssistant(
+  message: AssistantMessage,
+  includeSigned: boolean,
+): { message: AssistantMessage; stripped: boolean } {
+  let stripped = false;
+  let droppedLargeSignature = false;
+  const kept = message.content.filter((part) => {
+    if (part.type !== "thinking") return true;
+    if (!includeSigned && isSignedThinkingPart(part)) return true;
+    stripped = true;
+    if ((part.thinkingSignature?.length ?? 0) >= LARGE_THINKING_SIGNATURE_CHARS) {
+      droppedLargeSignature = true;
+    }
+    return false;
+  });
+  if (!stripped) return { message, stripped: false };
+  const hasRemainingPart = kept.some(
+    (part) =>
+      part.type === "toolCall" ||
+      part.type === "thinking" ||
+      (part.type === "text" && part.text.trim().length > 0),
+  );
+  const content: AssistantMessage["content"] = hasRemainingPart
+    ? kept
+    : [{ type: "text", text: OMITTED_THINKING_TEXT }];
+  const next: AssistantMessage = { ...message, content };
+  if (!droppedLargeSignature && estimateTokens(next) >= estimateTokens(message)) {
+    return { message, stripped: false };
+  }
+  return {
+    message: next,
+    stripped: true,
+  };
+}
+
+function compactContainerMarker(value: object, deep = false): string {
+  const serializedChars = safeJsonLength(value);
+  const prefix = deep ? "deeply nested " : "";
+  const label = Array.isArray(value)
+    ? `array of ${value.length.toLocaleString("en-US")} items`
+    : `object with ${Object.keys(value).length.toLocaleString("en-US")} keys`;
+  return serializedChars > 0
+    ? `[... ${prefix}${label} (${serializedChars.toLocaleString("en-US")} chars) compacted ...]`
+    : `[... ${prefix}${label} compacted ...]`;
+}
+
+function compactLargeToolArgValue(
+  value: unknown,
+  limitChars: number,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet(),
+  memo: WeakMap<object, { value: unknown; compacted: boolean }> = new WeakMap(),
+): { value: unknown; compacted: boolean } {
+  if (typeof value === "string") {
+    if (depth === 0 || value.length <= limitChars) return { value, compacted: false };
+    return { value: truncateText(value, limitChars), compacted: true };
+  }
+  if (!value || typeof value !== "object") {
+    return { value, compacted: false };
+  }
+  if (depth > MAX_TOOL_ARG_DEPTH) {
+    const serializedChars = safeJsonLength(value);
+    if (serializedChars > 0 && serializedChars <= 128) {
+      return { value, compacted: false };
+    }
+    return { value: compactContainerMarker(value, true), compacted: true };
+  }
+  if (ancestors.has(value)) {
+    return { value: "[... cyclic argument compacted ...]", compacted: true };
+  }
+  const cached = memo.get(value);
+  if (cached) return cached;
+
+  ancestors.add(value);
+  let result: { value: unknown; compacted: boolean };
+  try {
+    if (Array.isArray(value)) {
+      let compacted = false;
+      const next = value.map((item) => {
+        const reduced = compactLargeToolArgValue(item, limitChars, depth + 1, ancestors, memo);
+        if (reduced.compacted) compacted = true;
+        return reduced.value;
+      });
+      result = compacted ? { value: next, compacted: true } : { value, compacted: false };
+    } else {
+      let compacted = false;
+      const entries = Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+        const reduced = compactLargeToolArgValue(item, limitChars, depth + 1, ancestors, memo);
+        if (reduced.compacted) compacted = true;
+        return [key, reduced.value] as const;
+      });
+      result = compacted
+        ? { value: Object.fromEntries(entries), compacted: true }
+        : { value, compacted: false };
+    }
+  } finally {
+    ancestors.delete(value);
+  }
+  memo.set(value, result);
+  return result;
+}
+
+function isShortScalarArg(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    typeof value === "boolean" ||
+    typeof value === "number" ||
+    (typeof value === "string" && value.length <= TOOL_CALL_ARG_COMPACT_STRING_CHARS)
+  );
+}
+
+function compactToolCallArguments(
+  args: unknown,
+  limitChars = TOOL_CALL_ARG_TEXT_LIMIT_CHARS,
+  totalLimitChars = TOOL_CALL_ARG_TOTAL_LIMIT_CHARS,
+): { value: unknown; compacted: boolean } {
+  const leafReduced = compactLargeToolArgValue(args, limitChars);
+  const value = leafReduced.value;
+  let compacted = leafReduced.compacted;
+
+  if (!value || typeof value !== "object") {
+    return { value, compacted };
+  }
+  const serializedChars = safeJsonLength(value);
+  if (serializedChars <= totalLimitChars) {
+    return { value, compacted };
+  }
+
+  if (Array.isArray(value)) {
+    return {
+      value: [compactContainerMarker(value)],
+      compacted: true,
+    };
+  }
+
+  const record = { ...(value as Record<string, unknown>) };
+  const keys = Object.keys(record);
+  const measured = keys
+    .map((key) => ({
+      key,
+      size: safeJsonLength(record[key]) + key.length + 4,
+    }))
+    .sort((left, right) => right.size - left.size);
+
+  let remainingChars = serializedChars;
+  for (const { key, size } of measured) {
+    if (remainingChars <= totalLimitChars) break;
+    const item = record[key];
+    if (isShortScalarArg(item)) continue;
+    let replacement: unknown;
+    if (typeof item === "string") {
+      if (item.length <= TOOL_CALL_ARG_COMPACT_STRING_CHARS + 64) continue;
+      replacement = truncateText(item, TOOL_CALL_ARG_COMPACT_STRING_CHARS);
+    } else if (item && typeof item === "object") {
+      replacement = compactContainerMarker(item);
+    } else {
+      continue;
+    }
+    const replacementSize = safeJsonLength(replacement) + key.length + 4;
+    if (replacementSize < size) {
+      record[key] = replacement;
+      compacted = true;
+      remainingChars -= size - replacementSize;
+    }
+  }
+
+  const afterPhaseOneChars = safeJsonLength(record);
+  if (afterPhaseOneChars <= totalLimitChars) {
+    return { value: record, compacted };
+  }
+
+  const orderedKeys = [
+    ...keys.filter((key) => PRIORITY_TOOL_ARG_KEYS.has(key)),
+    ...keys.filter((key) => !PRIORITY_TOOL_ARG_KEYS.has(key)),
+  ];
+  const kept: Record<string, unknown> = {};
+  const reserveForSummary = 160;
+  let usedChars = 2;
+  let omittedKeys = 0;
+  for (const key of orderedKeys) {
+    const item = record[key];
+    const entryChars = safeJsonLength(item) + key.length + 5;
+    if (usedChars + entryChars + reserveForSummary <= totalLimitChars) {
+      kept[key] = item;
+      usedChars += entryChars;
+    } else {
+      omittedKeys += 1;
+    }
+  }
+  if (omittedKeys > 0) {
+    kept._compactedArgs = `[... ${omittedKeys.toLocaleString("en-US")} additional argument keys compacted ...]`;
+    return { value: kept, compacted: true };
+  }
+  return { value: record, compacted };
+}
+
+function compactCompletedToolCallsInAssistant(
+  message: AssistantMessage,
+  completedToolCallIds: ReadonlySet<string>,
+  limitChars = TOOL_CALL_ARG_TEXT_LIMIT_CHARS,
+): { message: AssistantMessage; compacted: boolean } {
+  let compacted = false;
+  const content = message.content.map((part) => {
+    if (part.type !== "toolCall" || !completedToolCallIds.has(part.id)) return part;
+    const reduced = compactToolCallArguments(part.arguments, limitChars);
+    if (!reduced.compacted) return part;
+    compacted = true;
+    return {
+      ...part,
+      arguments: reduced.value as ToolCall["arguments"],
+    };
+  });
+  return compacted
+    ? { message: { ...message, content }, compacted: true }
+    : { message, compacted: false };
+}
+
 export interface NextContextUsageProjection {
   contextTokens: number;
   messageTokens: number;
@@ -681,6 +993,8 @@ export function projectNextContextUsage(
     candidateAnchorIndex === null ? undefined : projected[candidateAnchorIndex];
   const anchorIndex =
     candidateAnchor?.role === "assistant" &&
+    candidateAnchorIndex !== null &&
+    !hasCompactionAtOrAfterAnchor(projected, candidateAnchorIndex) &&
     options.providerId !== undefined &&
     options.modelId !== undefined &&
     candidateAnchor.provider === options.providerId &&
@@ -872,10 +1186,9 @@ function replaceToolResult(messages: AgentMessage[], index: number): boolean {
 }
 
 function currentTurnToolResultIndexes(messages: AgentMessage[]): number[] {
-  const currentUser = lastUserIndex(messages);
-  if (currentUser < 0) return [];
+  const start = activeTurnBoundaryIndex(messages) + 1;
   const indexes: number[] = [];
-  for (let index = currentUser + 1; index < messages.length; index += 1) {
+  for (let index = start; index < messages.length; index += 1) {
     if (isToolResult(messages[index])) indexes.push(index);
   }
   return indexes;
@@ -909,10 +1222,9 @@ function removeOldestCurrentTurnBatches(
   usageAnchor: AgentMessage | undefined,
   overBudget: (candidate: AgentMessage[]) => boolean,
 ): number {
-  const currentUser = lastUserIndex(messages);
-  if (currentUser < 0) return 0;
+  const boundary = activeTurnBoundaryIndex(messages);
   const assistantIndexes: number[] = [];
-  for (let index = currentUser + 1; index < messages.length; index += 1) {
+  for (let index = boundary + 1; index < messages.length; index += 1) {
     if (messages[index]?.role === "assistant") assistantIndexes.push(index);
   }
   if (assistantIndexes.length <= 1) return 0;
@@ -1046,6 +1358,8 @@ export function compactGenerationContext(
       : retained[providerEstimate.lastUsageIndex];
   const usageAnchorIsCurrent =
     candidateUsageAnchor?.role === "assistant" &&
+    providerEstimate.lastUsageIndex !== null &&
+    !hasCompactionAtOrAfterAnchor(retained, providerEstimate.lastUsageIndex) &&
     options.providerId !== undefined &&
     options.modelId !== undefined &&
     candidateUsageAnchor.provider === options.providerId &&
@@ -1059,7 +1373,9 @@ export function compactGenerationContext(
     providerAwareTokens,
     estimatedMessageTokensBefore + staticTokens,
   );
-  const usageAnchor = usageAnchorIsCurrent ? candidateUsageAnchor : undefined;
+  let currentUsageAnchor: AgentMessage | undefined = usageAnchorIsCurrent
+    ? candidateUsageAnchor
+    : undefined;
   const estimatedPrefixTokens =
     !usageAnchorIsCurrent || providerEstimate.lastUsageIndex === null
       ? 0
@@ -1083,9 +1399,9 @@ export function compactGenerationContext(
   const estimatedTotalTokens = (candidate: AgentMessage[]) => {
     const estimatedMessages = transcriptMessageTokens(candidate, options);
     const heuristicTotal = staticTokens + estimatedMessages;
-    if (!usageAnchor) return Math.ceil(heuristicTotal);
+    if (!currentUsageAnchor) return Math.ceil(heuristicTotal);
 
-    const anchorIndex = candidate.indexOf(usageAnchor);
+    const anchorIndex = candidate.indexOf(currentUsageAnchor);
     if (anchorIndex < 0) {
       // Once the complete usage-bearing prefix is gone, Pi's provider
       // measurement no longer describes this outbound request.
@@ -1118,6 +1434,7 @@ export function compactGenerationContext(
       inputBudgetTokens,
       truncatedToolResults: 0,
       compactedToolResults: 0,
+      reducedAssistantPayloads: 0,
       removedHistoryMessages: 0,
       removedCurrentTurnMessages: 0,
       usedContextFallback: false,
@@ -1169,21 +1486,57 @@ export function compactGenerationContext(
   }
   let removedHistoryMessages = 0;
   let compactedToolResults = 0;
+  let reducedAssistantPayloads = 0;
   let removedCurrentTurnMessages = 0;
   let usedContextFallback = false;
+  const stripThinkingPass = (includeSignedInCurrentTurn: boolean) => {
+    const boundary = activeTurnBoundaryIndex(transformed);
+    for (let index = 0; index < transformed.length; index += 1) {
+      if (!overBudget()) break;
+      const message = transformed[index];
+      if (!message || message.role !== "assistant") continue;
+      const isPriorTurn = boundary >= 0 && index < boundary;
+      const hasToolCall = message.content.some((part) => part.type === "toolCall");
+      const includeSigned = isPriorTurn || (includeSignedInCurrentTurn && !hasToolCall);
+      const reduced = stripThinkingFromAssistant(message, includeSigned);
+      if (!reduced.stripped) continue;
+      if (message === currentUsageAnchor) currentUsageAnchor = reduced.message;
+      transformed[index] = reduced.message;
+      reducedAssistantPayloads += 1;
+      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+    }
+  };
+  const compactCompletedToolCallsPass = () => {
+    const completedIds = new Set<string>();
+    for (const message of transformed) {
+      if (isToolResult(message)) completedIds.add(message.toolCallId);
+    }
+    if (completedIds.size === 0) return;
+    for (let index = 0; index < transformed.length; index += 1) {
+      if (!overBudget()) break;
+      const message = transformed[index];
+      if (!message || message.role !== "assistant") continue;
+      const reduced = compactCompletedToolCallsInAssistant(message, completedIds);
+      if (!reduced.compacted) continue;
+      if (message === currentUsageAnchor) currentUsageAnchor = reduced.message;
+      transformed[index] = reduced.message;
+      reducedAssistantPayloads += 1;
+      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
+    }
+  };
 
   // Match OpenCode's preference for keeping the two newest user turns.
   if (overBudget()) {
     removedHistoryMessages += removeOldHistoricalTurns(
       transformed,
       2,
-      usageAnchor,
+      currentUsageAnchor,
       (candidate) => estimatedTotalTokens(candidate) > inputBudgetTokens,
     );
   }
 
   if (overBudget()) {
-    activeCosts = activeMessageCosts(transformed, usageAnchor);
+    activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
     const toolIndexes = currentTurnToolResultIndexes(transformed);
     const recentBudget = Math.min(
       RECENT_TOOL_OUTPUT_BUDGET_TOKENS,
@@ -1224,18 +1577,33 @@ export function compactGenerationContext(
       const start = Math.max(systemPrefixEnd, checkpointIndex >= 0 ? checkpointIndex + 1 : 0);
       const removed = currentUser - start;
       transformed.splice(start, removed);
-      if (activeCosts) activeCosts = activeMessageCosts(transformed, usageAnchor);
+      if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
       removedHistoryMessages += removed;
     }
+  }
+
+  // Strip reasoning blocks before dropping active tool-call batches: raw
+  // thinking text is redundant once tool calls or answers exist, and can
+  // dominate a single turn's budget. Preserve cryptographically signed current-
+  // turn thinking blocks on this pass.
+  if (overBudget()) {
+    stripThinkingPass(false);
+  }
+
+  // Compact oversized arguments on already-completed tool calls (such as a
+  // large file write payload) before deleting earlier active-turn batches or
+  // wiping recent tool results.
+  if (overBudget()) {
+    compactCompletedToolCallsPass();
   }
 
   if (overBudget()) {
     removedCurrentTurnMessages += removeOldestCurrentTurnBatches(
       transformed,
-      usageAnchor,
+      currentUsageAnchor,
       (candidate) => estimatedTotalTokens(candidate) > inputBudgetTokens,
     );
-    if (activeCosts) activeCosts = activeMessageCosts(transformed, usageAnchor);
+    if (activeCosts) activeCosts = activeMessageCosts(transformed, currentUsageAnchor);
   }
 
   // This is an extreme fallback for small-context local models: keep the latest
@@ -1254,6 +1622,12 @@ export function compactGenerationContext(
         if (replaceResult(index)) compactedToolResults += 1;
       }
     }
+  }
+
+  // Before abandoning the active conversation, drop any remaining signed
+  // thinking blocks on current-turn assistant messages without tool calls.
+  if (overBudget()) {
+    stripThinkingPass(true);
   }
 
   // Never knowingly pass an over-window request to the provider. When the
@@ -1280,11 +1654,12 @@ export function compactGenerationContext(
           removedHistoryMessages,
           requiresDurableCheckpoint: true,
         }
-      : truncatedToolResults > 0 || compactedToolResults > 0
+      : truncatedToolResults > 0 || compactedToolResults > 0 || reducedAssistantPayloads > 0
         ? {
             kind: "active_payload_reduced",
             truncatedToolResults,
             compactedToolResults,
+            reducedAssistantPayloads,
             requiresDurableCheckpoint: false,
           }
         : { kind: "none" };
@@ -1296,6 +1671,7 @@ export function compactGenerationContext(
     inputBudgetTokens,
     truncatedToolResults,
     compactedToolResults,
+    reducedAssistantPayloads,
     removedHistoryMessages,
     removedCurrentTurnMessages,
     usedContextFallback,

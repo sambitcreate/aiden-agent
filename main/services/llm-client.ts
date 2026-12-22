@@ -8863,6 +8863,7 @@ export const llmClient = {
                     inputBudgetTokens: result.inputBudgetTokens,
                     truncatedToolResults: result.truncatedToolResults,
                     compactedToolResults: result.compactedToolResults,
+                    reducedAssistantPayloads: result.reducedAssistantPayloads,
                     removedHistoryMessages: result.removedHistoryMessages,
                     removedCurrentTurnMessages: result.removedCurrentTurnMessages,
                     usedContextFallback: result.usedContextFallback,
