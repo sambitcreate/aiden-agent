@@ -706,6 +706,7 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
     "quickChatKeepOpenOnBlur",
     "botBubblesEnabled",
     "botBubblesFloatOverApps",
+    "notificationPreviews",
     "aidenLiveChatAccess",
     "aidenLiveChatAccessNoticeShown",
     "aidenLiveVoiceApprovals",
@@ -847,7 +848,11 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   ) {
     delete runtime.quickChatKeepOpenOnBlur;
   }
-  for (const key of ["botBubblesEnabled", "botBubblesFloatOverApps"] as const) {
+  for (const key of [
+    "botBubblesEnabled",
+    "botBubblesFloatOverApps",
+    "notificationPreviews",
+  ] as const) {
     if (settings[key] !== undefined && typeof settings[key] !== "boolean") delete runtime[key];
   }
   if (settings.webSearch !== undefined) {

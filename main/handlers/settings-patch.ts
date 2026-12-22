@@ -130,6 +130,7 @@ export function parseSettingsPatch(patch: unknown, platform: NodeJS.Platform): P
   strict("quickChatKeepOpenOnBlur", asBoolean, "Invalid Quick Chat blur setting.");
   strict("botBubblesEnabled", asBoolean, "Invalid Bot bubbles setting.");
   strict("botBubblesFloatOverApps", asBoolean, "Invalid Bot bubbles setting.");
+  strict("notificationPreviews", asBoolean, "Invalid notification previews setting.");
   Object.assign(next, parseAidenLiveSettingsPatch(p));
   strict("skillsEnabled", asBoolean, "Invalid skills enabled setting.");
   lenient("dictationAccelerator", asText);

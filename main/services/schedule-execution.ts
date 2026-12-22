@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
-import { Notification, app, ipcMain, logger } from "../platform.js";
+import { app, ipcMain, logger } from "../platform.js";
 import { reportChatMessageSent } from "./analytics/analytics-feature-reports.js";
 import { analyticsRunTrigger, analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
@@ -20,7 +20,7 @@ import {
   isSilentAssistantScheduleResponse,
   scheduledTaskGenerationMode,
 } from "./schedule-guard.js";
-import { showScheduledNotification } from "./schedule-notification.js";
+import { postOsNotification } from "./os-notification-main.js";
 import {
   createScheduledNotificationGate,
   formatScheduledDigestBody,
@@ -177,17 +177,24 @@ function reportScheduledTaskRan(
   });
 }
 
-function deliverOsNotification(
+async function deliverOsNotification(
   task: Pick<ScheduledTask, "name" | "notify">,
   body: string,
   chatId: string | undefined,
-): void {
-  showScheduledNotification(task as ScheduledTask, body, chatId, {
-    isSupported: () => Notification.isSupported(),
-    create: (options) => new Notification(options),
-    openChat: async (id) => {
-      await requestAppPath(`/chat/${encodeURIComponent(id)}`);
-    },
+): Promise<void> {
+  if (!task.notify) return;
+  await postOsNotification({
+    title: task.name,
+    body,
+    category: "scheduled_task",
+    titleFallback: "Scheduled task",
+    ...(chatId
+      ? {
+          onClick: async () => {
+            await requestAppPath(`/chat/${encodeURIComponent(chatId)}`);
+          },
+        }
+      : {}),
     onError: (stage) => {
       // Native errors can include notification content; retain only the phase.
       logger.warn("schedule", `Scheduled notification ${stage} failed.`);
@@ -235,7 +242,7 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
             ? formatScheduledDigestBody(items)
             : `${items.length} task updates while you were away`;
         const chatId = items.length === 1 ? items[0]!.chatId : undefined;
-        deliverOsNotification({ name: title, notify: true }, body, chatId);
+        void deliverOsNotification({ name: title, notify: true }, body, chatId);
       },
       onError: () => {
         logger.warn("schedule", "Scheduled notification digest failed.");
@@ -251,7 +258,7 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
     if (!task.notify) return;
     const gate = getNotificationGate();
     if (!gate) {
-      deliverOsNotification(task, body, chatId);
+      await deliverOsNotification(task, body, chatId);
       return;
     }
     try {
@@ -262,7 +269,7 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
         ...(chatId !== undefined ? { chatId } : {}),
       });
       if (decision.kind === "now") {
-        deliverOsNotification(task, body, chatId);
+        await deliverOsNotification(task, body, chatId);
       }
     } catch {
       logger.warn("schedule", "Scheduled notification delivery failed.");
