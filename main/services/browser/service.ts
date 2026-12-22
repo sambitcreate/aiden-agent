@@ -11,6 +11,14 @@ import {
 import { BrowserPrivateSession } from "./private-session.js";
 import { showItemInFolderWithFallback } from "../reveal-in-folder.js";
 import { BrowserBackgroundThrottling } from "./background-throttling.js";
+import {
+  BROWSER_IDLE_PROBE_WORLD_ID,
+  BROWSER_IDLE_UNSENT_PROBE_TIMEOUT_MS,
+  BROWSER_IDLE_UNSENT_TEXT_EXPRESSION,
+  BrowserIdleLifecycle,
+  evaluateIdleTabEligibility,
+  type IdleTabEligibility,
+} from "./idle-lifecycle.js";
 import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed, PipSchedulingLease } from "./pip-feed.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -324,6 +332,23 @@ interface LiveTab {
   };
   /** A released document was never inspected. Later plaintext reads cannot recover its history. */
   heldFieldObservationLost?: true;
+  /** Epoch timestamp (ms) of the last user or agent activity on this tab. */
+  lastActiveAt: number;
+  /** Whether Chromium's page lifecycle is currently frozen via CDP. */
+  frozen: boolean;
+  /** WebContents IDs of open child popups spawned by this tab via `did-create-window`. */
+  openPopups: Set<number>;
+}
+interface SleepingTab {
+  state: BrowserTab;
+  queue: BrowserActionQueue;
+  bounds?: BrowserBounds;
+  floatingViewport?: BrowserTab["viewport"];
+  navigationSequence: number;
+  committedNavigation: number;
+  referenceGeneration: number;
+  heldFieldObservationLost?: true;
+  lastActiveAt: number;
 }
 
 const ACTIONS_AGENT = new Set([
@@ -405,6 +430,8 @@ function boundedBounds(value: BrowserBounds): BrowserBounds {
 export class BrowserService {
   private readonly workspaces = new Map<string, WorkspaceBrowser>();
   private readonly tabs = new Map<string, LiveTab>();
+  private readonly sleepingTabs = new Map<string, SleepingTab>();
+  private readonly idleLifecycle: BrowserIdleLifecycle;
   private readonly popupOwners = new Map<
     number,
     { workspaceId: string; ownerDocumentId: string }
@@ -425,6 +452,43 @@ export class BrowserService {
     this.browserSession("incognito"),
   );
   private persistence: Promise<unknown> = Promise.resolve();
+
+  constructor() {
+    this.idleLifecycle = new BrowserIdleLifecycle({
+      listTabs: () =>
+        [...this.tabs.values()].map((tab) => {
+          const eligibility = this.idleEligibility(tab);
+          return {
+            id: tab.state.id,
+            lastActiveAt: tab.lastActiveAt,
+            frozen: tab.frozen,
+            canFreeze: eligibility.canFreeze,
+            canUnload: eligibility.canUnload,
+          };
+        }),
+      canFreeze: (tabId) => {
+        const tab = this.tabs.get(tabId);
+        return tab ? this.idleEligibility(tab).canFreeze : false;
+      },
+      canUnload: (tabId) => {
+        const tab = this.tabs.get(tabId);
+        return tab ? this.idleEligibility(tab).canUnload : false;
+      },
+      hasUnsentText: async (tabId) => {
+        const tab = this.tabs.get(tabId);
+        return tab ? this.hasUnsentText(tab) : false;
+      },
+      freezeTab: async (tabId) => {
+        const tab = this.tabs.get(tabId);
+        if (tab) await this.freezeTab(tab);
+      },
+      unloadTab: async (tabId) => {
+        const tab = this.tabs.get(tabId);
+        if (tab) this.unloadTab(tab);
+      },
+    });
+    this.idleLifecycle.start();
+  }
 
   private storagePath(): string {
     return path.join(app.getPath("userData"), "browser", "state.json");
@@ -553,7 +617,9 @@ export class BrowserService {
       !["sign_in", "handoff", "takeover"].includes(hold.reason)
     )
       throw new Error("Invalid browser hold.");
-    const tab = this.tab(workspaceId, tabId);
+    const { tab } = this.ensureLiveTab(workspaceId, tabId);
+    tab.lastActiveAt = Date.now();
+    void this.thawTab(tab).catch(() => {});
     tab.hold = { holdId: hold.holdId, reason: hold.reason };
     tab.state.heldForPerson = { reason: hold.reason };
     tab.queue.interrupt();
@@ -576,6 +642,7 @@ export class BrowserService {
         tab.heldFieldObservationLost = true;
       tab.hold = undefined;
       delete tab.state.heldForPerson;
+      tab.lastActiveAt = Date.now();
       this.unwatchHeldFields(tab);
       tab.queue.interrupt();
       this.emit(workspaceId);
@@ -594,6 +661,8 @@ export class BrowserService {
         if (this.workspaces.has(workspaceId)) this.closeForWorkspace(workspaceId);
       for (const tab of [...this.tabs.values()])
         if (tab.state.profileId === profileId) this.close(tab);
+      for (const sleeping of [...this.sleepingTabs.values()])
+        if (sleeping.state.profileId === profileId) this.closeSleepingTab(sleeping);
       const partition = botBrowserPartition(botId);
       const botSession = this.sessions.get(partition) ?? session.fromPartition(partition);
       await botSession.clearStorageData();
@@ -630,6 +699,8 @@ export class BrowserService {
       if (this.workspaces.has(workspaceId)) this.closeForWorkspace(workspaceId);
     for (const tab of [...this.tabs.values()])
       if (tab.state.profileId === profileId) this.close(tab);
+    for (const sleeping of [...this.sleepingTabs.values()])
+      if (sleeping.state.profileId === profileId) this.closeSleepingTab(sleeping);
   }
   /** Whether Browser settings let agents use the browser (the global default; a Bot's browser follows it). */
   agentAccessDefaultAllowed(): boolean {
@@ -684,7 +755,8 @@ export class BrowserService {
   getBotState(workspaceId: string): BrowserState {
     const state = this.getState(workspaceId);
     state.tabs = state.tabs.map((tab) => {
-      if (!this.tabs.get(tab.id)?.heldFieldObservationLost) return tab;
+      if (!(this.tabs.get(tab.id) ?? this.sleepingTabs.get(tab.id))?.heldFieldObservationLost)
+        return tab;
       const { favicon: _favicon, error: _error, ...rest } = tab;
       return {
         ...rest,
@@ -704,7 +776,7 @@ export class BrowserService {
     this.mainWindow(workspaceId);
     const selected = tabId ?? this.workspace(workspaceId).state.activeTabId;
     if (!selected) throw new Error("Open a browser tab before reviewing this action.");
-    const tab = this.tab(workspaceId, selected);
+    const tab = this.tabOrSleeping(workspaceId, selected);
     if (
       presentationChatId &&
       tab.state.presentationChatId &&
@@ -731,8 +803,17 @@ export class BrowserService {
     target: BrowserProbeTarget,
     signal?: AbortSignal,
   ): Promise<BrowserFieldProbe | undefined> {
-    const tab = this.tab(workspaceId, tabId);
+    const { tab, initialLoad } = this.ensureLiveTab(workspaceId, tabId);
+    tab.lastActiveAt = Date.now();
     this.assertHeldFieldsObserved(tab);
+    if (initialLoad) {
+      try {
+        await browserDeadline(initialLoad, 15_000, signal);
+      } catch {
+        this.assertHeldFieldsObserved(tab);
+      }
+    }
+    await this.thawTab(tab, signal);
     let pick: string;
     if (target.focused) pick = "__aidenFocused().element";
     else if (target.x !== undefined && target.y !== undefined) {
@@ -858,16 +939,316 @@ export class BrowserService {
   private emitAll(): void {
     for (const id of this.workspaces.keys()) this.emit(id);
   }
-  private tab(workspaceId: string, id: string): LiveTab {
-    const tab = this.tabs.get(text(id, "browser tab ID", 200));
+  private tabOrSleeping(workspaceId: string, id: string): LiveTab | SleepingTab {
+    const tabId = text(id, "browser tab ID", 200);
+    const live = this.tabs.get(tabId);
     if (
-      !tab ||
-      tab.state.workspaceId !== workspaceId ||
-      tab.closing ||
-      tab.view.webContents.isDestroyed()
+      live &&
+      live.state.workspaceId === workspaceId &&
+      !live.closing &&
+      !live.view.webContents.isDestroyed()
     )
-      throw new Error("The requested browser tab is no longer available in this workspace.");
+      return live;
+    const sleeping = this.sleepingTabs.get(tabId);
+    if (sleeping && sleeping.state.workspaceId === workspaceId) return sleeping;
+    throw new Error("The requested browser tab is no longer available in this workspace.");
+  }
+  private ensureLiveTab(
+    workspaceId: string,
+    id: string,
+    options?: { skipInitialLoad?: boolean },
+  ): { tab: LiveTab; woken: boolean; initialLoad?: Promise<void> } {
+    const tabId = text(id, "browser tab ID", 200);
+    const live = this.tabs.get(tabId);
+    if (
+      live &&
+      live.state.workspaceId === workspaceId &&
+      !live.closing &&
+      !live.view.webContents.isDestroyed()
+    )
+      return { tab: live, woken: false };
+    const sleeping = this.sleepingTabs.get(tabId);
+    if (sleeping && sleeping.state.workspaceId === workspaceId) {
+      const woken = this.wakeTab(sleeping, options);
+      return {
+        tab: woken,
+        woken: true,
+        initialLoad: options?.skipInitialLoad ? undefined : woken.initialLoad,
+      };
+    }
+    throw new Error("The requested browser tab is no longer available in this workspace.");
+  }
+  private idleEligibility(tab: LiveTab): IdleTabEligibility {
+    const wc = tab.view.webContents;
+    const destroyed = wc.isDestroyed();
+    return evaluateIdleTabEligibility({
+      visible: tab.visible,
+      closing: tab.closing,
+      destroyed,
+      queueBusy: tab.queue.busy,
+      activeHosts: tab.activeHosts,
+      held: Boolean(tab.hold),
+      recording: Boolean(tab.recording),
+      pendingRecorder: Boolean(tab.pendingRecorder),
+      pip: Boolean(tab.pip),
+      grab: Boolean(tab.grab),
+      picking: Boolean(tab.picking),
+      audible: destroyed ? false : wc.isCurrentlyAudible(),
+      muted: destroyed ? false : wc.isAudioMuted(),
+      devToolsOpened: destroyed ? false : wc.isDevToolsOpened(),
+      openPopupCount: tab.openPopups.size,
+      url: (!destroyed && wc.getURL()) || tab.state.url,
+      pendingNavigationUrl: tab.pendingNavigationUrl,
+      hasPreviewReservation: Boolean(tab.previewNavigation),
+      isPreviewUrl: (url) => browserFileService.isPreviewUrl(url),
+    });
+  }
+  private async hasUnsentText(tab: LiveTab): Promise<boolean> {
+    const wc = tab.view.webContents;
+    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) return false;
+    try {
+      const result = await browserDeadline(
+        wc.executeJavaScriptInIsolatedWorld(
+          BROWSER_IDLE_PROBE_WORLD_ID,
+          [{ code: BROWSER_IDLE_UNSENT_TEXT_EXPRESSION }],
+          false,
+        ),
+        BROWSER_IDLE_UNSENT_PROBE_TIMEOUT_MS,
+      );
+      return result === true;
+    } catch {
+      return false;
+    }
+  }
+  private async freezeTab(tab: LiveTab): Promise<void> {
+    if (tab.frozen || !this.idleEligibility(tab).canFreeze) return;
+    const wc = tab.view.webContents;
+    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) return;
+    try {
+      if (!wc.debugger.isAttached()) {
+        tab.networkEnabled = false;
+        wc.debugger.attach("1.3");
+      }
+      await browserDeadline(
+        wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" }),
+        2_000,
+      );
+    } catch {
+      return;
+    }
+    if (!this.idleEligibility(tab).canFreeze) {
+      if (!tab.closing && !wc.isDestroyed() && wc.debugger.isAttached()) {
+        await browserDeadline(
+          wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" }),
+          2_000,
+        ).catch(() => {});
+      }
+      return;
+    }
+    tab.frozen = true;
+  }
+  private async thawTab(tab: LiveTab, signal?: AbortSignal): Promise<void> {
+    if (!tab.frozen) return;
+    tab.frozen = false;
+    const wc = tab.view.webContents;
+    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) return;
+    try {
+      if (!wc.debugger.isAttached()) {
+        tab.networkEnabled = false;
+        wc.debugger.attach("1.3");
+      }
+      await browserDeadline(
+        wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" }),
+        2_000,
+        signal,
+      );
+    } catch {
+      /* Thawing is best-effort; if the renderer is gone or closed, subsequent calls handle it. */
+    }
+  }
+  private unloadTab(tab: LiveTab): void {
+    if (!this.idleEligibility(tab).canUnload) return;
+    const workspace = this.workspaces.get(tab.state.workspaceId);
+    if (!workspace) return;
+    const wc = tab.view.webContents;
+    if (!wc.isDestroyed()) {
+      const currentUrl = wc.getURL();
+      if (currentUrl) tab.state.url = browserDisplayUrl(currentUrl);
+      const currentTitle = wc.getTitle();
+      if (currentTitle) tab.state.title = currentTitle;
+    }
+    Object.assign(tab.state, {
+      loading: false,
+      audible: false,
+      visible: false,
+      agentControlling: false,
+      recording: false,
+      grabbing: false,
+      pictureInPicture: false,
+      canGoBack: false,
+      canGoForward: false,
+    });
+    const sleeping: SleepingTab = {
+      state: tab.state,
+      queue: tab.queue,
+      bounds: tab.bounds,
+      floatingViewport: tab.floatingViewport,
+      navigationSequence: tab.navigationSequence,
+      committedNavigation: tab.committedNavigation,
+      referenceGeneration: tab.referenceGeneration,
+      heldFieldObservationLost: tab.heldFieldObservationLost,
+      lastActiveAt: tab.lastActiveAt,
+    };
+    this.sleepingTabs.set(tab.state.id, sleeping);
+    tab.closing = true;
+    tab.frozen = false;
+    this.unwatchHeldFields(tab);
+    this.finishPreviewNavigation(tab);
+    browserFileService.releaseConsumer(tab.state.id);
+    tab.backgroundThrottling.reset();
+    this.detach(tab);
+    this.cancelCrashRecovery(tab);
+    tab.refs.clear();
+    this.tabs.delete(tab.state.id);
+    if (!wc.isDestroyed()) {
+      tab.networkEnabled = false;
+      if (wc.debugger.isAttached()) wc.debugger.detach();
+      wc.close({ waitForBeforeUnload: false });
+    }
+    this.emit(tab.state.workspaceId);
+  }
+  private wakeTab(sleeping: SleepingTab, options?: { skipInitialLoad?: boolean }): LiveTab {
+    const workspaceId = sleeping.state.workspaceId;
+    const browserSession = this.browserSession(sleeping.state.profileId);
+    const view = new WebContentsView({
+      webPreferences: {
+        session: browserSession,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        webSecurity: true,
+        backgroundThrottling: true,
+      },
+    });
+    view.webContents.setUserAgent(browserSession.getUserAgent());
+    sleeping.state.crashed = false;
+    sleeping.state.error = undefined;
+    const tab: LiveTab = {
+      state: sleeping.state,
+      view,
+      queue: sleeping.queue,
+      backgroundThrottling: new BrowserBackgroundThrottling(view.webContents),
+      diagnostics: [],
+      network: [],
+      networkEnabled: false,
+      timeline: [],
+      refs: new Map(),
+      referenceGeneration: sleeping.referenceGeneration + 1,
+      bounds: sleeping.bounds,
+      floatingViewport: sleeping.floatingViewport,
+      visible: false,
+      activeHosts: 0,
+      closing: false,
+      expectedInputs: [],
+      crashTimes: [],
+      navigationSequence: sleeping.navigationSequence + 1,
+      committedNavigation: sleeping.committedNavigation + 1,
+      sensitiveFields: new SensitiveFieldMemory(),
+      fillMeasurements: new BrowserFillMeasurements(),
+      heldFieldObservationLost: sleeping.heldFieldObservationLost,
+      lastActiveAt: Date.now(),
+      frozen: false,
+      openPopups: new Set(),
+    };
+    this.sleepingTabs.delete(sleeping.state.id);
+    this.tabs.set(sleeping.state.id, tab);
+    view.setBounds(
+      tab.bounds ?? {
+        x: 0,
+        y: 0,
+        width: tab.state.viewport.width,
+        height: tab.state.viewport.height,
+      },
+    );
+    this.hide(tab);
+    this.observe(tab);
+    view.webContents.setZoomFactor(tab.state.zoom);
+    if (tab.state.muted) view.webContents.setAudioMuted(true);
+    if (!options?.skipInitialLoad) {
+      let normalized = "about:blank";
+      try {
+        normalized = browserUrl(tab.state.url || "about:blank");
+      } catch {
+        normalized = "about:blank";
+      }
+      tab.initialLoad = view.webContents
+        .loadURL(normalized)
+        .then(() => {
+          if (!tab.closing && view.webContents.getURL() === normalized)
+            return this.applyEmulation(tab);
+        })
+        .catch((error) => {
+          if (
+            !tab.closing &&
+            !String(error).includes("ERR_ABORTED") &&
+            (view.webContents.getURL() === normalized || view.webContents.getURL() === "")
+          ) {
+            tab.state.error = String(error);
+            this.emit(workspaceId);
+          }
+          throw error;
+        });
+      void tab.initialLoad.catch(() => {});
+    }
     return tab;
+  }
+  private closeSleepingTab(sleeping: SleepingTab): void {
+    if (!this.sleepingTabs.delete(sleeping.state.id)) return;
+    sleeping.queue.interrupt();
+    browserFileService.releaseConsumer(sleeping.state.id);
+    const workspace = this.workspaces.get(sleeping.state.workspaceId);
+    if (workspace) {
+      workspace.state.tabs = workspace.state.tabs.filter((t) => t.id !== sleeping.state.id);
+      const selectedByChat = pruneRememberedBrowserTab(
+        workspace.state.selectedTabIdByChat,
+        sleeping.state.id,
+      );
+      if (selectedByChat) workspace.state.selectedTabIdByChat = selectedByChat;
+      else delete workspace.state.selectedTabIdByChat;
+      if (workspace.state.activeTabId === sleeping.state.id) {
+        workspace.state.activeTabId =
+          workspace.state.tabs[workspace.state.tabs.length - 1]?.id ?? null;
+        const replacement = workspace.state.activeTabId
+          ? this.tabs.get(workspace.state.activeTabId)
+          : undefined;
+        const sleepingReplacement =
+          !replacement && workspace.state.activeTabId
+            ? this.sleepingTabs.get(workspace.state.activeTabId)
+            : undefined;
+        const target = replacement ?? sleepingReplacement;
+        if (
+          sleeping.state.floating &&
+          target &&
+          (!sleeping.state.presentationChatId ||
+            !target.state.presentationChatId ||
+            sleeping.state.presentationChatId === target.state.presentationChatId)
+        ) {
+          if (replacement) this.floating(replacement, true, false);
+          else if (sleepingReplacement) sleepingReplacement.state.floating = true;
+        }
+      }
+      this.emit(sleeping.state.workspaceId);
+    }
+    if (
+      this.profiles.find((profile) => profile.id === sleeping.state.profileId)?.kind ===
+        "incognito" &&
+      ![...this.tabs.values(), ...this.sleepingTabs.values()].some(
+        (t) => t.state.profileId === sleeping.state.profileId,
+      )
+    ) {
+      this.privateSession.clear();
+    }
   }
   private profile(id: string): BrowserProfile {
     if (this.deletingProfiles.has(id)) throw new Error("This browser profile is being deleted.");
@@ -1402,13 +1783,17 @@ export class BrowserService {
       });
       keepBrowserPopupWindowTitle(window);
       const popupId = window.webContents.id;
+      tab.openPopups.add(popupId);
       window.once("closed", () => {
         this.popupOwners.delete(popupId);
+        tab.openPopups.delete(popupId);
       });
       let pending: BrowserFileReservation | undefined;
       try {
         pending = browserFileService.reserveUrl(tab.state.workspaceId, details.url);
       } catch {
+        this.popupOwners.delete(popupId);
+        tab.openPopups.delete(popupId);
         window.destroy();
         return;
       }
@@ -1568,6 +1953,9 @@ export class BrowserService {
         committedNavigation: 0,
         sensitiveFields: new SensitiveFieldMemory(),
         fillMeasurements: new BrowserFillMeasurements(),
+        lastActiveAt: Date.now(),
+        frozen: false,
+        openPopups: new Set(),
       };
       this.tabs.set(state.id, tab);
       workspace.state.tabs.push(state);
@@ -1630,6 +2018,7 @@ export class BrowserService {
     tab.attached = undefined;
   }
   private hide(tab: LiveTab): void {
+    if (tab.visible) tab.lastActiveAt = Date.now();
     tab.visible = false;
     tab.presentedByChatId = undefined;
     tab.state.visible = false;
@@ -1709,7 +2098,10 @@ export class BrowserService {
     tab.visible = true;
     tab.presentedByChatId = presentingChatId;
     tab.state.visible = true;
-    void this.applyEmulation(tab).catch(() => {});
+    tab.lastActiveAt = Date.now();
+    void this.thawTab(tab)
+      .then(() => this.applyEmulation(tab))
+      .catch(() => {});
   }
   private close(tab: LiveTab): void {
     if (tab.closing) return;
@@ -1752,21 +2144,30 @@ export class BrowserService {
         const replacement = workspace.state.activeTabId
           ? this.tabs.get(workspace.state.activeTabId)
           : undefined;
+        const sleepingReplacement =
+          !replacement && workspace.state.activeTabId
+            ? this.sleepingTabs.get(workspace.state.activeTabId)
+            : undefined;
+        const target = replacement ?? sleepingReplacement;
         if (
           tab.state.floating &&
-          replacement &&
+          target &&
           (!tab.state.presentationChatId ||
-            !replacement.state.presentationChatId ||
-            tab.state.presentationChatId === replacement.state.presentationChatId)
-        )
-          this.floating(replacement, true, false);
+            !target.state.presentationChatId ||
+            tab.state.presentationChatId === target.state.presentationChatId)
+        ) {
+          if (replacement) this.floating(replacement, true, false);
+          else if (sleepingReplacement) sleepingReplacement.state.floating = true;
+        }
       }
       this.emit(tab.state.workspaceId);
     }
     // A Bot's profile (or one being deleted) is not in the person's list.
     if (
       this.profiles.find((profile) => profile.id === tab.state.profileId)?.kind === "incognito" &&
-      ![...this.tabs.values()].some((t) => t.state.profileId === tab.state.profileId)
+      ![...this.tabs.values(), ...this.sleepingTabs.values()].some(
+        (t) => t.state.profileId === tab.state.profileId,
+      )
     ) {
       this.privateSession.clear();
     }
@@ -1777,6 +2178,8 @@ export class BrowserService {
         this.cancelFileAcquisitions(workspaceId);
         for (const tab of [...this.tabs.values()])
           if (tab.state.workspaceId === workspaceId) this.close(tab);
+        for (const sleeping of [...this.sleepingTabs.values()])
+          if (sleeping.state.workspaceId === workspaceId) this.closeSleepingTab(sleeping);
         workspace.removeOwner?.();
         workspace.removeOwner = undefined;
         workspace.owner = undefined;
@@ -1795,6 +2198,8 @@ export class BrowserService {
     this.cancelFileAcquisitions(workspaceId);
     for (const tab of [...this.tabs.values()])
       if (tab.state.workspaceId === workspaceId) this.close(tab);
+    for (const sleeping of [...this.sleepingTabs.values()])
+      if (sleeping.state.workspaceId === workspaceId) this.closeSleepingTab(sleeping);
     const workspace = this.workspaces.get(workspaceId);
     workspace?.removeOwner?.();
     this.workspaces.delete(workspaceId);
@@ -1803,9 +2208,11 @@ export class BrowserService {
     void browserFileService.closeForWorkspace(workspaceId).catch(() => {});
   }
   async shutdown(): Promise<void> {
+    this.idleLifecycle.stop();
     for (const workspaceId of this.agentFileAcquisitions.keys())
       this.cancelFileAcquisitions(workspaceId);
     for (const tab of [...this.tabs.values()]) this.close(tab);
+    for (const sleeping of [...this.sleepingTabs.values()]) this.closeSleepingTab(sleeping);
     await this.persistence;
     await browserFileService.shutdown();
   }
@@ -2004,6 +2411,7 @@ export class BrowserService {
     bounds?: BrowserBounds,
     signal?: AbortSignal,
   ): Promise<BrowserImage> {
+    await this.thawTab(tab, signal);
     const release = tab.backgroundThrottling.acquire(signal);
     const unhost = this.hostWhileActive(tab);
     try {
@@ -2489,10 +2897,15 @@ export class BrowserService {
     initiatingChatId?: string,
     explicitInitiator = false,
   ): BrowserTabActivationPlan {
+    tab.lastActiveAt = Date.now();
     const workspace = this.workspace(tab.state.workspaceId);
     const previous = workspace.state.activeTabId
       ? this.tabs.get(workspace.state.activeTabId)
       : undefined;
+    const previousSleeping =
+      !previous && workspace.state.activeTabId
+        ? this.sleepingTabs.get(workspace.state.activeTabId)
+        : undefined;
     const plan = planBrowserTabActivation({
       target: { id: tab.state.id, presentationChatId: tab.state.presentationChatId },
       previous: previous
@@ -2503,7 +2916,15 @@ export class BrowserService {
             presentationChatId: previous.state.presentationChatId,
             presentedByChatId: previous.presentedByChatId,
           }
-        : undefined,
+        : previousSleeping
+          ? {
+              id: previousSleeping.state.id,
+              visible: false,
+              floating: previousSleeping.state.floating,
+              presentationChatId: previousSleeping.state.presentationChatId,
+              presentedByChatId: undefined,
+            }
+          : undefined,
       initiatingChatId,
       explicitInitiator,
       foregroundIntent: workspace.presentationIntent,
@@ -2529,6 +2950,9 @@ export class BrowserService {
         this.floating(previous, false, false);
         this.floating(tab, true, false);
       } else if (plan.hidePrevious) this.hide(previous);
+    } else if (previousSleeping && plan.transferFloating) {
+      previousSleeping.state.floating = false;
+      this.floating(tab, true, false);
     }
     workspace.state.activeTabId = tab.state.id;
     return plan;
@@ -2962,6 +3386,7 @@ export class BrowserService {
   ): Promise<void> {
     const wc = tab.view.webContents;
     if (tab.closing || wc.isDestroyed()) return;
+    await this.thawTab(tab);
     // Mutual exclusion with Annotate picker on this tab.
     if (tab.picking) {
       void wc.executeJavaScript("globalThis.__aidenPickerCancel?.()", true).catch(() => {});
@@ -3540,7 +3965,12 @@ export class BrowserService {
           context.presentationChatId,
           sameBrowserPage,
         );
-        const live = existing ? this.tabs.get(existing.id) : undefined;
+        const live = existing
+          ? (this.tabs.get(existing.id) ??
+            (this.sleepingTabs.has(existing.id)
+              ? this.wakeTab(this.sleepingTabs.get(existing.id)!)
+              : undefined))
+          : undefined;
         if (live) {
           this.activateTab(live, true, context.presentationChatId);
           this.emit(workspaceId);
@@ -3633,6 +4063,8 @@ export class BrowserService {
         const browserSession = this.browserSession(profile.id);
         for (const tab of [...this.tabs.values()])
           if (tab.state.profileId === profile.id) this.close(tab);
+        for (const sleeping of [...this.sleepingTabs.values()])
+          if (sleeping.state.profileId === profile.id) this.closeSleepingTab(sleeping);
         this.deletingProfiles.add(profile.id);
         try {
           await browserSession.clearStorageData();
@@ -3693,21 +4125,128 @@ export class BrowserService {
       }
       default: {
         if (!("tabId" in command)) throw new Error("This browser command requires a tab.");
-        const tab = this.tab(workspaceId, command.tabId);
-        const wc = tab.view.webContents;
-        result.tabId = tab.state.id;
+        const targetEntry = this.tabOrSleeping(workspaceId, command.tabId);
+        const sleepingEntry = this.tabs.has(targetEntry.state.id)
+          ? undefined
+          : (targetEntry as SleepingTab);
+        result.tabId = targetEntry.state.id;
         // While the person uses a held tab the agent can't read or drive it,
         // snapshots included; it may still open and use other tabs.
-        if (context.source === "agent" && tab.hold) throw new Error(BROWSER_HELD_TAB_REFUSED);
-        if (context.source === "agent" && tab.grab)
+        if (context.source === "agent" && !sleepingEntry && (targetEntry as LiveTab).hold)
+          throw new Error(BROWSER_HELD_TAB_REFUSED);
+        if (context.source === "agent" && !sleepingEntry && (targetEntry as LiveTab).grab)
           throw new Error("The user is currently selecting an element in this tab.");
-        if (context.source === "agent") this.assertHeldFieldsObserved(tab);
+        if (context.source === "agent" && targetEntry.heldFieldObservationLost)
+          throw new Error(HELD_FIELDS_UNOBSERVED);
         if (botWorkspace && command.action === "grab")
           throw new Error("Element grab is unavailable in a Bot browser.");
         // Panel cleanup can cancel an already inactive picker or grab session. Hiding
         // browser chrome must not interrupt automation or invalidate pending approval.
-        if (command.action === "annotate" && !command.enabled && !tab.picking) break;
-        if (command.action === "grab" && !command.enabled && !tab.grab) break;
+        if (
+          command.action === "annotate" &&
+          !command.enabled &&
+          (sleepingEntry || !(targetEntry as LiveTab).picking)
+        )
+          break;
+        if (
+          command.action === "grab" &&
+          !command.enabled &&
+          (sleepingEntry || !(targetEntry as LiveTab).grab)
+        )
+          break;
+        if (command.action === "close" && sleepingEntry) {
+          this.closeSleepingTab(sleepingEntry);
+          break;
+        }
+        if (command.action === "present" && sleepingEntry) {
+          if (command.visible && command.intent !== undefined && context.source === "user") {
+            workspace.presentationIntent = advanceBrowserPresentationIntent(
+              workspace.presentationIntent,
+              command.intent,
+              context.presentationChatId,
+            );
+          }
+          if (!command.visible) {
+            if (command.bounds) sleepingEntry.bounds = boundedBounds(command.bounds);
+            sleepingEntry.state.visible = false;
+            break;
+          }
+          // A delayed layout report from an inactive sleeping tab must not wake it.
+          if (workspace.state.activeTabId !== sleepingEntry.state.id) break;
+        }
+        if (command.action === "restore_selection" && sleepingEntry) {
+          if (
+            canAdmitRestoreSelection({
+              activeTabId: workspace.state.activeTabId,
+              previousTabId: command.previousTabId,
+              targetPresentationChatId: sleepingEntry.state.presentationChatId,
+              contextPresentationChatId: context.presentationChatId,
+              intent: command.intent,
+              currentIntent: workspace.presentationIntent,
+            })
+          ) {
+            if (command.intent !== undefined) {
+              workspace.presentationIntent = advanceBrowserPresentationIntent(
+                workspace.presentationIntent,
+                command.intent,
+                context.presentationChatId,
+              );
+            }
+            const previous = workspace.state.activeTabId
+              ? this.tabs.get(workspace.state.activeTabId)
+              : undefined;
+            const plan = planBrowserTabActivation({
+              target: {
+                id: sleepingEntry.state.id,
+                presentationChatId: sleepingEntry.state.presentationChatId,
+              },
+              previous: previous
+                ? {
+                    id: previous.state.id,
+                    visible: previous.visible,
+                    floating: previous.state.floating,
+                    presentationChatId: previous.state.presentationChatId,
+                    presentedByChatId: previous.presentedByChatId,
+                  }
+                : undefined,
+              initiatingChatId: context.presentationChatId,
+              explicitInitiator: false,
+              foregroundIntent: workspace.presentationIntent,
+              preserveForeground: false,
+            });
+            if (plan.rememberChatSelection) {
+              const { chatId, tabId: rememberedId } = plan.rememberChatSelection;
+              workspace.state.selectedTabIdByChat = {
+                ...workspace.state.selectedTabIdByChat,
+                [chatId]: rememberedId,
+              };
+              for (const page of workspace.state.tabs) {
+                if (page.presentationChatId === chatId)
+                  page.selectedInChat = page.id === rememberedId;
+              }
+            }
+            if (!plan.preserveForeground) {
+              if (previous) {
+                if (previous.grab) void this.stopGrab(previous, "cancelled");
+                if (plan.transferFloating) {
+                  this.floating(previous, false, false);
+                  sleepingEntry.state.floating = true;
+                } else if (plan.hidePrevious) this.hide(previous);
+              }
+              workspace.state.activeTabId = sleepingEntry.state.id;
+            }
+            this.emit(workspaceId);
+          }
+          break;
+        }
+        const {
+          tab,
+          woken,
+          initialLoad: wokenInitialLoad,
+        } = this.ensureLiveTab(workspaceId, command.tabId, {
+          skipInitialLoad: command.action === "navigate",
+        });
+        const wc = tab.view.webContents;
         if (command.action === "restore_selection") {
           if (
             canAdmitRestoreSelection({
@@ -3765,8 +4304,11 @@ export class BrowserService {
           break;
         }
         if (command.action === "grab") {
-          if (command.enabled) await this.startGrab(tab, command.accent, command.source);
-          else await this.stopGrab(tab, "cancelled");
+          if (command.enabled) {
+            if (wokenInitialLoad)
+              await browserDeadline(wokenInitialLoad, 15_000, signal).catch(() => {});
+            await this.startGrab(tab, command.accent, command.source);
+          } else await this.stopGrab(tab, "cancelled");
           break;
         }
         if (command.action === "annotate" && !command.enabled) {
@@ -3793,6 +4335,7 @@ export class BrowserService {
               (candidate): candidate is AbortSignal => Boolean(candidate),
             );
             const signal = signals.length ? AbortSignal.any(signals) : undefined;
+            tab.lastActiveAt = Date.now();
             // Playwright actionability waits use animation frames, including user
             // initiated automation. Acquire only after the action leaves the queue.
             const release = tab.backgroundThrottling.acquire(signal);
@@ -3801,6 +4344,11 @@ export class BrowserService {
             this.emit(workspaceId);
             try {
               check();
+              await this.thawTab(tab, signal);
+              if (wokenInitialLoad) {
+                await browserDeadline(wokenInitialLoad, 15_000, signal);
+                check();
+              }
               context.beforeEffect?.();
               switch (command.action) {
                 case "navigate": {
@@ -3836,6 +4384,7 @@ export class BrowserService {
                         (input.timeoutMs as number | undefined) ?? 15000,
                         signal,
                       );
+                    if (woken && !tab.closing) void this.applyEmulation(tab).catch(() => {});
                   } catch (error) {
                     if (
                       !wc.isDestroyed() &&
@@ -3872,6 +4421,7 @@ export class BrowserService {
                   wc.focus();
                   break;
                 case "reload":
+                  if (woken && !command.ignoreCache) break;
                   this.cancelCrashRecovery(tab);
                   tab.state.crashed = false;
                   tab.state.error = undefined;
@@ -4204,6 +4754,7 @@ export class BrowserService {
               actionEvent.error = error instanceof Error ? error.message : "Browser action failed.";
               throw error;
             } finally {
+              tab.lastActiveAt = Date.now();
               release();
               unhost();
               await this.removeAgentCursor(tab);
