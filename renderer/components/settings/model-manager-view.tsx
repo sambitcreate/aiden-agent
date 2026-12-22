@@ -8,7 +8,7 @@ import { AlertDialog, Badge, Button, Separator, Text, toast } from "../ui";
 import { Progress } from "../ui-primitives";
 import { ListSearchField } from "../list-search-field";
 import { cn } from "../../lib/ui-utils";
-import { Check, ChevronLeft, Download, Globe, Loader2, Trash2 } from "lucide-react";
+import { Check, Download, Globe, Loader2, Trash2 } from "lucide-react";
 import { localVoiceApi } from "../../lib/ipc";
 import type { ModelDownloadProgress } from "../../lib/ipc";
 import { onNotification } from "../../lib/ipc";
@@ -16,6 +16,7 @@ import { queryKeys, useSettings } from "../../lib/queries";
 import { useLocalModels } from "../../lib/queries-settings";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import type { LocalVoiceModel } from "../../lib/types";
+import { SettingsSubpage } from "./settings-page";
 import { SettingsSaveBanner } from "./settings-save-banner";
 
 function Meter({ label, value }: { label: string; value: number }) {
@@ -284,24 +285,13 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
   );
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-2">
-        <Button size="small" variant="transparent" onClick={onBack}>
-          <ChevronLeft className="size-4" />
-          Back
-        </Button>
-      </div>
-
-      <div className="flex flex-col gap-1">
-        <Text as="h2" variant="heading2">
-          Transcription models
-        </Text>
-        <Text variant="small" color="tertiary">
-          Download and manage on-device models. Everything runs locally — no audio leaves your
-          device.
-        </Text>
-      </div>
-
+    <SettingsSubpage
+      backLabel="Back to Voice"
+      onBack={onBack}
+      title="Transcription models"
+      description="Download and manage on-device models. Everything runs locally — no audio leaves your device."
+      className="gap-4"
+    >
       <SettingsSaveBanner
         error={settingsSave.error}
         onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
@@ -369,6 +359,6 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
           setDeletingModel(null);
         }}
       />
-    </div>
+    </SettingsSubpage>
   );
 }

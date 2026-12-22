@@ -1,6 +1,7 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import * as React from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc, type BotTestIpcCall } from "../../main/bots/test-dom";
 import { mountWithBotRouter } from "../../main/bots/test-providers";
@@ -15,6 +16,8 @@ import type {
   WebSearchSelection,
 } from "../../lib/types";
 import { WebSearchSettings } from "./web-search-settings";
+import { SettingsOpenContext, SettingsPage, SettingsPageTabs } from "./settings-page";
+import { pageFor } from "../../lib/settings-section";
 
 afterEach(() => {
   cleanup();
@@ -330,7 +333,7 @@ async function openProviderSetup(label: string) {
     );
   assert.ok(row, `provider row for ${label}`);
   fireEvent.click(row);
-  await screen.findByRole("heading", { level: 2, name: label });
+  await screen.findByRole("heading", { level: 1, name: label });
   fireEvent.click(screen.getByRole("button", { name: /^(Configure|Manage)$/u }));
   return screen.findByRole("dialog", { name: `Set up ${label}` });
 }
@@ -765,7 +768,7 @@ test("a provider's detail page links privacy and terms safely and adds it to the
     target: { value: "duck" },
   });
   fireEvent.click(screen.getByText("DuckDuckGo").closest("button")!);
-  await screen.findByRole("heading", { level: 2, name: "DuckDuckGo" });
+  await screen.findByRole("heading", { level: 1, name: "DuckDuckGo" });
 
   for (const [name, href] of [
     ["Privacy", DUCKDUCKGO.privacyUrl],
@@ -1046,4 +1049,73 @@ test("without Bots, privacy copy and actions mention only schedules", async () =
   assert.equal(within(privacy).queryByRole("button", { name: "Manage Bot grants" }), null);
   assert.ok(within(privacy).getByRole("button", { name: "Manage schedule grants" }));
   assert.doesNotMatch(privacy.textContent ?? "", /Bots/u);
+});
+
+test("Browse providers and provider detail hide parent tabs, render one h1, restore focus across both levels, and reset on sidebar re-select", async () => {
+  webSearchServer();
+  let triggerReopen = () => {};
+  function WebSearchShell() {
+    const [request, setRequest] = React.useState(0);
+    triggerReopen = () => setRequest((n) => n + 1);
+    return (
+      <TooltipProvider delayDuration={0}>
+        <AppCapabilitiesProvider capabilities={DISABLED_APP_CAPABILITIES}>
+          <SettingsOpenContext.Provider value={request}>
+            <SettingsPage
+              title={pageFor("websearch").title}
+              description="Choose how Aiden searches."
+              section="websearch"
+            >
+              <SettingsPageTabs page={pageFor("websearch")} section="websearch" onSelect={() => {}}>
+                <WebSearchSettings />
+              </SettingsPageTabs>
+            </SettingsPage>
+          </SettingsOpenContext.Provider>
+        </AppCapabilitiesProvider>
+      </TooltipProvider>
+    );
+  }
+  await mountWithBotRouter(<WebSearchShell />, { initialPath: "/settings" });
+
+  await screen.findByRole("switch", { name: "Allow Web Search" });
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Web & Media");
+  assert.ok(screen.getByRole("tablist", { name: "Web & Media" }));
+
+  // Level 1: Browse providers
+  fireEvent.click(screen.getByRole("button", { name: /^Browse providers/u }));
+  const browserHeading = await screen.findByRole("heading", {
+    level: 1,
+    name: "Browse providers",
+  });
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.equal(screen.queryByRole("tablist"), null);
+  assert.equal(document.activeElement, browserHeading);
+
+  // Level 2: Provider detail
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "duck" } });
+  fireEvent.click(screen.getByText("DuckDuckGo").closest("button")!);
+  const detailHeading = await screen.findByRole("heading", { level: 1, name: "DuckDuckGo" });
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.equal(screen.queryByRole("tablist"), null);
+  assert.equal(document.activeElement, detailHeading);
+
+  // Back to Level 1 restores focus to DuckDuckGo provider row.
+  fireEvent.click(screen.getByRole("button", { name: "All providers" }));
+  await screen.findByRole("heading", { level: 1, name: "Browse providers" });
+  assert.equal(screen.queryByRole("tablist"), null);
+  await waitFor(() =>
+    assert.equal(
+      document.activeElement,
+      document.querySelector('[data-web-search-provider-row][data-provider-id="duckduckgo"]'),
+    ),
+  );
+
+  // Re-selecting sidebar from Level 2 clears both levels back to overview.
+  fireEvent.click(screen.getByText("DuckDuckGo").closest("button")!);
+  await screen.findByRole("heading", { level: 1, name: "DuckDuckGo" });
+  act(() => triggerReopen());
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Web & Media");
+  assert.ok(screen.getByRole("tablist", { name: "Web & Media" }));
+  await screen.findByRole("switch", { name: "Allow Web Search" });
 });

@@ -125,8 +125,8 @@ import { ProviderIcon } from "../components/provider-icon";
 import { InfoHint } from "../components/ui-info-hint";
 import {
   SettingsPage,
-  SettingsPageHeading,
   SettingsPageTabs,
+  SettingsSubpage,
 } from "../components/settings/settings-page";
 import { ResilientImage } from "../images/resilient-image";
 import {
@@ -1149,7 +1149,7 @@ function SettingsCases({ worst }: { worst: boolean }) {
   const [section, setSection] = React.useState<SettingsSection | undefined>(tabbedPage?.tabs[0]);
   return (
     <div
-      data-sink="SettingsPage SettingsPageTabs FieldSet Field FieldRowButton SettingsDisclosure"
+      data-sink="SettingsPage SettingsPageHeading SettingsPageTabs FieldSet Field FieldRowButton SettingsDisclosure"
       className={cn("settings-responsive min-w-0", worst && "max-w-[360px]")}
     >
       <SettingsPage
@@ -1232,17 +1232,25 @@ function SettingsCases({ worst }: { worst: boolean }) {
           </Field>
         </SettingsDisclosure>
       </SettingsPage>
-      <div data-sink="SettingsPageHeading" className="mt-8">
-        <SettingsPageHeading
-          title="Custom page heading"
-          description="Pages with their own hint or trailing actions share this layout."
-          hint={<InfoHint topic="custom page heading">A hint beside the page title.</InfoHint>}
+      <div data-sink="SettingsSubpage" className="mt-8">
+        <SettingsSubpage
+          backLabel="Back to Settings"
+          onBack={() => {}}
+          title="Subpage detail"
+          description="Drill-down subpages replace the parent page heading and tab strip with a single h1."
+          autoFocus={false}
           actions={
             <Button size="small" variant="muted">
-              Page action
+              Subpage action
             </Button>
           }
-        />
+        >
+          <FieldSet title="Subpage group">
+            <Field label="Subpage row" description="Grouped rows inside a subpage.">
+              <Switch aria-label="Subpage row" defaultChecked />
+            </Field>
+          </FieldSet>
+        </SettingsSubpage>
       </div>
     </div>
   );
