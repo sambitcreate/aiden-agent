@@ -617,19 +617,13 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     "AidenWorkspacesGitUITests",
   ]);
   const validation = validateRegistry();
-  assert.deepEqual(validation.workflowIosUiTests, [
-    "AidenAgentSliderUITests/testANewChatStaysOnTheStopItStartedOn",
-    "AidenAgentSliderUITests/testAStopChosenOnTheSliderIsTheModelTheTurnRunsOn",
-    "AidenSandboxedHTMLUITests/testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes",
-    "AidenShellUITests/testShellLaunchesForEveryScenario",
-    "AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput",
-    "AidenWorkspaceHTMLUITests/testATruncatedHtmlFileStaysOnSourceWithANote",
-    "AidenWorkspaceHTMLUITests/testAnHtmlFileOpensOnPreviewSwitchesToSourceAndAsksBeforeALink",
-    "AidenWorkspaceHTMLUITests/testFileWrittenOpensTheFileInAWorkspaceChatOnly",
-  ]);
-  assert.equal(validation.manualIosUiTests.length, 123);
+  assert.deepEqual(validation.workflowIosUiTests, discoveredIos.tests);
+  assert.equal(validation.workflowIosUiTests.length, 131);
+  assert.deepEqual(validation.manualIosUiTests, []);
   assert.ok(discoveredIos.tests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
-  assert.ok(validation.manualIosUiTests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
+  assert.ok(
+    validation.workflowIosUiTests.some((testId) => testId.startsWith("AidenBotUXUITests/")),
+  );
 
   // Parser ignores non-XCTestCase classes, parameterized helpers, and comments/strings.
   const parsedUi = parseIosUiTestSource(`
@@ -758,84 +752,87 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     rmSync(tempIosRoot, { recursive: true, force: true });
   }
 
-  // Adding a new UI test class or method without -only-testing or manualIosUiTests fails closed.
-  assert.throws(
-    () =>
-      validateRegistry({
-        discoveredIosUi: {
-          classes: [...discoveredIos.classes, "AidenNewFeatureUITests"],
-          tests: [...discoveredIos.tests, "AidenNewFeatureUITests/testOfflineBanner"],
-        },
-      }),
-    /iOS UI tests on disk never run in CI: \["AidenNewFeatureUITests\/testOfflineBanner"\]/u,
-  );
+  // A newly discovered UI test class/method is automatically assigned across jobs.ios-ui shards.
+  const withNewTest = validateRegistry({
+    discoveredIosUi: {
+      classes: [...discoveredIos.classes, "AidenNewFeatureUITests"],
+      tests: [...discoveredIos.tests, "AidenNewFeatureUITests/testOfflineBanner"],
+    },
+  });
+  assert.ok(withNewTest.workflowIosUiTests.includes("AidenNewFeatureUITests/testOfflineBanner"));
 
-  // Removing -only-testing from only one of jobs.ios / jobs.ios-27 fails closed on parity mismatch.
-  const mismatchedIosWorkflows = readWorkflows().replace(
-    "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
-    "-only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests",
-  );
-  assert.throws(
-    () => validateRegistry({ workflows: mismatchedIosWorkflows }),
-    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
-  );
-
-  // Disabling the iOS UI test step, marking it with dynamic continue-on-error, or gating xcodebuild behind `false &&` fails closed.
+  // Disabling the sharded UI test step, marking it with dynamic continue-on-error, or gating xcodebuild behind `false &&` fails closed.
   for (const iosStepGuard of [
     "if: false",
     "continue-on-error: ${{ github.event_name }}",
     "continue-on-error: ${{ vars.ALLOW_FAIL }}",
   ]) {
     const disabledIosStepWorkflows = readWorkflows().replace(
-      "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        shell: bash",
-      `      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        ${iosStepGuard}\n        shell: bash`,
+      "      - name: Run Aiden On The Go UI tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})\n        shell: bash",
+      `      - name: Run Aiden On The Go UI tests (shard \${{ matrix.shard }}/\${{ strategy.job-total }})\n        ${iosStepGuard}\n        shell: bash`,
     );
     assert.throws(
       () => validateRegistry({ workflows: disabledIosStepWorkflows }),
-      /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+      /iOS UI tests on disk never run in CI:/u,
     );
   }
 
-  // Making the blocking jobs.ios job itself continue-on-error fails closed, while statically false continue-on-error stays accepted.
+  // Making the blocking jobs.ios-ui job itself continue-on-error fails closed, while statically false continue-on-error stays accepted.
   const nonBlockingIosJobWorkflows = readWorkflows().replace(
-    "  ios:\n    name: iOS build and simulator tests",
-    "  ios:\n    name: iOS build and simulator tests\n    continue-on-error: ${{ inputs.allow_fail }}",
+    "  ios-ui:\n    name: iOS UI tests (${{ matrix.shard }}/${{ strategy.job-total }})",
+    "  ios-ui:\n    name: iOS UI tests (${{ matrix.shard }}/${{ strategy.job-total }})\n    continue-on-error: ${{ inputs.allow_fail }}",
   );
   assert.throws(
     () => validateRegistry({ workflows: nonBlockingIosJobWorkflows }),
-    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+    /iOS UI tests on disk never run in CI:/u,
   );
 
   const blockingIosStepWorkflows = readWorkflows().replace(
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        shell: bash",
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        continue-on-error: ${{ false }}\n        shell: bash",
+    "      - name: Run Aiden On The Go UI tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})\n        shell: bash",
+    "      - name: Run Aiden On The Go UI tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})\n        continue-on-error: ${{ false }}\n        shell: bash",
   );
   assert.doesNotThrow(() => validateRegistry({ workflows: blockingIosStepWorkflows }));
 
   const conditionalIosRunWorkflows = readWorkflows().replace(
-    /(phase="ios \/ test \(shell UI\)"[\s\S]*?\n {10})xcodebuild test-without-building/u,
+    /(phase="ios-ui \/ test \(UI shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}\)"[\s\S]*?\n {10})xcodebuild test-without-building/u,
     "$1false && xcodebuild test-without-building",
   );
   assert.throws(
     () => validateRegistry({ workflows: conditionalIosRunWorkflows }),
-    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+    /iOS UI tests on disk never run in CI:/u,
   );
 
-  // Removing -only-testing for AidenWorkspaceHTMLUITests from both iOS jobs fails closed as unrun.
-  const withoutHtmlWorkflows = readWorkflows().replaceAll(
-    "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
-    "-only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests",
+  // Non-contiguous matrix shards or missing parallel-testing-enabled NO fail closed.
+  const badShardsWorkflows = readWorkflows().replace("shard: [1, 2, 3, 4]", "shard: [1, 2, 4]");
+  assert.throws(
+    () => validateRegistry({ workflows: badShardsWorkflows }),
+    /Workflow job "ios-ui" must define consecutive 1-based strategy\.matrix\.shard integers/u,
+  );
+
+  const missingNoClonesWorkflows = readWorkflows().replace(
+    "-resultBundlePath '${{ runner.temp }}/AidenOnTheGoUI-${{ matrix.shard }}.xcresult' \\\n            -parallel-testing-enabled NO \\",
+    "-resultBundlePath '${{ runner.temp }}/AidenOnTheGoUI-${{ matrix.shard }}.xcresult' \\",
   );
   assert.throws(
-    () => validateRegistry({ workflows: withoutHtmlWorkflows }),
-    /iOS UI tests on disk never run in CI: \["AidenWorkspaceHTMLUITests\/testATruncatedHtmlFileStaysOnSourceWithANote"/u,
+    () => validateRegistry({ workflows: missingNoClonesWorkflows }),
+    /iOS UI tests on disk never run in CI:/u,
   );
 
-  // Leaving a CI-wired class or method in manualIosUiTests fails closed as stale.
+  // Unknown -only-testing classes in jobs.ios-27 still fail closed.
+  const unknownIos27Workflows = readWorkflows().replace(
+    "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
+    "-only-testing:AidenOnTheGoUITests/AidenDeletedUITests",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: unknownIos27Workflows }),
+    /Workflow -only-testing references unknown iOS UI test class: AidenDeletedUITests/u,
+  );
+
+  // Leaving any CI-wired class or method in manualIosUiTests fails closed as stale.
   const staleClassRegistry = structuredClone(readRegistry());
   staleClassRegistry.manualIosUiTests.push({
     test: "AidenWorkspaceHTMLUITests",
-    reason: "already runs in jobs.ios",
+    reason: "already runs in jobs.ios-ui",
   });
   assert.throws(
     () => validateRegistry({ registry: staleClassRegistry }),
@@ -845,7 +842,7 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   const staleMethodRegistry = structuredClone(readRegistry());
   staleMethodRegistry.manualIosUiTests.push({
     test: "AidenShellUITests/testShellLaunchesForEveryScenario",
-    reason: "already runs as shell smoke",
+    reason: "already runs in jobs.ios-ui",
   });
   assert.throws(
     () => validateRegistry({ registry: staleMethodRegistry }),

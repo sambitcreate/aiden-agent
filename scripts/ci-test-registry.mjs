@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AREA_NAMES } from "./ci-changes.mjs";
+import { planIosUiShards } from "./ci-ios-ui-shards.mjs";
 import { PROJECT_ROOT } from "./ci-project-root.mjs";
 import {
   isDarwinDivergentUnitTest,
@@ -2416,37 +2417,85 @@ function collectJobIosUiTests(job, discoveredIosUi, { allowJobContinueOnError = 
   return covered;
 }
 
-function collectWorkflowIosUiTests(workflowDocs, discoveredIosUi) {
-  let iosCovered = null;
-  let ios27Covered = null;
+function collectShardedJobIosUiTests(job, discoveredIosUi) {
+  const covered = new Set();
+  if (isSkippedWorkflowCondition(job?.if) || isContinueOnErrorEnabled(job)) return covered;
 
-  for (const parsed of workflowDocs) {
-    for (const [jobId, job] of Object.entries(parsed?.jobs ?? {})) {
-      const jobCovered = collectJobIosUiTests(job, discoveredIosUi, {
-        allowJobContinueOnError: jobId === "ios-27",
-      });
-      if (jobId === "ios") iosCovered = jobCovered;
-      else if (jobId === "ios-27") ios27Covered = jobCovered;
+  const shards = job?.strategy?.matrix?.shard;
+  if (
+    !Array.isArray(shards) ||
+    shards.length === 0 ||
+    !shards.every((value, idx) => Number.isInteger(value) && value === idx + 1)
+  ) {
+    throw new Error(
+      'Workflow job "ios-ui" must define consecutive 1-based strategy.matrix.shard integers',
+    );
+  }
+
+  for (const step of job?.steps ?? []) {
+    if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorEnabled(step)) continue;
+    if (typeof step?.run !== "string") continue;
+
+    const invokesShardPlanner =
+      step.run.includes("scripts/ci-ios-ui-shards.mjs") &&
+      step.run.includes("${{ matrix.shard }}/${{ strategy.job-total }}") &&
+      step.run.includes("--args");
+
+    if (!invokesShardPlanner) continue;
+
+    for (const segment of extractWorkflowShellSegments(step.run)) {
+      if (!segment.unconditional) continue;
+      const { index } = splitEnvironmentAssignments(segment.tokens);
+      let tokens = segment.tokens.slice(index);
+      if (tokens[0] === "xcrun") tokens = tokens.slice(1);
+      if (tokens[0] !== "xcodebuild") continue;
+      if (!tokens.includes("test-without-building")) continue;
+      if (tokens.includes("-skip-testing:AidenOnTheGoUITests")) continue;
+      if (!tokens.includes("-xctestrun")) continue;
+      const parallelIndex = tokens.indexOf("-parallel-testing-enabled");
+      if (parallelIndex === -1 || tokens[parallelIndex + 1] !== "NO") continue;
+
+      const plannedShards = planIosUiShards(discoveredIosUi.tests, shards.length);
+      for (const shardTests of plannedShards) {
+        for (const testId of shardTests) {
+          if (covered.has(testId)) {
+            throw new Error(`Duplicate iOS UI shard assignment for test: ${testId}`);
+          }
+          covered.add(testId);
+        }
+      }
     }
   }
 
-  if (!iosCovered || !ios27Covered) {
+  return covered;
+}
+
+function collectWorkflowIosUiTests(workflowDocs, discoveredIosUi) {
+  let iosUiJob = null;
+  let ios27Job = null;
+
+  for (const parsed of workflowDocs) {
+    for (const [jobId, job] of Object.entries(parsed?.jobs ?? {})) {
+      if (jobId === "ios-ui") iosUiJob = job;
+      else if (jobId === "ios-27") ios27Job = job;
+    }
+  }
+
+  if (!iosUiJob || !ios27Job) {
     throw new Error(
-      'Workflows must define both "ios" and "ios-27" jobs to run iOS simulator UI tests',
+      'Workflows must define both "ios-ui" and "ios-27" jobs to run iOS simulator UI tests',
     );
   }
 
-  const iosList = [...iosCovered].sort();
-  const ios27List = [...ios27Covered].sort();
-  if (!isDeepStrictEqual(iosList, ios27List)) {
-    const onlyInIos = iosList.filter((testId) => !ios27Covered.has(testId));
-    const onlyInIos27 = ios27List.filter((testId) => !iosCovered.has(testId));
-    throw new Error(
-      `Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets; only-in-ios=${JSON.stringify(onlyInIos)}, only-in-ios-27=${JSON.stringify(onlyInIos27)}`,
-    );
+  const iosUiCovered = collectShardedJobIosUiTests(iosUiJob, discoveredIosUi);
+  const ios27Covered = collectJobIosUiTests(ios27Job, discoveredIosUi, {
+    allowJobContinueOnError: true,
+  });
+  if (ios27Covered.size === 0) {
+    throw new Error('Workflow job "ios-27" must run at least one iOS UI smoke test');
   }
 
-  return iosCovered;
+  return iosUiCovered;
 }
 
 function validateIosUiTests({ discoveredIosUi, workflowDocs, registry }) {
