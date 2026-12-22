@@ -173,8 +173,10 @@ only the unattested `SHA256SUMS`), while macOS verifies `SHA256SUMS` checksums
 plus Apple `codesign`, Gatekeeper (`spctl`), bundle metadata, and architecture
 and fails closed if `--expected-commit` is requested. Non-release workflow
 deliverables use the same pinned action under their own workflow identities:
-`aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` (`*.tgz` and
-`SHA256SUMS`) against `server-bundle.yml@refs/heads/main` (see
+`aiden-server-keyed-{linux-x64,linux-arm64,darwin-arm64}-<sha>-<run_id>-<run_attempt>`
+(`aiden-cli-<version>.tgz` with bundled runtime dependencies and `SHA256SUMS`,
+built on manual dispatch and main-branch release version pushes and verified in
+isolation before attestation) against `server-bundle.yml@refs/heads/main` (see
 [`packages/cli/README.md`](../packages/cli/README.md)) and main-branch
 `aiden-on-the-go-debug-apk-<sha>-<run_id>-<run_attempt>` (`app-debug.apk` and
 `app-debug.apk.sha256`) against `ci.yml@refs/heads/main` (see

@@ -985,8 +985,8 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     "continue-on-error: null",
   ]) {
     const nonBlockingCliJobWorkflow = readWorkflows().replace(
-      "  bundle:\n    name: Keyed server bundle",
-      `  bundle:\n    name: Keyed server bundle\n    ${nonBlockingJobGuard}`,
+      "  bundle:\n    name: Keyed server bundle (${{ matrix.platform }})",
+      `  bundle:\n    name: Keyed server bundle (\${{ matrix.platform }})\n    ${nonBlockingJobGuard}`,
     );
     assert.throws(
       () => validateRegistry({ workflows: nonBlockingCliJobWorkflow }),
@@ -1002,8 +1002,8 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     "continue-on-error: ${{ false && vars.ALLOW_FAIL }}",
   ]) {
     const blockingCliJobWorkflow = readWorkflows().replace(
-      "  bundle:\n    name: Keyed server bundle",
-      `  bundle:\n    name: Keyed server bundle\n    ${blockingJobGuard}`,
+      "  bundle:\n    name: Keyed server bundle (${{ matrix.platform }})",
+      `  bundle:\n    name: Keyed server bundle (\${{ matrix.platform }})\n    ${blockingJobGuard}`,
     );
     assert.doesNotThrow(() => validateRegistry({ workflows: blockingCliJobWorkflow }));
   }

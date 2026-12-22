@@ -1,6 +1,6 @@
 {
   "name": "aiden-cli",
-  "version": "0.1.0",
+  "version": "0.74.1",
   "description": "Aiden Agent CLI — a pi-based headless server for paired Aiden clients",
   "type": "module",
   "private": true,
@@ -26,6 +26,12 @@
     "minimatch": "11.0.9",
     "quickjs-wasi": "3.6.2"
   },
+  "bundleDependencies": [
+    "@silvia-odwyer/photon-node",
+    "minimatch",
+    "quickjs-wasi",
+    "sherpa-onnx-node"
+  ],
   "devDependencies": {
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-agent-core": "1.8.0",
