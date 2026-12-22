@@ -7,8 +7,7 @@ import {
   type WebSearchResultSet,
 } from "../web-search-core.js";
 import type { WebSearchAvailability, WebSearchSearchOptions } from "../web-search.js";
-import { hasExactKeys, isRecord } from "../../shared/guards.js";
-import { createSubagentAuthorityV2, type SubagentAuthorityV2 } from "./authority-v2.js";
+import { parseSubagentAuthorityV2, type SubagentAuthorityV2 } from "./authority-v2.js";
 
 export const SUBAGENT_WEB_PROXY_TIMEOUT_MS = 20_000;
 export const MAX_SUBAGENT_WEB_QUERY_CHARS = 2_000;
@@ -21,29 +20,6 @@ const WEB_CANCELLED = "Web search was cancelled.";
 const WEB_TIMED_OUT = "Web search timed out.";
 const WEB_REQUEST_TOO_LARGE = "Web search request exceeded its size limit.";
 const WEB_BUDGET_EXHAUSTED = "Web search network budget exhausted.";
-
-const AUTHORITY_KEYS = [
-  "version",
-  "grantId",
-  "treeRootId",
-  "runId",
-  "depth",
-  "authorityRevision",
-  "generationId",
-  "chatId",
-  "workspaceId",
-  "workspaceRevision",
-  "ownerDocumentId",
-  "providerFingerprint",
-  "modelFingerprint",
-  "contextRevision",
-  "execution",
-  "context",
-  "thinkingLevel",
-  "capabilities",
-  "budgets",
-  "expiresAt",
-] as const;
 
 export interface SubagentWebProxyHostDependencies {
   /** Shared route/adapter service; credentials and provider I/O stay main-owned. */
@@ -61,43 +37,8 @@ export type ConsumeSubagentNetworkOperation = (authority: SubagentAuthorityV2) =
 
 class SafeWebProxyError extends Error {}
 
-/** Rebuild an exact immutable authority instead of trusting a typed caller. */
-function exactSubagentAuthorityV2(value: unknown): SubagentAuthorityV2 | null {
-  if (!isRecord(value) || value.version !== 2) return null;
-  const expected =
-    value.parentRunId === undefined ? AUTHORITY_KEYS : [...AUTHORITY_KEYS, "parentRunId"];
-  if (!hasExactKeys(value, expected)) return null;
-  try {
-    const authority = createSubagentAuthorityV2({
-      grantId: value.grantId as string,
-      treeRootId: value.treeRootId as string,
-      runId: value.runId as string,
-      ...(value.parentRunId === undefined ? {} : { parentRunId: value.parentRunId as string }),
-      depth: value.depth as number,
-      authorityRevision: value.authorityRevision as number,
-      generationId: value.generationId as string,
-      chatId: value.chatId as string,
-      workspaceId: value.workspaceId as string,
-      workspaceRevision: value.workspaceRevision as string,
-      ownerDocumentId: value.ownerDocumentId as string,
-      providerFingerprint: value.providerFingerprint as string,
-      modelFingerprint: value.modelFingerprint as string,
-      contextRevision: value.contextRevision as string,
-      execution: value.execution as SubagentAuthorityV2["execution"],
-      context: value.context as SubagentAuthorityV2["context"],
-      thinkingLevel: value.thinkingLevel as SubagentAuthorityV2["thinkingLevel"],
-      capabilities: value.capabilities as SubagentAuthorityV2["capabilities"],
-      budgets: value.budgets as SubagentAuthorityV2["budgets"],
-      expiresAt: value.expiresAt as number,
-    });
-    return authority;
-  } catch {
-    return null;
-  }
-}
-
 function exactForegroundWebAuthority(value: unknown, now: number): SubagentAuthorityV2 | null {
-  const authority = exactSubagentAuthorityV2(value);
+  const authority = parseSubagentAuthorityV2(value) ?? null;
   return authority?.execution === "foreground" &&
     authority.capabilities.web === true &&
     now < authority.expiresAt

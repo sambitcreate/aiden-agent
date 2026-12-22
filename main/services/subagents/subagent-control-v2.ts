@@ -6,8 +6,8 @@ import {
   sameSubagentRunSnapshotIdentity,
   subagentRunSnapshotProgresses,
   type SubagentRunSnapshotV2,
-  type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
+import type { SubagentManagementResultV2 } from "../../../renderer/shared/subagent-management-v2.js";
 import {
   parseSubagentManagementRequestV2,
   type SubagentManagementRequestV2,
@@ -61,54 +61,7 @@ export interface SubagentControlRegistryOptionsV2 {
   maxRecords?: number;
 }
 
-export type SubagentManagementResultV2 =
-  | { version: 2; action: "status"; snapshot: SubagentRunSnapshotV2 }
-  | {
-      version: 2;
-      action: "wait";
-      snapshot: SubagentRunSnapshotV2;
-      timedOut: boolean;
-    }
-  | {
-      version: 2;
-      action: "stop";
-      snapshot: SubagentRunSnapshotV2;
-      changed: boolean;
-    }
-  | {
-      version: 2;
-      action: "retry";
-      sourceSnapshot: SubagentRunSnapshotV2;
-      snapshot: SubagentRunSnapshotV2;
-    }
-  | { version: 2; action: "steer"; snapshot: SubagentRunSnapshotV2 }
-  | {
-      version: 2;
-      action: "resume";
-      sourceSnapshot: SubagentRunSnapshotV2;
-      snapshot: SubagentRunSnapshotV2;
-    }
-  | {
-      version: 2;
-      action: "detach";
-      sourceSnapshot: SubagentRunSnapshotV2;
-      snapshot: SubagentRunSnapshotV2;
-    }
-  | {
-      version: 2;
-      action: "discard_worktree";
-      snapshot: SubagentRunSnapshotV2;
-      worktreeSummary: SubagentWorktreeSummary;
-    }
-  | {
-      version: 2;
-      action: "resume_workflow";
-      workflowId: string;
-      status: "resumed" | "needs_attention";
-      reusedStepsCount: number;
-      nextResumeChainDepth: number;
-      pendingApprovalReason?: string;
-    };
+export type { SubagentManagementResultV2 };
 
 interface Waiter {
   timer: ReturnType<typeof setTimeout>;
