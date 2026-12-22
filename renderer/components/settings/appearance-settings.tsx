@@ -16,6 +16,7 @@ import {
   Switch,
   toast,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { isInlineVisualsMode, type InlineVisualsMode } from "../../shared/appearance";
 import type { LinuxTitleBarPreference, WindowChrome } from "../../shared/window-chrome";
 import { settingsApi } from "../../lib/ipc";
@@ -70,19 +71,21 @@ const INLINE_VISUALS_LABELS: Record<InlineVisualsMode, string> = {
 
 function ChatPreferenceField<Value extends string>({
   label,
+  hint,
   description,
   value,
   labels,
   onChange,
 }: {
   label: string;
+  hint?: React.ReactNode;
   description: string;
   value: Value;
   labels: Record<Value, string>;
   onChange(value: Value): void;
 }) {
   return (
-    <Field label={label} description={description}>
+    <Field label={label} hint={hint} description={description}>
       <Select
         value={value}
         onValueChange={(next) => {
@@ -654,14 +657,25 @@ export function AppearanceSettings() {
       <FieldSet title="Chat">
         <ChatPreferenceField
           label="Work details"
-          description="Choose how much tool activity to show. Verbose keeps it open in history. Thinking always stays one line until you open it."
+          hint={
+            <InfoHint topic="work details">
+              Verbose keeps tool activity open in history. Thinking stays one line until you open
+              it.
+            </InfoHint>
+          }
+          description="Choose how much tool activity to show."
           value={config.workDetails}
           labels={WORK_DETAILS_LABELS}
           onChange={(workDetails) => update((current) => ({ ...current, workDetails }))}
         />
         <ChatPreferenceField
           label="When to collapse work details"
-          description="Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority."
+          hint={
+            <InfoHint topic="collapsing work details">
+              Verbose keeps previews open; manual choices always take priority.
+            </InfoHint>
+          }
+          description="Choose when to automatically collapse work previews."
           value={config.workDetailsCollapseTiming}
           labels={COLLAPSE_TIMING_LABELS}
           onChange={(workDetailsCollapseTiming) =>
@@ -683,7 +697,12 @@ export function AppearanceSettings() {
         <LinksSettings embedded />
         <ChatPreferenceField
           label="Send behavior while busy"
-          description="Enter and the Send button use this default while a response runs. Cmd/Ctrl+Enter uses the other action. Steer accepts text only."
+          hint={
+            <InfoHint topic="send behavior while busy">
+              Cmd/Ctrl+Enter uses the other action. Steer accepts text only.
+            </InfoHint>
+          }
+          description="Enter and the Send button use this default while a response runs."
           value={config.busySendBehavior}
           labels={BUSY_SEND_LABELS}
           onChange={(busySendBehavior) => update((current) => ({ ...current, busySendBehavior }))}

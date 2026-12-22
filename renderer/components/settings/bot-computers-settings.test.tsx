@@ -265,8 +265,8 @@ test("Remove everything asks first with Linux copy, then empties the page back t
   assert.ok(screen.getByText("The base computer and 1 Bot computer."));
   fireEvent.click(screen.getByRole("button", { name: "Remove everything" }));
   const dialog = await screen.findByRole("alertdialog");
-  assert.match(dialog.textContent ?? "", /download Debian Linux again/u);
-  assert.match(dialog.textContent ?? "", /Files in each Bot's Computer folder stay/u);
+  assert.match(dialog.textContent ?? "", /Set up redownloads/u);
+  assert.match(dialog.textContent ?? "", /Bot Computer folders stay/u);
   assert.equal(
     channels().includes("botComputers:removeEverything"),
     false,

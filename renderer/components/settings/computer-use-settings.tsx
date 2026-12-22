@@ -110,7 +110,7 @@ function ResetChatGrantsField() {
   return (
     <Field
       label="Reset chat permissions"
-      description="In Ask and Auto, every chat asks again before Aiden uses your computer, and Always allow turns off. Never ask still goes ahead."
+      description="In Ask and Auto, chats ask again and Always allow turns off. Never ask still goes ahead."
     >
       <Button size="small" variant="transparent" onClick={() => void reset()} disabled={resetting}>
         {resetting ? "Resetting…" : "Reset"}
@@ -143,7 +143,7 @@ function FormFillSpecialistField() {
   return (
     <Field
       label="Form fill specialist"
-      description="Unavailable until Computer Use can keep each fill bound to the document you approved. Existing downloaded model files can be removed."
+      description="Unavailable until Computer Use binds fills to the approved document. Downloaded model files can be removed."
     >
       <Button size="small" variant="transparent" onClick={() => void remove()} disabled={removing}>
         {removing ? "Removing…" : "Remove model"}

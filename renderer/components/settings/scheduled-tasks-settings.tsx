@@ -19,6 +19,7 @@ import {
   Switch,
   Text,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { scheduleApi } from "../../lib/ipc-schedule";
 import { queryKeys } from "../../lib/queries";
 import {
@@ -338,7 +339,13 @@ export function ScheduledTasksSettings() {
         ) : null}
         <Field
           label="Let chats check back later"
-          description="Aiden can promise to look again later in a chat, such as checking a deploy in 20 minutes, and posts its note there at that time. Turning this off cancels every pending check-back."
+          hint={
+            <InfoHint topic="chat check-backs">
+              Aiden can look again later (such as checking a deploy in 20 minutes) and post its note
+              in the chat.
+            </InfoHint>
+          }
+          description="Allow chats to schedule follow-up checks. Turning this off cancels pending check-backs."
         >
           <div className="flex justify-end">
             <Switch

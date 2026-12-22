@@ -99,7 +99,12 @@ export function PromptCacheGroup({
       <FieldSet title="Prompt cache">
         <Field
           label="Warm caches during active chats"
-          description="Optional paid one-token requests keep an eligible provider cache warm during long agent runs in Aiden Agent, and for a little while after a reply while the chat stays open. Off by default."
+          hint={
+            <InfoHint topic="cache warming">
+              Also refreshes briefly after a reply while the chat stays open. Off by default.
+            </InfoHint>
+          }
+          description="Optional paid one-token requests keep eligible provider caches warm during long runs. Off by default."
         >
           <Switch
             aria-label="Warm prompt caches during active chats"

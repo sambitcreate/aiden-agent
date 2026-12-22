@@ -156,6 +156,21 @@ test("every theme tile previews the light or dark look the chosen mode gives it"
     assert.ok(tile.luminance > 0.5, `${tile.name} should preview light again`);
 });
 
+test("ChatPreferenceField renders accessible InfoHint triggers for secondary caveats", async () => {
+  await mount();
+  const hints: Array<[string, RegExp]> = [
+    ["About work details", /Verbose keeps tool activity open in history/u],
+    ["About collapsing work details", /manual choices always take priority/u],
+    ["About send behavior while busy", /Steer accepts text only/u],
+  ];
+  for (const [name, expected] of hints) {
+    const trigger = screen.getByRole("button", { name });
+    fireEvent.click(trigger);
+    assert.match((await screen.findByRole("tooltip")).textContent ?? "", expected);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+  }
+});
+
 async function mountForDebouncedSave(waitForSave?: Promise<void>) {
   const patches: unknown[] = [];
   installBotTestIpc({

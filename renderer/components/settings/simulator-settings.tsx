@@ -363,7 +363,7 @@ export function SimulatorSettingsView({
         open={confirming === "remove"}
         onOpenChange={(open) => (open ? undefined : onCancelConfirm())}
         title="Remove simulator tools?"
-        description="Simulator streaming, agent access, and sharing turn off. Aiden stops the helpers and deletes them with their screenshots. Your simulators and apps are not touched."
+        description="Turns off streaming, agent access, and sharing, and deletes helpers and screenshots. Simulators and apps stay."
         confirmLabel="Remove tools"
         confirmVariant="destructive"
         busy={busy}

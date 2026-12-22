@@ -21,7 +21,7 @@ export function LiveAppControlField({
       {!sharedSaveState ? <SettingsSaveBanner save={saveState} className="mb-4" /> : null}
       <Field
         label={LIVE_APP_CONTROL_LABEL}
-        description="Live can open pages, press buttons and fill in fields in this window. It asks you before deleting or signing out, and never answers approvals or touches keys."
+        description="Live can use this window, asks before deleting or signing out, and never answers approvals or touches keys."
       >
         <Switch
           data-live-guard="you"

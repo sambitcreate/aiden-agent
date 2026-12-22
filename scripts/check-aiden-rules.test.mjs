@@ -841,3 +841,51 @@ test("no-local-bounded-body flags direct getReader calls in main/ outside main/s
   assert.deepEqual(summary(loose.warnings), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
   assert.match(loose.warnings[0].message, /lower max to 1/u);
 });
+
+test("settings-description-length flags static descriptions over 120 chars and honors allowlist budgets", () => {
+  const longText = "A".repeat(121);
+  const okText = "B".repeat(120);
+  const files = {
+    "renderer/components/settings/example-settings.tsx": [
+      "export const Example = ({ dynamic }) => (<>",
+      `  <Field label="Too long" description="${longText}" />`,
+      `  <Field label="Concat" description={"${"C".repeat(70)}" + "${"D".repeat(55)}"} />`,
+      `  <Field label="Exactly 120" description="${okText}" />`,
+      '  <Field label="Dynamic" description={`Prefix ${dynamic} ${"E".repeat(130)}`} />',
+      "</>);",
+    ].join("\n"),
+    "renderer/components/settings/example-settings.test.tsx": `export const T = () => <Field description="${longText}" />;`,
+    "renderer/components/other.tsx": `export const O = () => <Field description="${longText}" />;`,
+  };
+
+  const unallowlisted = check(files);
+  assert.deepEqual(summary(unallowlisted), [
+    "renderer/components/settings/example-settings.tsx:2 settings-description-length",
+    "renderer/components/settings/example-settings.tsx:3 settings-description-length",
+  ]);
+  assert.match(unallowlisted[0].message, /121 characters \(budget: 120\)/u);
+
+  const allowlistedExact = check(files, [
+    {
+      rule: "settings-description-length",
+      file: "renderer/components/settings/example-settings.tsx",
+      reason: "Approved exception for test",
+      max: 2,
+    },
+  ]);
+  assert.deepEqual(allowlistedExact, []);
+
+  const allowlistedOverBudget = check(files, [
+    {
+      rule: "settings-description-length",
+      file: "renderer/components/settings/example-settings.tsx",
+      reason: "Budget too small",
+      max: 1,
+    },
+  ]);
+  assert.deepEqual(summary(allowlistedOverBudget), [
+    "renderer/components/settings/example-settings.tsx:2 settings-description-length",
+    "renderer/components/settings/example-settings.tsx:3 settings-description-length",
+  ]);
+  assert.match(allowlistedOverBudget[0].message, /allowlist budget is 1/u);
+});
