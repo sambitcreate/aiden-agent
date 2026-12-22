@@ -95,5 +95,3 @@ export const SCHEDULED_TASK_IPC_GROUP = defineIpcGroup<ScheduledTaskEndpoints, "
     "schedule:settings": "main-window",
   },
 );
-
-export const SCHEDULED_TASK_CHANNELS = SCHEDULED_TASK_IPC_GROUP.channels;

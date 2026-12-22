@@ -281,16 +281,6 @@ export function redactRegisteredSecrets(text: string, placeholder: string): stri
   return redacted;
 }
 
-/** Credential shapes that are unambiguous wherever they appear. */
-export const CREDENTIAL_TOKEN_PATTERNS: readonly RegExp[] = [
-  PRIVATE_KEY_BLOCK,
-  UNTERMINATED_PRIVATE_KEY_BLOCK,
-  KEYED_CREDENTIAL_ASSIGNMENT,
-  AUTHORIZATION_SCHEME_VALUE,
-  GOOGLE_OAUTH_TOKEN,
-  BARE_CREDENTIAL_TOKEN,
-];
-
 export interface RedactTextOptions {
   /** Placeholder for tokens, PEM keys, and registered runtime secrets. Default: `"[REDACTED]"`. */
   placeholder?: string;

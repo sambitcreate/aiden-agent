@@ -14,12 +14,6 @@ import {
 } from "./source-workspace.js";
 import { approvalRules } from "./store-main.js";
 
-/** Resolves the root source workspace id for a managed worktree, if any. */
-export async function sourceWorkspaceIdFor(workspaceId: string): Promise<string | undefined> {
-  const resolved = await resolveWorktreeSourceWorkspace(workspaceId, configStore);
-  return resolved.status === "resolved" ? resolved.workspaceId : undefined;
-}
-
 /**
  * The decision of the rule that answers for this call, if any. A rule book
  * that can't be read exactly (it doesn't parse, or holds a version or rule

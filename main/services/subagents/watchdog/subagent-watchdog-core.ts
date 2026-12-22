@@ -41,7 +41,6 @@ export {
 
 export const WATCHDOG_TIMEOUT_MS = 30_000;
 export const WATCHDOG_MAX_TOKENS = 600;
-export const WATCHDOG_MAX_RETRIES = 0;
 export const MAX_WATCHDOG_REVIEWS_PER_RUN = 4;
 export const MAX_WATCHDOG_CONSECUTIVE_BLOCKERS = 2;
 
