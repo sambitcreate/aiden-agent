@@ -41,6 +41,7 @@ struct AidenAgentSliderSheet: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: AidenChatViewModel
+    @State private var showsOtherModels = false
     @State private var contentHeight: CGFloat = 0
     /// The width and text size `contentHeight` was measured at.
     @State private var measuredLayout: MeasuredLayout?
@@ -102,6 +103,9 @@ struct AidenAgentSliderSheet: View {
                 }
             }
         }
+        .sheet(isPresented: $showsOtherModels) {
+            AidenModelPickerSheet(model: model)
+        }
         .frame(idealWidth: 400, idealHeight: fittedHeight ?? 560)
         .presentationDetents(detents)
         .presentationDragIndicator(.visible)
@@ -141,11 +145,12 @@ struct AidenAgentSliderSheet: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                 : AnyLayout(HStackLayout(spacing: 10))
             actions {
-                Menu {
-                    AidenComposerModelMenuContent(model: model)
+                Button {
+                    showsOtherModels = true
                 } label: {
                     actionLabel("Other models", systemImage: "list.bullet", isEnabled: true)
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("aiden.agentSlider.otherModels")
                 Button {
                     model.resetAgentSliderToHome()

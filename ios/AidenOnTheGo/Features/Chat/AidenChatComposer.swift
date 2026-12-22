@@ -200,20 +200,7 @@ struct AidenComposerView: View {
         if model.showsComposerModelControl, let sliderState = model.agentSliderState {
             AidenAgentSliderChip(model: model, state: sliderState)
         } else if model.showsComposerModelControl, !model.visibleProviders.isEmpty {
-            Menu {
-                AidenComposerModelMenuContent(model: model)
-            } label: {
-                AidenComposerModelChipLabel(
-                    provider: model.selectedProvider,
-                    modelID: model.selectedModel?.id,
-                    modelLabel: model.selectedModel?.label ?? "Model",
-                    thinkingLevel: model.selectedModel?.thinkingLevels?.isEmpty == false
-                        ? model.selectedThinkingLevel
-                        : nil
-                )
-            }
-            .accessibilityLabel("Model")
-            .accessibilityValue(selectedModelAccessibilityValue)
+            AidenModelPickerChip(model: model, accessibilityValue: selectedModelAccessibilityValue)
         } else if model.showsComposerModelControl,
                   let selectedModel = model.selectedModel {
             HStack(spacing: 4) {
@@ -289,68 +276,6 @@ struct AidenComposerView: View {
 enum AidenVoiceCaptureLifecyclePolicy {
     static func shouldDiscardRecording(for phase: ScenePhase) -> Bool {
         phase == .background
-    }
-}
-
-/// Every model the Mac offers, by provider, with each model's levels: the
-/// composer's model menu, and Other models in the slider sheet.
-struct AidenComposerModelMenuContent: View {
-    @Environment(\.aidenPalette) private var palette
-    @Bindable var model: AidenChatViewModel
-
-    var body: some View {
-        ForEach(model.visibleProviders) { provider in
-            Section {
-                ForEach(provider.models) { candidate in
-                    if let levels = candidate.thinkingLevels, !levels.isEmpty {
-                        Menu {
-                            ForEach(levels, id: \.self) { level in
-                                Button {
-                                    select(candidate, providerId: provider.id, thinkingLevel: level)
-                                } label: {
-                                    if isSelected(candidate, providerId: provider.id, thinkingLevel: level) {
-                                        Label(candidate.thinkingLabel(for: level), systemImage: "checkmark")
-                                    } else {
-                                        Text(candidate.thinkingLabel(for: level))
-                                    }
-                                }
-                            }
-                        } label: { Text(candidate.label) }
-                    } else {
-                        Button {
-                            select(candidate, providerId: provider.id, thinkingLevel: nil)
-                        } label: {
-                            if isSelected(candidate, providerId: provider.id, thinkingLevel: nil) {
-                                Label(candidate.label, systemImage: "checkmark")
-                            } else {
-                                Text(candidate.label)
-                            }
-                        }
-                    }
-                }
-            } header: {
-                Label {
-                    Text(provider.label)
-                } icon: {
-                    AidenProviderIcon(
-                        providerID: provider.id,
-                        providerLabel: provider.label,
-                        artwork: provider.artwork,
-                        size: 16,
-                        color: palette.secondary
-                    )
-                }
-            }
-        }
-    }
-
-    private func select(_ candidate: AidenModel, providerId: String, thinkingLevel: String?) {
-        model.selectModel(providerId: providerId, modelId: candidate.id, thinkingLevel: thinkingLevel)
-    }
-
-    private func isSelected(_ candidate: AidenModel, providerId: String, thinkingLevel: String?) -> Bool {
-        guard model.selectedProviderId == providerId, model.selectedModelId == candidate.id else { return false }
-        return thinkingLevel == nil || model.selectedThinkingLevel == thinkingLevel
     }
 }
 
