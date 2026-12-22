@@ -199,17 +199,27 @@ export function parseImportSpecifiers(source) {
 // dependency, so changing that file still selects the test. Extra edges only run
 // more tests; a missing edge would skip one.
 const SOURCE_PATH_LITERAL =
-  /["'`]((?:\.{1,2}\/|(?:main|renderer|packages\/cli)\/)[^"'`\s$]+\.(?:cjs|mjs|js|ts|tsx|json))["'`]/gu;
+  /["'`]((?:\.{1,2}\/|(?:main|renderer|packages\/cli)\/)[^"'`\s$?#]+\.(?:cjs|mjs|js|ts|tsx|json)(?:[?#][^"'`\s$]*)?)["'`]/gu;
+
+function stripQueryAndHash(specifier) {
+  return specifier.replace(/[?#].*$/u, "");
+}
 
 export function sourcePathReferences(fromFile, source, present) {
   const references = new Set();
   SOURCE_PATH_LITERAL.lastIndex = 0;
   for (const match of stripComments(String(source ?? "")).matchAll(SOURCE_PATH_LITERAL)) {
-    const literal = match[1];
+    const literal = stripQueryAndHash(match[1]);
     const resolved = literal.startsWith(".")
       ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), literal)))
       : posix(path.posix.normalize(literal));
-    if (present.has(resolved)) references.add(resolved);
+    if (!resolved || resolved.startsWith("../")) continue;
+    for (const candidate of candidateFiles(resolved.replace(/^\.\//u, ""))) {
+      if (present.has(candidate)) {
+        references.add(candidate);
+        break;
+      }
+    }
   }
   return [...references];
 }
@@ -273,6 +283,7 @@ function parseArgList(text, index) {
     if (text[cursor] === ")") return { args, next: cursor + 1 };
     if (text[cursor] !== ",") return null;
     cursor = skipSpace(text, cursor + 1);
+    if (text[cursor] === ")") return { args, next: cursor + 1 };
   }
   return null;
 }
@@ -362,8 +373,9 @@ export function sourceWalkReferences(fromFile, source, present) {
       return;
     }
     if (!walksDirectories) return;
-    if (!SOURCE_ROOTS.some((root) => resolved === root || resolved.startsWith(`${root}/`))) return;
-    for (const file of filesUnderPrefix(resolved, present)) references.add(file);
+    const normalizedDir = resolved.replace(/\/+$/u, "");
+    if (!SOURCE_ROOTS.some((root) => normalizedDir.startsWith(`${root}/`))) return;
+    for (const file of filesUnderPrefix(normalizedDir, present)) references.add(file);
   };
   for (const value of Object.values(bindings)) consider(value);
   for (const site of collectCallSites(text)) {
@@ -374,9 +386,8 @@ export function sourceWalkReferences(fromFile, source, present) {
 }
 
 function candidateFiles(resolved) {
-  const withoutJs = resolved.replace(/\.js$/u, "");
-  const stems =
-    resolved.endsWith(".js") && withoutJs !== resolved ? [resolved, withoutJs] : [resolved];
+  const withoutCompiledExt = resolved.replace(/\.(?:js|mjs|cjs)$/u, "");
+  const stems = withoutCompiledExt !== resolved ? [resolved, withoutCompiledExt] : [resolved];
   const files = [];
   for (const stem of stems) {
     files.push(stem);
@@ -404,8 +415,10 @@ function candidateFiles(resolved) {
 
 export function resolveImportedPath(fromFile, specifier, present) {
   if (typeof specifier !== "string" || specifier.length === 0) return null;
-  const resolved = specifier.startsWith(".")
-    ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier)))
+  const cleaned = stripQueryAndHash(specifier);
+  if (cleaned.length === 0) return null;
+  const resolved = cleaned.startsWith(".")
+    ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), cleaned)))
     : null;
   if (!resolved || resolved.startsWith("../") || resolved.includes("/node_modules/")) return null;
   for (const candidate of candidateFiles(resolved.replace(/^\.\//u, ""))) {
@@ -500,6 +513,7 @@ export function buildReverseImportGraph(files, readFile) {
 const DEFAULT_READ_FILE = (file) => readFileSync(path.join(PROJECT_ROOT, file), "utf8");
 let cachedDefaultSourceFiles = null;
 let cachedDefaultE2EGraph = null;
+const cachedDefaultUnitGraphs = new Map();
 const cachedDefaultSpecLinuxActive = new Map();
 
 function getDefaultSourceFiles() {
@@ -1367,37 +1381,223 @@ function withoutSafeDocumentation(changed) {
   return kept.length > 0 ? kept : changed;
 }
 
+const IPC_CONTRACT_TEST = "main/handlers/ipc-contract.test.ts";
+
+// Built-in unit ownership rules for out-of-band bundles, workers whose built
+// filename differs from source, dynamically loaded fixtures, secondary preloads,
+// and secondary window entrypoints. Unowned bootstrap files, ambient type
+// declarations, and unmapped source files intentionally stay absent so pull
+// requests fall back to the full unit suite.
+const UNIT_OWNERSHIP_RULES = Object.freeze([
+  {
+    prefix: "main/services/browser/grab-runtime/",
+    owners: [
+      "renderer/shared/browser-element-grab.test.ts",
+      "renderer/components/grabbed-element-chip.test.tsx",
+      "renderer/components/composer-browser-grab.test.tsx",
+    ],
+  },
+  {
+    prefix: "main/services/local-speech-worker.ts",
+    owners: [
+      "main/services/local-speech-worker-host.test.ts",
+      "main/services/local-speech-worker-core.test.ts",
+    ],
+  },
+  {
+    prefix: "main/services/pi-vcc/worker.ts",
+    owners: ["main/services/pi-vcc/vcc.test.ts"],
+  },
+  {
+    prefix: "main/services/subagents/subagent-inference-worker-bootstrap.ts",
+    owners: ["main/services/subagents/subagent-inference-process-core.test.ts"],
+  },
+  {
+    prefix: "main/services/fixtures/",
+    owners: ["main/services/web-search-adapter-test-support.ts"],
+  },
+  {
+    prefix: "main/services/bot-computers/fixtures/",
+    owners: ["main/services/bot-computers/lume-output.test.ts"],
+  },
+  {
+    prefix: "renderer/assets/devices/models/sources.json",
+    owners: ["renderer/lib/device-3d/bundled-models.test.ts"],
+  },
+  {
+    prefix: "renderer/preload-pill.ts",
+    owners: ["renderer/pill-preload-channels.test.ts", "main/windows/pill-window-security.test.ts"],
+  },
+  {
+    prefix: "renderer/preload-quick-chat.ts",
+    owners: [
+      "renderer/quick-chat-preload-channels.test.ts",
+      "main/windows/quick-chat-window-core.test.ts",
+    ],
+  },
+  {
+    prefix: "renderer/preload-bot-bubbles.ts",
+    owners: [
+      "renderer/bot-bubbles-preload-channels.test.ts",
+      "main/windows/bot-bubbles-window-security.test.ts",
+    ],
+  },
+  {
+    prefix: "renderer/quick-chat/main.tsx",
+    owners: ["renderer/quick-chat/floating-chat-app.test.tsx"],
+  },
+  {
+    prefix: "renderer/pill/main.tsx",
+    owners: ["renderer/pill/pill-app.test.tsx"],
+  },
+  {
+    prefix: "renderer/bot-bubbles/main.tsx",
+    owners: [
+      "renderer/bot-bubbles/bot-bubble-heads.test.tsx",
+      "renderer/bot-bubbles/overlay-transition.test.tsx",
+    ],
+  },
+]);
+
+const UNIT_EXACT_OWNERS = new Map(
+  UNIT_OWNERSHIP_RULES.filter((rule) => !rule.prefix.endsWith("/")).map((rule) => [
+    rule.prefix,
+    rule.owners,
+  ]),
+);
+const UNIT_PREFIX_OWNERS = UNIT_OWNERSHIP_RULES.filter((rule) => rule.prefix.endsWith("/"));
+
+function isDesktopSourcePath(file) {
+  return file.startsWith("main/") || file.startsWith("renderer/");
+}
+
+function isIpcContractOwnedNormalized(normalized) {
+  return (
+    normalized.startsWith("main/handlers/") ||
+    normalized === "renderer/preload.ts" ||
+    normalized === "renderer/preload-attachments.ts" ||
+    normalized === "renderer/lib/ipc.ts" ||
+    normalized === "renderer/lib/ipc-voice.ts" ||
+    /^renderer\/lib\/ipc-[^/]+\.ts$/u.test(normalized) ||
+    normalized === "renderer/lib/bot-peers-api.ts"
+  );
+}
+
+export function isIpcContractOwnedPath(file) {
+  return isIpcContractOwnedNormalized(posix(file));
+}
+
+export function isSupplementalUnitTest(testFile, changedFile) {
+  const testPath = posix(testFile);
+  const changedPath = posix(changedFile);
+  if (changedPath === testPath) return false;
+  if (isDesktopSourcePath(changedPath)) {
+    if (testPath.startsWith("scripts/")) return true;
+    if (testPath === IPC_CONTRACT_TEST && !isIpcContractOwnedNormalized(changedPath)) return true;
+  }
+  return false;
+}
+
+function pushBuiltInUnitOwners(file, present, testSet, queue) {
+  const exact = UNIT_EXACT_OWNERS.get(file);
+  if (exact) {
+    for (const owner of exact) {
+      if (present.has(owner) || testSet.has(owner)) queue.push(owner);
+    }
+  }
+  for (const rule of UNIT_PREFIX_OWNERS) {
+    if (!file.startsWith(rule.prefix)) continue;
+    for (const owner of rule.owners) {
+      if (present.has(owner) || testSet.has(owner)) queue.push(owner);
+    }
+  }
+  if (isIpcContractOwnedNormalized(file) && testSet.has(IPC_CONTRACT_TEST)) {
+    queue.push(IPC_CONTRACT_TEST);
+  }
+}
+
+function getUnitReverseImportGraph(sourceFiles, tests, readFile) {
+  const usingDefaults =
+    (sourceFiles === undefined || sourceFiles === cachedDefaultSourceFiles) &&
+    (readFile === undefined || readFile === DEFAULT_READ_FILE);
+  if (usingDefaults) {
+    const cacheKey = tests.join("\0");
+    let graph = cachedDefaultUnitGraphs.get(cacheKey);
+    if (!graph) {
+      const graphFiles = [...new Set([...getDefaultSourceFiles(), ...tests])];
+      graph = buildReverseImportGraph(graphFiles, DEFAULT_READ_FILE);
+      cachedDefaultUnitGraphs.set(cacheKey, graph);
+    }
+    return graph;
+  }
+  const reader = readFile ?? DEFAULT_READ_FILE;
+  const graphFiles = [
+    ...new Set([...(sourceFiles ?? getDefaultSourceFiles()).map(posix), ...tests]),
+  ];
+  return buildReverseImportGraph(graphFiles, reader);
+}
+
 export function selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, readFile } = {}) {
   const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
   const tests = [...new Set((testFiles ?? []).map(posix))];
+  const testSet = new Set(tests);
   if (changed.length === 0) return { mode: "all", reason: "invalid-path-list", files: tests };
   if (changed.some((file) => requiresFullUnit(file))) {
     return { mode: "all", reason: "infrastructure", files: tests };
   }
-  if (changed.some((file) => !isScannedPath(file) && !tests.includes(file))) {
+  if (changed.some((file) => !isScannedPath(file) && !testSet.has(file))) {
     return { mode: "all", reason: "unmapped-path", files: tests };
   }
 
-  const graphFiles = [...new Set([...(sourceFiles ?? []), ...tests])];
-  const { present, importers } = buildReverseImportGraph(graphFiles, readFile);
-  const reachable = new Set();
-  const queue = [];
-  for (const file of changed) {
-    if (!present.has(file) && !tests.includes(file)) {
+  const { present, importers } = getUnitReverseImportGraph(sourceFiles, tests, readFile);
+  const selectedBehavioral = new Set();
+  const selectedSupplemental = new Set();
+  let hasDesktopSourceEdit = false;
+
+  for (const changedFile of changed) {
+    if (!present.has(changedFile) && !testSet.has(changedFile)) {
       return { mode: "all", reason: "unmapped-path", files: tests };
     }
-    queue.push(file);
-    for (const companion of companionTestFiles(file, present)) queue.push(companion);
-  }
-  while (queue.length > 0) {
-    const file = queue.pop();
-    if (reachable.has(file)) continue;
-    reachable.add(file);
-    for (const importer of importers.get(file) ?? []) queue.push(importer);
+    if (isDesktopSourcePath(changedFile) && !TEST_FILE.test(changedFile)) {
+      hasDesktopSourceEdit = true;
+    }
+
+    const reachable = new Set();
+    const queue = [changedFile, ...companionTestFiles(changedFile, present)];
+    pushBuiltInUnitOwners(changedFile, present, testSet, queue);
+    while (queue.length > 0) {
+      const current = queue.pop();
+      if (reachable.has(current)) continue;
+      reachable.add(current);
+      pushBuiltInUnitOwners(current, present, testSet, queue);
+      for (const importer of importers.get(current) ?? []) queue.push(importer);
+    }
+
+    let behavioralCount = 0;
+    for (const candidate of reachable) {
+      if (!testSet.has(candidate)) continue;
+      if (isSupplementalUnitTest(candidate, changedFile)) {
+        selectedSupplemental.add(candidate);
+      } else {
+        selectedBehavioral.add(candidate);
+        behavioralCount += 1;
+      }
+    }
+    if (behavioralCount === 0) {
+      return { mode: "all", reason: "unmapped-path", files: tests };
+    }
   }
 
-  const files = tests.filter((file) => reachable.has(file) || changed.includes(file)).sort();
-  if (files.length === 0) return { mode: "all", reason: "unmapped-path", files: tests };
+  if (hasDesktopSourceEdit && testSet.has(IPC_CONTRACT_TEST)) {
+    selectedSupplemental.add(IPC_CONTRACT_TEST);
+  }
+
+  const files = tests
+    .filter((file) => selectedBehavioral.has(file) || selectedSupplemental.has(file))
+    .sort();
+  if (selectedBehavioral.size === 0 || files.length === 0) {
+    return { mode: "all", reason: "unmapped-path", files: tests };
+  }
   return { mode: "related", reason: "related", files };
 }
 
