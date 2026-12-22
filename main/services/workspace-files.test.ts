@@ -900,3 +900,31 @@ test("identity-bound writes fail closed across target, ancestor, hardlink, and s
   assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
   assert.equal(await fs.readFile(targetFile, "utf8"), '{"ok":2}\n');
 });
+
+test("workspace editor uses native recovery probe to clean clear saves and retain open handles", async (t) => {
+  const root = await workspace(t);
+  const file = path.join(root, "native-probe.txt");
+  await fs.writeFile(file, "initial\n");
+  const opened = await readWorkspaceFile(root, "native-probe.txt");
+
+  const cleanSave = await writeWorkspaceFile(root, "native-probe.txt", "clean\n", opened.version);
+  assert.equal(cleanSave.warning, undefined);
+  assert.equal(await fs.readFile(file, "utf8"), "clean\n");
+  assert.deepEqual(
+    (await fs.readdir(root)).filter((name) => name.includes("aiden-recovery")),
+    [],
+  );
+
+  const externalHandle = await fs.open(file, "r+");
+  t.after(() => externalHandle.close());
+  const openSave = await writeWorkspaceFile(
+    root,
+    "native-probe.txt",
+    "updated\n",
+    cleanSave.version,
+  );
+  assert.match(openSave.warning ?? "", /still had the previous file open/);
+  assert.equal(await fs.readFile(file, "utf8"), "updated\n");
+  const recoveryFiles = (await fs.readdir(root)).filter((name) => name.includes("aiden-recovery"));
+  assert.equal(recoveryFiles.length, 1);
+});

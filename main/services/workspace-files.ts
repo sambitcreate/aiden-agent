@@ -22,6 +22,7 @@ import {
   type WorkspaceDirectoryIdentities,
 } from "./managed-worktree-file-io.js";
 import { mapWorkspaceMetadata, WORKSPACE_METADATA_CONCURRENCY } from "./workspace-metadata.js";
+import { desktopLeaseHelperPath } from "./process-lifetime-lock.js";
 import { readRegularFile, type RegularFileIdentity } from "./regular-file-read.js";
 
 const MAX_INDEX_ENTRIES = 4_000;
@@ -112,6 +113,8 @@ export interface WorkspaceFileWriteHooks {
   recoveryUse?: (recoveryPath: string) => Promise<"clear" | "open" | "unknown">;
 }
 
+const LINUX_RECOVERY_SCAN_CONCURRENCY = 16;
+
 export async function linuxRecoveryUse(
   recoveryPath: string,
   procRoot = "/proc",
@@ -133,33 +136,108 @@ export async function linuxRecoveryUse(
 
   const currentUid = process.getuid?.();
   let complete = true;
-  for (const pid of processEntries) {
-    const processPath = path.join(procRoot, pid);
-    try {
-      const processStats = await fs.stat(processPath);
-      if (currentUid !== undefined && processStats.uid !== currentUid) continue;
-      const descriptors = await fs.readdir(path.join(processPath, "fd"));
-      for (const descriptor of descriptors) {
+  const fdBatches: Array<{ fdDir: string; descriptors: string[] }> = [];
+
+  let nextProcessIndex = 0;
+  const processWorkerCount = Math.min(LINUX_RECOVERY_SCAN_CONCURRENCY, processEntries.length);
+  await Promise.all(
+    Array.from({ length: processWorkerCount }, async () => {
+      for (;;) {
+        const index = nextProcessIndex;
+        nextProcessIndex += 1;
+        if (index >= processEntries.length) return;
+        const processPath = path.join(procRoot, processEntries[index]);
         try {
-          const stats = await fs.stat(path.join(processPath, "fd", descriptor));
-          if (stats.dev === target.dev && stats.ino === target.ino) return "open";
+          const processStats = await fs.stat(processPath);
+          if (currentUid !== undefined && processStats.uid !== currentUid) continue;
+          const fdDir = path.join(processPath, "fd");
+          const descriptors = await fs.readdir(fdDir);
+          if (descriptors.length > 0) fdBatches.push({ fdDir, descriptors });
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") complete = false;
+          const code = (error as NodeJS.ErrnoException).code;
+          // A same-user /proc entry that cannot be inspected must fail closed so
+          // recovery data is never removed while a descriptor may still be open.
+          if (code !== "ENOENT") complete = false;
         }
       }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      // A same-user /proc entry that cannot be inspected must fail closed so
-      // recovery data is never removed while a descriptor may still be open.
-      if (code !== "ENOENT") complete = false;
+    }),
+  );
+
+  let foundOpen = false;
+  let batchIndex = 0;
+  let descriptorIndex = 0;
+  const nextDescriptorPath = (): string | undefined => {
+    while (batchIndex < fdBatches.length) {
+      const batch = fdBatches[batchIndex];
+      if (descriptorIndex < batch.descriptors.length) {
+        const name = batch.descriptors[descriptorIndex];
+        descriptorIndex += 1;
+        return path.join(batch.fdDir, name);
+      }
+      batchIndex += 1;
+      descriptorIndex = 0;
     }
+    return undefined;
+  };
+
+  if (fdBatches.length > 0) {
+    await Promise.all(
+      Array.from({ length: LINUX_RECOVERY_SCAN_CONCURRENCY }, async () => {
+        while (!foundOpen) {
+          const fdPath = nextDescriptorPath();
+          if (!fdPath) return;
+          try {
+            const stats = await fs.stat(fdPath);
+            if (stats.dev === target.dev && stats.ino === target.ino) {
+              foundOpen = true;
+              return;
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") complete = false;
+          }
+        }
+      }),
+    );
   }
+
+  if (foundOpen) return "open";
   return complete ? "clear" : "unknown";
 }
 
-async function recoveryUse(recoveryPath: string): Promise<"clear" | "open" | "unknown"> {
-  if (process.platform === "linux") return linuxRecoveryUse(recoveryPath);
-  if (process.platform !== "darwin") return "unknown";
+function nativeRecoveryUse(
+  recoveryPath: string,
+  helperPath: string,
+): Promise<"clear" | "open" | "unknown" | "fallback"> {
+  return new Promise((resolve) => {
+    execFile(
+      helperPath,
+      ["--check-open", recoveryPath],
+      { maxBuffer: 64 * 1024, timeout: 2_000 },
+      (error) => {
+        if (!error) {
+          resolve("clear");
+          return;
+        }
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          resolve("fallback");
+          return;
+        }
+        const exitCode = typeof error.code === "number" ? error.code : undefined;
+        if (exitCode === 10) {
+          resolve("open");
+          return;
+        }
+        if (exitCode === 12) {
+          resolve("fallback");
+          return;
+        }
+        resolve("unknown");
+      },
+    );
+  });
+}
+
+function macosLsofRecoveryUse(recoveryPath: string): Promise<"clear" | "open" | "unknown"> {
   return new Promise((resolve) => {
     execFile(
       "/usr/sbin/lsof",
@@ -175,6 +253,20 @@ async function recoveryUse(recoveryPath: string): Promise<"clear" | "open" | "un
       },
     );
   });
+}
+
+export async function recoveryUse(
+  recoveryPath: string,
+  options?: { helperPath?: string; procRoot?: string },
+): Promise<"clear" | "open" | "unknown"> {
+  if (process.platform !== "linux" && process.platform !== "darwin") return "unknown";
+  const nativeResult = await nativeRecoveryUse(
+    recoveryPath,
+    options?.helperPath ?? desktopLeaseHelperPath(),
+  );
+  if (nativeResult !== "fallback") return nativeResult;
+  if (process.platform === "linux") return linuxRecoveryUse(recoveryPath, options?.procRoot);
+  return macosLsofRecoveryUse(recoveryPath);
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
