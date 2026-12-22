@@ -10,7 +10,7 @@ import { parse } from "yaml";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { AREA_NAMES } from "./ci-changes.mjs";
+import { AREA_NAMES, readRoutingManifest } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
 import {
   isDarwinDivergentE2ESpec,
@@ -4721,6 +4721,380 @@ test("workflow failure receipts require explicit details argument and gate relea
       undefined,
       name,
     );
+  }
+});
+
+const REMOTE_SERVER_FILE_RE =
+  /^main\/(?:services|handlers)\/(?:[^/]+\/)*aiden-remote[^/]*(?:\/.*)?$/u;
+const CLI_REMOTE_FILE_RE = /^packages\/cli\/src\/remote[^/]*\.ts$/u;
+
+async function walkNonTestFiles(rootDir, relativeDir, extensionRe) {
+  const results = [];
+  const startDir = path.join(rootDir, relativeDir);
+  if (!existsSync(startDir)) return results;
+  async function visit(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === "fixtures" || entry.name === "dist") {
+          continue;
+        }
+        await visit(fullPath);
+      } else if (extensionRe.test(entry.name) && !/\.test\./u.test(entry.name)) {
+        results.push(path.relative(rootDir, fullPath).split(path.sep).join("/"));
+      }
+    }
+  }
+  await visit(startDir);
+  return results.sort();
+}
+
+async function walkTestFiles(rootDir, relativeDirs) {
+  const results = [];
+  async function visit(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === "fixtures" || entry.name === "dist") {
+          continue;
+        }
+        await visit(fullPath);
+      } else if (/\.test\.(?:cjs|mjs|js|ts|tsx)$/u.test(entry.name)) {
+        results.push(path.relative(rootDir, fullPath).split(path.sep).join("/"));
+      }
+    }
+  }
+  for (const relativeDir of relativeDirs) {
+    const startDir = path.join(rootDir, relativeDir);
+    if (existsSync(startDir)) {
+      await visit(startDir);
+    }
+  }
+  return results.sort();
+}
+
+async function collectRoutingPolicyGroundTruth(rootDir) {
+  const rootConfigPath = path.join(rootDir, "tsconfig.json");
+  const rootParsed = ts.parseJsonConfigFileContent(
+    ts.readConfigFile(rootConfigPath, ts.sys.readFile).config,
+    ts.sys,
+    rootDir,
+  );
+  const cliConfigPath = path.join(rootDir, "packages/cli/tsconfig.json");
+  const cliParsed = ts.parseJsonConfigFileContent(
+    ts.readConfigFile(cliConfigPath, ts.sys.readFile).config,
+    ts.sys,
+    path.join(rootDir, "packages/cli"),
+  );
+  const compilerHost = ts.createCompilerHost(rootParsed.options);
+
+  const importCache = new Map();
+  async function resolveLocalImports(fileRel) {
+    if (importCache.has(fileRel)) return importCache.get(fileRel);
+    const absPath = path.join(rootDir, fileRel);
+    if (!existsSync(absPath)) {
+      importCache.set(fileRel, []);
+      return [];
+    }
+    const sourceText = await readFile(absPath, "utf8");
+    const sourceFile = ts.createSourceFile(absPath, sourceText, ts.ScriptTarget.Latest, false);
+    const options = fileRel.startsWith("packages/cli/") ? cliParsed.options : rootParsed.options;
+    const resolved = new Set();
+    function visit(node) {
+      let specifier = null;
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        specifier = node.moduleSpecifier.text;
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        specifier = node.arguments[0].text;
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal)
+      ) {
+        specifier = node.argument.literal.text;
+      }
+      if (specifier && (specifier.startsWith(".") || specifier.startsWith("@/"))) {
+        const lookup = ts.resolveModuleName(specifier, absPath, options, compilerHost);
+        if (lookup.resolvedModule && !lookup.resolvedModule.isExternalLibraryImport) {
+          const rel = path
+            .relative(rootDir, lookup.resolvedModule.resolvedFileName)
+            .split(path.sep)
+            .join("/");
+          if (!rel.startsWith("..") && !rel.includes("node_modules")) {
+            resolved.add(rel);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(sourceFile);
+    const list = [...resolved].sort();
+    importCache.set(fileRel, list);
+    return list;
+  }
+
+  const [mainFiles, cliFiles, iosFiles, androidFiles, docsFiles, testFiles] = await Promise.all([
+    walkNonTestFiles(rootDir, "main", /\.(?:ts|tsx|mts|cts)$/u),
+    walkNonTestFiles(rootDir, "packages/cli/src", /\.(?:ts|tsx|mts|cts)$/u),
+    walkNonTestFiles(rootDir, "ios", /\.swift$/u),
+    walkNonTestFiles(rootDir, "android", /\.kts?$/u),
+    walkNonTestFiles(rootDir, "docs", /\.(?:md|markdown)$/u),
+    walkTestFiles(rootDir, ["main", "renderer", "scripts"]),
+  ]);
+
+  const remoteEntrypoints = [
+    ...mainFiles.filter((file) => REMOTE_SERVER_FILE_RE.test(file)),
+    ...cliFiles.filter((file) => CLI_REMOTE_FILE_RE.test(file)),
+  ].sort();
+
+  const nativeCitedShared = new Set();
+  for (const nativeFile of [...iosFiles, ...androidFiles]) {
+    const text = await readFile(path.join(rootDir, nativeFile), "utf8");
+    for (const match of text.matchAll(/renderer\/shared\/[A-Za-z0-9._/-]+\.tsx?/gu)) {
+      if (existsSync(path.join(rootDir, match[0]))) {
+        nativeCitedShared.add(match[0]);
+      }
+    }
+  }
+
+  const cliProgram = ts.createProgram(cliParsed.fileNames, cliParsed.options);
+  const cliNonSharedRendererFiles = new Set();
+  for (const sourceFile of cliProgram.getSourceFiles()) {
+    if (sourceFile.isDeclarationFile) continue;
+    const rel = path.relative(rootDir, sourceFile.fileName).split(path.sep).join("/");
+    if (rel.startsWith("renderer/") && !rel.startsWith("renderer/shared/")) {
+      cliNonSharedRendererFiles.add(rel);
+    }
+  }
+
+  const rootPkg = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
+  const policyTestFiles = new Set(
+    [
+      ...String(rootPkg.scripts?.["test:ci-policy"] ?? "").matchAll(
+        /scripts\/[^\s]+\.test\.[cm]?js/gu,
+      ),
+    ].map((match) => match[0]),
+  );
+  const existingDocs = new Set(docsFiles);
+  const unitTestedDocs = new Set();
+  for (const testFile of testFiles) {
+    if (policyTestFiles.has(testFile)) continue;
+    const text = await readFile(path.join(rootDir, testFile), "utf8");
+    if (!/readFile(?:Sync)?/u.test(text)) continue;
+    for (const match of text.matchAll(/(?:\.\.\/)*docs\/[A-Za-z0-9._/-]+\.(?:md|markdown)/gu)) {
+      const normalized = match[0].replace(/^(?:\.\.\/)+/u, "");
+      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+    }
+    for (const match of text.matchAll(
+      /["']docs["']\s*,\s*["']([A-Za-z0-9._/-]+\.(?:md|markdown))["']/gu,
+    )) {
+      const normalized = `docs/${match[1]}`;
+      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+    }
+  }
+
+  return {
+    cliNonSharedRendererFiles: [...cliNonSharedRendererFiles].sort(),
+    nativeCitedShared: [...nativeCitedShared].sort(),
+    remoteEntrypoints,
+    resolveLocalImports,
+    unitTestedDocs: [...unitTestedDocs].sort(),
+  };
+}
+
+async function assertCiRoutingManifestPolicy(manifest, groundTruth, rootDir = repoRoot) {
+  assert.equal(manifest.version, 1, "scripts/ci-routing-manifest.json must declare version: 1");
+  const listFields = [
+    "mobileSharedContracts",
+    "remoteServerModules",
+    "remoteStopNodes",
+    "cliRendererModules",
+    "desktopConsumedDocuments",
+  ];
+  for (const field of listFields) {
+    const entries = manifest[field];
+    assert.ok(Array.isArray(entries), `${field} must be an array`);
+    assert.deepEqual(entries, [...new Set(entries)].sort(), `${field} must be sorted and unique`);
+    const missingOnDisk = entries.filter((entry) => !existsSync(path.join(rootDir, entry)));
+    assert.deepEqual(
+      missingOnDisk,
+      [],
+      `${field} lists paths that do not exist on disk:\n${missingOnDisk.join("\n")}`,
+    );
+  }
+
+  const mobileShared = new Set(manifest.mobileSharedContracts);
+  const remoteServerModules = new Set(manifest.remoteServerModules);
+  const remoteStopNodes = new Set(manifest.remoteStopNodes);
+  const cliRendererModules = new Set(manifest.cliRendererModules);
+  const desktopConsumedDocs = new Set(manifest.desktopConsumedDocuments);
+
+  const overlap = manifest.remoteServerModules.filter((entry) => remoteStopNodes.has(entry));
+  assert.deepEqual(
+    overlap,
+    [],
+    `remoteServerModules and remoteStopNodes must be disjoint:\n${overlap.join("\n")}`,
+  );
+  const remoteEntrypointsInStopNodes = manifest.remoteStopNodes.filter(
+    (entry) => REMOTE_SERVER_FILE_RE.test(entry) || CLI_REMOTE_FILE_RE.test(entry),
+  );
+  assert.deepEqual(
+    remoteEntrypointsInStopNodes,
+    [],
+    `Remote entrypoints must not be listed in remoteStopNodes:\n${remoteEntrypointsInStopNodes.join("\n")}`,
+  );
+  for (const hub of ["main/loaded-subsystems.ts", "main/services/chat-store.ts"]) {
+    assert.ok(
+      remoteStopNodes.has(hub),
+      `Desktop wiring hub ${hub} must stay in remoteStopNodes so desktop edits skip mobile runners`,
+    );
+  }
+
+  // Walk imports from all Remote entrypoints, remoteServerModules, and mobileSharedContracts,
+  // stopping at remoteStopNodes. Every imported file must be explicitly classified.
+  const visited = new Set([
+    ...groundTruth.remoteEntrypoints,
+    ...manifest.remoteServerModules,
+    ...manifest.mobileSharedContracts,
+  ]);
+  const queue = [...visited];
+  const uncategorizedShared = new Set();
+  const uncategorizedRemoteDeps = new Set();
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const imported of await groundTruth.resolveLocalImports(current)) {
+      if (imported.startsWith("renderer/shared/")) {
+        if (!mobileShared.has(imported)) {
+          uncategorizedShared.add(`${imported} (imported by ${current})`);
+        } else if (!visited.has(imported)) {
+          visited.add(imported);
+          queue.push(imported);
+        }
+      } else if (
+        REMOTE_SERVER_FILE_RE.test(imported) ||
+        CLI_REMOTE_FILE_RE.test(imported) ||
+        remoteServerModules.has(imported)
+      ) {
+        if (!visited.has(imported)) {
+          visited.add(imported);
+          queue.push(imported);
+        }
+      } else if (!remoteStopNodes.has(imported)) {
+        uncategorizedRemoteDeps.add(`${imported} (imported by ${current})`);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    [...uncategorizedShared].sort(),
+    [],
+    `Remote shared contracts missing from scripts/ci-routing-manifest.json mobileSharedContracts:\n${[...uncategorizedShared].sort().join("\n")}`,
+  );
+  assert.deepEqual(
+    [...uncategorizedRemoteDeps].sort(),
+    [],
+    `Remote dependencies missing from scripts/ci-routing-manifest.json remoteServerModules or remoteStopNodes:\n${[...uncategorizedRemoteDeps].sort().join("\n")}`,
+  );
+
+  const missingNativeCitations = groundTruth.nativeCitedShared.filter(
+    (entry) => !mobileShared.has(entry),
+  );
+  assert.deepEqual(
+    missingNativeCitations,
+    [],
+    `Native iOS/Android cited renderer/shared contracts missing from mobileSharedContracts:\n${missingNativeCitations.join("\n")}`,
+  );
+
+  const missingCliRenderer = groundTruth.cliNonSharedRendererFiles.filter(
+    (entry) => !cliRendererModules.has(entry),
+  );
+  assert.deepEqual(
+    missingCliRenderer,
+    [],
+    `CLI-compiled non-shared renderer files missing from cliRendererModules:\n${missingCliRenderer.join("\n")}`,
+  );
+
+  const missingTestedDocs = groundTruth.unitTestedDocs.filter(
+    (entry) => !desktopConsumedDocs.has(entry),
+  );
+  assert.deepEqual(
+    missingTestedDocs,
+    [],
+    `Unit-tested docs/*.md files missing from desktopConsumedDocuments:\n${missingTestedDocs.join("\n")}`,
+  );
+}
+
+test("scripts/ci-routing-manifest.json stays complete against Remote imports, native citations, CLI renderer files, and unit-tested docs", async () => {
+  const manifest = readRoutingManifest();
+  const groundTruth = await collectRoutingPolicyGroundTruth(repoRoot);
+  await assertCiRoutingManifestPolicy(manifest, groundTruth);
+
+  // Verify the policy fails closed and names the missing file for each drift class.
+  const mutations = [
+    [
+      "missing Remote shared contract",
+      {
+        ...manifest,
+        mobileSharedContracts: manifest.mobileSharedContracts.filter(
+          (entry) => entry !== "renderer/shared/chat-started-by.ts",
+        ),
+      },
+      /renderer\/shared\/chat-started-by\.ts/u,
+    ],
+    [
+      "missing native-cited shared contract",
+      {
+        ...manifest,
+        mobileSharedContracts: manifest.mobileSharedContracts.filter(
+          (entry) => entry !== "renderer/shared/generation-thinking.ts",
+        ),
+      },
+      /renderer\/shared\/generation-thinking\.ts/u,
+    ],
+    [
+      "missing Remote main/ server module or stop-node",
+      {
+        ...manifest,
+        remoteServerModules: manifest.remoteServerModules.filter(
+          (entry) => entry !== "main/shared/guards.ts",
+        ),
+      },
+      /main\/shared\/guards\.ts/u,
+    ],
+    [
+      "missing CLI renderer module",
+      {
+        ...manifest,
+        cliRendererModules: manifest.cliRendererModules.filter(
+          (entry) => entry !== "renderer/lib/settings-section.ts",
+        ),
+      },
+      /renderer\/lib\/settings-section\.ts/u,
+    ],
+    [
+      "missing unit-tested doc",
+      {
+        ...manifest,
+        desktopConsumedDocuments: manifest.desktopConsumedDocuments.filter(
+          (entry) => entry !== "docs/analytics.md",
+        ),
+      },
+      /docs\/analytics\.md/u,
+    ],
+  ];
+
+  for (const [label, mutated, pattern] of mutations) {
+    await assert.rejects(() => assertCiRoutingManifestPolicy(mutated, groundTruth), pattern, label);
   }
 });
 
