@@ -425,6 +425,29 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     false,
     `expected OpenAPI chunk ${openapiChunks[0]} to stay out of the pre-window startup graph`,
   );
+
+  for (const [label, marker] of [
+    ["app bridge source", "__aidenAppBridge"],
+    ["app network policy", "design-live frameless-cancel"],
+    ["retired design-system offer cleanup", "design-system-offers.json"],
+    ["aiden-design protocol wiring", "__aiden/bridge.js"],
+  ]) {
+    const markerChunks = [...codeByFile.entries()]
+      .filter(([, code]) => code.includes(marker))
+      .map(([name]) => name);
+    assert.ok(
+      markerChunks.length >= 1,
+      `expected ${label} marker (${marker}) in at least one emitted chunk`,
+    );
+    for (const chunkName of markerChunks) {
+      assert.notEqual(chunkName, "index.js", `expected ${label} out of index.js`);
+      assert.equal(
+        startupChunks.has(chunkName),
+        false,
+        `expected ${label} chunk ${chunkName} to stay out of the pre-window startup graph`,
+      );
+    }
+  }
 });
 
 test(
