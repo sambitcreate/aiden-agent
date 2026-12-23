@@ -397,12 +397,37 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["platform", "token", "previewKey", "preferences"],
+                "required": [
+                  "platform",
+                  "token",
+                  "previewKey",
+                  "preferences"
+                ],
                 "properties": {
-                  "platform": { "type": "string", "enum": ["ios", "android"] },
-                  "apnsEnvironment": { "type": "string", "enum": ["production", "development"] },
-                  "token": { "type": "string", "minLength": 16, "maxLength": 4096 },
-                  "previewKey": { "type": "string", "minLength": 44, "maxLength": 44 },
+                  "platform": {
+                    "type": "string",
+                    "enum": [
+                      "ios",
+                      "android"
+                    ]
+                  },
+                  "apnsEnvironment": {
+                    "type": "string",
+                    "enum": [
+                      "production",
+                      "development"
+                    ]
+                  },
+                  "token": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 4096
+                  },
+                  "previewKey": {
+                    "type": "string",
+                    "minLength": 44,
+                    "maxLength": 44
+                  },
                   "preferences": {
                     "type": "object",
                     "required": [
@@ -414,12 +439,24 @@
                       "showMessageText"
                     ],
                     "properties": {
-                      "needsAnswer": { "type": "boolean" },
-                      "responseReady": { "type": "boolean" },
-                      "runFailed": { "type": "boolean" },
-                      "botNeedsMe": { "type": "boolean" },
-                      "scheduledTasks": { "type": "boolean" },
-                      "showMessageText": { "type": "boolean" }
+                      "needsAnswer": {
+                        "type": "boolean"
+                      },
+                      "responseReady": {
+                        "type": "boolean"
+                      },
+                      "runFailed": {
+                        "type": "boolean"
+                      },
+                      "botNeedsMe": {
+                        "type": "boolean"
+                      },
+                      "scheduledTasks": {
+                        "type": "boolean"
+                      },
+                      "showMessageText": {
+                        "type": "boolean"
+                      }
                     },
                     "additionalProperties": false
                   }
@@ -436,11 +473,22 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["enabled", "pairing", "updatedAt"],
+                  "required": [
+                    "enabled",
+                    "pairing",
+                    "updatedAt"
+                  ],
                   "properties": {
-                    "enabled": { "type": "boolean" },
-                    "pairing": { "type": "string" },
-                    "updatedAt": { "type": "string", "format": "date-time" }
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "pairing": {
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
                   },
                   "additionalProperties": false
                 }
@@ -468,9 +516,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["enabled"],
+                  "required": [
+                    "enabled"
+                  ],
                   "properties": {
-                    "enabled": { "type": "boolean" }
+                    "enabled": {
+                      "type": "boolean"
+                    }
                   },
                   "additionalProperties": false
                 }
@@ -505,9 +557,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["queued"],
+                  "required": [
+                    "queued"
+                  ],
                   "properties": {
-                    "queued": { "type": "boolean" }
+                    "queued": {
+                      "type": "boolean"
+                    }
                   },
                   "additionalProperties": false
                 }
@@ -529,7 +585,11 @@
           "name": "runId",
           "in": "path",
           "required": true,
-          "schema": { "type": "string", "minLength": 1, "maxLength": 128 }
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
         }
       ],
       "put": {
@@ -547,9 +607,15 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["token"],
+                "required": [
+                  "token"
+                ],
                 "properties": {
-                  "token": { "type": "string", "minLength": 32, "maxLength": 512 }
+                  "token": {
+                    "type": "string",
+                    "minLength": 32,
+                    "maxLength": 512
+                  }
                 },
                 "additionalProperties": false
               }
@@ -557,8 +623,12 @@
           }
         },
         "responses": {
-          "204": { "description": "Live Activity token recorded" },
-          "default": { "$ref": "#/components/responses/Error" }
+          "204": {
+            "description": "Live Activity token recorded"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
         }
       },
       "delete": {
@@ -571,8 +641,12 @@
           }
         ],
         "responses": {
-          "204": { "description": "Live Activity token removed" },
-          "default": { "$ref": "#/components/responses/Error" }
+          "204": {
+            "description": "Live Activity token removed"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
         }
       }
     },
@@ -6228,7 +6302,7 @@
             "name": "since",
             "in": "query",
             "required": false,
-            "description": "Epoch-milliseconds cursor; runs finished at or after it are returned (inclusive \u2014 clients dedupe by run id).",
+            "description": "Epoch-milliseconds cursor; runs finished at or after it are returned (inclusive — clients dedupe by run id).",
             "schema": {
               "type": "integer",
               "minimum": 0
@@ -6255,7 +6329,7 @@
                     },
                     "now": {
                       "type": "integer",
-                      "description": "Server epoch-milliseconds clock \u2014 clients baseline first-poll cursors to this rather than the device clock."
+                      "description": "Server epoch-milliseconds clock — clients baseline first-poll cursors to this rather than the device clock."
                     }
                   },
                   "additionalProperties": false
@@ -10799,7 +10873,6 @@
           "models",
           "confirmedForeground"
         ],
-        "additionalProperties": false,
         "properties": {
           "label": {
             "type": "string",
@@ -10835,16 +10908,18 @@
           },
           "models": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 32,
             "items": {
               "$ref": "#/components/schemas/ProviderCreationModel"
-            }
+            },
+            "minItems": 1,
+            "maxItems": 32
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -10877,7 +10952,6 @@
           "reasoning",
           "toolCall"
         ],
-        "additionalProperties": false,
         "properties": {
           "id": {
             "type": "string",
@@ -10908,7 +10982,8 @@
             "minimum": 0,
             "maximum": 100
           }
-        }
+        },
+        "additionalProperties": false
       },
       "ProviderCreationReceipt": {
         "type": "object",
@@ -10917,7 +10992,6 @@
           "label",
           "models"
         ],
-        "additionalProperties": false,
         "properties": {
           "id": {
             "type": "string",
@@ -10931,15 +11005,16 @@
           },
           "models": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 32,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128
-            }
+            },
+            "minItems": 1,
+            "maxItems": 32
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Health": {
         "type": "object",
@@ -10949,9 +11024,11 @@
         ],
         "properties": {
           "ok": {
+            "type": "boolean",
             "const": true
           },
           "protocolVersion": {
+            "type": "number",
             "const": 1
           }
         },
@@ -10959,7 +11036,6 @@
       },
       "PairingBootstrap": {
         "type": "object",
-        "description": "Canonical bootstrap nested inside the locally displayed QR trust envelope.",
         "required": [
           "protocolVersion",
           "instanceId",
@@ -10970,6 +11046,7 @@
         ],
         "properties": {
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "instanceId": {
@@ -10996,7 +11073,8 @@
             "format": "date-time"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Canonical bootstrap nested inside the locally displayed QR trust envelope."
       },
       "PairingTrust": {
         "type": "object",
@@ -11040,6 +11118,7 @@
         ],
         "properties": {
           "kind": {
+            "type": "string",
             "const": "aiden-pairing-v1"
           },
           "bootstrap": {
@@ -11065,9 +11144,11 @@
         ],
         "properties": {
           "kind": {
+            "type": "string",
             "const": "aiden-manual-pairing-v1"
           },
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "sessionId": {
@@ -11159,6 +11240,7 @@
         ],
         "properties": {
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "instanceId": {
@@ -11177,7 +11259,6 @@
           },
           "capabilities": {
             "type": "array",
-            "description": "Exact capabilities granted to this authenticated device.",
             "items": {
               "enum": [
                 "server:read",
@@ -11206,6 +11287,7 @@
                 "runs:control"
               ]
             },
+            "description": "Exact capabilities granted to this authenticated device.",
             "uniqueItems": true
           },
           "displayName": {
@@ -11224,6 +11306,7 @@
             "pattern": "^sha256/[A-Za-z0-9+/]{43}=$"
           }
         },
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -11245,12 +11328,10 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "PeerRoute": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "endpoint",
           "serverSpkiSha256"
@@ -11273,15 +11354,16 @@
           },
           "addresses": {
             "type": "array",
-            "maxItems": 8,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "format": "ipv4"
             },
+            "maxItems": 8,
+            "uniqueItems": true,
             "description": "Optional LAN-only RFC1918 lookup hints. TLS still checks the canonical hostname, CA and pin before credentials are transmitted."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Server": {
         "type": "object",
@@ -11291,20 +11373,21 @@
           "name",
           "appVersion",
           "capabilities",
-          "connectionMode",
           "features",
+          "connectionMode",
           "serverTime"
         ],
         "properties": {
           "peerRoutes": {
             "type": "array",
-            "maxItems": 2,
-            "description": "Contract revision 31. Emitted only for authenticated mac/linux devices with peer-routes-v1. Route-specific trust learned over the authenticated channel; never present on health, discovery or phone projections.",
             "items": {
               "$ref": "#/components/schemas/PeerRoute"
-            }
+            },
+            "maxItems": 2,
+            "description": "Contract revision 31. Emitted only for authenticated mac/linux devices with peer-routes-v1. Route-specific trust learned over the authenticated channel; never present on health, discovery or phone projections."
           },
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "instanceId": {
@@ -11324,7 +11407,6 @@
           },
           "capabilities": {
             "type": "array",
-            "description": "Exact capabilities granted to the authenticated device.",
             "items": {
               "enum": [
                 "server:read",
@@ -11401,11 +11483,11 @@
                 "push:alerts"
               ]
             },
+            "description": "Exact capabilities granted to the authenticated device.",
             "uniqueItems": true
           },
           "serverCapabilities": {
             "type": "array",
-            "description": "Server-supported inventory. Present only for devices that explicitly negotiated the Bot or progress capability vocabulary; it never grants authority.",
             "items": {
               "enum": [
                 "server:read",
@@ -11482,18 +11564,19 @@
                 "push:alerts"
               ]
             },
+            "description": "Server-supported inventory. Present only for devices that explicitly negotiated the Bot or progress capability vocabulary; it never grants authority.",
             "uniqueItems": true
           },
           "features": {
             "type": "array",
-            "description": "Bounded additive API feature advertisements independent of device grants or vocabulary opt-in. Clients recognize supported values and ignore other bounded values; feature tokens never grant authority. Contract revision 26: phones alone may see mobile-simulators-v1, which gates negotiating simulators:mobile. Contract revision 27 adds bot-memory-v1 (Bot memory routes) and bot-proactive-v1 (routine proposal answers, routine suggestions and the Bot routine notification feed), each announced only while its routes are wired.",
-            "maxItems": 32,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 64,
               "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
             },
+            "description": "Bounded additive API feature advertisements independent of device grants or vocabulary opt-in. Clients recognize supported values and ignore other bounded values; feature tokens never grant authority. Contract revision 26: phones alone may see mobile-simulators-v1, which gates negotiating simulators:mobile. Contract revision 27 adds bot-memory-v1 (Bot memory routes) and bot-proactive-v1 (routine proposal answers, routine suggestions and the Bot routine notification feed), each announced only while its routes are wired.",
+            "maxItems": 32,
             "uniqueItems": true
           },
           "deviceName": {
@@ -11522,6 +11605,7 @@
             "$ref": "#/components/schemas/ServerHost"
           }
         },
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -11566,8 +11650,7 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "DeviceIdentityRequest": {
         "type": "object",
@@ -11605,9 +11688,6 @@
         "properties": {
           "accepts": {
             "type": "array",
-            "description": "Negotiable capability vocabulary the device accepts: the progress grants tasks:read and agents:read, and the desktop-only simulators:control. Only additive grants are negotiable after pairing; legacy and Bot grants are never modified by this route. simulators:control is refused with capability_denied unless the paired device type is mac or linux, and with not_found when the serving Mac has no simulator feature. Contract revision 19 adds the desktop-only host:events, runs:observe and runs:control grants under the same mac-or-linux rule; a host without the host feed or run registry answers not_found. Contract revision 24 lets iphone and ipad devices negotiate the phone-scoped runs:observe and runs:control subset while the server advertises phone-run-control-v1 (android devices since contract revision 31); host:events stays desktop-only. Contract revision 26 lets iphone and ipad devices negotiate simulators:mobile, the phone simulator viewer grant, while the server advertises mobile-simulators-v1; mac and linux devices are refused it with capability_denied, and a Mac without the simulator feature answers not_found. Contract revision 27 adds bot:cards, which any device type may negotiate while the server advertises bot-durable-session-v1: it grants no authority and only opts the device into the memory_update and routine_proposal Bot session entries. Contract revision 30 adds bot:activity, which any device type may negotiate while the server advertises bot-activity-v1: it grants no authority and only opts the device into the activity and queued Bot session frames and Bot detail chatActivity. Contract revision 37 adds bot:handoffs, which any device type may negotiate while the server lists it in serverCapabilities (a host without the hand-off routes answers not_found): it opts the device into the Bot session handoff field and frame, the paused session state, Bot paused flags and the bot_paused error code, and lets it call the hand-off answer, open-on-mac and pause routes, which still need bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back to the hand-off group alone if a host refuses the batch. Contract revision 39 adds schedule:cards, which any device type may negotiate while the server lists it in serverCapabilities (a host without streams or the run registry answers not_found): it grants no authority and, together with schedule:read, opts the device into the schedule field on scheduled-task approvals. Phones include it in their batched POST /device/capabilities, falling back per-group if a host refuses the batch so an older host that rejects the name leaves every other grant in place. Contract revision 42 adds bot:issues, which any device type may negotiate while the server lists it in serverCapabilities (a host without the issue act route answers not_found): it grants no authority and opts the device into the Bot session issues list and frame, the summary issueCount, issue items in the routine notification feed, and the issue act route, which still needs bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back per-group on refusal. Contract revision 43 adds bot:handoff-on-mac, negotiated like bot:handoff-notes beside bot:handoffs: it grants no authority and opts the device into onMac on hand-off cards whose step is on the Bot's own screen.",
-            "minItems": 1,
-            "maxItems": 23,
             "items": {
               "enum": [
                 "tasks:read",
@@ -11669,6 +11749,9 @@
                 "push:alerts"
               ]
             },
+            "description": "Negotiable capability vocabulary the device accepts: the progress grants tasks:read and agents:read, and the desktop-only simulators:control. Only additive grants are negotiable after pairing; legacy and Bot grants are never modified by this route. simulators:control is refused with capability_denied unless the paired device type is mac or linux, and with not_found when the serving Mac has no simulator feature. Contract revision 19 adds the desktop-only host:events, runs:observe and runs:control grants under the same mac-or-linux rule; a host without the host feed or run registry answers not_found. Contract revision 24 lets iphone and ipad devices negotiate the phone-scoped runs:observe and runs:control subset while the server advertises phone-run-control-v1 (android devices since contract revision 31); host:events stays desktop-only. Contract revision 26 lets iphone and ipad devices negotiate simulators:mobile, the phone simulator viewer grant, while the server advertises mobile-simulators-v1; mac and linux devices are refused it with capability_denied, and a Mac without the simulator feature answers not_found. Contract revision 27 adds bot:cards, which any device type may negotiate while the server advertises bot-durable-session-v1: it grants no authority and only opts the device into the memory_update and routine_proposal Bot session entries. Contract revision 30 adds bot:activity, which any device type may negotiate while the server advertises bot-activity-v1: it grants no authority and only opts the device into the activity and queued Bot session frames and Bot detail chatActivity. Contract revision 37 adds bot:handoffs, which any device type may negotiate while the server lists it in serverCapabilities (a host without the hand-off routes answers not_found): it opts the device into the Bot session handoff field and frame, the paused session state, Bot paused flags and the bot_paused error code, and lets it call the hand-off answer, open-on-mac and pause routes, which still need bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back to the hand-off group alone if a host refuses the batch. Contract revision 39 adds schedule:cards, which any device type may negotiate while the server lists it in serverCapabilities (a host without streams or the run registry answers not_found): it grants no authority and, together with schedule:read, opts the device into the schedule field on scheduled-task approvals. Phones include it in their batched POST /device/capabilities, falling back per-group if a host refuses the batch so an older host that rejects the name leaves every other grant in place. Contract revision 42 adds bot:issues, which any device type may negotiate while the server lists it in serverCapabilities (a host without the issue act route answers not_found): it grants no authority and opts the device into the Bot session issues list and frame, the summary issueCount, issue items in the routine notification feed, and the issue act route, which still needs bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back per-group on refusal. Contract revision 43 adds bot:handoff-on-mac, negotiated like bot:handoff-notes beside bot:handoffs: it grants no authority and opts the device into onMac on hand-off cards whose step is on the Bot's own screen.",
+            "minItems": 1,
+            "maxItems": 23,
             "uniqueItems": true
           }
         },
@@ -11682,7 +11765,6 @@
         "properties": {
           "capabilities": {
             "type": "array",
-            "description": "Complete updated capability grants for the authenticated device.",
             "items": {
               "enum": [
                 "server:read",
@@ -11759,6 +11841,7 @@
                 "push:alerts"
               ]
             },
+            "description": "Complete updated capability grants for the authenticated device.",
             "uniqueItems": true
           }
         },
@@ -11840,25 +11923,24 @@
           },
           "devices": {
             "type": "array",
-            "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/SimulatorDevice"
-            }
+            },
+            "maxItems": 256
           },
           "chatDeviceIds": {
             "type": "array",
-            "maxItems": 256,
-            "description": "Contract revision 26. Present only when the request named a chatId: the listed simulators the desktop attached to that chat.",
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
               "pattern": "^[A-Za-z0-9-]+$"
-            }
+            },
+            "maxItems": 256,
+            "description": "Contract revision 26. Present only when the request named a chatId: the listed simulators the desktop attached to that chat."
           },
           "toolVersions": {
             "type": "object",
-            "description": "Contract revision 26, phones only: the pinned helper versions on the serving Mac.",
             "required": [
               "hub",
               "agent"
@@ -11875,7 +11957,8 @@
                 "maxLength": 64
               }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "description": "Contract revision 26, phones only: the pinned helper versions on the serving Mac."
           }
         },
         "additionalProperties": false
@@ -11936,6 +12019,7 @@
         ],
         "properties": {
           "ok": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -11982,7 +12066,6 @@
           },
           "models": {
             "type": "array",
-            "maxItems": 16,
             "items": {
               "type": "object",
               "required": [
@@ -12040,11 +12123,11 @@
                 },
                 "languages": {
                   "type": "array",
-                  "maxItems": 128,
                   "items": {
                     "type": "string",
                     "pattern": "^[a-z]{2,3}$"
-                  }
+                  },
+                  "maxItems": 128
                 },
                 "capabilities": {
                   "type": "object",
@@ -12136,7 +12219,8 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "maxItems": 16
           },
           "input": {
             "type": "object",
@@ -12149,18 +12233,23 @@
             ],
             "properties": {
               "encoding": {
+                "type": "string",
                 "const": "pcm_s16le"
               },
               "sampleRate": {
+                "type": "number",
                 "const": 16000
               },
               "channels": {
+                "type": "number",
                 "const": 1
               },
               "maximumSeconds": {
+                "type": "number",
                 "const": 60
               },
               "partialResults": {
+                "type": "boolean",
                 "const": false
               }
             },
@@ -12180,12 +12269,15 @@
         ],
         "properties": {
           "encoding": {
+            "type": "string",
             "const": "pcm_s16le"
           },
           "sampleRate": {
+            "type": "number",
             "const": 16000
           },
           "channels": {
+            "type": "number",
             "const": 1
           },
           "pcmBase64": {
@@ -12430,6 +12522,9 @@
           },
           "git": {
             "type": "object",
+            "required": [
+              "isRepo"
+            ],
             "properties": {
               "isRepo": {
                 "type": "boolean"
@@ -12442,9 +12537,6 @@
                 "minimum": 0
               }
             },
-            "required": [
-              "isRepo"
-            ],
             "additionalProperties": false
           },
           "createdAt": {
@@ -12572,6 +12664,7 @@
         ],
         "properties": {
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -12582,7 +12675,6 @@
         "required": [
           "confirmedForeground"
         ],
-        "minProperties": 2,
         "properties": {
           "name": {
             "type": "string",
@@ -12600,10 +12692,12 @@
             "type": "boolean"
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "minProperties": 2
       },
       "BrowserRoot": {
         "type": "object",
@@ -12675,7 +12769,6 @@
           },
           "breadcrumbs": {
             "type": "array",
-            "maxItems": 20,
             "items": {
               "type": "object",
               "required": [
@@ -12693,14 +12786,15 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "maxItems": 20
           },
           "entries": {
             "type": "array",
-            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/BrowserEntry"
-            }
+            },
+            "maxItems": 200
           },
           "nextCursor": {
             "type": "string",
@@ -12820,8 +12914,8 @@
         "additionalProperties": false
       },
       "RawAttachmentUpload": {
-        "description": "Contract revision 50 (attachments:raw): one picture's raw bytes, at most 8 MiB, with an exact Content-Length and the file name, percent-encoded UTF-8, in the Aiden-Attachment-Name header. The host checks the bytes, type and dimensions exactly as for the JSON upload.",
         "type": "string",
+        "description": "Contract revision 50 (attachments:raw): one picture's raw bytes, at most 8 MiB, with an exact Content-Length and the file name, percent-encoded UTF-8, in the Aiden-Attachment-Name header. The host checks the bytes, type and dimensions exactly as for the JSON upload.",
         "format": "binary",
         "maxLength": 8388608
       },
@@ -12982,6 +13076,7 @@
             "maximum": 199
           },
           "kind": {
+            "type": "string",
             "const": "tool"
           },
           "toolCallId": {
@@ -13053,10 +13148,12 @@
             "$ref": "#/components/schemas/BrowserRecordingRecap"
           },
           "stoppedByUser": {
+            "type": "boolean",
             "const": true,
             "description": "Contract revision 62. Set only on a cancelled step Aiden cancelled because the person pressed Stop; clients read it as stopped, not as an issue. Absent on every other step."
           }
         },
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -13179,12 +13276,10 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "ProducedFile": {
         "type": "object",
-        "description": "Host-confirmed successful write_file/edit_file provenance. Only on completed tool steps. Never an authorization to open a Mac path.",
         "required": [
           "relativePath",
           "operation",
@@ -13209,11 +13304,11 @@
             "maximum": 1000000000
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Host-confirmed successful write_file/edit_file provenance. Only on completed tool steps. Never an authorization to open a Mac path."
       },
       "WebExtractRecap": {
         "type": "object",
-        "description": "Contract revision 38. Display-only recap of a web_fetch extract call: the page's host and each value read, with the page line it came from. Only on completed web_fetch tool steps of a version 3 timeline. error means extraction failed and the page text was read instead; fields is then empty, and otherwise holds one to sixteen fields with distinct names. cut means only the first part of the page was read. Strings are single lines: no control characters, no leading, trailing or repeated whitespace, and spaces only as U+0020. Lengths count Unicode code points. Clients render it as text and never act on it; older clients ignore it.",
         "required": [
           "version",
           "host",
@@ -13222,6 +13317,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "host": {
@@ -13245,12 +13341,14 @@
           },
           "fields": {
             "type": "array",
-            "maxItems": 16,
             "items": {
               "$ref": "#/components/schemas/WebExtractRecapField"
-            }
+            },
+            "maxItems": 16
           }
         },
+        "additionalProperties": false,
+        "description": "Contract revision 38. Display-only recap of a web_fetch extract call: the page's host and each value read, with the page line it came from. Only on completed web_fetch tool steps of a version 3 timeline. error means extraction failed and the page text was read instead; fields is then empty, and otherwise holds one to sixteen fields with distinct names. cut means only the first part of the page was read. Strings are single lines: no control characters, no leading, trailing or repeated whitespace, and spaces only as U+0020. Lengths count Unicode code points. Clients render it as text and never act on it; older clients ignore it.",
         "if": {
           "required": [
             "error"
@@ -13269,12 +13367,10 @@
               "minItems": 1
             }
           }
-        },
-        "additionalProperties": false
+        }
       },
       "WebExtractRecapField": {
         "type": "object",
-        "description": "One value read off the page. extracted is typed, confident and found on the page, so value, confidence and sourceLine are all present. uncertain is a guess, never a value read from the page; notFound marks a guess that appears nowhere on the page. null means the page has no value, and carries only name and status. value is a short display form; scripts get the whole value.",
         "required": [
           "name",
           "status"
@@ -13309,9 +13405,12 @@
             "pattern": "^[^\\s\\u0000-\\u001F\\u007F]+(?: [^\\s\\u0000-\\u001F\\u007F]+)*$"
           },
           "notFound": {
+            "type": "boolean",
             "const": true
           }
         },
+        "additionalProperties": false,
+        "description": "One value read off the page. extracted is typed, confident and found on the page, so value, confidence and sourceLine are all present. uncertain is a guess, never a value read from the page; notFound marks a guess that appears nowhere on the page. null means the page has no value, and carries only name and status. value is a short display form; scripts get the whole value.",
         "allOf": [
           {
             "if": {
@@ -13375,12 +13474,10 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "AskUserQuestionRecap": {
         "type": "object",
-        "description": "Contract revision 29. Display-only recap of a settled ask_user_question card: each question and what the owner chose. Only on completed ask_user_question tool steps of a version 3 timeline. dismissed means the owner closed the card and expired means the agent stopped waiting; both leave every item skipped. Lengths count Unicode code points. Clients render it as text and never treat it as an answer to submit; older clients ignore it.",
         "required": [
           "version",
           "outcome",
@@ -13388,6 +13485,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "outcome": {
@@ -13399,13 +13497,15 @@
           },
           "items": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/AskUserQuestionRecapItem"
-            }
+            },
+            "minItems": 1,
+            "maxItems": 4
           }
         },
+        "additionalProperties": false,
+        "description": "Contract revision 29. Display-only recap of a settled ask_user_question card: each question and what the owner chose. Only on completed ask_user_question tool steps of a version 3 timeline. dismissed means the owner closed the card and expired means the agent stopped waiting; both leave every item skipped. Lengths count Unicode code points. Clients render it as text and never treat it as an answer to submit; older clients ignore it.",
         "allOf": [
           {
             "if": {
@@ -13435,12 +13535,10 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "AskUserQuestionRecapItem": {
         "type": "object",
-        "description": "One question and its outcome. option carries the one chosen label, multi one to five distinct labels, custom the owner's own text (clipped to 1000 code points), and skipped no answers. Strings are non-blank and contain no C0 control characters other than tab and newline, and no DEL.",
         "required": [
           "question",
           "header",
@@ -13470,15 +13568,17 @@
           },
           "answers": {
             "type": "array",
-            "maxItems": 5,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 1000,
               "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000B-\\u001F\\u007F]+$"
-            }
+            },
+            "maxItems": 5
           }
         },
+        "additionalProperties": false,
+        "description": "One question and its outcome. option carries the one chosen label, multi one to five distinct labels, custom the owner's own text (clipped to 1000 code points), and skipped no answers. Strings are non-blank and contain no C0 control characters other than tab and newline, and no DEL.",
         "allOf": [
           {
             "if": {
@@ -13566,8 +13666,7 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "GenerationThinkingStep": {
         "type": "object",
@@ -13589,6 +13688,7 @@
             "maximum": 199
           },
           "kind": {
+            "type": "string",
             "const": "thinking"
           },
           "startedAt": {
@@ -13663,7 +13763,6 @@
           },
           "steps": {
             "type": "array",
-            "maxItems": 200,
             "items": {
               "oneOf": [
                 {
@@ -13673,7 +13772,8 @@
                   "$ref": "#/components/schemas/GenerationThinkingStep"
                 }
               ]
-            }
+            },
+            "maxItems": 200
           },
           "cancellationOrigin": {
             "enum": [
@@ -13693,21 +13793,23 @@
             ],
             "properties": {
               "kind": {
+                "type": "string",
                 "const": "unverified_success"
               },
               "stepIds": {
                 "type": "array",
-                "minItems": 1,
-                "maxItems": 20,
-                "uniqueItems": true,
                 "items": {
                   "type": "string"
-                }
+                },
+                "minItems": 1,
+                "maxItems": 20,
+                "uniqueItems": true
               }
             },
             "additionalProperties": false
           }
         },
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -13751,8 +13853,7 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "Message": {
         "type": "object",
@@ -13784,24 +13885,24 @@
           },
           "attachments": {
             "type": "array",
-            "maxItems": 20,
             "items": {
               "$ref": "#/components/schemas/MessageAttachment"
-            }
+            },
+            "maxItems": 20
           },
           "appPanels": {
             "type": "array",
-            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/AppControlPanel"
-            }
+            },
+            "maxItems": 4
           },
           "appProposals": {
             "type": "array",
-            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/AppProposalRef"
-            }
+            },
+            "maxItems": 8
           },
           "outcome": {
             "$ref": "#/components/schemas/MessageOutcome"
@@ -13811,7 +13912,6 @@
           },
           "htmlArtifacts": {
             "type": "array",
-            "maxItems": 40,
             "items": {
               "type": "object",
               "required": [
@@ -13831,12 +13931,11 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "maxItems": 40
           },
           "visuals": {
-            "description": "Additive in contract revision 28 (feature chat-visuals-v1): inline visuals in reply order. Clients show the snapshot image (an attachment on this message) after the matching timeline tool step, else fallbackText, and drop entries they cannot parse.",
             "type": "array",
-            "maxItems": 40,
             "items": {
               "type": "object",
               "required": [
@@ -13882,7 +13981,9 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "description": "Additive in contract revision 28 (feature chat-visuals-v1): inline visuals in reply order. Clients show the snapshot image (an attachment on this message) after the matching timeline tool step, else fallbackText, and drop entries they cannot parse.",
+            "maxItems": 40
           },
           "inputSource": {
             "type": "string",
@@ -13907,6 +14008,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "shape": {
@@ -13979,12 +14081,15 @@
             "pattern": "^[A-Za-z0-9._:-]+$"
           },
           "mimeType": {
+            "type": "string",
             "const": "image/png"
           },
           "width": {
+            "type": "number",
             "const": 512
           },
           "height": {
+            "type": "number",
             "const": 512
           },
           "byteSize": {
@@ -14019,7 +14124,6 @@
       },
       "BotSummary": {
         "type": "object",
-        "x-aiden-updated-at-not-before-created-at": true,
         "required": [
           "id",
           "name",
@@ -14077,16 +14181,18 @@
             ]
           },
           "paused": {
-            "description": "Contract revision 37, only for devices holding bot:handoffs and only while the person paused the Bot (sessionState is then paused).",
-            "const": true
+            "type": "boolean",
+            "const": true,
+            "description": "Contract revision 37, only for devices holding bot:handoffs and only while the person paused the Bot (sessionState is then paused)."
           },
           "issueCount": {
-            "description": "Contract revision 42, only for devices holding bot:issues and only while it is above zero: how many open Bot issues the Bot holds.",
             "type": "integer",
+            "description": "Contract revision 42, only for devices holding bot:issues and only while it is above zero: how many open Bot issues the Bot holds.",
             "minimum": 1,
             "maximum": 8
           },
           "needsYou": {
+            "type": "boolean",
             "const": true,
             "description": "Contract revision 68, only on GET /bots for devices holding bot:needs-you: an approval, a question, a hand-off or an open issue waits on the person. Sent only as true."
           },
@@ -14103,7 +14209,8 @@
             "description": "Contract revision 71, only on GET /bots for devices holding bot:last-active: how the Bot's last turn ended when it did not finish cleanly."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "x-aiden-updated-at-not-before-created-at": true
       },
       "BotList": {
         "type": "object",
@@ -14114,12 +14221,13 @@
         "properties": {
           "bots": {
             "type": "array",
-            "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/BotSummary"
-            }
+            },
+            "maxItems": 256
           },
           "maxBots": {
+            "type": "number",
             "const": 256
           },
           "messaging": {
@@ -14246,10 +14354,10 @@
           },
           "models": {
             "type": "array",
-            "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/BotProviderModelOption"
-            }
+            },
+            "maxItems": 256
           }
         },
         "additionalProperties": false
@@ -14273,28 +14381,28 @@
           },
           "providers": {
             "type": "array",
-            "maxItems": 64,
-            "x-aiden-max-total-models": 512,
             "items": {
               "$ref": "#/components/schemas/BotProviderOption"
-            }
+            },
+            "maxItems": 64,
+            "x-aiden-max-total-models": 512
           },
           "fileScopes": {
             "type": "array",
-            "maxItems": 64,
             "items": {
               "$ref": "#/components/schemas/BotFileScopeOption"
-            }
+            },
+            "maxItems": 64
           },
           "shellAvailable": {
             "type": "boolean"
           },
           "connections": {
             "type": "array",
-            "maxItems": 128,
             "items": {
               "$ref": "#/components/schemas/BotCapabilityOption"
-            }
+            },
+            "maxItems": 128
           },
           "skillsEnabled": {
             "type": "boolean",
@@ -14303,17 +14411,17 @@
           },
           "skills": {
             "type": "array",
-            "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/BotCapabilityOption"
-            }
+            },
+            "maxItems": 256
           },
           "otherCapabilities": {
             "type": "array",
-            "maxItems": 128,
             "items": {
               "$ref": "#/components/schemas/BotCapabilityOption"
-            }
+            },
+            "maxItems": 128
           }
         },
         "additionalProperties": false
@@ -14342,50 +14450,50 @@
           },
           "fileScopeIds": {
             "type": "array",
-            "maxItems": 64,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
               "pattern": "^[A-Za-z0-9._:-]+$"
-            }
+            },
+            "maxItems": 64,
+            "uniqueItems": true
           },
           "shellEnabled": {
             "type": "boolean"
           },
           "connectionIds": {
             "type": "array",
-            "maxItems": 128,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
               "pattern": "^[A-Za-z0-9._:-]+$"
-            }
+            },
+            "maxItems": 128,
+            "uniqueItems": true
           },
           "skillIds": {
             "type": "array",
-            "maxItems": 256,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
               "pattern": "^[A-Za-z0-9._:-]+$"
-            }
+            },
+            "maxItems": 256,
+            "uniqueItems": true
           },
           "otherCapabilityIds": {
             "type": "array",
-            "maxItems": 128,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128,
               "pattern": "^[A-Za-z0-9._:-]+$"
-            }
+            },
+            "maxItems": 128,
+            "uniqueItems": true
           }
         },
         "additionalProperties": false
@@ -14560,7 +14668,6 @@
       },
       "BotDetail": {
         "type": "object",
-        "x-aiden-updated-at-not-before-created-at": true,
         "required": [
           "id",
           "name",
@@ -14627,8 +14734,9 @@
             "$ref": "#/components/schemas/BotModelSelection"
           },
           "chatActivity": {
+            "$ref": "#/components/schemas/BotChatActivity",
             "description": "Contract revision 30, only for devices holding bot:activity.",
-            "$ref": "#/components/schemas/BotChatActivity"
+            "~optional": true
           },
           "sessionState": {
             "description": "Present when the host advertises bot-durable-session-v1. Contract revision 37: paused reaches only devices holding bot:handoffs; every other device sees a paused Bot as unavailable.",
@@ -14642,8 +14750,8 @@
             ]
           },
           "paused": {
-            "description": "Contract revision 37, always present for devices holding bot:handoffs and never for others: whether the person paused the Bot.",
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Contract revision 37, always present for devices holding bot:handoffs and never for others: whether the person paused the Bot."
           },
           "createdAt": {
             "type": "string",
@@ -14660,10 +14768,12 @@
           },
           "botMessaging": {
             "$ref": "#/components/schemas/BotMessaging",
-            "description": "Revision 54, only for devices holding bot:messaging. Absent switches default on."
+            "description": "Revision 54, only for devices holding bot:messaging. Absent switches default on.",
+            "~optional": true
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "x-aiden-updated-at-not-before-created-at": true
       },
       "BotModelSelection": {
         "type": "object",
@@ -14687,7 +14797,6 @@
       },
       "BotCreateRequest": {
         "type": "object",
-        "x-aiden-provider-model-must-be-currently-available": true,
         "required": [
           "name",
           "avatar"
@@ -14720,14 +14829,15 @@
           },
           "access": {
             "$ref": "#/components/schemas/BotAccessUpdateRequest",
-            "description": "Optional."
+            "description": "Optional.",
+            "~optional": true
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "x-aiden-provider-model-must-be-currently-available": true
       },
       "BotIdentityPatch": {
         "type": "object",
-        "minProperties": 1,
         "properties": {
           "name": {
             "type": "string",
@@ -14753,18 +14863,19 @@
             "$ref": "#/components/schemas/BotSemanticAvatar"
           },
           "chatActivity": {
+            "$ref": "#/components/schemas/BotChatActivity",
             "description": "Contract revision 30, only on hosts announcing bot-activity-v1. Absent keeps the saved choice.",
-            "$ref": "#/components/schemas/BotChatActivity"
+            "~optional": true
           },
           "botMessaging": {
             "$ref": "#/components/schemas/BotMessagingPatch"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "minProperties": 1
       },
       "BotConversationItem": {
         "type": "object",
-        "x-aiden-updated-at-not-before-created-at": true,
         "required": [
           "chatId",
           "botId",
@@ -14821,6 +14932,8 @@
             "maxLength": 128
           }
         },
+        "additionalProperties": false,
+        "x-aiden-updated-at-not-before-created-at": true,
         "allOf": [
           {
             "if": {
@@ -14841,8 +14954,7 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "BotConversationPage": {
         "type": "object",
@@ -14852,10 +14964,10 @@
         "properties": {
           "conversations": {
             "type": "array",
-            "maxItems": 50,
             "items": {
               "$ref": "#/components/schemas/BotConversationItem"
-            }
+            },
+            "maxItems": 50
           },
           "nextCursor": {
             "type": "string",
@@ -14933,25 +15045,6 @@
       },
       "Chat": {
         "type": "object",
-        "x-aiden-max-json-response-bytes": 1048576,
-        "x-aiden-updated-at-not-before-created-at": true,
-        "not": {
-          "required": [
-            "botId",
-            "thinkingLevel"
-          ]
-        },
-        "dependentRequired": {
-          "providerId": [
-            "modelId"
-          ],
-          "thinkingLevel": [
-            "modelId"
-          ],
-          "modelId": [
-            "providerId"
-          ]
-        },
         "required": [
           "id",
           "workspaceId",
@@ -15020,10 +15113,10 @@
           },
           "messages": {
             "type": "array",
-            "maxItems": 10000,
             "items": {
               "$ref": "#/components/schemas/Message"
-            }
+            },
+            "maxItems": 10000
           },
           "createdAt": {
             "type": "string",
@@ -15039,11 +15132,29 @@
             "maxLength": 128
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "x-aiden-max-json-response-bytes": 1048576,
+        "x-aiden-updated-at-not-before-created-at": true,
+        "not": {
+          "required": [
+            "botId",
+            "thinkingLevel"
+          ]
+        },
+        "dependentRequired": {
+          "providerId": [
+            "modelId"
+          ],
+          "thinkingLevel": [
+            "modelId"
+          ],
+          "modelId": [
+            "providerId"
+          ]
+        }
       },
       "ChatTriage": {
         "type": "object",
-        "description": "A chat's Inbox triage on its host (chat-triage-v1). revision starts at 1 and rises with every write; pass it back as ifRevision.",
         "required": [
           "chatId",
           "revision",
@@ -15076,12 +15187,11 @@
             "format": "date-time"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "A chat's Inbox triage on its host (chat-triage-v1). revision starts at 1 and rises with every write; pass it back as ifRevision."
       },
       "ChatSummary": {
         "type": "object",
-        "description": "Transcript-free regular-chat projection. Harmless additive fields are tolerated, while clients still apply the recursive private-field denial policy.",
-        "x-aiden-updated-at-not-before-created-at": true,
         "required": [
           "id",
           "workspaceId",
@@ -15142,12 +15252,12 @@
             ]
           },
           "unread": {
-            "description": "Additive in contract revision 18. True only when assistant output was persisted after the chat was last viewed on any surface (desktop or a paired device). Output older than the host's read-tracking baseline is never unread. Always false on hosts that do not advertise chat-read-state-v1.",
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Additive in contract revision 18. True only when assistant output was persisted after the chat was last viewed on any surface (desktop or a paired device). Output older than the host's read-tracking baseline is never unread. Always false on hosts that do not advertise chat-read-state-v1."
           },
           "lastRunFailed": {
-            "description": "Additive in contract revision 36. Present, and true, only when the chat's newest assistant output is a failed turn (a provider failure or a failed generation timeline; a Stop is not a failure). Clients show Failed in place of the unread dot while unread is true. Older servers omit it.",
             "type": "boolean",
+            "description": "Additive in contract revision 36. Present, and true, only when the chat's newest assistant output is a failed turn (a provider failure or a failed generation timeline; a Stop is not a failure). Clients show Failed in place of the unread dot while unread is true. Older servers omit it.",
             "enum": [
               true
             ]
@@ -15161,13 +15271,13 @@
             ]
           },
           "attentionSince": {
-            "description": "Additive in contract revision 52 (inbox-signals-v1). While a live run waits on an approval or question, when the oldest pending approval was raised, or else the oldest question. Absent otherwise.",
             "type": "string",
+            "description": "Additive in contract revision 52 (inbox-signals-v1). While a live run waits on an approval or question, when the oldest pending approval was raised, or else the oldest question. Absent otherwise.",
             "format": "date-time"
           },
           "runStartedAt": {
-            "description": "Additive in contract revision 52. While a run is live, when it started. Absent otherwise.",
             "type": "string",
+            "description": "Additive in contract revision 52. While a run is live, when it started. Absent otherwise.",
             "format": "date-time"
           },
           "lastAssistantMessageId": {
@@ -15176,28 +15286,28 @@
             "description": "Message boundary for read actions on this Inbox row."
           },
           "lastAssistantAt": {
-            "description": "Additive in contract revision 52. When the chat's newest assistant output (or failed turn) was persisted. Absent before the first reply.",
             "type": "string",
+            "description": "Additive in contract revision 52. When the chat's newest assistant output (or failed turn) was persisted. Absent before the first reply.",
             "format": "date-time"
           },
           "pinnedAt": {
-            "description": "Additive in contract revision 52. When the chat was pinned in the Inbox. Present only with triageRevision.",
             "type": "string",
+            "description": "Additive in contract revision 52. When the chat was pinned in the Inbox. Present only with triageRevision.",
             "format": "date-time"
           },
           "doneAt": {
-            "description": "Additive in contract revision 52. When the chat was marked done. Newer output brings it back. Present only with triageRevision.",
             "type": "string",
+            "description": "Additive in contract revision 52. When the chat was marked done. Newer output brings it back. Present only with triageRevision.",
             "format": "date-time"
           },
           "snoozedUntil": {
-            "description": "Additive in contract revision 52. When the chat's snooze ends. Present only with triageRevision.",
             "type": "string",
+            "description": "Additive in contract revision 52. When the chat's snooze ends. Present only with triageRevision.",
             "format": "date-time"
           },
           "triageRevision": {
-            "description": "Additive in contract revision 52. The revision of the chat's triage entry (chat-triage-v1); absent when the chat has never been triaged. Clients send it as ifRevision and drop their own pending write once the host reports it.",
             "type": "integer",
+            "description": "Additive in contract revision 52. The revision of the chat's triage entry (chat-triage-v1); absent when the chat has never been triaged. Clients send it as ifRevision and drop their own pending write once the host reports it.",
             "minimum": 1
           },
           "inboxBucket": {
@@ -15213,16 +15323,17 @@
             ]
           },
           "inboxSortAt": {
-            "description": "Additive in contract revision 52. The time the row orders by within its inboxBucket: needs_you by attentionSince (else updatedAt), oldest first; pinned by pinnedAt and updates by lastAssistantAt (else updatedAt), newest first; earlier by updatedAt, newest first; working by runStartedAt (else updatedAt), oldest first. A done or snoozed row carries the time it orders by in the bucket it returns to. Present only with inboxBucket.",
             "type": "string",
+            "description": "Additive in contract revision 52. The time the row orders by within its inboxBucket: needs_you by attentionSince (else updatedAt), oldest first; pinned by pinnedAt and updates by lastAssistantAt (else updatedAt), newest first; earlier by updatedAt, newest first; working by runStartedAt (else updatedAt), oldest first. A done or snoozed row carries the time it orders by in the bucket it returns to. Present only with inboxBucket.",
             "format": "date-time"
           }
         },
+        "description": "Transcript-free regular-chat projection. Harmless additive fields are tolerated, while clients still apply the recursive private-field denial policy.",
+        "x-aiden-updated-at-not-before-created-at": true,
         "additionalProperties": true
       },
       "ChatForkSummary": {
         "type": "object",
-        "description": "Contract revision 21. What happened after the fork point in the source chat, summarized for the fork's model context. Messages sent while it is pending wait for it; a failed summary blocks sending until it is retried or skipped.",
         "required": [
           "state",
           "afterMessageId"
@@ -15260,11 +15371,11 @@
             "description": "Why the summary failed, in Aiden's own words. Provider errors stay on the Mac."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 21. What happened after the fork point in the source chat, summarized for the fork's model context. Messages sent while it is pending wait for it; a failed summary blocks sending until it is retried or skipped."
       },
       "ChatForkLineage": {
         "type": "object",
-        "description": "Contract revision 21. The chat and message this chat was forked from. The source may since have been deleted.",
         "required": [
           "chatId",
           "messageId",
@@ -15298,11 +15409,11 @@
             "$ref": "#/components/schemas/ChatForkSummary"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 21. The chat and message this chat was forked from. The source may since have been deleted."
       },
       "ChatForkLineageRow": {
         "type": "object",
-        "description": "Contract revision 21. Fork lineage on a chat row, without the summary.",
         "required": [
           "chatId",
           "messageId",
@@ -15333,7 +15444,8 @@
             "format": "date-time"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 21. Fork lineage on a chat row, without the summary."
       },
       "ChatForkRequest": {
         "description": "A fork at one message, or (contract revision 64, chat:continue-in-new-chat) a continue of a chat whose workspace folder is gone into another workspace.",
@@ -15380,7 +15492,6 @@
       },
       "ChatContinueInNewChatRequest": {
         "type": "object",
-        "description": "Contract revision 64 (chat:continue-in-new-chat). Fork the whole conversation, through its newest reply, into the workspace named here. Send the id of a workspace from /workspaces, or of a hidden noWorkspace record for No workspace.",
         "required": [
           "continueIn"
         ],
@@ -15401,7 +15512,8 @@
             "additionalProperties": false
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 64 (chat:continue-in-new-chat). Fork the whole conversation, through its newest reply, into the workspace named here. Send the id of a workspace from /workspaces, or of a hidden noWorkspace record for No workspace."
       },
       "ChatForkResult": {
         "type": "object",
@@ -15415,7 +15527,6 @@
           },
           "prefill": {
             "type": "object",
-            "description": "Only for position before: the chosen prompt to edit and resend in the fork. Attachments that cannot be restaged are omitted.",
             "required": [
               "text"
             ],
@@ -15426,13 +15537,14 @@
               },
               "attachments": {
                 "type": "array",
-                "maxItems": 10,
                 "items": {
                   "$ref": "#/components/schemas/AttachmentReference"
-                }
+                },
+                "maxItems": 10
               }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "description": "Only for position before: the chosen prompt to edit and resend in the fork. Attachments that cannot be restaged are omitted."
           }
         },
         "additionalProperties": false
@@ -15452,17 +15564,16 @@
       },
       "ChatSummaryPage": {
         "type": "object",
-        "x-aiden-max-json-response-bytes": 1048576,
         "required": [
           "summaries"
         ],
         "properties": {
           "summaries": {
             "type": "array",
-            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/ChatSummary"
-            }
+            },
+            "maxItems": 200
           },
           "nextCursor": {
             "type": "string",
@@ -15471,6 +15582,7 @@
             "pattern": "^cur_[A-Za-z0-9_-]{1,384}\\.[A-Za-z0-9_-]{43}$"
           }
         },
+        "x-aiden-max-json-response-bytes": 1048576,
         "additionalProperties": true
       },
       "ChatTask": {
@@ -15506,12 +15618,12 @@
           },
           "blockedBy": {
             "type": "array",
-            "maxItems": 256,
             "items": {
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
             },
+            "maxItems": 256,
             "uniqueItems": true
           }
         },
@@ -15519,7 +15631,6 @@
       },
       "ChatTaskProgress": {
         "type": "object",
-        "description": "Bounded renderer-safe projection of the Mac-owned durable todo view for one chat. Never a transcript, private journal, or child-history channel. Task ids must be unique, at most one task may be in_progress, and blockedBy entries must reference distinct listed task ids whose dependency graph is acyclic.",
         "required": [
           "version",
           "chatId",
@@ -15531,6 +15642,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "chatId": {
@@ -15570,12 +15682,14 @@
           },
           "tasks": {
             "type": "array",
-            "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/ChatTask"
-            }
+            },
+            "maxItems": 256
           }
         },
+        "additionalProperties": false,
+        "description": "Bounded renderer-safe projection of the Mac-owned durable todo view for one chat. Never a transcript, private journal, or child-history channel. Task ids must be unique, at most one task may be in_progress, and blockedBy entries must reference distinct listed task ids whose dependency graph is acyclic.",
         "allOf": [
           {
             "if": {
@@ -15618,12 +15732,10 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "ChatAgentWorktree": {
         "type": "object",
-        "description": "Contract revision 71 (agents:worktrees): sanitized, host-path-free summary of a delegated agent's isolated Git worktree. Emitted only when the device holds both agents:read and agents:worktrees.",
         "required": [
           "branch",
           "disposition",
@@ -15659,12 +15771,12 @@
           },
           "changedFiles": {
             "type": "array",
-            "maxItems": 50,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 240
             },
+            "maxItems": 50,
             "uniqueItems": true
           },
           "truncated": {
@@ -15676,11 +15788,11 @@
             "maxLength": 160
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 71 (agents:worktrees): sanitized, host-path-free summary of a delegated agent's isolated Git worktree. Emitted only when the device holds both agents:read and agents:worktrees."
       },
       "ChatAgentQuestion": {
         "type": "object",
-        "description": "Contract revision 74 (agents:questions-v1): pending blocking contact_supervisor question from a delegated agent. questionId is a projection-minted opaque public identifier.",
         "required": [
           "questionId",
           "kind",
@@ -15708,14 +15820,14 @@
           },
           "options": {
             "type": "array",
-            "minItems": 2,
-            "maxItems": 5,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 120
-            }
+            },
+            "minItems": 2,
+            "maxItems": 5,
+            "uniqueItems": true
           },
           "askedAt": {
             "type": "string",
@@ -15726,11 +15838,11 @@
             "format": "date-time"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 74 (agents:questions-v1): pending blocking contact_supervisor question from a delegated agent. questionId is a projection-minted opaque public identifier."
       },
       "ChatAgent": {
         "type": "object",
-        "description": "One delegated-agent record in the public roster. agentId is a projection-minted public identifier; private run/session/group/generation/child/workspace identifiers never cross this boundary. parentAgentId is required exactly when depth is at least 2, and finishedAt exactly for terminal states.",
         "required": [
           "agentId",
           "depth",
@@ -15840,7 +15952,6 @@
           },
           "milestones": {
             "type": "array",
-            "maxItems": 12,
             "items": {
               "enum": [
                 "reading",
@@ -15857,11 +15968,11 @@
                 "stage_reused"
               ]
             },
+            "maxItems": 12,
             "uniqueItems": true
           },
           "notices": {
             "type": "array",
-            "maxItems": 3,
             "items": {
               "enum": [
                 "task_truncated",
@@ -15869,6 +15980,7 @@
                 "display_filtered"
               ]
             },
+            "maxItems": 3,
             "uniqueItems": true
           },
           "error": {
@@ -15878,12 +15990,12 @@
           },
           "warnings": {
             "type": "array",
-            "maxItems": 5,
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 240
-            }
+            },
+            "maxItems": 5
           },
           "worktree": {
             "$ref": "#/components/schemas/ChatAgentWorktree"
@@ -15934,7 +16046,6 @@
           },
           "usage": {
             "type": "object",
-            "additionalProperties": false,
             "required": [
               "inputTokens",
               "outputTokens",
@@ -15968,6 +16079,7 @@
                 "minimum": 0
               }
             },
+            "additionalProperties": false,
             "description": "Contract revision 77 (agents:usage-v1): cumulative numeric token, cache, turn, and optional estimated USD cost summary for the delegated agent. Emitted only when the device holds both agents:read and agents:usage-v1."
           },
           "watchdogStatus": {
@@ -15982,7 +16094,6 @@
           },
           "workflow": {
             "type": "object",
-            "additionalProperties": false,
             "required": [
               "workflowId",
               "laneId",
@@ -16056,6 +16167,7 @@
                 ]
               }
             },
+            "additionalProperties": false,
             "description": "Contract revision 79 (agents:workflows-v1): closed declarative workflow lane/stage progress metadata for the delegated agent. Emitted only when the device holds both agents:read and agents:workflows-v1. Never carries handoff text, prompts, outputSchema, file paths, or skipReason free text."
           },
           "canResumeWorkflow": {
@@ -16063,6 +16175,8 @@
             "description": "Contract revision 80 (agents:workflow-resume-v1): true when the workflow owning this stage may be resumed explicitly via POST /chats/{chatId}/workflows/{workflowId}/resume. Emitted only when the device holds agents:read, agents:workflows-v1, and agents:workflow-resume-v1."
           }
         },
+        "additionalProperties": false,
+        "description": "One delegated-agent record in the public roster. agentId is a projection-minted public identifier; private run/session/group/generation/child/workspace identifiers never cross this boundary. parentAgentId is required exactly when depth is at least 2, and finishedAt exactly for terminal states.",
         "allOf": [
           {
             "if": {
@@ -16176,12 +16290,10 @@
               ]
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "ChatAgentRoster": {
         "type": "object",
-        "description": "Bounded projection of renderer-safe delegated-agent state for one chat's active or most recent turn. Agent ids must be unique, parentAgentId must reference an agent in the same roster, a non-empty roster requires turnId, and previousTurns is a newest-first bounded list of selectable historical public turns excluding turnId.",
         "required": [
           "version",
           "chatId",
@@ -16193,6 +16305,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "chatId": {
@@ -16210,11 +16323,11 @@
           },
           "previousTurns": {
             "type": "array",
-            "maxItems": 16,
-            "description": "Optional newest-first list of historical public turns whose rosters can be requested with GET /chats/{chatId}/agents?turnId=...; entries are unique and exclude the current turnId.",
             "items": {
               "$ref": "#/components/schemas/ChatPreviousTurn"
-            }
+            },
+            "maxItems": 16,
+            "description": "Optional newest-first list of historical public turns whose rosters can be requested with GET /chats/{chatId}/agents?turnId=...; entries are unique and exclude the current turnId."
           },
           "availability": {
             "enum": [
@@ -16245,12 +16358,14 @@
           },
           "agents": {
             "type": "array",
-            "maxItems": 64,
             "items": {
               "$ref": "#/components/schemas/ChatAgent"
-            }
+            },
+            "maxItems": 64
           }
         },
+        "additionalProperties": false,
+        "description": "Bounded projection of renderer-safe delegated-agent state for one chat's active or most recent turn. Agent ids must be unique, parentAgentId must reference an agent in the same roster, a non-empty roster requires turnId, and previousTurns is a newest-first bounded list of selectable historical public turns excluding turnId.",
         "allOf": [
           {
             "if": {
@@ -16310,12 +16425,10 @@
               ]
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "ChatPreviousTurn": {
         "type": "object",
-        "description": "Opaque public turn selector for a historical roster. It contains no transcript or private generation identity.",
         "required": [
           "turnId",
           "startedAt"
@@ -16332,31 +16445,13 @@
             "format": "date-time"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Opaque public turn selector for a historical roster. It contains no transcript or private generation identity."
       },
       "TurnStartRequest": {
         "type": "object",
         "required": [
           "text"
-        ],
-        "anyOf": [
-          {
-            "properties": {
-              "text": {
-                "minLength": 1
-              }
-            }
-          },
-          {
-            "required": [
-              "attachmentIds"
-            ],
-            "properties": {
-              "attachmentIds": {
-                "minItems": 1
-              }
-            }
-          }
         ],
         "properties": {
           "text": {
@@ -16378,20 +16473,40 @@
           },
           "attachmentIds": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 10,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "pattern": "^att_[A-Za-z0-9_-]{43}$"
-            }
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true
           },
           "skill": {
             "$ref": "#/components/schemas/SkillInvocation",
-            "description": "Optional explicit skill invocation lease from GET /chats/{chatId}/skills. The Mac resolves, expands, and binds it to the appended user message exactly like a desktop slash selection; requires the negotiated skills:invoke grant."
+            "description": "Optional explicit skill invocation lease from GET /chats/{chatId}/skills. The Mac resolves, expands, and binds it to the appended user message exactly like a desktop slash selection; requires the negotiated skills:invoke grant.",
+            "~optional": true
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "properties": {
+              "text": {
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "attachmentIds"
+            ],
+            "properties": {
+              "attachmentIds": {
+                "minItems": 1
+              }
+            }
+          }
+        ]
       },
       "SkillInvocation": {
         "type": "object",
@@ -16403,6 +16518,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "invocationId": {
@@ -16490,7 +16606,6 @@
       },
       "ContextPressure": {
         "type": "object",
-        "description": "Contract revision 41. Every field the host's projection sends; the host's breakdown and prompt cache never cross the wire.",
         "required": [
           "contextTokens",
           "contextWindow",
@@ -16571,7 +16686,8 @@
             "description": "Epoch milliseconds when the host computed this projection."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 41. Every field the host's projection sends; the host's breakdown and prompt cache never cross the wire."
       },
       "ChatSkillCatalog": {
         "type": "object",
@@ -16581,10 +16697,10 @@
         "properties": {
           "skills": {
             "type": "array",
-            "maxItems": 500,
             "items": {
               "$ref": "#/components/schemas/ChatSkillCatalogEntry"
-            }
+            },
+            "maxItems": 500
           }
         },
         "additionalProperties": false
@@ -16605,6 +16721,7 @@
             "type": "string"
           },
           "status": {
+            "type": "string",
             "const": "accepted"
           },
           "message": {
@@ -16623,7 +16740,6 @@
       },
       "ApprovalSchedule": {
         "type": "object",
-        "description": "Contract revision 39. Display-only facts for a scheduled-task approval card, sent only to devices holding both schedule:cards and schedule:read. The host builds it from the validated scheduled-task details; it never changes canAllow and is never part of details. Text is trimmed and carries no control or bidirectional-override characters; prompt and script may contain line breaks. A client that cannot validate it drops it and shows the summary card.",
         "required": [
           "action",
           "name",
@@ -16691,13 +16807,13 @@
           },
           "connectors": {
             "type": "array",
-            "maxItems": 16,
-            "description": "Connector (MCP server) display names the task may use.",
             "items": {
               "type": "string",
               "minLength": 1,
               "maxLength": 120
-            }
+            },
+            "maxItems": 16,
+            "description": "Connector (MCP server) display names the task may use."
           },
           "providerName": {
             "type": "string",
@@ -16735,10 +16851,13 @@
             "description": "script mode command, at most 2,000 characters."
           },
           "truncated": {
+            "type": "boolean",
             "const": true,
             "description": "The prompt or script was shortened to fit. Present only with prompt or script."
           }
         },
+        "additionalProperties": false,
+        "description": "Contract revision 39. Display-only facts for a scheduled-task approval card, sent only to devices holding both schedule:cards and schedule:read. The host builds it from the validated scheduled-task details; it never changes canAllow and is never part of details. Text is trimmed and carries no control or bidirectional-override characters; prompt and script may contain line breaks. A client that cannot validate it drops it and shows the summary card.",
         "allOf": [
           {
             "if": {
@@ -16817,8 +16936,7 @@
               ]
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "PendingApproval": {
         "type": "object",
@@ -16861,11 +16979,11 @@
           },
           "scopes": {
             "type": "array",
-            "description": "Contract revision 17. Allow scopes this approval offers, always starting with once. Omitted when only a one-time allow is possible or canAllow is false; older clients that ignore it keep allowing once.",
-            "minItems": 2,
             "items": {
               "$ref": "#/components/schemas/ToolApprovalScope"
-            }
+            },
+            "description": "Contract revision 17. Allow scopes this approval offers, always starting with once. Omitted when only a one-time allow is possible or canAllow is false; older clients that ignore it keep allowing once.",
+            "minItems": 2
           },
           "schedule": {
             "$ref": "#/components/schemas/ApprovalSchedule"
@@ -17019,7 +17137,6 @@
       },
       "StreamEvent": {
         "type": "object",
-        "description": "An ordinary parent-turn event or, for task_update, agents_update and app_controls_changed, an event on the dedicated chat-scoped progress channel. Progress event streamId values are chat IDs; they never appear on ordinary parent turn streams.",
         "required": [
           "protocolVersion",
           "streamId",
@@ -17031,6 +17148,7 @@
         ],
         "properties": {
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "streamId": {
@@ -17060,6 +17178,7 @@
             "maxProperties": 32
           }
         },
+        "description": "An ordinary parent-turn event or, for task_update, agents_update and app_controls_changed, an event on the dedicated chat-scoped progress channel. Progress event streamId values are chat IDs; they never appear on ordinary parent turn streams.",
         "allOf": [
           {
             "if": {
@@ -17630,6 +17749,7 @@
         ],
         "properties": {
           "mimeType": {
+            "type": "string",
             "const": "image/png"
           },
           "dataBase64": {
@@ -17679,7 +17799,6 @@
                 },
                 "thinkingLevels": {
                   "type": "array",
-                  "maxItems": 8,
                   "items": {
                     "enum": [
                       "off",
@@ -17690,7 +17809,8 @@
                       "xhigh",
                       "max"
                     ]
-                  }
+                  },
+                  "maxItems": 8
                 },
                 "defaultThinkingLevel": {
                   "enum": [
@@ -17781,18 +17901,20 @@
           },
           "entries": {
             "type": "array",
-            "maxItems": 4000,
             "items": {
               "$ref": "#/components/schemas/FileEntry"
-            }
+            },
+            "maxItems": 4000
           },
           "truncated": {
             "type": "boolean"
           },
           "maxEntries": {
+            "type": "number",
             "const": 4000
           },
           "maxDepth": {
+            "type": "number",
             "const": 20
           }
         },
@@ -17870,6 +17992,7 @@
             "maxLength": 500
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -17892,6 +18015,7 @@
             "type": "string"
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -17921,6 +18045,7 @@
             ]
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -17949,6 +18074,7 @@
             "maxLength": 500
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -18003,6 +18129,7 @@
             "maxLength": 120
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -18289,6 +18416,9 @@
           },
           "capability": {
             "type": "object",
+            "required": [
+              "allowed"
+            ],
             "properties": {
               "allowed": {
                 "type": "boolean"
@@ -18297,9 +18427,6 @@
                 "type": "string"
               }
             },
-            "required": [
-              "allowed"
-            ],
             "additionalProperties": false
           },
           "result": {
@@ -18469,6 +18596,7 @@
             "type": "boolean"
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -18637,11 +18765,9 @@
       },
       "SpendingStatus": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "spending"
         ],
-        "description": "Contract revision 47 (spending-limits-v1).",
         "properties": {
           "spending": {
             "oneOf": [
@@ -18653,11 +18779,12 @@
               }
             ]
           }
-        }
+        },
+        "additionalProperties": false,
+        "description": "Contract revision 47 (spending-limits-v1)."
       },
       "Spending": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "period",
           "state",
@@ -18717,28 +18844,28 @@
             "minLength": 1,
             "maxLength": 128
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BackgroundJobs": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "jobs"
         ],
-        "description": "Contract revision 49 (chat:jobs).",
         "properties": {
           "jobs": {
             "type": "array",
-            "maxItems": 40,
             "items": {
               "$ref": "#/components/schemas/BackgroundJob"
-            }
+            },
+            "maxItems": 40
           }
-        }
+        },
+        "additionalProperties": false,
+        "description": "Contract revision 49 (chat:jobs)."
       },
       "BackgroundJob": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "id",
           "label",
@@ -18799,15 +18926,16 @@
           },
           "ports": {
             "type": "array",
-            "maxItems": 5,
             "items": {
               "type": "integer",
               "minimum": 1,
               "maximum": 65535
             },
+            "maxItems": 5,
             "description": "TCP ports it listens on, on the Mac; empty unless it runs."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "MemorySettings": {
         "type": "object",
@@ -18836,6 +18964,7 @@
             "type": "boolean"
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
@@ -18846,7 +18975,6 @@
         "required": [
           "confirmedForeground"
         ],
-        "minProperties": 2,
         "properties": {
           "enabled": {
             "type": "boolean"
@@ -18874,10 +19002,12 @@
             "maxLength": 120
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "minProperties": 2
       },
       "ErrorCode": {
         "enum": [
@@ -19078,11 +19208,11 @@
           },
           "options": {
             "type": "array",
-            "minItems": 2,
-            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/PendingQuestionOption"
-            }
+            },
+            "minItems": 2,
+            "maxItems": 4
           }
         },
         "additionalProperties": false
@@ -19112,11 +19242,11 @@
           },
           "questions": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/PendingQuestionItem"
-            }
+            },
+            "minItems": 1,
+            "maxItems": 4
           },
           "expiresAt": {
             "type": "string",
@@ -19170,12 +19300,12 @@
           },
           "selected": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 4,
             "items": {
               "type": "string",
               "maxLength": 60
             },
+            "minItems": 1,
+            "maxItems": 4,
             "description": "Required for the multi kind; every entry must equal an offered option label."
           }
         },
@@ -19194,10 +19324,10 @@
           },
           "answers": {
             "type": "array",
-            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/QuestionAnswer"
-            }
+            },
+            "maxItems": 4
           }
         },
         "additionalProperties": false
@@ -19221,6 +19351,11 @@
       },
       "ReadAloudSource": {
         "type": "object",
+        "required": [
+          "chatId",
+          "messageId",
+          "sourceRevision"
+        ],
         "properties": {
           "chatId": {
             "type": "string",
@@ -19239,15 +19374,15 @@
             "maxLength": 200
           }
         },
-        "required": [
-          "chatId",
-          "messageId",
-          "sourceRevision"
-        ],
         "additionalProperties": false
       },
       "ReadAloudStart": {
         "type": "object",
+        "required": [
+          "requestId",
+          "source",
+          "settingsRevision"
+        ],
         "properties": {
           "requestId": {
             "type": "string",
@@ -19263,15 +19398,20 @@
             "maxLength": 200
           }
         },
-        "required": [
-          "requestId",
-          "source",
-          "settingsRevision"
-        ],
         "additionalProperties": false
       },
       "ReadAloudJob": {
         "type": "object",
+        "required": [
+          "jobId",
+          "chatId",
+          "kind",
+          "phase",
+          "totalSegments",
+          "readySegments",
+          "omissions",
+          "error"
+        ],
         "properties": {
           "jobId": {
             "type": "string",
@@ -19359,20 +19499,17 @@
             ]
           }
         },
-        "required": [
-          "jobId",
-          "chatId",
-          "kind",
-          "phase",
-          "totalSegments",
-          "readySegments",
-          "omissions",
-          "error"
-        ],
         "additionalProperties": false
       },
       "ReadAloudStatus": {
         "type": "object",
+        "required": [
+          "enabled",
+          "ready",
+          "settingsRevision",
+          "source",
+          "job"
+        ],
         "properties": {
           "enabled": {
             "type": "boolean"
@@ -19404,17 +19541,13 @@
             ]
           }
         },
-        "required": [
-          "enabled",
-          "ready",
-          "settingsRevision",
-          "source",
-          "job"
-        ],
         "additionalProperties": false
       },
       "ReadAloudStop": {
         "type": "object",
+        "required": [
+          "requestId"
+        ],
         "properties": {
           "requestId": {
             "type": "string",
@@ -19422,26 +19555,32 @@
             "maxLength": 128
           }
         },
-        "required": [
-          "requestId"
-        ],
         "additionalProperties": false
       },
       "ReadAloudStopped": {
         "type": "object",
+        "required": [
+          "ok"
+        ],
         "properties": {
           "ok": {
             "type": "boolean",
             "const": true
           }
         },
-        "required": [
-          "ok"
-        ],
         "additionalProperties": false
       },
       "ReadAloudAudio": {
         "type": "object",
+        "required": [
+          "bytesBase64",
+          "mimeType",
+          "sampleRate",
+          "channels",
+          "segmentBytes",
+          "nextOffset",
+          "complete"
+        ],
         "properties": {
           "bytesBase64": {
             "type": "string",
@@ -19474,20 +19613,10 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "bytesBase64",
-          "mimeType",
-          "sampleRate",
-          "channels",
-          "segmentBytes",
-          "nextOffset",
-          "complete"
-        ],
         "additionalProperties": false
       },
       "PairingRequestCreate": {
         "type": "object",
-        "description": "Contract revision 20 (pairing-requests-v1). deviceName is the requester's unauthenticated claim and is shown to the host user as such.",
         "required": [
           "deviceName",
           "deviceType",
@@ -19517,7 +19646,8 @@
             "maxLength": 40
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 20 (pairing-requests-v1). deviceName is the requester's unauthenticated claim and is shown to the host user as such."
       },
       "PairingRequestCreated": {
         "type": "object",
@@ -19652,7 +19782,6 @@
       },
       "PairingRequestEnvelope": {
         "type": "object",
-        "description": "The approved grant sealed to the requester's X25519 key with a fresh host ephemeral key. key = HKDF-SHA256(X25519(hostEphemeral, requesterPublicKey), salt, \"aiden-pairing-request-v1\\n\" + requestId + \"\\n\" + requesterPublicKey + \"\\n\" + hostPublicKey, 32); AES-256-GCM with AAD \"aiden-pairing-request-v1\\n\" + requestId + \"\\n\" + expiresAt. The plaintext is {kind: \"aiden-pairing-grant-v1\", requestId, trust, exchange} where trust is a PairingTrust and exchange is a PairingExchangeResponse.",
         "required": [
           "kind",
           "protocolVersion",
@@ -19666,9 +19795,11 @@
         ],
         "properties": {
           "kind": {
+            "type": "string",
             "const": "aiden-pairing-request-v1"
           },
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "requestId": {
@@ -19702,11 +19833,11 @@
             "pattern": "^[A-Za-z0-9_-]{22}$"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "The approved grant sealed to the requester's X25519 key with a fresh host ephemeral key. key = HKDF-SHA256(X25519(hostEphemeral, requesterPublicKey), salt, \"aiden-pairing-request-v1\\n\" + requestId + \"\\n\" + requesterPublicKey + \"\\n\" + hostPublicKey, 32); AES-256-GCM with AAD \"aiden-pairing-request-v1\\n\" + requestId + \"\\n\" + expiresAt. The plaintext is {kind: \"aiden-pairing-grant-v1\", requestId, trust, exchange} where trust is a PairingTrust and exchange is a PairingExchangeResponse."
       },
       "HostHealth": {
         "type": "object",
-        "description": "Contract revision 19 opt-in host descriptor from GET /health?detail=host. Every field is non-secret and grants nothing.",
         "required": [
           "ok",
           "protocolVersion",
@@ -19717,9 +19848,11 @@
         ],
         "properties": {
           "ok": {
+            "type": "boolean",
             "const": true
           },
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "instanceId": {
@@ -19748,11 +19881,11 @@
             "description": "Whether this host accepts desktop pairing requests right now. Only a host at contract revision 20 or newer serves /pairing/requests, so requesters also check contractRevision."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 19 opt-in host descriptor from GET /health?detail=host. Every field is non-secret and grants nothing."
       },
       "RepositoryIdentity": {
         "type": "object",
-        "description": "Credential-free repository identity derived from cached Git data, never by crawling. canonicalKey is host/owner/name with no scheme, port, userinfo, query or .git, so the same checkout on two hosts shares a key.",
         "required": [
           "canonicalKey",
           "relativePath"
@@ -19770,11 +19903,11 @@
             "description": "POSIX path of the workspace folder inside the repository; empty at the root."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Credential-free repository identity derived from cached Git data, never by crawling. canonicalKey is host/owner/name with no scheme, port, userinfo, query or .git, so the same checkout on two hosts shares a key."
       },
       "HostFeedWorkspace": {
         "type": "object",
-        "description": "A Workspace as the host feed projects it: identical to Workspace plus an optional repository identity.",
         "required": [
           "id",
           "name",
@@ -19822,6 +19955,9 @@
           },
           "git": {
             "type": "object",
+            "required": [
+              "isRepo"
+            ],
             "properties": {
               "isRepo": {
                 "type": "boolean"
@@ -19834,9 +19970,6 @@
                 "minimum": 0
               }
             },
-            "required": [
-              "isRepo"
-            ],
             "additionalProperties": false
           },
           "createdAt": {
@@ -19854,12 +19987,11 @@
             "$ref": "#/components/schemas/RepositoryIdentity"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "A Workspace as the host feed projects it: identical to Workspace plus an optional repository identity."
       },
       "HostFeedBot": {
         "type": "object",
-        "description": "A host feed Bot row: a BotSummary (without issueCount, which only phones read) plus the Inbox signals of contract revision 52 and the preview of revision 66. Each optional field is present only when it holds.",
-        "x-aiden-updated-at-not-before-created-at": true,
         "required": [
           "id",
           "name",
@@ -19917,34 +20049,40 @@
             ]
           },
           "paused": {
-            "description": "Contract revision 37, only for devices holding bot:handoffs and only while the person paused the Bot (sessionState is then paused).",
-            "const": true
+            "type": "boolean",
+            "const": true,
+            "description": "Contract revision 37, only for devices holding bot:handoffs and only while the person paused the Bot (sessionState is then paused)."
           },
           "needsYou": {
-            "description": "Contract revision 52: an approval, a question, a hand-off or an open issue waits on the person.",
-            "const": true
+            "type": "boolean",
+            "const": true,
+            "description": "Contract revision 52: an approval, a question, a hand-off or an open issue waits on the person."
           },
           "failed": {
-            "description": "Contract revision 52: the Bot's last turn was cut short, or its model cannot be used.",
-            "const": true
+            "type": "boolean",
+            "const": true,
+            "description": "Contract revision 52: the Bot's last turn was cut short, or its model cannot be used."
           },
           "lastReplyAt": {
-            "description": "Contract revision 52: when the Bot's newest reply with visible text arrived. Since revision 66 a host sends it for every Bot, not only Bots whose chat is open there.",
             "type": "string",
+            "description": "Contract revision 52: when the Bot's newest reply with visible text arrived. Since revision 66 a host sends it for every Bot, not only Bots whose chat is open there.",
             "format": "date-time"
           },
           "preview": {
-            "description": "Contract revision 66: the one plain line the host's own Bots list shows under the Bot's name (its newest reply, else the person's newest message). No line breaks or control characters.",
             "type": "string",
+            "description": "Contract revision 66: the one plain line the host's own Bots list shows under the Bot's name (its newest reply, else the person's newest message). No line breaks or control characters.",
             "minLength": 1,
             "maxLength": 140
           },
           "summarized": {
-            "description": "Contract revision 66: the row's preview and lastReplyAt come from the Bot's summary, so a row with this and neither of them is a Bot with no message yet. Absent when the host could not read the summary, and on hosts before revision 66.",
-            "const": true
+            "type": "boolean",
+            "const": true,
+            "description": "Contract revision 66: the row's preview and lastReplyAt come from the Bot's summary, so a row with this and neither of them is a Bot with no message yet. Absent when the host could not read the summary, and on hosts before revision 66."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "A host feed Bot row: a BotSummary (without issueCount, which only phones read) plus the Inbox signals of contract revision 52 and the preview of revision 66. Each optional field is present only when it holds.",
+        "x-aiden-updated-at-not-before-created-at": true
       },
       "HostFeedSnapshot": {
         "type": "object",
@@ -19979,12 +20117,13 @@
           },
           "bots": {
             "type": "array",
-            "description": "Empty for devices without bot:read.",
             "items": {
               "$ref": "#/components/schemas/HostFeedBot"
-            }
+            },
+            "description": "Empty for devices without bot:read."
           },
           "partial": {
+            "type": "boolean",
             "const": true,
             "description": "Present only on a non-final chunk of a snapshot larger than 256 KiB. Such frames carry no SSE id. Clients append each chunk's arrays and replace their host state only when the final chunk (without partial, with the id) arrives."
           }
@@ -20031,7 +20170,6 @@
       },
       "HostFeedEvent": {
         "type": "object",
-        "description": "One GET /host/events event. The SSE id is <epoch>:<sequence>, omitted only on a partial snapshot chunk; terminal is always false.",
         "required": [
           "protocolVersion",
           "streamId",
@@ -20043,9 +20181,11 @@
         ],
         "properties": {
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "streamId": {
+            "type": "string",
             "const": "host"
           },
           "sequence": {
@@ -20070,12 +20210,15 @@
             ]
           },
           "terminal": {
+            "type": "boolean",
             "const": false
           },
           "payload": {
             "type": "object"
           }
         },
+        "additionalProperties": false,
+        "description": "One GET /host/events event. The SSE id is <epoch>:<sequence>, omitted only on a partial snapshot chunk; terminal is always false.",
         "allOf": [
           {
             "if": {
@@ -20206,12 +20349,10 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "RunEvent": {
         "type": "object",
-        "description": "One run-stream event. streamId is the run ID and the SSE id is the decimal sequence. Content events carry the /streams/{streamId}/events payloads.",
         "required": [
           "protocolVersion",
           "streamId",
@@ -20223,6 +20364,7 @@
         ],
         "properties": {
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "streamId": {
@@ -20266,6 +20408,8 @@
             "type": "object"
           }
         },
+        "additionalProperties": false,
+        "description": "One run-stream event. streamId is the run ID and the SSE id is the decimal sequence. Content events carry the /streams/{streamId}/events payloads.",
         "allOf": [
           {
             "if": {
@@ -20453,8 +20597,7 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "RunApprovalRespondRequest": {
         "type": "object",
@@ -20470,9 +20613,11 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ToolApprovalScope",
-            "description": "Optional and valid only with decision allow; must be offered by the approval."
+            "description": "Optional and valid only with decision allow; must be offered by the approval.",
+            "~optional": true
           }
         },
+        "additionalProperties": false,
         "if": {
           "required": [
             "scope"
@@ -20484,8 +20629,7 @@
               "const": "allow"
             }
           }
-        },
-        "additionalProperties": false
+        }
       },
       "RunCancelResult": {
         "type": "object",
@@ -20624,7 +20768,6 @@
       },
       "AgentSlider": {
         "type": "object",
-        "description": "Contract revision 70: the host's Agent Slider, absent when the host has none or cannot read it. Stops run left to right; homeStopId names the stop Reset to home returns to. A stop is never substituted: availability is ready, the first reason it cannot run, or computer-only for a stop that runs on the computer but whose provider or model this device's catalog leaves out. Clients decode tolerantly: a stop with an unknown availability or an unknown thinkingLevel keeps its id and label but cannot be chosen, and the rest of the slider stays.",
         "required": [
           "stops",
           "homeStopId"
@@ -20632,66 +20775,22 @@
         "properties": {
           "stops": {
             "type": "array",
-            "minItems": 3,
-            "maxItems": 7,
             "items": {
               "$ref": "#/components/schemas/AgentSliderStop"
-            }
+            },
+            "minItems": 3,
+            "maxItems": 7
           },
           "homeStopId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,64}$"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 70: the host's Agent Slider, absent when the host has none or cannot read it. Stops run left to right; homeStopId names the stop Reset to home returns to. A stop is never substituted: availability is ready, the first reason it cannot run, or computer-only for a stop that runs on the computer but whose provider or model this device's catalog leaves out. Clients decode tolerantly: a stop with an unknown availability or an unknown thinkingLevel keeps its id and label but cannot be chosen, and the rest of the slider stays."
       },
       "AgentSliderStop": {
         "type": "object",
-        "dependentRequired": {
-          "providerId": [
-            "modelId"
-          ],
-          "modelId": [
-            "providerId"
-          ],
-          "thinkingLevel": [
-            "modelId"
-          ]
-        },
-        "if": {
-          "properties": {
-            "availability": {
-              "const": "ready"
-            }
-          }
-        },
-        "then": {
-          "required": [
-            "providerId",
-            "modelId"
-          ]
-        },
-        "else": {
-          "not": {
-            "anyOf": [
-              {
-                "required": [
-                  "providerId"
-                ]
-              },
-              {
-                "required": [
-                  "modelId"
-                ]
-              },
-              {
-                "required": [
-                  "thinkingLevel"
-                ]
-              }
-            ]
-          }
-        },
         "required": [
           "id",
           "label",
@@ -20755,29 +20854,55 @@
             "description": "computer-only: the stop runs on the computer, but its provider or model is one the phone catalog deliberately leaves out (an agent harness, an id past the length limit, an embedding model, or one past the size budget). Such a stop carries no ids, labels or level. providerId, modelId and thinkingLevel are sent only on ready stops."
           }
         },
-        "additionalProperties": false
-      },
-      "ChatMessagesWindow": {
-        "type": "object",
-        "description": "Contract revision 23 (chat-messages-window-metadata-v1) adds the chat metadata a whole-chat read returns: workspaceId, botId, title, titlePending, providerId/modelId, createdAt and updatedAt. A host advertising chat-messages-window-metadata-v1 always includes workspaceId, title, createdAt and updatedAt; a client that refreshes from a window falls back to GET /chats/{chatId} when they are absent.",
-        "not": {
-          "required": [
-            "botId",
-            "thinkingLevel"
-          ]
-        },
-        "x-aiden-max-json-response-bytes": 1048576,
+        "additionalProperties": false,
         "dependentRequired": {
           "providerId": [
             "modelId"
           ],
-          "thinkingLevel": [
-            "modelId"
-          ],
           "modelId": [
             "providerId"
+          ],
+          "thinkingLevel": [
+            "modelId"
           ]
         },
+        "if": {
+          "properties": {
+            "availability": {
+              "const": "ready"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "providerId",
+            "modelId"
+          ]
+        },
+        "else": {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "providerId"
+                ]
+              },
+              {
+                "required": [
+                  "modelId"
+                ]
+              },
+              {
+                "required": [
+                  "thinkingLevel"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ChatMessagesWindow": {
+        "type": "object",
         "required": [
           "chatId",
           "revision",
@@ -20796,10 +20921,10 @@
           },
           "messages": {
             "type": "array",
-            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/Message"
             },
+            "maxItems": 200,
             "description": "Oldest first."
           },
           "hasOlder": {
@@ -20866,7 +20991,26 @@
             ]
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 23 (chat-messages-window-metadata-v1) adds the chat metadata a whole-chat read returns: workspaceId, botId, title, titlePending, providerId/modelId, createdAt and updatedAt. A host advertising chat-messages-window-metadata-v1 always includes workspaceId, title, createdAt and updatedAt; a client that refreshes from a window falls back to GET /chats/{chatId} when they are absent.",
+        "not": {
+          "required": [
+            "botId",
+            "thinkingLevel"
+          ]
+        },
+        "x-aiden-max-json-response-bytes": 1048576,
+        "dependentRequired": {
+          "providerId": [
+            "modelId"
+          ],
+          "thinkingLevel": [
+            "modelId"
+          ],
+          "modelId": [
+            "providerId"
+          ]
+        }
       },
       "BotSessionState": {
         "description": "A Bot session's state on its own, as Resume, Dismiss and Stop return it.",
@@ -21119,7 +21263,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 120,
-                "description": "When the routine runs, ready to show: a schedule with its timezone (\"Every day at 9:00 AM \u00b7 Pacific Time\"), or what starts an event routine (\"When this routine's link is called\"). A card the Bot replaced with a revised one is omitted; the revised card follows as a new entry."
+                "description": "When the routine runs, ready to show: a schedule with its timezone (\"Every day at 9:00 AM · Pacific Time\"), or what starts an event routine (\"When this routine's link is called\"). A card the Bot replaced with a revised one is omitted; the revised card follows as a new entry."
               },
               "status": {
                 "enum": [
@@ -21318,7 +21462,6 @@
       },
       "BotIssue": {
         "type": "object",
-        "description": "Contract revision 42 (bot:issues): one host-owned \"Needs you\" card. open_settings is desktop-only and never sent as an action.",
         "required": [
           "id",
           "kind",
@@ -21361,10 +21504,10 @@
           },
           "actions": {
             "type": "array",
-            "maxItems": 2,
             "items": {
               "$ref": "#/components/schemas/BotIssueAction"
-            }
+            },
+            "maxItems": 2
           },
           "createdAt": {
             "type": "string",
@@ -21375,6 +21518,8 @@
             "description": "A settled card offers no action."
           }
         },
+        "additionalProperties": false,
+        "description": "Contract revision 42 (bot:issues): one host-owned \"Needs you\" card. open_settings is desktop-only and never sent as an action.",
         "allOf": [
           {
             "if": {
@@ -21395,8 +21540,7 @@
               }
             }
           }
-        ],
-        "additionalProperties": false
+        ]
       },
       "BotIssueAction": {
         "type": "object",
@@ -21453,7 +21597,6 @@
         "additionalProperties": false
       },
       "BotSessionActivity": {
-        "description": "Contract revision 30 (bot-activity-v1). Exactly these keys: never a step, detail, path, command, query or thinking. Clients render an unknown phase as working.",
         "type": "object",
         "required": [
           "phase",
@@ -21475,7 +21618,8 @@
             "maximum": 9007199254740991
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 30 (bot-activity-v1). Exactly these keys: never a step, detail, path, command, query or thinking. Clients render an unknown phase as working."
       },
       "BotQueuedMessage": {
         "type": "object",
@@ -21538,6 +21682,7 @@
         ],
         "properties": {
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "botId": {
@@ -21632,15 +21777,15 @@
             ]
           },
           "attachmentIds": {
-            "description": "Contract revision 33, only on hosts announcing bot-attachments-v1: references from POST /bots/{botId}/attachments, spent by this message. With them the text may be empty.",
             "type": "array",
-            "minItems": 1,
-            "maxItems": 10,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "pattern": "^att_[A-Za-z0-9_-]{43}$"
-            }
+            },
+            "description": "Contract revision 33, only on hosts announcing bot-attachments-v1: references from POST /bots/{botId}/attachments, spent by this message. With them the text may be empty.",
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true
           }
         },
         "additionalProperties": false,
@@ -21715,10 +21860,10 @@
         "properties": {
           "entries": {
             "type": "array",
-            "maxItems": 64,
             "items": {
               "$ref": "#/components/schemas/BotMemoryEntry"
-            }
+            },
+            "maxItems": 64
           },
           "usedChars": {
             "type": "integer",
@@ -21861,6 +22006,7 @@
         ],
         "properties": {
           "ok": {
+            "type": "boolean",
             "const": true
           },
           "view": {
@@ -21913,7 +22059,6 @@
         "properties": {
           "suggestions": {
             "type": "array",
-            "maxItems": 8,
             "items": {
               "type": "object",
               "required": [
@@ -21949,7 +22094,8 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "maxItems": 8
           }
         },
         "additionalProperties": false
@@ -21963,7 +22109,6 @@
         "properties": {
           "notifications": {
             "type": "array",
-            "maxItems": 100,
             "items": {
               "type": "object",
               "required": [
@@ -22067,7 +22212,8 @@
                   }
                 }
               ]
-            }
+            },
+            "maxItems": 100
           },
           "now": {
             "type": "string",
@@ -22281,10 +22427,10 @@
         "properties": {
           "routines": {
             "type": "array",
-            "maxItems": 64,
             "items": {
               "$ref": "#/components/schemas/BotRoutine"
-            }
+            },
+            "maxItems": 64
           }
         },
         "additionalProperties": false
@@ -22319,7 +22465,6 @@
       },
       "BotRoutineUpdateRequest": {
         "type": "object",
-        "minProperties": 1,
         "properties": {
           "name": {
             "type": "string",
@@ -22342,7 +22487,8 @@
             "type": "boolean"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "minProperties": 1
       },
       "BotConnectionRequest": {
         "type": "object",
@@ -22376,6 +22522,7 @@
             "maxLength": 80
           },
           "status": {
+            "type": "string",
             "const": "sent"
           }
         },
@@ -22437,6 +22584,7 @@
             ],
             "properties": {
               "version": {
+                "type": "number",
                 "const": 1
               },
               "shape": {
@@ -22472,10 +22620,10 @@
           },
           "suggestedConnections": {
             "type": "array",
-            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/BotConnectionChip"
-            }
+            },
+            "maxItems": 8
           },
           "suggestedRoutine": {
             "type": "object",
@@ -22506,10 +22654,10 @@
         "properties": {
           "presets": {
             "type": "array",
-            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/BotPreset"
-            }
+            },
+            "maxItems": 8
           }
         },
         "additionalProperties": false
@@ -22545,7 +22693,6 @@
         "additionalProperties": false
       },
       "BotQuestion": {
-        "description": "A question the Bot is waiting on. Answered by waitId, once.",
         "type": "object",
         "required": [
           "waitId",
@@ -22566,17 +22713,17 @@
           },
           "questions": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/PendingQuestionItem"
-            }
+            },
+            "minItems": 1,
+            "maxItems": 4
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "A question the Bot is waiting on. Answered by waitId, once."
       },
       "BotApproval": {
-        "description": "A tool call the Bot is waiting to have approved. Answered once, by waitId, through POST /approvals/{approvalId}/respond, which needs approval:respond, bot:read and bot:write. canAllow false: a phone may only deny it. An offered Always answer also requires bot:allowed and scope always; other Bot cards remain once-only. The receipt acknowledges the choice, not durable grant publication.",
         "type": "object",
         "required": [
           "waitId",
@@ -22618,6 +22765,7 @@
           }
         },
         "additionalProperties": false,
+        "description": "A tool call the Bot is waiting to have approved. Answered once, by waitId, through POST /approvals/{approvalId}/respond, which needs approval:respond, bot:read and bot:write. canAllow false: a phone may only deny it. An offered Always answer also requires bot:allowed and scope always; other Bot cards remain once-only. The receipt acknowledges the choice, not durable grant publication.",
         "allOf": [
           {
             "if": {
@@ -22651,7 +22799,6 @@
         "additionalProperties": false
       },
       "BotHandoff": {
-        "description": "Contract revision 37, only for devices holding bot:handoffs: a step the Bot hands back to the person (Your turn: <action>), answered once by waitId with done or skipped. A sign_in hand-off is finished on the Mac; a phone may only skip it or open it on the Mac.",
         "type": "object",
         "required": [
           "waitId",
@@ -22688,8 +22835,8 @@
             ],
             "properties": {
               "url": {
-                "description": "An absolute https URL with a host and no user name or password.",
                 "type": "string",
+                "description": "An absolute https URL with a host and no user name or password.",
                 "minLength": 9,
                 "maxLength": 2048,
                 "pattern": "^https://"
@@ -22698,15 +22845,18 @@
             "additionalProperties": false
           },
           "takesNote": {
-            "description": "Contract revision 40, only for devices that also hold bot:handoff-notes: present, and false, only on a card whose answer may carry no note (one the Bot's password-or-code rule opened). Clients hide the note box for it; a note with its answer is 400 invalid_request whether or not the device was told.",
-            "const": false
+            "type": "boolean",
+            "const": false,
+            "description": "Contract revision 40, only for devices that also hold bot:handoff-notes: present, and false, only on a card whose answer may carry no note (one the Bot's password-or-code rule opened). Clients hide the note box for it; a note with its answer is 400 invalid_request whether or not the device was told."
           },
           "onMac": {
-            "description": "Contract revision 43, only for devices that also hold bot:handoff-on-mac: present, and true, only on an action card whose step is on the Bot's own browser or computer. Such a card never carries open for any device; clients offer Finish on your Mac (POST /bots/{botId}/handoffs/{waitId}/open-on-mac), which brings the Bot's chat and its browser or computer forward on the Mac, beside Skip and Done.",
-            "const": true
+            "type": "boolean",
+            "const": true,
+            "description": "Contract revision 43, only for devices that also hold bot:handoff-on-mac: present, and true, only on an action card whose step is on the Bot's own browser or computer. Such a card never carries open for any device; clients offer Finish on your Mac (POST /bots/{botId}/handoffs/{waitId}/open-on-mac), which brings the Bot's chat and its browser or computer forward on the Mac, beside Skip and Done."
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 37, only for devices holding bot:handoffs: a step the Bot hands back to the person (Your turn: <action>), answered once by waitId with done or skipped. A sign_in hand-off is finished on the Mac; a phone may only skip it or open it on the Mac."
       },
       "BotHandoffAnswerRequest": {
         "type": "object",
@@ -22721,8 +22871,8 @@
             ]
           },
           "note": {
-            "description": "What the person adds with their answer. Not blank.",
             "type": "string",
+            "description": "What the person adds with their answer. Not blank.",
             "minLength": 1,
             "maxLength": 4000
           }
@@ -22758,15 +22908,14 @@
             "pattern": "^[A-Za-z0-9-]+$"
           },
           "opened": {
-            "description": "Whether the Mac brought the hand-off forward: the Bot's chat, and for a sign-in the Bot's own browser when it has one.",
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the Mac brought the hand-off forward: the Bot's chat, and for a sign-in the Bot's own browser when it has one."
           }
         },
         "additionalProperties": false
       },
       "AppControlPanel": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "version",
           "id",
@@ -22775,6 +22924,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "id": {
@@ -22797,11 +22947,11 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,128}$"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppControlOption": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "value",
           "label"
@@ -22816,11 +22966,11 @@
             "type": "string",
             "maxLength": 120
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppControlRow": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "id",
           "label",
@@ -22871,20 +23021,20 @@
           },
           "options": {
             "type": "array",
-            "maxItems": 50,
             "items": {
               "$ref": "#/components/schemas/AppControlOption"
-            }
+            },
+            "maxItems": 50
           },
           "disabledReason": {
             "type": "string",
             "maxLength": 500
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppControlSnapshot": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "version",
           "title",
@@ -22894,6 +23044,7 @@
         ],
         "properties": {
           "version": {
+            "type": "number",
             "const": 1
           },
           "title": {
@@ -22915,16 +23066,16 @@
           },
           "rows": {
             "type": "array",
-            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/AppControlRow"
-            }
+            },
+            "maxItems": 8
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppControlOperation": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "control",
           "value",
@@ -22962,11 +23113,11 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,128}$"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppControlReceipt": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "status",
           "operationId",
@@ -23025,11 +23176,11 @@
             "type": "string",
             "maxLength": 500
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppProposalRef": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "version",
           "id",
@@ -23083,11 +23234,11 @@
             "type": "string",
             "maxLength": 600
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppProposalDetailRow": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "label",
           "value"
@@ -23108,11 +23259,11 @@
           "multiline": {
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppProposalScopeOption": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "id",
           "label",
@@ -23136,11 +23287,11 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppProposalSecretField": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "key",
           "label"
@@ -23166,11 +23317,11 @@
             "type": "string",
             "maxLength": 160
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppProposalView": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "version",
           "id",
@@ -23223,18 +23374,18 @@
           },
           "details": {
             "type": "array",
-            "maxItems": 32,
             "items": {
               "$ref": "#/components/schemas/AppProposalDetailRow"
-            }
+            },
+            "maxItems": 32
           },
           "warnings": {
             "type": "array",
-            "maxItems": 16,
             "items": {
               "type": "string",
               "maxLength": 500
-            }
+            },
+            "maxItems": 16
           },
           "digest": {
             "type": "string",
@@ -23242,10 +23393,10 @@
           },
           "scopeOptions": {
             "type": "array",
-            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/AppProposalScopeOption"
-            }
+            },
+            "maxItems": 8
           },
           "defaultScopeId": {
             "type": "string",
@@ -23253,10 +23404,10 @@
           },
           "secretFields": {
             "type": "array",
-            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/AppProposalSecretField"
-            }
+            },
+            "maxItems": 8
           },
           "oauthServerId": {
             "type": "string",
@@ -23281,11 +23432,11 @@
           "remoteSupported": {
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AppProposalDecision": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "decision",
           "digest"
@@ -23313,11 +23464,11 @@
               "maxLength": 16384
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BrowserRecordingRecap": {
         "type": "object",
-        "description": "Contract revision 46: the video a completed browser_recording_stop step saved. Display-only; the bytes are read from GET /chats/{chatId}/recordings/{recordingId}.",
         "required": [
           "id",
           "mimeType",
@@ -23346,7 +23497,8 @@
             "maximum": 134217728
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 46: the video a completed browser_recording_stop step saved. Display-only; the bytes are read from GET /chats/{chatId}/recordings/{recordingId}."
       },
       "BotConnectorWatchCondition": {
         "oneOf": [
@@ -23407,7 +23559,11 @@
       },
       "BotConnectorWatchSource": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "providerLabel",
+          "accountLabel",
+          "resourceLabel"
+        ],
         "properties": {
           "providerLabel": {
             "type": "string",
@@ -23428,11 +23584,7 @@
             "x-aiden-utf16-max": 500
           }
         },
-        "required": [
-          "providerLabel",
-          "accountLabel",
-          "resourceLabel"
-        ]
+        "additionalProperties": false
       },
       "BotOpenWorkSource": {
         "oneOf": [
@@ -23695,7 +23847,10 @@
       },
       "BotOpenWorkExecution": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "state",
+          "canStop"
+        ],
         "properties": {
           "state": {
             "type": "string",
@@ -23719,14 +23874,15 @@
             ]
           }
         },
-        "required": [
-          "state",
-          "canStop"
-        ]
+        "additionalProperties": false
       },
       "BotOpenWorkStopReceipt": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "mutationId",
+          "state",
+          "requestedAt"
+        ],
         "properties": {
           "mutationId": {
             "type": "string",
@@ -23765,15 +23921,16 @@
             ]
           }
         },
-        "required": [
-          "mutationId",
-          "state",
-          "requestedAt"
-        ]
+        "additionalProperties": false
       },
       "BotOpenWorkUndoOption": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "mutationId",
+          "itemId",
+          "expectedRevision",
+          "expiresAt"
+        ],
         "properties": {
           "mutationId": {
             "type": "string",
@@ -23799,16 +23956,22 @@
             "maximum": 9007199254740991
           }
         },
-        "required": [
-          "mutationId",
-          "itemId",
-          "expectedRevision",
-          "expiresAt"
-        ]
+        "additionalProperties": false
       },
       "BotOpenWorkItem": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "title",
+          "note",
+          "state",
+          "createdAt",
+          "updatedAt",
+          "source",
+          "links",
+          "execution"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -23863,14 +24026,17 @@
           },
           "links": {
             "type": "array",
-            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/BotOpenWorkLink"
-            }
+            },
+            "maxItems": 4
           },
           "completion": {
             "type": "object",
-            "additionalProperties": false,
+            "required": [
+              "by",
+              "at"
+            ],
             "properties": {
               "by": {
                 "type": "string",
@@ -23886,7 +24052,10 @@
               },
               "result": {
                 "type": "object",
-                "additionalProperties": false,
+                "required": [
+                  "submissionId",
+                  "entryId"
+                ],
                 "properties": {
                   "submissionId": {
                     "type": "string",
@@ -23899,16 +24068,10 @@
                     "maxLength": 32
                   }
                 },
-                "required": [
-                  "submissionId",
-                  "entryId"
-                ]
+                "additionalProperties": false
               }
             },
-            "required": [
-              "by",
-              "at"
-            ]
+            "additionalProperties": false
           },
           "execution": {
             "$ref": "#/components/schemas/BotOpenWorkExecution"
@@ -23917,18 +24080,7 @@
             "$ref": "#/components/schemas/BotOpenWorkStopReceipt"
           }
         },
-        "required": [
-          "id",
-          "revision",
-          "title",
-          "note",
-          "state",
-          "createdAt",
-          "updatedAt",
-          "source",
-          "links",
-          "execution"
-        ],
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -23955,7 +24107,12 @@
       },
       "BotOpenWorkSnapshot": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "revision",
+          "items",
+          "undo"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -23971,25 +24128,20 @@
           },
           "items": {
             "type": "array",
-            "maxItems": 192,
             "items": {
               "$ref": "#/components/schemas/BotOpenWorkItem"
-            }
+            },
+            "maxItems": 192
           },
           "undo": {
             "type": "array",
-            "maxItems": 192,
             "items": {
               "$ref": "#/components/schemas/BotOpenWorkUndoOption"
-            }
+            },
+            "maxItems": 192
           }
         },
-        "required": [
-          "botId",
-          "revision",
-          "items",
-          "undo"
-        ],
+        "additionalProperties": false,
         "description": "Complete serialized response is at most900 KiB. At most64 active and128 terminal items; revisions are opaque strings and live execution may change at equal revision."
       },
       "BotOpenWorkMutation": {
@@ -24299,7 +24451,15 @@
       },
       "BotOpenWorkEvidence": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "itemId",
+          "kind",
+          "submissionId",
+          "entryId",
+          "title",
+          "text",
+          "truncated"
+        ],
         "properties": {
           "itemId": {
             "type": "string",
@@ -24344,19 +24504,23 @@
             "maximum": 9007199254740991
           }
         },
-        "required": [
-          "itemId",
-          "kind",
-          "submissionId",
-          "entryId",
-          "title",
-          "text",
-          "truncated"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatch": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "botId",
+          "revision",
+          "name",
+          "prompt",
+          "templateId",
+          "condition",
+          "everyMinutes",
+          "source",
+          "enabled",
+          "state"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -24437,23 +24601,15 @@
             "x-aiden-utf16-max": 200
           }
         },
-        "required": [
-          "id",
-          "botId",
-          "revision",
-          "name",
-          "prompt",
-          "templateId",
-          "condition",
-          "everyMinutes",
-          "source",
-          "enabled",
-          "state"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchList": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "supported",
+          "templates",
+          "watches"
+        ],
         "properties": {
           "supported": {
             "type": "boolean"
@@ -24468,7 +24624,14 @@
             "type": "array",
             "items": {
               "type": "object",
-              "additionalProperties": false,
+              "required": [
+                "id",
+                "kind",
+                "title",
+                "description",
+                "available",
+                "intervals"
+              ],
               "properties": {
                 "id": {
                   "enum": [
@@ -24515,14 +24678,7 @@
                   "maxItems": 3
                 }
               },
-              "required": [
-                "id",
-                "kind",
-                "title",
-                "description",
-                "available",
-                "intervals"
-              ]
+              "additionalProperties": false
             },
             "maxItems": 2
           },
@@ -24534,21 +24690,27 @@
             "maxItems": 16
           }
         },
-        "required": [
-          "supported",
-          "templates",
-          "watches"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchSourceList": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "choices",
+          "unavailableReasons"
+        ],
         "properties": {
           "choices": {
             "type": "array",
             "items": {
               "type": "object",
-              "additionalProperties": false,
+              "required": [
+                "id",
+                "templateId",
+                "providerLabel",
+                "accountLabel",
+                "resourceLabel",
+                "available"
+              ],
               "properties": {
                 "id": {
                   "type": "string",
@@ -24590,14 +24752,7 @@
                   "x-aiden-utf16-max": 200
                 }
               },
-              "required": [
-                "id",
-                "templateId",
-                "providerLabel",
-                "accountLabel",
-                "resourceLabel",
-                "available"
-              ]
+              "additionalProperties": false
             },
             "maxItems": 500
           },
@@ -24612,14 +24767,17 @@
             "maxItems": 16
           }
         },
-        "required": [
-          "choices",
-          "unavailableReasons"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchTestResult": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "checkedAt",
+          "result",
+          "itemCount",
+          "changeCount",
+          "preview"
+        ],
         "properties": {
           "checkedAt": {
             "type": "integer",
@@ -24654,17 +24812,15 @@
             "maxItems": 8
           }
         },
-        "required": [
-          "checkedAt",
-          "result",
-          "itemCount",
-          "changeCount",
-          "preview"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchRemoval": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "removed"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -24680,15 +24836,15 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "id",
-          "revision",
-          "removed"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchRunResult": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "admitted"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -24704,51 +24860,10 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "id",
-          "revision",
-          "admitted"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchCreateRequest": {
         "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "x-aiden-utf16-max": 120
-          },
-          "prompt": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 32768,
-            "x-aiden-utf16-max": 32768
-          },
-          "condition": {
-            "$ref": "#/components/schemas/BotConnectorWatchCondition"
-          },
-          "everyMinutes": {
-            "enum": [
-              15,
-              30,
-              60
-            ]
-          },
-          "sourceChoiceId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^[0-9a-fA-F-]{36}$",
-            "maxLength": 36
-          },
-          "mutationId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^[0-9a-fA-F-]{36}$",
-            "maxLength": 36
-          }
-        },
         "required": [
           "name",
           "prompt",
@@ -24756,11 +24871,55 @@
           "everyMinutes",
           "sourceChoiceId",
           "mutationId"
-        ]
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "x-aiden-utf16-max": 120
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32768,
+            "x-aiden-utf16-max": 32768
+          },
+          "condition": {
+            "$ref": "#/components/schemas/BotConnectorWatchCondition"
+          },
+          "everyMinutes": {
+            "enum": [
+              15,
+              30,
+              60
+            ]
+          },
+          "sourceChoiceId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F-]{36}$",
+            "maxLength": 36
+          },
+          "mutationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F-]{36}$",
+            "maxLength": 36
+          }
+        },
+        "additionalProperties": false
       },
       "BotConnectorWatchUpdateRequest": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "name",
+          "prompt",
+          "condition",
+          "everyMinutes",
+          "mutationId",
+          "expectedRevision"
+        ],
         "properties": {
           "name": {
             "type": "string",
@@ -24801,18 +24960,14 @@
             "pattern": "^[0-9]{1,32}$"
           }
         },
-        "required": [
-          "name",
-          "prompt",
-          "condition",
-          "everyMinutes",
-          "mutationId",
-          "expectedRevision"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchIdentityRequest": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "mutationId",
+          "expectedRevision"
+        ],
         "properties": {
           "mutationId": {
             "type": "string",
@@ -24825,14 +24980,15 @@
             "pattern": "^[0-9]{1,32}$"
           }
         },
-        "required": [
-          "mutationId",
-          "expectedRevision"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchEnableRequest": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "mutationId",
+          "expectedRevision",
+          "enabled"
+        ],
         "properties": {
           "mutationId": {
             "type": "string",
@@ -24848,11 +25004,7 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "mutationId",
-          "expectedRevision",
-          "enabled"
-        ]
+        "additionalProperties": false
       },
       "BotConnectorWatchTestRequest": {
         "oneOf": [
@@ -24899,7 +25051,11 @@
       },
       "BotRoutineModelChoice": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "providerId",
+          "modelId",
+          "thinkingLevel"
+        ],
         "properties": {
           "providerId": {
             "type": "string",
@@ -24926,11 +25082,7 @@
             ]
           }
         },
-        "required": [
-          "providerId",
-          "modelId",
-          "thinkingLevel"
-        ]
+        "additionalProperties": false
       },
       "BotRoutineModelSelection": {
         "oneOf": [
@@ -24969,7 +25121,13 @@
       },
       "BotRoutineModelSettings": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "routineId",
+          "revision",
+          "selection",
+          "updatedAt"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -25004,17 +25162,18 @@
             "maxLength": 36
           }
         },
-        "required": [
-          "botId",
-          "routineId",
-          "revision",
-          "selection",
-          "updatedAt"
-        ]
+        "additionalProperties": false
       },
       "BotRoutineModelSave": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "routineId",
+          "mutationId",
+          "expectedRevision",
+          "catalogRevision",
+          "selection"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -25050,18 +25209,17 @@
             "$ref": "#/components/schemas/BotRoutineModelSelection"
           }
         },
-        "required": [
-          "botId",
-          "routineId",
-          "mutationId",
-          "expectedRevision",
-          "catalogRevision",
-          "selection"
-        ]
+        "additionalProperties": false
       },
       "BotRoutineModelOption": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "available",
+          "supportsImages",
+          "thinkingLevels"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -25083,8 +25241,6 @@
           },
           "thinkingLevels": {
             "type": "array",
-            "maxItems": 7,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "enum": [
@@ -25096,20 +25252,21 @@
                 "xhigh",
                 "max"
               ]
-            }
+            },
+            "maxItems": 7,
+            "uniqueItems": true
           }
         },
+        "additionalProperties": false
+      },
+      "BotRoutineModelProvider": {
+        "type": "object",
         "required": [
           "id",
           "label",
           "available",
-          "supportsImages",
-          "thinkingLevels"
-        ]
-      },
-      "BotRoutineModelProvider": {
-        "type": "object",
-        "additionalProperties": false,
+          "models"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -25128,22 +25285,20 @@
           },
           "models": {
             "type": "array",
-            "maxItems": 512,
             "items": {
               "$ref": "#/components/schemas/BotRoutineModelOption"
-            }
+            },
+            "maxItems": 512
           }
         },
-        "required": [
-          "id",
-          "label",
-          "available",
-          "models"
-        ]
+        "additionalProperties": false
       },
       "BotRoutineModelCatalog": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "revision",
+          "providers"
+        ],
         "properties": {
           "revision": {
             "type": "string",
@@ -25153,20 +25308,24 @@
           },
           "providers": {
             "type": "array",
-            "maxItems": 64,
             "items": {
               "$ref": "#/components/schemas/BotRoutineModelProvider"
-            }
+            },
+            "maxItems": 64
           }
         },
-        "required": [
-          "revision",
-          "providers"
-        ]
+        "additionalProperties": false
       },
       "BotRoutineRunModel": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "chosen",
+          "actual",
+          "providerLabel",
+          "modelLabel",
+          "chosenProviderLabel",
+          "chosenModelLabel"
+        ],
         "properties": {
           "chosen": {
             "$ref": "#/components/schemas/BotRoutineModelChoice"
@@ -25205,18 +25364,16 @@
             ]
           }
         },
-        "required": [
-          "chosen",
-          "actual",
-          "providerLabel",
-          "modelLabel",
-          "chosenProviderLabel",
-          "chosenModelLabel"
-        ]
+        "additionalProperties": false
       },
       "BotRoutineModelRun": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "runId",
+          "admittedAt",
+          "triggerKind",
+          "model"
+        ],
         "properties": {
           "runId": {
             "type": "string",
@@ -25263,12 +25420,7 @@
             "$ref": "#/components/schemas/BotRoutineRunModel"
           }
         },
-        "required": [
-          "runId",
-          "admittedAt",
-          "triggerKind",
-          "model"
-        ],
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -25286,10 +25438,10 @@
       },
       "BotRoutineModelRuns": {
         "type": "array",
-        "maxItems": 64,
         "items": {
           "$ref": "#/components/schemas/BotRoutineModelRun"
-        }
+        },
+        "maxItems": 64
       },
       "BotRoutineModelResult": {
         "oneOf": [
@@ -25356,7 +25508,6 @@
       },
       "BotExecutionResumeStatus": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "requiresUnknownCostAcknowledgement"
         ],
@@ -25377,6 +25528,7 @@
             "maxLength": 69
           }
         },
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -25443,7 +25595,6 @@
       },
       "BotRoutineModelDirectory": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "botId",
           "routines"
@@ -25457,10 +25608,8 @@
           },
           "routines": {
             "type": "array",
-            "maxItems": 1024,
             "items": {
               "type": "object",
-              "additionalProperties": false,
               "required": [
                 "id",
                 "name",
@@ -25486,14 +25635,20 @@
                     "watch"
                   ]
                 }
-              }
-            }
+              },
+              "additionalProperties": false
+            },
+            "maxItems": 1024
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BotPeerIdentity": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "name"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -25507,14 +25662,16 @@
             "maxLength": 160
           }
         },
-        "required": [
-          "botId",
-          "name"
-        ]
+        "additionalProperties": false
       },
       "BotPeerPair": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "peer",
+          "approvedAt"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -25537,16 +25694,17 @@
             "maximum": 9007199254740991
           }
         },
-        "required": [
-          "id",
-          "revision",
-          "peer",
-          "approvedAt"
-        ]
+        "additionalProperties": false
       },
       "BotPeerSettings": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "revision",
+          "routingDescription",
+          "pairs",
+          "updatedAt"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -25567,10 +25725,10 @@
           },
           "pairs": {
             "type": "array",
-            "maxItems": 128,
             "items": {
               "$ref": "#/components/schemas/BotPeerPair"
-            }
+            },
+            "maxItems": 128
           },
           "updatedAt": {
             "type": "integer",
@@ -25582,17 +25740,15 @@
             "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[1-8][a-fA-F0-9]{3}-[89abAB][a-fA-F0-9]{3}-[a-fA-F0-9]{12}$"
           }
         },
-        "required": [
-          "botId",
-          "revision",
-          "routingDescription",
-          "pairs",
-          "updatedAt"
-        ]
+        "additionalProperties": false
       },
       "BotPeerCatalog": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "revision",
+          "bots"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -25608,10 +25764,13 @@
           },
           "bots": {
             "type": "array",
-            "maxItems": 128,
             "items": {
               "type": "object",
-              "additionalProperties": false,
+              "required": [
+                "botId",
+                "name",
+                "available"
+              ],
               "properties": {
                 "botId": {
                   "type": "string",
@@ -25628,19 +25787,12 @@
                   "type": "boolean"
                 }
               },
-              "required": [
-                "botId",
-                "name",
-                "available"
-              ]
-            }
+              "additionalProperties": false
+            },
+            "maxItems": 128
           }
         },
-        "required": [
-          "botId",
-          "revision",
-          "bots"
-        ]
+        "additionalProperties": false
       },
       "BotPeerMutation": {
         "oneOf": [
@@ -25836,7 +25988,11 @@
       },
       "BotPeerStopReceipt": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "mutationId",
+          "state",
+          "at"
+        ],
         "properties": {
           "mutationId": {
             "type": "string",
@@ -25864,15 +26020,26 @@
             ]
           }
         },
-        "required": [
-          "mutationId",
-          "state",
-          "at"
-        ]
+        "additionalProperties": false
       },
       "BotPeerExchangeSummary": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "pairId",
+          "sender",
+          "recipient",
+          "direction",
+          "kind",
+          "title",
+          "state",
+          "createdAt",
+          "updatedAt",
+          "expiresAt",
+          "canStop",
+          "returnState"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -25979,6 +26146,10 @@
             "$ref": "#/components/schemas/BotPeerStopReceipt"
           }
         },
+        "additionalProperties": false
+      },
+      "BotPeerExchangeDetail": {
+        "type": "object",
         "required": [
           "id",
           "revision",
@@ -25993,12 +26164,9 @@
           "updatedAt",
           "expiresAt",
           "canStop",
-          "returnState"
-        ]
-      },
-      "BotPeerExchangeDetail": {
-        "type": "object",
-        "additionalProperties": false,
+          "returnState",
+          "request"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -26106,7 +26274,9 @@
           },
           "request": {
             "type": "object",
-            "additionalProperties": false,
+            "required": [
+              "text"
+            ],
             "properties": {
               "text": {
                 "type": "string",
@@ -26114,13 +26284,16 @@
                 "maxLength": 8192
               }
             },
-            "required": [
-              "text"
-            ]
+            "additionalProperties": false
           },
           "result": {
             "type": "object",
-            "additionalProperties": false,
+            "required": [
+              "outcome",
+              "text",
+              "truncated",
+              "createdAt"
+            ],
             "properties": {
               "outcome": {
                 "enum": [
@@ -26144,35 +26317,18 @@
                 "maximum": 9007199254740991
               }
             },
-            "required": [
-              "outcome",
-              "text",
-              "truncated",
-              "createdAt"
-            ]
+            "additionalProperties": false
           }
         },
-        "required": [
-          "id",
-          "revision",
-          "pairId",
-          "sender",
-          "recipient",
-          "direction",
-          "kind",
-          "title",
-          "state",
-          "createdAt",
-          "updatedAt",
-          "expiresAt",
-          "canStop",
-          "returnState",
-          "request"
-        ]
+        "additionalProperties": false
       },
       "BotPeerExchangeList": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "revision",
+          "exchanges"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -26188,21 +26344,22 @@
           },
           "exchanges": {
             "type": "array",
-            "maxItems": 128,
             "items": {
               "$ref": "#/components/schemas/BotPeerExchangeSummary"
-            }
+            },
+            "maxItems": 128
           }
         },
-        "required": [
-          "botId",
-          "revision",
-          "exchanges"
-        ]
+        "additionalProperties": false
       },
       "BotPeerStopMutation": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "botId",
+          "mutationId",
+          "expectedRevision",
+          "exchangeId"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -26227,12 +26384,7 @@
             "maxLength": 160
           }
         },
-        "required": [
-          "botId",
-          "mutationId",
-          "expectedRevision",
-          "exchangeId"
-        ]
+        "additionalProperties": false
       },
       "BotPeerStopResult": {
         "oneOf": [
@@ -26297,7 +26449,16 @@
       },
       "BotPeerEvidence": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "exchangeId",
+          "kind",
+          "botId",
+          "submissionId",
+          "entryId",
+          "title",
+          "text",
+          "truncated"
+        ],
         "properties": {
           "exchangeId": {
             "type": "string",
@@ -26346,20 +26507,19 @@
             "maximum": 9007199254740991
           }
         },
-        "required": [
-          "exchangeId",
-          "kind",
-          "botId",
-          "submissionId",
-          "entryId",
-          "title",
-          "text",
-          "truncated"
-        ]
+        "additionalProperties": false
       },
       "BotPeerSessionEntry": {
         "type": "object",
-        "additionalProperties": false,
+        "required": [
+          "id",
+          "type",
+          "exchangeId",
+          "direction",
+          "peerBotId",
+          "peerName",
+          "messageKind"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -26367,6 +26527,7 @@
             "maxLength": 128
           },
           "type": {
+            "type": "string",
             "const": "peer"
           },
           "exchangeId": {
@@ -26406,18 +26567,11 @@
             "format": "date-time"
           },
           "final": {
+            "type": "boolean",
             "const": true
           }
         },
-        "required": [
-          "id",
-          "type",
-          "exchangeId",
-          "direction",
-          "peerBotId",
-          "peerName",
-          "messageKind"
-        ],
+        "additionalProperties": false,
         "allOf": [
           {
             "if": {
@@ -26531,6 +26685,10 @@
       },
       "BotAllowedList": {
         "type": "object",
+        "required": [
+          "botId",
+          "entries"
+        ],
         "properties": {
           "botId": {
             "type": "string",
@@ -26540,21 +26698,17 @@
           },
           "entries": {
             "type": "array",
-            "maxItems": 50,
-            "uniqueItems": true,
             "items": {
               "$ref": "#/components/schemas/BotAllowedEntry"
-            }
+            },
+            "maxItems": 50,
+            "uniqueItems": true
           },
           "nextCursor": {
             "type": "string",
             "pattern": "^cur_[A-Za-z0-9_-]{43}$"
           }
         },
-        "required": [
-          "botId",
-          "entries"
-        ],
         "additionalProperties": false
       },
       "BotMessagingSettings": {
@@ -26587,7 +26741,6 @@
       },
       "BotMessagingPatch": {
         "type": "object",
-        "minProperties": 1,
         "properties": {
           "receive": {
             "type": "boolean"
@@ -26596,7 +26749,8 @@
             "type": "boolean"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "minProperties": 1
       },
       "BotPlan": {
         "type": "object",
@@ -26638,8 +26792,6 @@
           },
           "steps": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 10,
             "items": {
               "type": "object",
               "required": [
@@ -26662,12 +26814,12 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "minItems": 1,
+            "maxItems": 10
           },
           "items": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 8,
             "items": {
               "type": "object",
               "required": [
@@ -26683,13 +26835,13 @@
                 },
                 "details": {
                   "type": "array",
-                  "maxItems": 6,
                   "items": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 160,
                     "pattern": "^(?!\\s*$)[^\\u0000-\\u0008\\u000e-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\ufff9-\\ufffb]+$"
-                  }
+                  },
+                  "maxItems": 6
                 },
                 "used": {
                   "type": "integer",
@@ -27169,7 +27321,9 @@
                   }
                 }
               ]
-            }
+            },
+            "minItems": 1,
+            "maxItems": 8
           },
           "expiresAt": {
             "type": "string",
@@ -27227,7 +27381,6 @@
       },
       "BotAccessRequest": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "waitId",
           "target",
@@ -27285,9 +27438,6 @@
           },
           "choices": {
             "type": "array",
-            "minItems": 2,
-            "maxItems": 3,
-            "uniqueItems": true,
             "items": {
               "type": "string",
               "enum": [
@@ -27296,6 +27446,9 @@
                 "once"
               ]
             },
+            "minItems": 2,
+            "maxItems": 3,
+            "uniqueItems": true,
             "enum": [
               [
                 "not_now",
@@ -27315,6 +27468,7 @@
             "description": "Revision 57. Only bot:allowed plus bot:access-requests holders, for a folder offering Always."
           }
         },
+        "additionalProperties": false,
         "description": "Revision 55, bot:access-requests holders only. Public display card; no authorization, root identity, tool call or logical request id. Exact choices in order are [not_now, once] or, for a persistable folder, [not_now, always, once]. Whole Mac has label 'your whole Mac' and no place or always. Nonblank text, no control characters. place is a bounded display path, never an API identifier.",
         "allOf": [
           {
@@ -27369,7 +27523,6 @@
       },
       "BotAccessAnswerRequest": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "choice"
         ],
@@ -27382,11 +27535,11 @@
               "not_now"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BotAccessAnswerReceipt": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "answered"
         ],
@@ -27400,11 +27553,11 @@
             "const": true,
             "description": "Records the exact earlier durable folder approval, including a replay after removal. It does not confirm current saved access or issue temporary run access."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "BotSessionEntriesPage": {
         "type": "object",
-        "description": "Revision 67: one page of a Bot session's older entries.",
         "required": [
           "botId",
           "epoch",
@@ -27426,20 +27579,20 @@
           },
           "entries": {
             "type": "array",
-            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/BotSessionEntry"
-            }
+            },
+            "maxItems": 200
           },
           "hasOlder": {
             "type": "boolean"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Revision 67: one page of a Bot session's older entries."
       },
       "BotQueuedWithdrawReceipt": {
         "type": "object",
-        "description": "Revision 67: what became of a queued message.",
         "required": [
           "submissionId",
           "outcome"
@@ -27457,11 +27610,11 @@
             ]
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Revision 67: what became of a queued message."
       },
       "ServerHost": {
         "type": "object",
-        "description": "Contract revision 71: what kind of computer answers. desktop is the Aiden app; server is the headless aiden serve. Clients treat an unknown platform as other.",
         "required": [
           "platform",
           "kind"
@@ -27481,11 +27634,11 @@
             ]
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 71: what kind of computer answers. desktop is the Aiden app; server is the headless aiden serve. Clients treat an unknown platform as other."
       },
       "KeepAwakeStatus": {
         "type": "object",
-        "description": "Contract revision 71: whether this computer stays awake while Aiden works on scheduled tasks and Bots. enabled is always false where supported is false.",
         "required": [
           "revision",
           "supported",
@@ -27509,6 +27662,7 @@
           }
         },
         "additionalProperties": false,
+        "description": "Contract revision 71: whether this computer stays awake while Aiden works on scheduled tasks and Bots. enabled is always false where supported is false.",
         "if": {
           "properties": {
             "supported": {
@@ -27531,7 +27685,6 @@
       },
       "KeepAwakeUpdate": {
         "type": "object",
-        "description": "Contract revision 71. confirmedForeground says the person turned the switch in the foreground; a request without it is refused with permission_confirmation_required.",
         "required": [
           "enabled",
           "confirmedForeground"
@@ -27541,14 +27694,15 @@
             "type": "boolean"
           },
           "confirmedForeground": {
+            "type": "boolean",
             "const": true
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 71. confirmedForeground says the person turned the switch in the foreground; a request without it is refused with permission_confirmation_required."
       },
       "BotSpendingList": {
         "type": "object",
-        "description": "Contract revision 71: this spending period's spend for each Bot, from the spending ledger, whether or not a limit applies. Bots with no spend are left out.",
         "required": [
           "bots"
         ],
@@ -27559,7 +27713,6 @@
           },
           "bots": {
             "type": "array",
-            "maxItems": 500,
             "items": {
               "type": "object",
               "required": [
@@ -27602,21 +27755,21 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "maxItems": 500
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 71: this spending period's spend for each Bot, from the spending ledger, whether or not a limit applies. Bots with no spend are left out."
       },
       "WorkspaceArtifactList": {
         "type": "object",
-        "description": "Contract revision 71: a workspace's saved pages, newest first. Never a path.",
         "required": [
           "artifacts"
         ],
         "properties": {
           "artifacts": {
             "type": "array",
-            "maxItems": 100,
             "items": {
               "type": "object",
               "required": [
@@ -27647,13 +27800,16 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "maxItems": 100
           },
           "truncated": {
+            "type": "boolean",
             "const": true
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Contract revision 71: a workspace's saved pages, newest first. Never a path."
       },
       "LiveVoiceStatus": {
         "oneOf": [
@@ -27712,13 +27868,12 @@
       },
       "LiveVoiceStartRequest": {
         "type": "object",
-        "additionalProperties": false,
         "properties": {},
+        "additionalProperties": false,
         "description": "Always empty: the computer picks the model, voice and limits."
       },
       "LiveVoiceSession": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "sessionId",
           "input",
@@ -27733,7 +27888,6 @@
           },
           "input": {
             "type": "object",
-            "additionalProperties": false,
             "required": [
               "encoding",
               "sampleRate",
@@ -27743,12 +27897,15 @@
             ],
             "properties": {
               "encoding": {
+                "type": "string",
                 "const": "pcm_s16le"
               },
               "sampleRate": {
+                "type": "number",
                 "const": 16000
               },
               "channels": {
+                "type": "number",
                 "const": 1
               },
               "chunkMs": {
@@ -27759,11 +27916,11 @@
                 "type": "integer",
                 "minimum": 1
               }
-            }
+            },
+            "additionalProperties": false
           },
           "output": {
             "type": "object",
-            "additionalProperties": false,
             "required": [
               "encoding",
               "sampleRate",
@@ -27771,15 +27928,19 @@
             ],
             "properties": {
               "encoding": {
+                "type": "string",
                 "const": "pcm_s16le"
               },
               "sampleRate": {
+                "type": "number",
                 "const": 24000
               },
               "channels": {
+                "type": "number",
                 "const": 1
               }
-            }
+            },
+            "additionalProperties": false
           },
           "camera": {
             "type": "boolean"
@@ -27788,7 +27949,8 @@
             "type": "integer",
             "minimum": 1
           }
-        }
+        },
+        "additionalProperties": false
       },
       "LiveVoiceEvent": {
         "description": "Captions arrive as whole lines: line counts from 1 within the call, and a later caption with the same line replaces its text; final means the line will not change again. interrupted means the person spoke over the reply: drop reply audio not yet played.",
@@ -27977,8 +28139,6 @@
       },
       "CurrentRunPromptResponse": {
         "type": "object",
-        "description": "Contract revision 74. Direct snapshot of pending approvals and questions on a chat's current run.",
-        "additionalProperties": false,
         "required": [
           "protocolVersion",
           "chatId",
@@ -27989,6 +28149,7 @@
         ],
         "properties": {
           "protocolVersion": {
+            "type": "number",
             "const": 1
           },
           "chatId": {
@@ -28026,7 +28187,9 @@
               "type": "object"
             }
           }
-        }
+        },
+        "additionalProperties": false,
+        "description": "Contract revision 74. Direct snapshot of pending approvals and questions on a chat's current run."
       }
     }
   }

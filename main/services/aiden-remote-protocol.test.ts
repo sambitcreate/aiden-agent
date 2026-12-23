@@ -7721,6 +7721,38 @@ test("revision 74 adds inbox:events and runs:prompt-snapshot opt-ins, strict par
   );
 });
 
+test("OpenAPI generator emits protocol/aiden-remote/v1/openapi.json deterministically with zero drift", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { buildAidenRemoteOpenApiDocument, serializeAidenRemoteOpenApiDocument } =
+    await import("./remote-protocol/openapi-document.js");
+  const { getHostComponentValidator } = await import("./remote-protocol/ajv.js");
+  const { getPeerResponseValidator } = await import("./remote-protocol/peer-validators.js");
+
+  const checkedIn = await readFile(
+    new URL("../../protocol/aiden-remote/v1/openapi.json", import.meta.url),
+    "utf8",
+  );
+  const generated = serializeAidenRemoteOpenApiDocument();
+  assert.equal(generated, checkedIn, "openapi.json must match generated TypeBox contract");
+
+  const doc = buildAidenRemoteOpenApiDocument() as {
+    openapi: string;
+    paths: Record<string, unknown>;
+    components: { schemas: Record<string, unknown> };
+  };
+  assert.equal(doc.openapi, "3.1.0");
+  assert.equal(Object.keys(doc.paths).length, 192);
+  assert.equal(Object.keys(doc.components.schemas).length, 308);
+
+  // Shared Ajv 2020-12 factory validates host components and peer operations without openapi.json.
+  const hostServerHost = getHostComponentValidator("ServerHost");
+  assert.equal(hostServerHost({ platform: "darwin", kind: "desktop" }), true);
+  assert.equal(hostServerHost({ platform: "darwin", kind: "desktop", extra: 1 }), false);
+
+  const peerSummaries = getPeerResponseValidator("summaries");
+  assert.ok(peerSummaries, "summaries peer validator should be compiled");
+});
+
 test("revision 76 adds push:alerts opt-in, strict push registration and live activity parsers, and OpenAPI routes", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_PUSH_CONTRACT_REVISION, 76);

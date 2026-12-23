@@ -395,6 +395,8 @@ test("worker and preload bundles remain standalone outfiles while main startup g
 
   for (const forbiddenStartupExternal of [
     "typebox",
+    "ajv",
+    "ajv-formats",
     "@agentclientprotocol/sdk",
     "@earendil-works/pi-ai/providers/all",
     "@modelcontextprotocol/sdk",
@@ -416,14 +418,23 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     .map(([name]) => name);
   assert.equal(
     openapiChunks.length,
-    1,
-    `expected protocol/aiden-remote/v1/openapi.json in a single on-demand chunk, found: ${openapiChunks.join(", ")}`,
+    0,
+    `expected protocol/aiden-remote/v1/openapi.json not to be bundled in main process, found: ${openapiChunks.join(", ")}`,
   );
-  assert.notEqual(openapiChunks[0], "index.js");
+
+  const peerValidatorChunks = [...codeByFile.entries()]
+    .filter(([, code]) => code.includes("urn:aiden:peer"))
+    .map(([name]) => name);
   assert.equal(
-    startupChunks.has(openapiChunks[0]),
+    peerValidatorChunks.length,
+    1,
+    `expected modular peer validators in a single on-demand chunk, found: ${peerValidatorChunks.join(", ")}`,
+  );
+  assert.notEqual(peerValidatorChunks[0], "index.js");
+  assert.equal(
+    startupChunks.has(peerValidatorChunks[0]),
     false,
-    `expected OpenAPI chunk ${openapiChunks[0]} to stay out of the pre-window startup graph`,
+    `expected peer validator chunk ${peerValidatorChunks[0]} to stay out of the pre-window startup graph`,
   );
 });
 
