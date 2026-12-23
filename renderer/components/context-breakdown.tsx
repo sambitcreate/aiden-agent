@@ -41,6 +41,11 @@ export function contextWindowTooSmall(
 export const CONTEXT_WINDOW_TOO_SMALL_NOTE =
   "This model's context window is too small for Aiden's prompt and tools. Choose a larger-context model or turn off integrations that add tools.";
 
+export const NEW_CHAT_HINT =
+  "For a new task, start a new chat so Aiden starts clean instead of from a summary.";
+
+export const COMPACTED_NEW_CHAT_HINT = `Context compacted. ${NEW_CHAT_HINT}`;
+
 export function compactionNote(
   pressure: ChatContextPressureV1,
   approaching: boolean,
@@ -50,10 +55,16 @@ export function compactionNote(
   if (contextWindowTooSmall(pressure)) return CONTEXT_WINDOW_TOO_SMALL_NOTE;
   if (pressure.shouldCompact) return "Aiden will compact context before the next request.";
   const count = pressure.compressibleHistoryMessages;
+  if (approaching) {
+    const base =
+      count === 0
+        ? "Approaching the limit."
+        : `Approaching the limit. ${pluralMessages(count)} can be compacted.`;
+    return pressure.compacted ? `${base} ${NEW_CHAT_HINT}` : base;
+  }
+  if (pressure.compacted) return COMPACTED_NEW_CHAT_HINT;
   if (count === 0) return "Healthy. No earlier messages to compact yet.";
-  return approaching
-    ? `Approaching the limit. ${pluralMessages(count)} can be compacted.`
-    : `Healthy. ${pluralMessages(count)} could be compacted later.`;
+  return `Healthy. ${pluralMessages(count)} could be compacted later.`;
 }
 
 /** Same presentation threshold as the composer ContextMeter; shouldCompact stays the runtime rule. */
