@@ -11,6 +11,17 @@ import { latestWorkDetailsStart } from "../lib/work-details";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { EventPresence } from "./event-presence";
 import { SafeMessageBubble } from "./message-bubble";
+const LazySelectionQuoteToolbar = React.lazy(() =>
+  import("./selection-quote-toolbar").then((m) => ({ default: m.SelectionQuoteToolbar })),
+);
+import {
+  TEXT_QUOTE_UNAVAILABLE,
+  textQuoteDelivery,
+  type TextQuoteInput,
+  type TextQuoteSource,
+} from "../lib/text-quote-delivery";
+import { subscribeDocumentSelectionChange } from "../lib/selection-change-hub";
+import { toast } from "./ui-toast";
 import { DraftWorktreeSendStatus } from "./draft-worktree-send-view";
 import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
 import { AgentNoticeCard } from "./agent-notice-card";
@@ -57,7 +68,7 @@ import type {
 import { isChatHtmlArtifact, isChatImageArtifact } from "../shared/chat-artifacts";
 import { attachmentsShownWithVisuals } from "../shared/visual-snapshots";
 import type { GuestPromptHandler } from "../lib/html-artifact-preview-cache";
-import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-frame";
+import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-slot";
 import type { HtmlArtifactFrame } from "./html-artifact-frame";
 import type { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
 import { useKeepVisualActions, useSendToCanvasActions } from "../lib/visual-menu-actions";
@@ -1117,6 +1128,9 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     // Hovering anywhere on a reply reveals the action row at its end.
     <div
       data-transcript-reply={assistant ? "" : undefined}
+      data-streaming-reply={isLive ? "true" : undefined}
+      data-quote-role={!isLive && message && !message.notice ? message.role : undefined}
+      data-quote-message-id={!isLive && message && !message.notice ? message.id : undefined}
       data-live-item=""
       data-message-id={message ? message.id : undefined}
       data-fork-message-id={fork && message ? message.id : undefined}
@@ -2247,6 +2261,45 @@ export const MessageList = React.memo(function MessageList({
     return () => window.clearTimeout(timer);
   }, [chatId, effectiveStartIndex, isBrowser]);
 
+  const [quoteToolbarActive, setQuoteToolbarActive] = React.useState(false);
+  React.useEffect(() => {
+    if (quoteToolbarActive) return;
+    return subscribeDocumentSelectionChange(() => {
+      if (typeof window !== "undefined" && !window.getSelection()?.isCollapsed) {
+        setQuoteToolbarActive(true);
+      }
+    });
+  }, [quoteToolbarActive]);
+
+  const handleQuoteSelection = React.useCallback(
+    (quote: TextQuoteInput) => {
+      const recipient = textQuoteDelivery.captureByChat(chatId);
+      if (!recipient?.deliver(quote)) {
+        toast.info(TEXT_QUOTE_UNAVAILABLE);
+      }
+    },
+    [chatId],
+  );
+  const resolveTranscriptQuoteSource = React.useCallback((range: Range): TextQuoteSource | null => {
+    const startEl =
+      range.startContainer.nodeType === 1
+        ? (range.startContainer as Element)
+        : range.startContainer.parentElement;
+    const endEl =
+      range.endContainer.nodeType === 1
+        ? (range.endContainer as Element)
+        : range.endContainer.parentElement;
+    const startRow = startEl?.closest<HTMLElement>("[data-quote-role]") ?? null;
+    const endRow = endEl?.closest<HTMLElement>("[data-quote-role]") ?? null;
+    if (!startRow || startRow !== endRow) return null;
+    const role = startRow.dataset.quoteRole;
+    if (role !== "assistant" && role !== "user") return null;
+    return {
+      kind: "message",
+      role,
+      ...(startRow.dataset.quoteMessageId ? { messageId: startRow.dataset.quoteMessageId } : {}),
+    };
+  }, []);
   const handleTranscriptContextMenu = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       if (!event.defaultPrevented) forkMenuHandlerRef.current?.openFromEvent(event);
@@ -2285,7 +2338,7 @@ export const MessageList = React.memo(function MessageList({
             />
             <div
               ref={transcriptRef}
-              onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
+              onContextMenu={handleTranscriptContextMenu}
               onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
               className={
                 compact
@@ -2348,12 +2401,22 @@ export const MessageList = React.memo(function MessageList({
                 onRetryUsageLimit={onRetryUsageLimit}
               />
             </div>
+            {quoteToolbarActive ? (
+              <React.Suspense fallback={null}>
+                <LazySelectionQuoteToolbar
+                  containerRef={transcriptRef}
+                  resolveSource={resolveTranscriptQuoteSource}
+                  onQuote={handleQuoteSelection}
+                />
+              </React.Suspense>
+            ) : null}
             <DelegatedForkContextMenu
               enabled={forkEnabled}
               transcriptRef={transcriptRef}
               handlerRef={forkMenuHandlerRef}
               onFork={stableOnFork}
               onForkWithSummary={forkWithSummaryEnabled ? stableOnForkWithSummary : undefined}
+              onQuote={handleQuoteSelection}
             />
           </ForkDisabledReasonContext.Provider>
         </McpAppsTranscriptProvider>

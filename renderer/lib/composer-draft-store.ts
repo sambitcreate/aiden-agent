@@ -2,6 +2,7 @@ import type { Attachment } from "./types";
 import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import type { SelectedSkillInvocation } from "./slash-command-core";
+import type { TextQuote } from "./text-quote";
 
 /** Device-local text drafts. Attachment bytes stay in the attachment picker. */
 interface StoredComposerDraft {
@@ -167,6 +168,7 @@ export function discardComposerDraft(chatId: string): void {
   bumpComposerDraftRevision(chatId);
   attachmentSeeds.delete(chatId);
   grabbedElementDrafts.delete(chatId);
+  textQuoteDrafts.delete(chatId);
   skillSeeds.delete(chatId);
   inputSourceSeeds.delete(chatId);
   pendingDrafts.delete(chatId);
@@ -190,6 +192,34 @@ const grabbedElementDrafts = new Map<
   string,
   { elements: GrabbedElementContextV1[]; thumbnails: Attachment[] }
 >();
+
+// Per-chat in-memory quoted text excerpts staged above the composer input.
+const textQuoteDrafts = new Map<string, TextQuote[]>();
+
+export function saveComposerDraftQuotes(chatId: string, quotes: readonly TextQuote[]): void {
+  bumpComposerDraftRevision(chatId);
+  if (quotes.length === 0) {
+    textQuoteDrafts.delete(chatId);
+    return;
+  }
+  textQuoteDrafts.set(
+    chatId,
+    quotes.map((quote) => ({
+      ...quote,
+      source: { ...quote.source },
+    })),
+  );
+}
+
+export function loadComposerDraftQuotes(chatId: string): TextQuote[] {
+  const saved = textQuoteDrafts.get(chatId);
+  return saved
+    ? saved.map((quote) => ({
+        ...quote,
+        source: { ...quote.source },
+      }))
+    : [];
+}
 
 // In-memory grabbed elements attached to an in-flight worktree first-send so
 // DraftWorktreeSendView keeps showing them if the user leaves and returns.

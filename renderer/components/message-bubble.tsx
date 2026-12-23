@@ -16,6 +16,12 @@ import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
 import type { SkillProvenanceV1 } from "../shared/slash-commands";
 import { CHAT_VOICE_INPUT_LABEL, type ChatInputSourceV1 } from "../shared/chat-input-source";
 import { GrabbedElementChips } from "./grabbed-element-chip";
+import { extractLeadingTextQuotes } from "../lib/text-quote-parse";
+import { subscribeDocumentSelectionChange } from "../lib/selection-change-hub";
+
+const LazyQuoteChips = React.lazy(() =>
+  import("./quote-chip").then((m) => ({ default: m.QuoteChips })),
+);
 import { MessageAttachments } from "./message-attachments";
 import { describeRichLink, MAX_RICH_LINKS_PER_MESSAGE, tokenizeWebLinks } from "../lib/rich-link";
 import { RichLink, RichLinkBudget } from "./rich-link";
@@ -93,6 +99,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   if (streaming && !revealed) setRevealed(true);
 
   if (role === "user") {
+    const { quotes, body } = extractLeadingTextQuotes(content);
     return (
       <RichLinkBudget limit={MAX_RICH_LINKS_PER_MESSAGE}>
         <div className="flex justify-end">
@@ -107,6 +114,11 @@ export const MessageBubble = React.memo(function MessageBubble({
                 <span className="text-mini capitalize text-tertiary">{skill.source}</span>
               </div>
             ) : null}
+            {quotes.length > 0 ? (
+              <React.Suspense fallback={null}>
+                <LazyQuoteChips quotes={quotes} mode="transcript" />
+              </React.Suspense>
+            ) : null}
             {grabbedElements && grabbedElements.length > 0 ? (
               <GrabbedElementChips
                 elements={grabbedElements}
@@ -117,7 +129,7 @@ export const MessageBubble = React.memo(function MessageBubble({
             {attachments && attachments.length > 0 ? (
               <MessageAttachments attachments={attachments} role="user" />
             ) : null}
-            {content ? <UserMessageBody content={content} showCopy={showCopy} /> : null}
+            {body ? <UserMessageBody content={body} showCopy={showCopy} /> : null}
             {inputSource === "voice" ? <VoiceInputLabel /> : null}
             {fromLeadChat ? <LeadChatLabel label={fromLeadChat} /> : null}
             {fork ? (
@@ -261,7 +273,7 @@ function measureUserBodyLineHeight(body: HTMLElement): number {
 }
 
 const foldedUserBodies = new Map<HTMLElement, () => void>();
-let attachedSelectionDocument: Document | null = null;
+let unsubscribeFoldSelection: (() => void) | null = null;
 
 function findFoldedBody(node: Node | null): HTMLElement | null {
   for (let current: Node | null = node; current; current = current.parentNode) {
@@ -282,26 +294,15 @@ function handleSharedFoldSelectionChange(): void {
 
 function observeFoldedUserBody(body: HTMLElement, reveal: () => void): () => void {
   if (typeof document === "undefined") return () => {};
-  if (attachedSelectionDocument && attachedSelectionDocument !== document) {
-    attachedSelectionDocument.removeEventListener(
-      "selectionchange",
-      handleSharedFoldSelectionChange,
-    );
-    attachedSelectionDocument = null;
-  }
   foldedUserBodies.set(body, reveal);
-  if (!attachedSelectionDocument) {
-    document.addEventListener("selectionchange", handleSharedFoldSelectionChange);
-    attachedSelectionDocument = document;
+  if (!unsubscribeFoldSelection) {
+    unsubscribeFoldSelection = subscribeDocumentSelectionChange(handleSharedFoldSelectionChange);
   }
   return () => {
     foldedUserBodies.delete(body);
-    if (foldedUserBodies.size === 0 && attachedSelectionDocument) {
-      attachedSelectionDocument.removeEventListener(
-        "selectionchange",
-        handleSharedFoldSelectionChange,
-      );
-      attachedSelectionDocument = null;
+    if (foldedUserBodies.size === 0 && unsubscribeFoldSelection) {
+      unsubscribeFoldSelection();
+      unsubscribeFoldSelection = null;
     }
   };
 }

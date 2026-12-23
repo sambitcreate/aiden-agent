@@ -18,7 +18,7 @@ import { FoldedSuggestion } from "../../components/bots/suggestion-card";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
 import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachments } from "../../components/message-attachments";
-import { McpBotAppSlot } from "../../components/mcp-app-frame";
+import { McpBotAppSlot } from "../../components/mcp-app-slot";
 import { Button, Text } from "../../components/ui-core";
 import { useAppearancePreference } from "../../lib/use-appearance-preference";
 import { useBotLivePartial } from "../../lib/use-bot-live";
