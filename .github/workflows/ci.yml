@@ -509,6 +509,10 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 22.23.4
+      - name: Lint Swift formatting
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: npm run lint:swift
       - name: Run Apple Foundation Models tests
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -551,6 +555,8 @@ jobs:
       - name: Verify iOS shipping and TestFlight policies
         if: ${{ needs.changes.outputs.desktop == 'false' }}
         run: npm run test:ios-release
+      - name: Lint Swift formatting
+        run: xcrun swift format lint --strict --recursive --configuration .swift-format ios/AidenOnTheGo ios/AidenOnTheGoTests ios/AidenOnTheGoUITests ios/AidenLiveActivityWidget native/apple-foundation-models native/cua-s1-forms native/imcp-launcher
       # Only the resolved Swift package checkouts are cached. Build products
       # stay uncached because a fresh checkout invalidates them anyway.
       - name: Restore Swift package checkouts
@@ -567,7 +573,7 @@ jobs:
           status="failed"
           echo "[phase] $phase: started"
           trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
+          xcodebuild build-for-testing \
             -project ios/AidenOnTheGo.xcodeproj \
             -scheme AidenOnTheGo \
             -configuration Debug \
@@ -607,7 +613,7 @@ jobs:
           status="failed"
           echo "[phase] $phase: started"
           trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
+          xcodebuild build-for-testing \
             -project ios/AidenOnTheGo.xcodeproj \
             -scheme AidenOnTheGo \
             -configuration Debug \
@@ -730,7 +736,7 @@ jobs:
           status="failed"
           echo "[phase] $phase: started"
           trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
+          xcodebuild build-for-testing \
             -project ios/AidenOnTheGo.xcodeproj \
             -scheme AidenOnTheGo \
             -configuration Debug \
@@ -770,7 +776,7 @@ jobs:
           status="failed"
           echo "[phase] $phase: started"
           trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
+          xcodebuild build-for-testing \
             -project ios/AidenOnTheGo.xcodeproj \
             -scheme AidenOnTheGo \
             -configuration Debug \

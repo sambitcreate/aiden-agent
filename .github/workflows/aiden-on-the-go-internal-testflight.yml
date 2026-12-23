@@ -163,6 +163,9 @@ jobs:
             -scheme "${SCHEME}" \
             -clonedSourcePackagesDirPath "${SOURCE_PACKAGES_PATH}"
 
+      - name: Lint Swift formatting
+        run: xcrun swift format lint --strict --recursive --configuration .swift-format ios/AidenOnTheGo ios/AidenOnTheGoTests ios/AidenOnTheGoUITests ios/AidenLiveActivityWidget native/apple-foundation-models native/cua-s1-forms native/imcp-launcher
+
       - name: Archive
         run: |
           set -euo pipefail

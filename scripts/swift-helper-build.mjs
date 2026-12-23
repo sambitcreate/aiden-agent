@@ -34,6 +34,8 @@ export function buildSwiftHelperApp({
     "swift",
     "build",
     "--disable-sandbox",
+    "-Xswiftc",
+    "-warnings-as-errors",
     "--package-path",
     packagePath,
     "--scratch-path",

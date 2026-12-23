@@ -523,7 +523,6 @@ struct AidenRemoteContractFixture: Decodable {
     let phoneRunEvents: [AidenRemoteRunEvent]
     let streamRecovery: AidenStreamRecoveryContractFixture?
 
-    // swiftlint:disable:next function_body_length
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         contractRevision = try values.decode(Int.self, forKey: .contractRevision)
