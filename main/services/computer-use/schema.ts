@@ -40,7 +40,7 @@ const Modifier = Type.Union([
   Type.Literal("meta"),
 ]);
 
-/** One verify_state predicate: exactly one of element or window (cua-driver 0.38.0). */
+/** One verify_state predicate: exactly one of element or window (cua-driver 0.84.1). */
 const VerifyPredicate = Type.Object(
   {
     element: Type.Optional(
@@ -101,12 +101,41 @@ export const ComputerUseParameters = Type.Object(
         minLength: 1,
         maxLength: 512,
         description:
-          "App name or bundle id for capture/focus_app, or screen/desktop for a desktop capture. Capture otherwise requires exact pid and window_id together.",
+          "App name or bundle id for capture, focus_app, or list_windows filtering, or screen/desktop for a desktop capture. Capture otherwise requires exact pid and window_id together.",
       }),
     ),
-    pid: Type.Optional(Type.Integer({ minimum: 1 })),
-    window_id: Type.Optional(Type.Integer({ minimum: 1 })),
+    pid: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: 2_147_483_647,
+        description:
+          "Process id for capture (with window_id) or list_windows filtering. Other actions target the last captured window automatically.",
+      }),
+    ),
+    window_id: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description:
+          "Window id for capture (with pid). Other actions target the last captured window automatically.",
+      }),
+    ),
     max_elements: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, default: 100 })),
+    query: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 256,
+        description:
+          'Capture only (som or ax, never vision): case-insensitive substring filter ("a|b" for alternatives) to narrow a large accessibility tree.',
+      }),
+    ),
+    max_depth: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: 64,
+        description:
+          "Capture only (som or ax, never vision): cap on accessibility tree walk depth (1-64).",
+      }),
+    ),
     max_image_dimension: Type.Optional(
       Type.Integer({
         minimum: 256,
@@ -126,7 +155,16 @@ export const ComputerUseParameters = Type.Object(
         description: "Zero-based element_index from the latest capture of the active window.",
       }),
     ),
-    coordinate: Type.Optional(Coordinate),
+    coordinate: Type.Optional(
+      Type.Unsafe<[number, number]>(
+        Type.Array(Type.Number({ minimum: 0 }), {
+          minItems: 2,
+          maxItems: 2,
+          description:
+            "Zero-based [x, y] pixel coordinates inside the latest screenshot of the active window (0..width, 0..height), not global screen points.",
+        }),
+      ),
+    ),
     button: Type.Optional(
       Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")]),
     ),
@@ -158,6 +196,26 @@ export const ComputerUseParameters = Type.Object(
         maxLength: 256,
         description:
           'key only: one key with optional modifiers joined by "+", e.g. "return", "tab" or "cmd+s".',
+      }),
+    ),
+    repeat: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: 20,
+        default: 1,
+        description: "key only: number of times to press the key chord (1-20, default 1).",
+      }),
+    ),
+    running_only: Type.Optional(
+      Type.Boolean({
+        description:
+          "list_apps only: when true, return only currently running apps instead of all installed apps.",
+      }),
+    ),
+    on_screen_only: Type.Optional(
+      Type.Boolean({
+        description:
+          "list_windows only: when true, return only currently visible on-screen windows.",
       }),
     ),
     seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 30, default: 1 })),

@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(bytes.len(), 272);
         assert_eq!(
             format!("{:x}", Sha256::digest(bytes)),
-            "aa81883fbec5a03dfa04834b40a4bd3773c9324b19e8d15fba29bdbacc86f62f"
+            "04c5b5d444d34e9cbc733d1e37264c2323e1e5eed1fa736a6934e6367d054555"
         );
         assert_eq!(
             DRIVER_ARGUMENTS,
@@ -763,6 +763,14 @@ mod tests {
             // 0.37+ brief-foreground drag auto-escalation would bypass Aiden's
             // explicit foreground approval.
             "CUA_DRIVER_ALLOW_BRIEF_FOREGROUND",
+            // 0.39..0.84.1 overrides that alter ActionResult, capture fallback,
+            // policy loading, or daemon lock-fd inheritance.
+            "CUA_DRIVER_FAST_PATH",
+            "CUA_DRIVER_DISABLE_SCREENCAPTURE",
+            "CUA_DRIVER_RS_INHERITED_SOCKET_LOCK_FD",
+            "CUA_DRIVER_MANAGED_POLICY_FILE",
+            "CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT",
+            "CUA_DRIVER_DISABLE_UNRESTRICTED",
         ] {
             assert!(!keys.contains(&forbidden));
         }
