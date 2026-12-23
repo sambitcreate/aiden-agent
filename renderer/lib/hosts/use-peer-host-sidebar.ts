@@ -1,5 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "../../components/ui-toast";
 import { peerHostsApi } from "../ipc-remote";
 import { workspacesApi } from "../ipc";
 import { sidebarHosts, type SidebarHost } from "../sidebar-remote-groups";
@@ -168,6 +169,27 @@ export function usePeerHostSidebar(): PeerHostSidebarData {
     enabled: supervised && listening,
     staleTime: Infinity,
   });
+
+  useEffect(() => {
+    if (!supervised || !list.data?.length || !statuses.data?.length) return;
+    if (
+      !statuses.data.some((entry) => entry.state.kind === "connected" && entry.lastEventLoopStall)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const hosts = list.data;
+    const currentStatuses = statuses.data;
+    void import("../peer-connections").then(({ collectPeerHostFreezeNotices }) => {
+      if (cancelled) return;
+      for (const notice of collectPeerHostFreezeNotices(hosts, currentStatuses)) {
+        toast.warning(notice.title, { description: notice.description });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [list.data, statuses.data, supervised]);
 
   const feeds = useQueries({
     queries: enabledIds.map((hostId) => ({

@@ -196,6 +196,7 @@ import {
   type AidenRemoteChatAgentRoster,
   type AidenRemoteChatTaskProgress,
   type AidenRemoteErrorEnvelope,
+  type AidenRemoteEventLoopStall,
   type AidenRemoteHostCapability,
   type AidenRemoteHostPlatform,
 } from "./aiden-remote-protocol.js";
@@ -874,6 +875,8 @@ export interface AidenRemoteRouterDependencies {
     Partial<Pick<AidenRemoteHostRunService, "currentPendingPrompt" | "isRunActive">>;
   /** The host platform published by the opt-in `/health?detail=host` descriptor. */
   platform?: AidenRemoteHostPlatform;
+  /** Latest noticeable main-process stall (flushed on demand for reconnect diagnostics). */
+  lastEventLoopStall?: () => AidenRemoteEventLoopStall | undefined;
   /** Revision 71: `GET /server`'s `host.kind`; the desktop app unless `aiden serve` says otherwise. */
   hostKind?: AidenRemoteServerHostKind;
   /** The operating system `host.platform` names; this process's by default (tests set it). */
@@ -2735,6 +2738,17 @@ function healthDetailQuery(query: string): boolean {
   throw new AidenRemoteServiceError("invalid_request", "The health query is invalid.", 400);
 }
 
+function readLastEventLoopStall(
+  dependencies: AidenRemoteRouterDependencies,
+): AidenRemoteEventLoopStall | undefined {
+  if (!dependencies.lastEventLoopStall) return undefined;
+  try {
+    return dependencies.lastEventLoopStall();
+  } catch {
+    return undefined;
+  }
+}
+
 function chatMessagesQuery(query: string): { before?: string; limit: number } {
   let before: string | undefined;
   let limit: number | undefined;
@@ -4124,6 +4138,7 @@ export function createAidenRemoteRequestHandler(
       if (request.method === "GET" && path === "/health") {
         route = "health";
         const detail = healthDetailQuery(query);
+        const lastEventLoopStall = detail ? readLastEventLoopStall(dependencies) : undefined;
         // The default body stays exactly `{ok, protocolVersion}`; the
         // non-secret host descriptor is opt-in so strict decoders are unaffected.
         writeJson(response, 200, {
@@ -4136,6 +4151,7 @@ export function createAidenRemoteRequestHandler(
                 ...(dependencies.platform ? { platform: dependencies.platform } : {}),
                 contractRevision: AIDEN_REMOTE_CONTRACT_REVISION,
                 pairingRequests: dependencies.pairingRequests?.accepting() === true,
+                ...(lastEventLoopStall ? { lastEventLoopStall } : {}),
               }
             : {}),
         });
@@ -4885,8 +4901,10 @@ export function createAidenRemoteRequestHandler(
               (AIDEN_REMOTE_PROGRESS_CAPABILITIES as readonly string[]).includes(capability),
             ),
         };
+        const lastEventLoopStall = readLastEventLoopStall(dependencies);
         writeJson(response, 200, {
           capabilities: servedDeviceCapabilities(negotiated, updated.capabilities, dependencies),
+          ...(lastEventLoopStall ? { lastEventLoopStall } : {}),
         });
         return;
       }
