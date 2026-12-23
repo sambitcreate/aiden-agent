@@ -1126,13 +1126,23 @@ export function ChatPane({ chatId }: { chatId: string }) {
     // workspace or the reserved Assistant id): WorkspaceProvider would fall
     // back to the first workspace and persist that unintended switch.
     if (!effectiveWorkspace) return;
-    if (envAgentBusy) envCancelAgent?.();
+    // Never detach a generation owned by this chat: a No workspace or worktree
+    // first send (or a Quick Chat handoff) can start streaming before the
+    // newly created workspace lands in the list and catches activeId up.
+    if (
+      envAgentBusy &&
+      generationChatIdRef.current !== null &&
+      generationChatIdRef.current !== chatId
+    ) {
+      envCancelAgent?.();
+    }
     React.startTransition(() => {
       selectWorkspace(effectiveWorkspaceId);
     });
   }, [
     activeId,
     chat.data,
+    chatId,
     effectiveWorkspace,
     effectiveWorkspaceId,
     envAgentBusy,
@@ -3339,6 +3349,22 @@ export function ChatPane({ chatId }: { chatId: string }) {
             .catch((error: unknown) => {
               toast.error(error instanceof Error ? error.message : "The goal could not be set.");
             });
+          if (
+            generationIntentRef.current !== generationIntent ||
+            !mountedRef.current ||
+            chatIdRef.current !== chatId
+          ) {
+            try {
+              await chatsApi.abandonTurn(chatId, messageTurnId);
+            } catch (error) {
+              if (mountedRef.current && chatIdRef.current === chatId) {
+                liveTurnStore.update({
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+            }
+            return;
+          }
         }
         const submittedMessage = updated.messages[updated.messages.length - 1];
         const submittedPrompt =
