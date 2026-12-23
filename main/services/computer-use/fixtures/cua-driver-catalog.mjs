@@ -1,31 +1,34 @@
 /**
- * The macOS tools/list surface of cua-driver-rs-v0.38.0 for the tools Aiden's
- * broker allowlists, plus the upstream-only batch, script, guide, and browser
- * tools the broker filters out (`UNFORWARDED_TOOLS`), the driver's argument
- * boundary and result shapes. Shared by the stdio fake driver and the in-memory
- * test sessions so both reject exactly what the pinned driver rejects.
- * Hand-maintained from the upstream sources below; there is no generator.
+ * The macOS tools/list surface of cua-driver-rs-v0.84.1 for the tools Aiden's
+ * broker allowlists, plus representative upstream-only batch, script, guide,
+ * browser, cursor, and virtual-display tools the broker filters out
+ * (`UNFORWARDED_TOOLS`), the driver's argument boundary and result shapes.
+ * Shared by the stdio fake driver and the in-memory test sessions so both
+ * reject exactly what the pinned driver rejects. Hand-maintained from the
+ * upstream sources below; there is no generator.
  *
- * Sources (all at tag cua-driver-rs-v0.38.0, libs/cua-driver/):
+ * Sources (all at tag cua-driver-rs-v0.84.1, libs/cua-driver/):
  * - input schemas: rust/crates/platform-macos/src/tools/*.rs `def()` (and
  *   cua-driver-core/src/window_state_view.rs::schema_properties for the
  *   get_window_state view options), with the advertised `session` (closed
- *   schemas) and typed `target` added by
+ *   schemas), `post_action_wait` (macOS action tools), `ui_tree_revision`
+ *   (action tools), and typed `target` added by
  *   cua-driver-core/src/tool.rs::advertised_runtime_input_schema; contract
  *   tools (verify_state, invoke_menu, set_window_frame, sessions) and the
- *   `target` field from contract/manifest.json, which 0.35 made
- *   Vertex-compatible (no type arrays, oneOf, const, or nullable defaults);
- *   run_steps from cua-driver-core/src/batch_tools.rs, run_script from
+ *   `target` field from contract/manifest.json; run_steps from
+ *   cua-driver-core/src/batch_tools.rs, run_script from
  *   cua-driver-core/src/script_tool.rs, get_guide from
- *   cua-driver-core/src/guide.rs (#5491), and browser_select from
- *   cua-driver-core/src/browser/tools.rs (#5232). Descriptions are omitted.
+ *   cua-driver-core/src/guide.rs, browser_select and browser_motion_policy
+ *   from cua-driver-core/src/browser/tools.rs, agent_display from
+ *   platform-macos/src/tools/agent_display.rs, and set_agent_cursor_badge from
+ *   contract/manifest.json. Descriptions are omitted.
  * - capabilities: the manifest's per-tool capabilities, else
  *   cua-driver-core/src/tool.rs::default_capabilities_for, plus the
  *   schema-derived `input.delivery_mode` and `input.scroll.coordinates`.
  * - unknown arguments: tool.rs::unknown_argument -> protected_refusal
  *   `{status:"refused", refusal:{code:"invalid_arguments"}}`.
  * - action results: cua-driver-contract/src/outputs.rs::ActionResult (with
- *   0.37/0.38 optional `hint` and `next_call` from recovery_hint.rs).
+ *   optional `committed`, `fast_path`, `hint`, and `next_call`).
  * - stale tokens / missing screenshot: cua-driver-core/src/snapshot_store.rs.
  */
 
@@ -35,6 +38,8 @@ const number = { type: "number" };
 const boolean = { type: "boolean" };
 const stringArray = { type: "array", items: string };
 const deliveryMode = { type: "string", enum: ["background", "foreground"] };
+const postActionWait = { type: "string", enum: ["default", "none"] };
+const uiTreeRevision = { type: "integer", minimum: 0 };
 const scope = { type: "string", enum: ["window", "desktop"] };
 const scopeDefaultWindow = { ...scope, default: "window" };
 const button = { type: "string", enum: ["left", "right", "middle"] };
@@ -139,9 +144,13 @@ export const ACTION_RESULT_TOOLS = new Set([
 
 export const TOOL_DEFINITIONS = {
   start_session: {
-    inputSchema: open({
-      session: string,
-      capture_scope: { type: "string", enum: ["auto", "window", "desktop"] },
+    inputSchema: closed({
+      cursor_badge: {
+        type: "object",
+        additionalProperties: false,
+        properties: { show_session_label: boolean },
+        required: [],
+      },
       cursor_motion: {
         type: "object",
         additionalProperties: false,
@@ -194,7 +203,7 @@ export const TOOL_DEFINITIONS = {
         required: ["theme_id"],
       },
     }),
-    capabilities: ["session.lifecycle.start", "session.capture_scope"],
+    capabilities: ["session.lifecycle.start"],
   },
   end_session: {
     inputSchema: open({ session: string }),
@@ -226,16 +235,16 @@ export const TOOL_DEFINITIONS = {
         pid: integer,
         window_id: integer,
         query: string,
-        capture_mode: { type: "string", enum: ["ax", "vision"] },
         include_accessibility_tree: boolean,
         include_screenshot: boolean,
         screenshot_out_file: string,
+        screenshot_format: { type: "string", enum: ["png", "jpeg"] },
+        screenshot_quality: { type: "integer", minimum: 1, maximum: 95 },
         max_elements: { type: "integer", minimum: 1 },
         max_depth: { type: "integer", minimum: 1 },
         timeout_ms: { type: "integer", minimum: 100, maximum: 120_000, default: 1_000 },
-        max_dimension: { type: "integer", minimum: 1 },
         max_image_dimension: { type: "integer", minimum: 0 },
-        // window_state_view.rs: the 0.35 lean-read view options.
+        // window_state_view.rs: the lean-read view options.
         tree_format: { type: "string", enum: ["markdown", "elements", "both"] },
         since: string,
         verbose: boolean,
@@ -293,6 +302,8 @@ export const TOOL_DEFINITIONS = {
       debug_image_out: string,
       delivery_mode: deliveryMode,
       scope,
+      post_action_wait: postActionWait,
+      ui_tree_revision: uiTreeRevision,
       target: actionTarget,
     }),
     capabilities: [
@@ -311,6 +322,8 @@ export const TOOL_DEFINITIONS = {
         window_id: integer,
         element_token: elementTokenSchema,
         delivery_mode: deliveryMode,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
       },
       [],
     ),
@@ -332,6 +345,8 @@ export const TOOL_DEFINITIONS = {
         y: number,
         modifier: stringArray,
         delivery_mode: deliveryMode,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
       },
       [],
     ),
@@ -358,6 +373,8 @@ export const TOOL_DEFINITIONS = {
         from_zoom: boolean,
         scope: scopeDefaultWindow,
         delivery_mode: deliveryMode,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
         target: actionTarget,
       },
       ["from_x", "from_y", "to_x", "to_y"],
@@ -377,6 +394,8 @@ export const TOOL_DEFINITIONS = {
         y: number,
         scope: scopeDefaultWindow,
         delivery_mode: deliveryMode,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
         target: actionTarget,
       },
       ["direction"],
@@ -393,6 +412,7 @@ export const TOOL_DEFINITIONS = {
       {
         pid: integer,
         text: string,
+        literal: boolean,
         window_id: integer,
         element_token: elementTokenSchema,
         x: number,
@@ -400,6 +420,9 @@ export const TOOL_DEFINITIONS = {
         delay_ms: { type: "integer", minimum: 0, maximum: 200 },
         scope: scopeDefaultWindow,
         delivery_mode: deliveryMode,
+        locked_input: boolean,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
         target: actionTarget,
       },
       ["text"],
@@ -423,6 +446,9 @@ export const TOOL_DEFINITIONS = {
         y: number,
         scope: scopeDefaultWindow,
         delivery_mode: deliveryMode,
+        locked_input: boolean,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
         target: actionTarget,
       },
       ["key"],
@@ -440,6 +466,8 @@ export const TOOL_DEFINITIONS = {
         element_token: elementTokenSchema,
         scope: scopeDefaultWindow,
         delivery_mode: deliveryMode,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
         target: actionTarget,
       },
       ["keys"],
@@ -448,7 +476,14 @@ export const TOOL_DEFINITIONS = {
   },
   set_value: {
     inputSchema: closed(
-      { pid: integer, window_id: integer, element_token: elementTokenSchema, value: string },
+      {
+        pid: integer,
+        window_id: integer,
+        element_token: elementTokenSchema,
+        value: string,
+        post_action_wait: postActionWait,
+        ui_tree_revision: uiTreeRevision,
+      },
       ["value"],
     ),
     capabilities: ["input.keyboard.type", "accessibility.element_tokens"],
@@ -458,6 +493,7 @@ export const TOOL_DEFINITIONS = {
       {
         pid: { type: "integer", minimum: 1 },
         window_id: { type: "integer", minimum: 1 },
+        delivery_mode: deliveryMode,
         path: {
           type: "array",
           minItems: 1,
@@ -467,7 +503,7 @@ export const TOOL_DEFINITIONS = {
       },
       ["pid", "window_id", "path"],
     ),
-    capabilities: ["menu.path.invoke", "accessibility.menu.native"],
+    capabilities: ["menu.path.invoke", "accessibility.menu.native", "input.delivery_mode"],
   },
   set_window_frame: {
     inputSchema: closed(
@@ -561,15 +597,28 @@ export const TOOL_DEFINITIONS = {
     ),
     capabilities: [],
   },
+  browser_motion_policy: {
+    inputSchema: closed({ mode: string }),
+    capabilities: [],
+  },
+  agent_display: {
+    inputSchema: closed({ action: string }, ["action"]),
+    capabilities: [],
+  },
+  set_agent_cursor_badge: {
+    inputSchema: closed({ show_session_label: boolean }),
+    capabilities: ["agent_cursor.set_badge"],
+  },
 };
 
 /**
- * Tools 0.38.0 lists that Aiden's broker allowlist drops from tools/list and
+ * Tools 0.84.1 lists that Aiden's broker allowlist drops from tools/list and
  * refuses on tools/call: batch/script tools would run many actions past Aiden's
  * per-action approval; `get_guide` is replaced by Aiden's own guidance; and
- * `browser_select` stays off the desktop allowlist. The broker also starts the
- * driver with CUA_DRIVER_DISABLE_RUN_SCRIPT=1, so a live driver omits
- * run_script. `run_actions` is run_steps' hidden alias and is never listed.
+ * browser, virtual-display (`agent_display`), and cursor-overlay
+ * (`set_agent_cursor_badge`) tools stay off the desktop allowlist. The broker
+ * also starts the driver with CUA_DRIVER_DISABLE_RUN_SCRIPT=1, so a live driver
+ * omits run_script. `run_actions` is run_steps' hidden alias and is never listed.
  */
 export const UNFORWARDED_TOOLS = new Set([
   "run_steps",
@@ -577,6 +626,9 @@ export const UNFORWARDED_TOOLS = new Set([
   "run_script",
   "get_guide",
   "browser_select",
+  "browser_motion_policy",
+  "agent_display",
+  "set_agent_cursor_badge",
 ]);
 
 const ACTION_RESULT_OUTPUT_SCHEMA = {
@@ -586,6 +638,18 @@ const ACTION_RESULT_OUTPUT_SCHEMA = {
       type: "object",
       additionalProperties: false,
       properties: {
+        committed: {
+          anyOf: [
+            {
+              oneOf: [
+                { const: "committed", type: "string" },
+                { const: "not_committed", type: "string" },
+                { const: "unproven", type: "string" },
+              ],
+            },
+            { type: "null" },
+          ],
+        },
         effect: {
           type: "string",
           enum: ["confirmed", "partial", "unverifiable", "suspected_noop", "refused"],
@@ -596,6 +660,7 @@ const ACTION_RESULT_OUTPUT_SCHEMA = {
         escalation: { type: "object" },
         summary: string,
         error: { type: "object" },
+        fast_path: { type: "object" },
         hint: string,
         next_call: { type: "object" },
       },
@@ -609,7 +674,7 @@ const ACTION_RESULT_OUTPUT_SCHEMA = {
   ],
 };
 
-/** tools/list entries in the 0.38.0 wire shape for the given tool names. */
+/** tools/list entries in the 0.84.1 wire shape for the given tool names. */
 export function toolListEntries(names) {
   return names.map((name) => {
     const definition = TOOL_DEFINITIONS[name];
@@ -635,7 +700,7 @@ export function toolListEntries(names) {
   });
 }
 
-/** The full 0.38.0 tools/list result for the given tool names. */
+/** The full 0.84.1 tools/list result for the given tool names. */
 export function toolListResult(names) {
   return {
     tools: toolListEntries(names),
@@ -828,11 +893,27 @@ export class FakeSnapshotStore {
   /** snapshot_id -> { pid, windowId, viewKey, markdown } */
   baselines = new Map();
 
-  publish(pid, windowId, withScreenshot) {
+  publish(pid, windowId, withScreenshot, windowSize) {
     const key = `${pid}:${windowId}`;
     const previous = this.windows.get(key);
     const id = this.nextId++;
-    this.windows.set(key, { id, withScreenshot });
+    // Mirror cua-driver 0.84.1 snapshot_store.rs: a tree-only read keeps the
+    // replaced snapshot's screenshot frame while the window keeps its size.
+    const sameSize =
+      previous?.windowSize !== undefined &&
+      windowSize !== undefined &&
+      Math.abs(previous.windowSize.width - windowSize.width) < 0.5 &&
+      Math.abs(previous.windowSize.height - windowSize.height) < 0.5;
+    const carriesScreenshot = withScreenshot || Boolean(previous?.withScreenshot && sameSize);
+    this.windows.set(key, {
+      id,
+      withScreenshot: carriesScreenshot,
+      windowSize: carriesScreenshot
+        ? withScreenshot
+          ? windowSize
+          : previous?.windowSize
+        : undefined,
+    });
     return { id, invalidated: previous ? [`s${previous.id.toString(16).padStart(8, "0")}`] : [] };
   }
 
@@ -884,6 +965,30 @@ export function pngHeaderBase64(width, height) {
   Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(header, 0);
   header.writeUInt32BE(width, 16);
   header.writeUInt32BE(height, 20);
+  return header.toString("base64");
+}
+
+/** A minimal valid JPEG SOI + SOF0 + EOI frame the controller can size without decoding. */
+export function jpegHeaderBase64(width, height) {
+  const header = Buffer.alloc(17);
+  // SOI
+  header[0] = 0xff;
+  header[1] = 0xd8;
+  // SOF0 marker
+  header[2] = 0xff;
+  header[3] = 0xc0;
+  // SOF0 segment length: 8 + 3 * 1 component = 11 bytes
+  header.writeUInt16BE(11, 4);
+  header[6] = 8; // 8-bit sample precision
+  header.writeUInt16BE(height, 7);
+  header.writeUInt16BE(width, 9);
+  header[11] = 1; // 1 component
+  header[12] = 1; // component id
+  header[13] = 0x11; // 1x1 sampling
+  header[14] = 0; // quant table 0
+  // EOI
+  header[15] = 0xff;
+  header[16] = 0xd9;
   return header.toString("base64");
 }
 
@@ -958,7 +1063,7 @@ export const ECHO_ROW_ELEMENTS = [
 export const ECHO_ROW_PRUNED_ELEMENTS = ECHO_ROW_ELEMENTS.filter((row) => row.echo !== true);
 
 /**
- * Stateful 0.38.0 driver behaviour for Aiden's allowlisted tools: closed
+ * Stateful 0.84.1 driver behaviour for Aiden's allowlisted tools: closed
  * argument schemas, per-window snapshot tokens that the next capture stales,
  * same-session screenshot context for pixels, background drag, and
  * the closed ActionResult on success. Its get_window_state is lean by default
@@ -1031,7 +1136,10 @@ export class FakeCuaDriver {
     windows = DEFAULT_WINDOWS,
     apps = DEFAULT_APPS,
     elements = () => DEFAULT_ELEMENTS,
+    observations,
+    observationsTruncated = false,
     screenshotScale = 2,
+    platform = "darwin",
     hostBundleId = "com.sambitcreate.aiden-agent.cua-driver",
     permissions = { accessibility: true, screen_recording: true },
     actionOverrides = {},
@@ -1040,7 +1148,10 @@ export class FakeCuaDriver {
     this.windows = structuredClone(windows);
     this.apps = apps;
     this.elements = elements;
+    this.observations = observations;
+    this.observationsTruncated = observationsTruncated;
     this.screenshotScale = screenshotScale;
+    this.platform = platform;
     this.hostBundleId = hostBundleId;
     this.permissions = permissions;
     this.actionOverrides = actionOverrides;
@@ -1116,11 +1227,11 @@ export class FakeCuaDriver {
     const names = ["binary_version", "platform_supported", "session_active"];
     const include = Array.isArray(args.include) ? new Set(args.include) : null;
     return {
-      content: [{ type: "text", text: "cua-driver 0.38.0 on darwin — ok" }],
+      content: [{ type: "text", text: `cua-driver 0.84.1 on ${this.platform} — ok` }],
       structuredContent: {
         schema_version: "1",
-        platform: "darwin",
-        driver_version: "0.38.0",
+        platform: this.platform,
+        driver_version: "0.84.1",
         overall: "ok",
         checks: names.map((check) =>
           include && !include.has(check)
@@ -1138,6 +1249,8 @@ export class FakeCuaDriver {
       structuredContent: {
         accessibility: this.permissions.accessibility,
         screen_recording: this.permissions.screen_recording,
+        input_monitoring: false,
+        secure_event_input_enabled: false,
         screen_recording_capturable: null,
         direct_capture_status: "not_checked",
         direct_capture_error: null,
@@ -1181,14 +1294,39 @@ export class FakeCuaDriver {
         structuredContent: { code: "invalid_arguments" },
       };
     }
+    // Upstream Linux get_window_state passes window_size = None to publish_for_session,
+    // so a tree-only ax read retires the prior screenshot frame on Linux.
+    const publishedWindowSize =
+      this.platform === "darwin" && window.bounds
+        ? { width: window.bounds.width, height: window.bounds.height }
+        : undefined;
     const { id, invalidated } = this.snapshots.publish(
       window.pid,
       window.window_id,
       withScreenshot,
+      publishedWindowSize,
     );
     const width = Math.round(window.bounds.width * this.screenshotScale);
     const height = Math.round(window.bounds.height * this.screenshotScale);
-    const rows = withTree ? this.elements(window).slice(0, args.max_elements ?? 2_000) : [];
+    const rawRows = withTree ? this.elements(window) : [];
+    const depthFiltered =
+      typeof args.max_depth === "number"
+        ? rawRows.filter((row) => (row.depth ?? 0) <= args.max_depth)
+        : rawRows;
+    const queryTerms =
+      typeof args.query === "string" && args.query.trim()
+        ? args.query
+            .split("|")
+            .map((term) => term.trim().toLowerCase())
+            .filter(Boolean)
+        : null;
+    const queryFiltered = queryTerms?.length
+      ? depthFiltered.filter((row) => {
+          const haystack = `${row.role ?? ""} ${row.label ?? ""} ${row.value ?? ""}`.toLowerCase();
+          return queryTerms.some((term) => haystack.includes(term));
+        })
+      : depthFiltered;
+    const rows = queryFiltered.slice(0, args.max_elements ?? 2_000);
     const elements = rows.map((row, index) => ({
       ...row,
       element_index: index,
@@ -1204,9 +1342,15 @@ export class FakeCuaDriver {
           }
         : {}),
     }));
+    const isJpeg = args.screenshot_format === "jpeg";
+    const mimeType = isJpeg ? "image/jpeg" : "image/png";
     const content = [];
     if (withScreenshot) {
-      content.push({ type: "image", data: pngHeaderBase64(width, height), mimeType: "image/png" });
+      content.push({
+        type: "image",
+        data: isJpeg ? jpegHeaderBase64(width, height) : pngHeaderBase64(width, height),
+        mimeType,
+      });
     }
     content.push({
       type: "text",
@@ -1224,15 +1368,14 @@ export class FakeCuaDriver {
       )
       .join("\n");
     const snapshotId = `s${id.toString(16).padStart(8, "0")}`;
-    const since = withTree ? this.sinceView(args, window, snapshotId, treeMarkdown) : null;
+    const viewKey = JSON.stringify({
+      max_elements: args.max_elements ?? null,
+      max_depth: args.max_depth ?? null,
+      query: args.query ?? null,
+    });
+    const since = withTree ? this.sinceView(args, window, snapshotId, treeMarkdown, viewKey) : null;
     if (withTree) {
-      this.snapshots.remember(
-        snapshotId,
-        window.pid,
-        window.window_id,
-        args.max_elements ?? null,
-        treeMarkdown,
-      );
+      this.snapshots.remember(snapshotId, window.pid, window.window_id, viewKey, treeMarkdown);
     }
     if (since?.diff) {
       // window_state_view.rs: a diff keeps only the + and ~ rows' elements
@@ -1272,17 +1415,25 @@ export class FakeCuaDriver {
         },
       };
     }
+    const observations =
+      withTree && typeof this.observations === "function"
+        ? this.observations(window)
+        : withTree && Array.isArray(this.observations)
+          ? this.observations
+          : undefined;
     return {
       content,
       structuredContent: {
         window_id: window.window_id,
         pid: window.pid,
         element_count: elements.length,
-        total_element_count: elements.length,
+        total_element_count: rawRows.length,
         returned_element_count: elements.length,
         elements_complete: false,
         tree_markdown: treeMarkdown,
         ...(withElements ? { elements } : {}),
+        ...(observations ? { observations } : {}),
+        ...(this.observationsTruncated ? { observations_truncated: true } : {}),
         ...(since?.fallback ? { since: args.since, since_status: since.fallback } : {}),
         snapshot_id: snapshotId,
         ...(invalidated.length ? { invalidated_snapshot_ids: invalidated } : {}),
@@ -1290,7 +1441,7 @@ export class FakeCuaDriver {
           ? {
               screenshot_width: width,
               screenshot_height: height,
-              screenshot_mime_type: "image/png",
+              screenshot_mime_type: mimeType,
               window_bounds: window.bounds,
               screenshot_scale: this.screenshotScale,
               screenshot_frame_valid: true,
@@ -1306,14 +1457,14 @@ export class FakeCuaDriver {
    * `window_state_view.rs` `since` resolution: a diff against a remembered
    * read of the same window and view, or a fallback reason for a full read.
    */
-  sinceView(args, window, snapshotId, markdown) {
+  sinceView(args, window, snapshotId, markdown, viewKey) {
     if (typeof args.since !== "string" || args.full_output === true) return null;
     const old = this.snapshots.baselines.get(args.since);
     if (!old) return { fallback: "unknown_snapshot" };
     if (old.pid !== window.pid || old.windowId !== window.window_id) {
       return { fallback: "other_window" };
     }
-    if (old.viewKey !== (args.max_elements ?? null)) return { fallback: "view_changed" };
+    if (old.viewKey !== viewKey) return { fallback: "view_changed" };
     return { diff: diffRows(old.markdown, markdown, args.since, snapshotId) };
   }
 
