@@ -5,6 +5,10 @@ import {
   parseAssistantTurnStatsV1,
   type AssistantTurnStatsV1,
 } from "../../renderer/shared/assistant-turn-stats.js";
+import {
+  parseTurnCheckpointSummaryV1,
+  type TurnCheckpointSummaryV1,
+} from "../../renderer/shared/turn-checkpoints.js";
 import { parseChatUiVisuals } from "../../renderer/shared/aiden-ui/visual.js";
 import type { ChatUiVisualV1 } from "../../renderer/shared/aiden-ui/types.js";
 import {
@@ -138,6 +142,7 @@ export interface StoredAssistantProtocolInput {
   pi?: unknown;
   timeline?: unknown;
   turnStats?: unknown;
+  turnCheckpoint?: unknown;
   subagents?: unknown;
 }
 
@@ -146,6 +151,7 @@ export interface StoredAssistantProtocol {
   pi: ChatMessage["pi"];
   timeline: GenerationTimeline | undefined;
   turnStats: AssistantTurnStatsV1 | undefined;
+  turnCheckpoint: TurnCheckpointSummaryV1 | undefined;
   subagents: SubagentMessageReferenceV1 | undefined;
 }
 
@@ -163,6 +169,7 @@ export function parseStoredAssistantProtocol(
       ? parseGenerationTimeline(message.timeline, message.content.length)
       : undefined,
     turnStats: assistant ? parseAssistantTurnStatsV1(message.turnStats) : undefined,
+    turnCheckpoint: assistant ? parseTurnCheckpointSummaryV1(message.turnCheckpoint) : undefined,
     subagents: assistant ? parseSubagentMessageReferenceV1(message.subagents) : undefined,
   };
 }

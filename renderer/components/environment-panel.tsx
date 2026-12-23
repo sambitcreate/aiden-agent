@@ -134,7 +134,7 @@ export const EnvironmentPanelLazyViewsContext = React.createContext<EnvironmentP
 });
 
 export type { EnvironmentPanelTab } from "../lib/environment-panel-state";
-export type EnvironmentReviewMode = "changes" | "compare";
+export type EnvironmentReviewMode = "changes" | "compare" | "turn";
 
 interface EnvironmentSubagentContext {
   chatId: string | null;
@@ -155,6 +155,7 @@ interface EnvironmentFileRequest {
 export interface OpenReviewOptions {
   focusPath?: string;
   highlightPaths?: readonly string[];
+  turnId?: string;
 }
 
 export interface EnvironmentReviewRequest {
@@ -162,6 +163,7 @@ export interface EnvironmentReviewRequest {
   mode: EnvironmentReviewMode;
   focusPath?: string;
   highlightPaths?: readonly string[];
+  turnId?: string;
   workspaceId: string;
 }
 
@@ -1045,19 +1047,23 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       const highlightPaths = normalizedHighlights.length
         ? [...new Set(normalizedHighlights)]
         : undefined;
-      if (ownerId && (focusPath || highlightPaths)) {
+      const turnId = options?.turnId;
+      if (ownerId && (focusPath || highlightPaths || turnId)) {
         setReviewRequest({
           id: ++reviewRequestIdRef.current,
           mode,
           focusPath,
           highlightPaths,
+          turnId,
           workspaceId: ownerId,
         });
       } else {
         setReviewRequest(null);
       }
       const owner = navigationOwnerRef.current;
-      if (owner) localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
+      if (owner && (mode === "changes" || mode === "compare")) {
+        localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
+      }
       showTools("review");
     },
     [showTools],

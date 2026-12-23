@@ -39,7 +39,12 @@ import type {
   GitReviewFile,
   GitReviewFileStatus,
   GitReviewSummary,
+  GitTurnDiffResult,
 } from "../../renderer/shared/ipc-workspace-git-contracts.js";
+import {
+  DEFAULT_TURN_CHECKPOINT_RETENTION,
+  MAX_TURN_DIFF_BYTES,
+} from "../../renderer/shared/turn-checkpoints.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import { AIDEN_REMOTE_WORKSPACE_GIT_READ_TIMEOUT_MS } from "./aiden-remote-workspace-git-cache.js";
 import { resolveGitExecutable, resolveGitExecutableMemoized } from "./git-executable.js";
@@ -421,7 +426,57 @@ interface ManagedWorktreeDeletionPolicy {
 const MANAGED_WORKTREE_SNAPSHOT_REF_PREFIX = "refs/aiden/snapshots/";
 const MANAGED_WORKTREE_SNAPSHOT_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const TURN_CHECKPOINT_REF_PREFIX = "refs/aiden/checkpoints/";
+const TURN_CHECKPOINT_SEGMENT = /^[A-Za-z0-9._:-]+$/u;
 const GIT_OBJECT_ID = /^[0-9a-f]{40}$/u;
+
+function encodeTurnCheckpointSegment(segment: string, label: string): string {
+  if (
+    segment.length === 0 ||
+    segment.length > 160 ||
+    !TURN_CHECKPOINT_SEGMENT.test(segment) ||
+    segment.includes("..") ||
+    segment.startsWith(".") ||
+    segment.endsWith(".")
+  ) {
+    throw new GitServiceError("invalid_input", `The turn checkpoint ${label} is invalid.`);
+  }
+  return segment.replace(/_/gu, "_u").replace(/:/gu, "_c");
+}
+
+export function turnCheckpointChatRefPrefix(chatId: string): string {
+  return `${TURN_CHECKPOINT_REF_PREFIX}${encodeTurnCheckpointSegment(chatId, "chatId")}/`;
+}
+
+export function turnCheckpointRef(chatId: string, turnId: string, stage: "pre" | "post"): string {
+  return `${turnCheckpointChatRefPrefix(chatId)}${encodeTurnCheckpointSegment(turnId, "turnId")}/${stage}`;
+}
+
+export interface TurnCheckpointCapture {
+  ref: string;
+  commit: string;
+  tree: string;
+  head?: string;
+  usedCleanHeadFastPath: boolean;
+}
+
+export interface TurnCheckpointDiffOptions {
+  chatId: string;
+  turnId: string;
+  preRef: string;
+  postRef: string;
+  preHead?: string;
+  postHead?: string;
+  path?: string;
+  reverse?: boolean;
+  maxBytes?: number;
+}
+
+export interface PruneTurnCheckpointsOptions {
+  removeAll?: boolean;
+  keepTurnIds?: ReadonlySet<string>;
+  retentionCount?: number;
+}
 
 function managedWorktreeSnapshotRef(snapshotId: string): string {
   if (!MANAGED_WORKTREE_SNAPSHOT_ID.test(snapshotId)) {
@@ -9070,6 +9125,479 @@ export class GitService {
   }
 
   /**
+   * Capture a per-turn checkpoint under `refs/aiden/checkpoints/<chatId>/<turnId>/<stage>`.
+   * Never mutates the user's real Git index, staged changes, or active branch ref.
+   * Uses a clean-HEAD fast path so clean worktrees skip full index staging.
+   */
+  async captureTurnCheckpoint(
+    cwd: string,
+    chatId: string,
+    turnId: string,
+    stage: "pre" | "post",
+    signal?: AbortSignal,
+  ): Promise<TurnCheckpointCapture> {
+    const ref = turnCheckpointRef(chatId, turnId, stage);
+    const repo = this.requireRepository(await this.repository(cwd));
+    return this.enqueueMutation(repo.commonDir, async () => {
+      const headResult = await this.run(repo.topLevel, ["rev-parse", "--verify", "HEAD"], {
+        allowExitCodes: [1],
+        signal,
+      });
+      const head = headResult.exitCode === 0 ? headResult.stdout.trim() : "";
+      if (GIT_OBJECT_ID.test(head)) {
+        // Clean-HEAD fast path: if there are no tracked modifications and no
+        // untracked non-ignored files, point the checkpoint ref directly at HEAD.
+        const statusResult = await this.run(
+          repo.topLevel,
+          ["status", "--porcelain=v1", "--untracked-files=normal"],
+          { signal },
+        );
+        if (statusResult.stdout.trim().length === 0) {
+          const treeResult = await this.run(
+            repo.topLevel,
+            ["rev-parse", "--verify", `${head}^{tree}`],
+            { signal },
+          );
+          const tree = treeResult.stdout.trim();
+          await this.run(repo.cwd, ["update-ref", ref, head], {
+            mutation: true,
+            signal,
+          });
+          return { ref, commit: head, tree, head, usedCleanHeadFastPath: true };
+        }
+      }
+
+      const tree = await this.temporaryIndexPath((indexPath) =>
+        this.captureWorktreeTreeOid(repo.topLevel, { indexPath, signal }),
+      );
+      const commitArgs = GIT_OBJECT_ID.test(head)
+        ? ["commit-tree", tree, "-p", head, "-m", `aiden checkpoint ${chatId} ${turnId} ${stage}`]
+        : ["commit-tree", tree, "-m", `aiden checkpoint ${chatId} ${turnId} ${stage}`];
+      const commit = (
+        await this.run(repo.cwd, commitArgs, {
+          mutation: true,
+          signal,
+          extraConfig: [
+            ["user.name", "Aiden"],
+            ["user.email", "aiden@localhost.invalid"],
+          ],
+        })
+      ).stdout.trim();
+      await this.run(repo.cwd, ["update-ref", ref, commit], {
+        mutation: true,
+        signal,
+      });
+      return {
+        ref,
+        commit,
+        tree,
+        ...(GIT_OBJECT_ID.test(head) ? { head } : {}),
+        usedCleanHeadFastPath: false,
+      };
+    });
+  }
+
+  private async listTreeBlobs(
+    cwd: string,
+    treeish: string,
+    signal?: AbortSignal,
+  ): Promise<Map<string, string>> {
+    const result = await this.run(cwd, ["ls-tree", "-r", "-z", treeish], {
+      signal,
+    });
+    const blobs = new Map<string, string>();
+    for (const entry of result.stdout.split("\u0000")) {
+      if (!entry) continue;
+      const tabIndex = entry.indexOf("\t");
+      if (tabIndex < 0) continue;
+      const meta = entry.slice(0, tabIndex).split(" ");
+      const oid = meta[2];
+      const filePath = entry.slice(tabIndex + 1);
+      if (oid && filePath) blobs.set(filePath, oid);
+    }
+    return blobs;
+  }
+
+  /**
+   * Compute a bounded turn-scoped diff between `preRef` and `postRef`.
+   * Excludes unrelated Git-imported files when `HEAD` shifted to a non-descendant
+   * commit during the turn, and enforces a strict byte cap on patch output.
+   */
+  async diffTurnCheckpoints(
+    cwd: string,
+    options: TurnCheckpointDiffOptions,
+    signal?: AbortSignal,
+  ): Promise<GitTurnDiffResult> {
+    const repo = this.requireRepository(await this.repository(cwd));
+    const cappedMaxBytes = Math.min(
+      Math.max(1_024, Math.floor(options.maxBytes ?? MAX_TURN_DIFF_BYTES)),
+      MAX_TURN_DIFF_BYTES,
+    );
+    const verifyPre = await this.run(repo.cwd, ["rev-parse", "--verify", options.preRef], {
+      allowExitCodes: [1, 128],
+      signal,
+    });
+    const verifyPost = await this.run(repo.cwd, ["rev-parse", "--verify", options.postRef], {
+      allowExitCodes: [1, 128],
+      signal,
+    });
+    if (verifyPre.exitCode !== 0 || verifyPost.exitCode !== 0) {
+      throw new GitServiceError(
+        "invalid_ref",
+        "The checkpoint references for this turn are no longer available.",
+      );
+    }
+
+    const headChanged = Boolean(
+      options.preHead && options.postHead && options.preHead !== options.postHead,
+    );
+    const excludedImportPaths = new Set<string>();
+    if (headChanged && options.preHead && options.postHead) {
+      const ancestorCheck = await this.run(
+        repo.cwd,
+        ["merge-base", "--is-ancestor", options.preHead, options.postHead],
+        { allowExitCodes: [1, 128], signal },
+      );
+      if (ancestorCheck.exitCode !== 0) {
+        const [preHeadBlobs, postHeadBlobs, preRefBlobs, postRefBlobs] = await Promise.all([
+          this.listTreeBlobs(repo.cwd, options.preHead, signal),
+          this.listTreeBlobs(repo.cwd, options.postHead, signal),
+          this.listTreeBlobs(repo.cwd, options.preRef, signal),
+          this.listTreeBlobs(repo.cwd, options.postRef, signal),
+        ]);
+        const headDiffPaths = new Set<string>([...preHeadBlobs.keys(), ...postHeadBlobs.keys()]);
+        for (const candidate of headDiffPaths) {
+          const preHeadOid = preHeadBlobs.get(candidate);
+          const postHeadOid = postHeadBlobs.get(candidate);
+          if (preHeadOid === postHeadOid) continue;
+          if (
+            preRefBlobs.get(candidate) === preHeadOid &&
+            postRefBlobs.get(candidate) === postHeadOid
+          ) {
+            excludedImportPaths.add(candidate);
+          }
+        }
+      }
+    }
+
+    const [nameStatusResult, numstatResult] = await Promise.all([
+      this.run(
+        repo.cwd,
+        ["diff", "--no-renames", "--name-status", "-z", options.preRef, options.postRef],
+        { signal },
+      ),
+      this.run(
+        repo.cwd,
+        ["diff", "--no-renames", "--numstat", "-z", options.preRef, options.postRef],
+        { signal },
+      ),
+    ]);
+
+    const statsByPath = new Map<
+      string,
+      { additions?: number; deletions?: number; binary: boolean }
+    >();
+    for (const entry of numstatResult.stdout.split("\u0000")) {
+      if (!entry) continue;
+      const parts = entry.split("\t");
+      if (parts.length < 3) continue;
+      const [addedRaw, deletedRaw, filePath] = parts;
+      if (!filePath) continue;
+      if (addedRaw === "-" || deletedRaw === "-") {
+        statsByPath.set(filePath, { binary: true });
+      } else {
+        const additions = Number.parseInt(addedRaw, 10);
+        const deletions = Number.parseInt(deletedRaw, 10);
+        statsByPath.set(filePath, {
+          additions: Number.isFinite(additions) ? additions : undefined,
+          deletions: Number.isFinite(deletions) ? deletions : undefined,
+          binary: false,
+        });
+      }
+    }
+
+    const rawTokens = nameStatusResult.stdout.split("\u0000");
+    const files: GitReviewFile[] = [];
+    let excludedImportFileCount = 0;
+    for (let i = 0; i + 1 < rawTokens.length; i += 2) {
+      const statusCode = rawTokens[i];
+      const filePath = rawTokens[i + 1];
+      if (!statusCode || !filePath) continue;
+      if (excludedImportPaths.has(filePath)) {
+        excludedImportFileCount += 1;
+        continue;
+      }
+      const status: GitReviewFileStatus = statusCode.startsWith("A")
+        ? "added"
+        : statusCode.startsWith("D")
+          ? "deleted"
+          : statusCode.startsWith("R")
+            ? "renamed"
+            : statusCode.startsWith("C")
+              ? "copied"
+              : statusCode.startsWith("U")
+                ? "conflicted"
+                : "modified";
+      const stat = statsByPath.get(filePath);
+      files.push({
+        path: filePath,
+        status,
+        staged: false,
+        unstaged: true,
+        ...(stat?.additions !== undefined ? { additions: stat.additions } : {}),
+        ...(stat?.deletions !== undefined ? { deletions: stat.deletions } : {}),
+        ...(stat?.binary ? { binary: true } : {}),
+      });
+    }
+
+    let totalAdditions = 0;
+    let totalDeletions = 0;
+    let unavailableStats = 0;
+    for (const file of files) {
+      if (file.additions === undefined || file.deletions === undefined) {
+        unavailableStats += 1;
+      } else {
+        totalAdditions += file.additions;
+        totalDeletions += file.deletions;
+      }
+    }
+    const summary: GitReviewSummary = {
+      fileCount: files.length,
+      additions: totalAdditions,
+      deletions: totalDeletions,
+      unavailableStats,
+      stagedFiles: 0,
+      unstagedFiles: files.length,
+      conflictedFiles: 0,
+    };
+
+    const fromRef = options.reverse ? options.postRef : options.preRef;
+    const toRef = options.reverse ? options.preRef : options.postRef;
+
+    let patch = "";
+    let binary = false;
+    let truncated = false;
+
+    const requestedPath =
+      options.path !== undefined ? normalizedRelativeWorktreePath(options.path) : undefined;
+    if (options.path !== undefined && !requestedPath) {
+      throw new GitServiceError("invalid_input", "The requested diff path is invalid.");
+    }
+
+    const shouldDiffPaths =
+      requestedPath !== undefined
+        ? excludedImportPaths.has(requestedPath)
+          ? []
+          : [requestedPath]
+        : excludedImportPaths.size > 0
+          ? files.map((file) => file.path)
+          : undefined;
+
+    if (shouldDiffPaths === undefined || shouldDiffPaths.length > 0) {
+      const diffArgs = [
+        "diff",
+        "--no-renames",
+        "--no-color",
+        fromRef,
+        toRef,
+        ...(shouldDiffPaths ? ["--", ...shouldDiffPaths] : []),
+      ];
+      const diffResult = await this.run(repo.cwd, diffArgs, {
+        allowTruncatedOutput: true,
+        signal,
+      });
+      const rawBytes = Buffer.byteLength(diffResult.stdout, "utf8");
+      if (diffResult.truncated || rawBytes > cappedMaxBytes) {
+        truncated = true;
+        patch = decodeCappedUtf8(
+          Buffer.from(diffResult.stdout, "utf8").subarray(0, cappedMaxBytes),
+          true,
+        );
+      } else {
+        patch = diffResult.stdout;
+      }
+      if (requestedPath) {
+        binary =
+          Boolean(statsByPath.get(requestedPath)?.binary) ||
+          /^Binary files .+ differ$/mu.test(patch);
+      } else {
+        binary =
+          files.length > 0 &&
+          files.every((file) => file.binary === true) &&
+          /^Binary files .+ differ$/mu.test(patch);
+      }
+    }
+
+    return {
+      chatId: options.chatId,
+      turnId: options.turnId,
+      preRef: options.preRef,
+      postRef: options.postRef,
+      files,
+      summary,
+      patch,
+      binary,
+      truncated,
+      headChanged,
+      excludedImportFileCount,
+    };
+  }
+
+  /**
+   * Restore tracked and untracked non-ignored files in the worktree to the
+   * tree recorded at `preRef`, without mutating `HEAD`, user branches, or
+   * ignored files.
+   */
+  async restoreTurnCheckpoint(
+    cwd: string,
+    preRef: string,
+    signal?: AbortSignal,
+  ): Promise<{ restoredTree: string }> {
+    if (!preRef.startsWith(TURN_CHECKPOINT_REF_PREFIX)) {
+      throw new GitServiceError("invalid_input", "The checkpoint reference is invalid.");
+    }
+    const repo = this.requireRepository(await this.repository(cwd));
+    return this.enqueueMutation(repo.commonDir, async () => {
+      const treeResult = await this.run(repo.cwd, ["rev-parse", "--verify", `${preRef}^{tree}`], {
+        allowExitCodes: [1, 128],
+        signal,
+      });
+      const targetTree = treeResult.stdout.trim();
+      if (treeResult.exitCode !== 0 || !GIT_OBJECT_ID.test(targetTree)) {
+        throw new GitServiceError("invalid_ref", "The checkpoint target tree no longer exists.");
+      }
+
+      const [currentTree, targetFiles] = await Promise.all([
+        this.temporaryIndexPath((indexPath) =>
+          this.captureWorktreeTreeOid(repo.topLevel, { indexPath, signal }),
+        ),
+        this.listTreeBlobs(repo.cwd, targetTree, signal),
+      ]);
+      const currentFiles = await this.listTreeBlobs(repo.cwd, currentTree, signal);
+
+      const removedPaths: string[] = [];
+      for (const filePath of currentFiles.keys()) {
+        if (targetFiles.has(filePath)) continue;
+        const normalized = normalizedRelativeWorktreePath(filePath);
+        if (!normalized) continue;
+        const absolute = path.join(repo.topLevel, normalized);
+        await fs.rm(absolute, { force: true, recursive: true });
+        removedPaths.push(normalized);
+        // Prune now-empty parent directories within the worktree root.
+        let parent = path.dirname(absolute);
+        while (parent !== repo.topLevel && parent.startsWith(`${repo.topLevel}${path.sep}`)) {
+          try {
+            await fs.rmdir(parent);
+          } catch {
+            break;
+          }
+          parent = path.dirname(parent);
+        }
+      }
+
+      if (removedPaths.length > 0) {
+        // Unstage any newly-added paths that were removed from disk so the
+        // index does not retain dangling intent-to-add entries.
+        await this.run(repo.topLevel, ["reset", "-q", "--", ...removedPaths], {
+          allowExitCodes: [0, 1, 128],
+          mutation: true,
+          signal,
+        });
+      }
+
+      await this.temporaryIndexPath(async (indexPath) => {
+        await this.run(repo.topLevel, ["read-tree", targetTree], {
+          gitIndexFile: indexPath,
+          mutation: true,
+          signal,
+        });
+        await this.run(repo.topLevel, ["checkout-index", "-a", "-f"], {
+          gitIndexFile: indexPath,
+          mutation: true,
+          signal,
+        });
+      });
+
+      this.invalidateWorktreeDisplayCache(repo.topLevel);
+      return { restoredTree: targetTree };
+    });
+  }
+
+  /**
+   * Prune `refs/aiden/checkpoints/<chatId>/` refs when a chat is deleted or
+   * when the number of checkpointed turns exceeds the retention count.
+   */
+  async pruneTurnCheckpoints(
+    cwd: string,
+    chatId: string,
+    options: PruneTurnCheckpointsOptions = {},
+    signal?: AbortSignal,
+  ): Promise<{ deletedRefs: number }> {
+    const prefix = turnCheckpointChatRefPrefix(chatId);
+    const repo = await this.repository(cwd);
+    if (!repo) return { deletedRefs: 0 };
+    return this.enqueueMutation(repo.commonDir, async () => {
+      const list = await this.run(
+        repo.cwd,
+        ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", prefix],
+        { signal },
+      );
+      const refs = list.stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith(prefix));
+      if (refs.length === 0) return { deletedRefs: 0 };
+
+      let refsToDelete: string[];
+      if (options.removeAll) {
+        refsToDelete = refs;
+      } else {
+        const retentionCount = Math.max(
+          0,
+          Math.floor(options.retentionCount ?? DEFAULT_TURN_CHECKPOINT_RETENTION),
+        );
+        const retainedTurns = new Set<string>();
+        const encodedKeep = new Set<string>();
+        if (options.keepTurnIds) {
+          for (const turnId of options.keepTurnIds) {
+            try {
+              encodedKeep.add(encodeTurnCheckpointSegment(turnId, "turnId"));
+            } catch {
+              // Ignore invalid segments in caller hints.
+            }
+          }
+        }
+        refsToDelete = [];
+        for (const ref of refs) {
+          const remainder = ref.slice(prefix.length);
+          const slashIndex = remainder.indexOf("/");
+          const encodedTurnId = slashIndex >= 0 ? remainder.slice(0, slashIndex) : remainder;
+          if (!encodedTurnId) continue;
+          if (encodedKeep.has(encodedTurnId) || retainedTurns.has(encodedTurnId)) {
+            continue;
+          }
+          if (retainedTurns.size < retentionCount) {
+            retainedTurns.add(encodedTurnId);
+            continue;
+          }
+          refsToDelete.push(ref);
+        }
+      }
+
+      let deletedRefs = 0;
+      for (const ref of refsToDelete) {
+        const del = await this.run(repo.cwd, ["update-ref", "-d", ref], {
+          allowExitCodes: [0, 1],
+          mutation: true,
+          signal,
+        });
+        if (del.exitCode === 0) deletedRefs += 1;
+      }
+      return { deletedRefs };
+    });
+  }
+
+  /**
    * Put back the checkout of a managed worktree whose folder was deleted
    * outside Aiden, at the same path and on its branch as the branch stands
    * now. Git's stale registration is cleared only when it is the one Aiden
@@ -9516,6 +10044,29 @@ export const gitDeleteManagedWorktreeSnapshotRef = (
   snapshotId: string,
   expectedCommit: string,
 ) => gitService.deleteManagedWorktreeSnapshotRef(folderPath, snapshotId, expectedCommit);
+export const gitCaptureTurnCheckpoint = (
+  folderPath: string,
+  chatId: string,
+  turnId: string,
+  stage: "pre" | "post",
+  signal?: AbortSignal,
+) => gitService.captureTurnCheckpoint(folderPath, chatId, turnId, stage, signal);
+export const gitDiffTurnCheckpoints = (
+  folderPath: string,
+  options: TurnCheckpointDiffOptions,
+  signal?: AbortSignal,
+) => gitService.diffTurnCheckpoints(folderPath, options, signal);
+export const gitRestoreTurnCheckpoint = (
+  folderPath: string,
+  preRef: string,
+  signal?: AbortSignal,
+) => gitService.restoreTurnCheckpoint(folderPath, preRef, signal);
+export const gitPruneTurnCheckpoints = (
+  folderPath: string,
+  chatId: string,
+  options?: PruneTurnCheckpointsOptions,
+  signal?: AbortSignal,
+) => gitService.pruneTurnCheckpoints(folderPath, chatId, options, signal);
 export const gitRestoreDeletedManagedWorktreeCheckout = (
   folderPath: string,
   root: string,

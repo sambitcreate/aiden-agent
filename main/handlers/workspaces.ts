@@ -54,6 +54,15 @@ import { workspaceIntakeService } from "../services/workspace-intake-main.js";
 import { workspaceEnvironmentApplicationService } from "../services/workspace-environment-application-service-main.js";
 import type { WorkspaceEnvironmentDirectory } from "../services/workspace-environment-application-service.js";
 import { workspaceWorktreeApplicationService } from "../services/workspace-worktree-application-service-main.js";
+import {
+  listChatTurnCheckpoints,
+  queryTurnCheckpointDiff,
+  rollbackChatTurnCheckpoint,
+} from "../services/git-turn-checkpoints.js";
+import type {
+  GitTurnDiffInput,
+  GitTurnRollbackInput,
+} from "../../renderer/shared/ipc-workspace-git-contracts.js";
 
 function asText(value: unknown, name: string): string {
   if (typeof value !== "string") throw new Error(`Expected text for "${name}".`);
@@ -114,6 +123,48 @@ function asGitComparisonDiffInput(value: unknown): GitComparisonDiffInput {
     mergeBase: asString(input.mergeBase, "mergeBase"),
     path: asString(input.path, "path"),
     targetRef: asString(input.targetRef, "targetRef"),
+  };
+}
+
+function asGitTurnDiffInput(value: unknown): GitTurnDiffInput {
+  const input = (typeof value === "object" && value !== null ? value : {}) as Record<
+    string,
+    unknown
+  >;
+  const path = input.path === undefined ? undefined : asString(input.path, "path");
+  const reverse =
+    input.reverse === undefined
+      ? undefined
+      : typeof input.reverse === "boolean"
+        ? input.reverse
+        : (() => {
+            throw new Error('Expected boolean "reverse".');
+          })();
+  const maxBytes =
+    input.maxBytes === undefined
+      ? undefined
+      : typeof input.maxBytes === "number" && Number.isFinite(input.maxBytes)
+        ? input.maxBytes
+        : (() => {
+            throw new Error('Expected number "maxBytes".');
+          })();
+  return {
+    chatId: asString(input.chatId, "chatId"),
+    turnId: asString(input.turnId, "turnId"),
+    ...(path !== undefined ? { path } : {}),
+    ...(reverse !== undefined ? { reverse } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+  };
+}
+
+function asGitTurnRollbackInput(value: unknown): GitTurnRollbackInput {
+  const input = (typeof value === "object" && value !== null ? value : {}) as Record<
+    string,
+    unknown
+  >;
+  return {
+    chatId: asString(input.chatId, "chatId"),
+    turnId: asString(input.turnId, "turnId"),
   };
 }
 
@@ -382,6 +433,69 @@ export function registerWorkspaceHandlers(): void {
     withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
       gitComparisonDiff(resolved.folderPath, asGitComparisonDiffInput(input), signal),
     ),
+  );
+
+  ipcMain.handle("git:turnCheckpoints", async (event, workspaceId: unknown, chatId: unknown) =>
+    withWorkspaceOperation(event, workspaceId, async (resolved) => {
+      const { chatStore } = await import("../services/chat-store.js");
+      return listChatTurnCheckpoints(resolved.folderPath, asString(chatId, "chatId"), chatStore);
+    }),
+  );
+
+  ipcMain.handle("git:turnDiff", async (event, workspaceId: unknown, input: unknown) =>
+    withWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
+      const { chatStore } = await import("../services/chat-store.js");
+      return queryTurnCheckpointDiff(
+        resolved.folderPath,
+        asGitTurnDiffInput(input),
+        chatStore,
+        signal,
+      );
+    }),
+  );
+
+  ipcMain.handle("git:rollbackTurn", async (event, workspaceId: unknown, input: unknown) =>
+    withWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
+      const parsed = asGitTurnRollbackInput(input);
+      const [{ chatStore }, { configStore }, { llmClient }, { backgroundSubagentMain }] =
+        await Promise.all([
+          import("../services/chat-store.js"),
+          import("../services/config-store.js"),
+          import("../services/llm-client.js"),
+          import("../services/subagents/background-subagent-main.js"),
+        ]);
+      return rollbackChatTurnCheckpoint(
+        resolved.folderPath,
+        resolved.workspace,
+        parsed,
+        {
+          chatStore,
+          safety: {
+            isChatBusy: (id) => llmClient.isChatBusy(id),
+            listWorkspaces: () => configStore.listWorkspaces(),
+            listChats: () => chatStore.list(),
+            readChat: (id) => chatStore.get(id),
+            listActiveSubagentRuns: async () => {
+              const runs = await backgroundSubagentMain.listAllRuns();
+              return runs
+                .filter(
+                  (run) =>
+                    run.snapshot.state === "running" ||
+                    run.snapshot.state === "queued" ||
+                    run.snapshot.state === "starting" ||
+                    run.snapshot.state === "needs_attention",
+                )
+                .map((run) => ({
+                  runId: run.snapshot.runId,
+                  chatId: run.manifest.authority.chatId,
+                  workspaceId: run.manifest.authority.workspaceId,
+                }));
+            },
+          },
+        },
+        signal,
+      );
+    }),
   );
 
   // ── Git branch picker ────────────────────────────────────────────────
