@@ -86,6 +86,8 @@ const ACTION_KEYS: Readonly<Record<ComputerUseAction, ReadonlySet<string>>> = {
     "pid",
     "window_id",
     "max_elements",
+    "query",
+    "max_depth",
     "max_image_dimension",
     "changes_only",
   ]),
@@ -145,11 +147,11 @@ const ACTION_KEYS: Readonly<Record<ComputerUseAction, ReadonlySet<string>>> = {
     "capture_after",
   ]),
   type: new Set(["text", "delivery_mode", "bring_to_front", "capture_after"]),
-  key: new Set(["keys", "delivery_mode", "bring_to_front", "capture_after"]),
+  key: new Set(["keys", "repeat", "delivery_mode", "bring_to_front", "capture_after"]),
   set_value: new Set(["element", "value", "capture_after"]),
   wait: new Set(["seconds"]),
-  list_apps: new Set(),
-  list_windows: new Set(),
+  list_apps: new Set(["running_only"]),
+  list_windows: new Set(["pid", "app", "on_screen_only"]),
   focus_app: new Set(["app", "raise_window", "capture_after"]),
   verify: new Set(["expect", "stable_samples", "timeout_ms", "include_screenshot"]),
   menu: new Set(["menu_path", "delivery_mode", "capture_after"]),
@@ -158,6 +160,7 @@ const ACTION_KEYS: Readonly<Record<ComputerUseAction, ReadonlySet<string>>> = {
 
 const MAX_VERIFY_PREDICATES = 8;
 const FRAME_LIMIT = 100_000;
+const MAX_PID = 2_147_483_647;
 
 function onlyKeys(value: Record<string, unknown>, allowed: readonly string[], name: string): void {
   for (const key of Object.keys(value)) {
@@ -187,7 +190,7 @@ function optionalBoolean(
   target[key] = source[key];
 }
 
-/** Mirror cua-driver 0.38.0 `verify_state` predicate validation (`expectation.rs`). */
+/** Mirror cua-driver 0.84.1 `verify_state` predicate validation (`expectation.rs`). */
 function normalizeVerifyPredicate(value: unknown, index: number): Record<string, unknown> {
   const name = `expect[${index}]`;
   const predicate = isRecord(value) ? value : null;
@@ -466,7 +469,11 @@ export function normalizeComputerUseArgs(input: ComputerUseArgs): ComputerUseArg
   if (!actionKeys) fail("invalid_action", `Unsupported Computer Use action ${String(action)}.`);
   for (const key of Object.keys(source)) {
     if (!GLOBAL_KEYS.has(key) && !actionKeys.has(key)) {
-      fail("irrelevant_argument", `${key} is not valid for ${action}.`);
+      const hint =
+        (key === "pid" || key === "window_id") && action !== "capture" && action !== "list_windows"
+          ? ` ${action} targets the last captured window automatically.`
+          : "";
+      fail("irrelevant_argument", `${key} is not valid for ${action}.${hint}`);
     }
   }
 
@@ -489,8 +496,13 @@ export function normalizeComputerUseArgs(input: ComputerUseArgs): ComputerUseArg
         fail("invalid_target", "pid and window_id must be supplied together.");
       }
       if (hasPid) {
-        if (!Number.isSafeInteger(source.pid) || (source.pid as number) <= 0)
-          fail("invalid_target", "pid must be a positive integer.");
+        if (
+          !Number.isSafeInteger(source.pid) ||
+          (source.pid as number) <= 0 ||
+          (source.pid as number) > MAX_PID
+        ) {
+          fail("invalid_target", "pid must be a positive 32-bit integer.");
+        }
         if (!Number.isSafeInteger(source.window_id) || (source.window_id as number) <= 0)
           fail("invalid_target", "window_id must be a positive integer.");
         result.pid = source.pid;
@@ -505,6 +517,29 @@ export function normalizeComputerUseArgs(input: ComputerUseArgs): ComputerUseArg
         fail("invalid_max_elements", "max_elements must be an integer from 1 through 1000.");
       }
       result.max_elements = maxElements;
+      if (own(source, "query")) {
+        if (typeof source.query !== "string" || source.query.length > 256 || !source.query.trim()) {
+          fail("invalid_query", "query must be a non-empty string of at most 256 characters.");
+        }
+        if (mode === "vision") {
+          fail("invalid_query", "query needs mode som or ax, not vision.");
+        }
+        result.query = source.query.trim();
+      }
+      if (own(source, "max_depth")) {
+        const maxDepth = source.max_depth;
+        if (
+          !Number.isSafeInteger(maxDepth) ||
+          (maxDepth as number) < 1 ||
+          (maxDepth as number) > 64
+        ) {
+          fail("invalid_max_depth", "max_depth must be an integer from 1 through 64.");
+        }
+        if (mode === "vision") {
+          fail("invalid_max_depth", "max_depth needs mode som or ax, not vision.");
+        }
+        result.max_depth = maxDepth;
+      }
       if (own(source, "max_image_dimension")) {
         const dimension = source.max_image_dimension;
         if (
@@ -630,6 +665,13 @@ export function normalizeComputerUseArgs(input: ComputerUseArgs): ComputerUseArg
     case "key": {
       const chord = parseComputerUseKeyChord(source.keys);
       result.keys = [...chord.modifiers, chord.key].join("+");
+      if (own(source, "repeat")) {
+        const repeat = source.repeat;
+        if (!Number.isSafeInteger(repeat) || (repeat as number) < 1 || (repeat as number) > 20) {
+          fail("invalid_repeat", "repeat must be an integer from 1 through 20.");
+        }
+        if ((repeat as number) > 1) result.repeat = repeat;
+      }
       applyDelivery(source, result);
       copyCaptureAfter(source, result);
       break;
@@ -647,9 +689,40 @@ export function normalizeComputerUseArgs(input: ComputerUseArgs): ComputerUseArg
       result.seconds = seconds;
       break;
     }
-    case "list_apps":
-    case "list_windows":
+    case "list_apps": {
+      if (own(source, "running_only")) {
+        if (typeof source.running_only !== "boolean") {
+          fail("invalid_running_only", "running_only must be a boolean.");
+        }
+        if (source.running_only) result.running_only = true;
+      }
       break;
+    }
+    case "list_windows": {
+      if (own(source, "pid")) {
+        if (
+          !Number.isSafeInteger(source.pid) ||
+          (source.pid as number) <= 0 ||
+          (source.pid as number) > MAX_PID
+        ) {
+          fail("invalid_target", "pid must be a positive 32-bit integer.");
+        }
+        result.pid = source.pid;
+      }
+      if (own(source, "app")) {
+        if (typeof source.app !== "string" || !source.app.trim()) {
+          fail("invalid_app", "app must be a non-empty string.");
+        }
+        result.app = source.app.trim();
+      }
+      if (own(source, "on_screen_only")) {
+        if (typeof source.on_screen_only !== "boolean") {
+          fail("invalid_on_screen_only", "on_screen_only must be a boolean.");
+        }
+        if (source.on_screen_only) result.on_screen_only = true;
+      }
+      break;
+    }
     case "verify": {
       if (
         !Array.isArray(source.expect) ||
@@ -710,11 +783,13 @@ export function normalizeComputerUseArgs(input: ComputerUseArgs): ComputerUseArg
         return segment.trim();
       });
       assertMenuPathAllowed(result.menu_path as string[]);
-      // cua-driver invoke_menu.rs activates the target app to make its menu bar live.
+      // In cua-driver 0.84.1 invoke_menu avoids activating a background app
+      // unless fronted, but opening menus can still visibly raise/interact with
+      // the app's menu bar, so Aiden keeps menu foreground-approved.
       applyDelivery(
         source,
         result,
-        "menu activates the target app on macOS, so it is foreground-only.",
+        "menu interacts with the target app's menu bar on macOS, so it is foreground-only.",
       );
       copyCaptureAfter(source, result);
       break;
@@ -767,8 +842,13 @@ export function summarizeComputerUseApproval(args: ComputerUseArgs): string {
       return `scroll ${String(normalized.direction)} x${String(normalized.amount)}${foreground}${after}`;
     case "type":
       return `type ${summarizeTypedApprovalPayload(String(normalized.text))}${foreground}${after}`;
-    case "key":
-      return `press ${JSON.stringify(normalized.keys)}${foreground}${after}`;
+    case "key": {
+      const times =
+        typeof normalized.repeat === "number" && normalized.repeat > 1
+          ? ` ×${normalized.repeat}`
+          : "";
+      return `press ${JSON.stringify(normalized.keys)}${times}${foreground}${after}`;
+    }
     case "set_value":
       return `set element ${String(normalized.element)} to ${summarizeTypedApprovalPayload(String(normalized.value))}${after}`;
     case "menu":

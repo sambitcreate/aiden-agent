@@ -16,6 +16,7 @@ import { isImageAspectRatio } from "../../renderer/shared/image-generation/aspec
 import { describeImageSave } from "./pi-model-tools.js";
 import { processGroupStillRuns } from "../shared/process-group.js";
 import { execFile } from "node:child_process";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
 import {
@@ -23,12 +24,14 @@ import {
   ForegroundReadCleanupError,
   closeForegroundResource,
 } from "./foreground-read-scope.js";
-import { StringDecoder } from "node:string_decoder";
 import {
   CodingToolMatchTimeout,
   withCodingToolGlob,
   withCodingToolMatcher,
+  type CodingGrepHit,
 } from "./coding-tool-matcher.js";
+import { describeTruncatedRead, readLineRange, type LineRange } from "./coding-tool-line-range.js";
+import { literalPrefilter } from "./coding-tool-literals.js";
 import { agentShellCommandEnvironment } from "./agent-command-environment.js";
 import { runBoundedShellCommand } from "./bounded-shell-command.js";
 import { CommandOutputRedactor } from "../shared/command-output-redaction.js";
@@ -60,6 +63,8 @@ import { resolveSubagentFileMutatorBinary } from "./subagents/subagent-file-muta
 import { assertAgentMayWriteConfigPath } from "./protected-agent-config-paths.js";
 
 const MAX_READ_BYTES = 200_000;
+/** How far into a file a line range can reach. */
+const MAX_RANGED_READ_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT_CHARS = 20_000;
 const MAX_COMMAND_OUTPUT_BYTES = 10 * 1024 * 1024;
 const COMMAND_TIMEOUT_MS = 120_000;
@@ -74,11 +79,17 @@ const BACKGROUND_STOPPED_NOTE =
 const MAX_LIST_ENTRIES = 500;
 const MAX_LIST_SCAN_ENTRIES = 10_000;
 const MAX_GLOB_MATCHES = 500;
-const MAX_GLOB_ENTRIES = 10_000;
+const MAX_SEARCH_ENTRIES = 50_000;
 const MAX_GREP_MATCHES = 200;
-const MAX_GREP_ENTRIES = 10_000;
-const MAX_GREP_BYTES = 10 * 1024 * 1024;
-const MAX_GREP_DURATION_MS = 5_000;
+/** Bytes read over a whole search; only one batch is ever held in memory. */
+const MAX_GREP_BYTES = 256 * 1024 * 1024;
+const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
+/** Text sent to the matcher at once, well inside its worker's heap. */
+const MAX_GREP_STEP_CHARS = 4 * 1024 * 1024;
+/** A search stops itself here and keeps what it found. */
+const SEARCH_BUDGET_MS = 4_500;
+/** Backstop for a stalled filesystem call, which cannot return partial results. */
+const SEARCH_DEADLINE_MS = 5_000;
 const MAX_SEARCH_PATTERN_CHARS = 1_000;
 const MAX_PARENT_EDIT_BYTES = 256 * 1024 * 1024;
 /** write_file keeps an existing file's text for line counts only up to this size. */
@@ -290,11 +301,23 @@ function throwIfAborted(signal: AbortSignal | undefined, fallback: string): void
   throw signal.reason instanceof Error ? signal.reason : new Error(fallback);
 }
 
-async function compileSafeRegex(pattern: string, signal?: AbortSignal): Promise<RE2Matcher> {
+async function compileSafeRegex(
+  pattern: string,
+  flags: "u" | "um",
+  signal?: AbortSignal,
+): Promise<RE2Matcher> {
   throwIfAborted(signal, "File search cancelled.");
   re2Constructor ??= (await import("re2-wasm")).RE2;
   throwIfAborted(signal, "File search cancelled.");
-  return new re2Constructor(pattern, "u");
+  return new re2Constructor(pattern, flags);
+}
+
+/**
+ * re2-wasm never frees a pattern by itself, and its fixed 16 MB heap aborts for
+ * good once full, so every compiled pattern must be released after use.
+ */
+function releaseSafeRegex(regex: RE2Matcher): void {
+  (regex as unknown as { wrapper: { delete(): void } }).wrapper.delete();
 }
 
 function restrictedGlobToRegex(pattern: string): string {
@@ -324,7 +347,7 @@ function restrictedGlobToRegex(pattern: string): string {
 }
 
 async function compileSafeGlob(pattern: string, signal?: AbortSignal): Promise<RE2Matcher> {
-  return compileSafeRegex(restrictedGlobToRegex(pattern), signal);
+  return compileSafeRegex(restrictedGlobToRegex(pattern), "u", signal);
 }
 
 /** Resolve a user/agent-supplied path within the root, rejecting lexical escapes. */
@@ -345,7 +368,7 @@ function sameFile(left: Stats, right: Stats): boolean {
 }
 
 const READ_BATCH_CONCURRENCY = 16;
-const GREP_BATCH_RESERVATION_BYTES = 512_001;
+const GREP_BATCH_RESERVATION_BYTES = MAX_GREP_FILE_BYTES + 1;
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -393,11 +416,13 @@ async function readHandleBounded(
       buffer = grown;
     }
     throwIfAborted(signal, "File read cancelled.");
-    const chunkSize = Math.min(64 * 1024, buffer.length - bytesRead);
+    const chunkSize = Math.min(FILE_READ_CHUNK_BYTES, buffer.length - bytesRead);
     const result = await handle.read(buffer, bytesRead, chunkSize, bytesRead);
     onRead?.(result.bytesRead);
     if (result.bytesRead === 0) break;
     bytesRead += result.bytesRead;
+    // Asked for more than the size the file reported and got exactly that size: this is the end.
+    if (result.bytesRead < chunkSize && bytesRead === expectedSize) break;
   }
   return {
     buffer: buffer.subarray(0, Math.min(bytesRead, maxBytes)),
@@ -434,6 +459,8 @@ interface WorkspaceRootGuard {
   identity: Stats | null;
   exactIdentity: PinnedWorkspaceRootIdentity | null;
   birthtime: string | null;
+  /** Set by `withSharedRootChecks`. */
+  sharedChecks?: SharedRootChecks;
   assertReadPath?: CodingToolOptions["assertReadPath"];
   testObserver?: {
     beforeDirectoryOpen?(directoryPath: string): void | Promise<void>;
@@ -444,6 +471,9 @@ interface WorkspaceRootGuard {
     onDirectoryEntry?(entryPath: string): void;
     beforeWriteCommit?(entryPath: string): void | Promise<void>;
     beforeFileWrite?(entryPath: string): void | Promise<void>;
+    /** Smaller search limits, so tests can reach them without huge fixtures. */
+    maxSearchEntries?: number;
+    maxGrepBytes?: number;
   };
 }
 
@@ -498,11 +528,44 @@ function pinWorkspaceRoot(
   return { lexical, canonical, identity, exactIdentity, birthtime, testObserver };
 }
 
+/** Lets the concurrent file reads of one search share their root checks. */
+class SharedRootChecks {
+  private running: Promise<unknown> = Promise.resolve();
+  private waiting: Promise<string> | undefined;
+
+  /**
+   * Joins only a check that has not started, so every caller still gets one
+   * made wholly after its previous step and before its next one.
+   */
+  verify(workspace: WorkspaceRootGuard): Promise<string> {
+    return (this.waiting ??= this.running.then(() => {
+      this.waiting = undefined;
+      const check = checkWorkspaceRoot(workspace);
+      this.running = check.catch(() => undefined);
+      return check;
+    }));
+  }
+}
+
+/** A copy for one search, so a stalled check never holds up another tool call. */
+function withSharedRootChecks(workspace: WorkspaceRootGuard): WorkspaceRootGuard {
+  return { ...workspace, sharedChecks: new SharedRootChecks() };
+}
+
 async function verifyWorkspaceRoot(
   workspace: WorkspaceRootGuard,
   signal?: AbortSignal,
 ): Promise<string> {
   throwIfAborted(signal, "Filesystem operation cancelled.");
+  try {
+    return await (workspace.sharedChecks?.verify(workspace) ?? checkWorkspaceRoot(workspace));
+  } finally {
+    // Cancellation outranks whatever the check found.
+    throwIfAborted(signal, "Filesystem operation cancelled.");
+  }
+}
+
+async function checkWorkspaceRoot(workspace: WorkspaceRootGuard): Promise<string> {
   let canonical: string;
   let identity: BigIntStats;
   try {
@@ -514,10 +577,8 @@ async function verifyWorkspaceRoot(
     if (results[1].status === "rejected") throw results[1].reason;
     [canonical, identity] = [results[0].value, results[1].value];
   } catch {
-    throwIfAborted(signal, "Filesystem operation cancelled.");
     throw new Error("The authorized workspace root changed during this generation.");
   }
-  throwIfAborted(signal, "Filesystem operation cancelled.");
   if (workspace.canonical === null || workspace.exactIdentity === null) {
     if (!identity.isDirectory()) {
       throw new Error("The workspace root is not a directory.");
@@ -536,6 +597,7 @@ async function verifyWorkspaceRoot(
   return workspace.canonical;
 }
 
+/** The caller must pass what it shows the model to `rejectPrivateKeyMaterial`. */
 async function readBoundedVerifiedFile(
   workspace: WorkspaceRootGuard,
   realRoot: string,
@@ -556,8 +618,11 @@ async function readBoundedVerifiedFile(
   try {
     await verifyWorkspaceRoot(workspace, signal);
     const verifiedRealPath = await fs.realpath(lexicalPath);
-    assertRealPathInRoot(realRoot, verifiedRealPath, suppliedPath);
-    rejectProtectedCredential(realRoot, verifiedRealPath, suppliedPath, "file");
+    // The same path was already accepted above.
+    if (verifiedRealPath !== initialRealPath) {
+      assertRealPathInRoot(realRoot, verifiedRealPath, suppliedPath);
+      rejectProtectedCredential(realRoot, verifiedRealPath, suppliedPath, "file");
+    }
     const [openedStat, verifiedStat] = await Promise.all([
       handle.stat(),
       fs.stat(verifiedRealPath),
@@ -568,7 +633,7 @@ async function readBoundedVerifiedFile(
     if (!sameFile(openedStat, verifiedStat)) {
       throw new Error(`Path "${suppliedPath}" changed while it was being opened.`);
     }
-    const { buffer: bounded, truncated } = await readHandleBounded(
+    const { buffer, truncated } = await readHandleBounded(
       handle,
       openedStat.size,
       maxBytes,
@@ -576,15 +641,7 @@ async function readBoundedVerifiedFile(
     );
     throwIfAborted(signal, "File read cancelled.");
     await verifyWorkspaceRoot(workspace, signal);
-    if (containsPrivateKeyMaterial(bounded)) {
-      throw new Error(
-        "Reading credential files is disabled to keep workspace secrets out of model context.",
-      );
-    }
-    return {
-      buffer: bounded,
-      truncated,
-    };
+    return { buffer, truncated };
   } finally {
     await handle.close();
   }
@@ -710,6 +767,11 @@ function truncate(text: string, max: number): string {
   return `${text.slice(0, Math.max(0, max - marker.length))}${marker}`;
 }
 
+/** `stopped`: part of the tree was never looked at, so finding nothing proves nothing. */
+function noMatches(stopped: boolean): string {
+  return stopped ? "[no matches in the part searched]" : "[no matches]";
+}
+
 function formatBoundedSearchResult(
   lines: readonly string[],
   emptyText: string,
@@ -724,9 +786,15 @@ function formatBoundedSearchResult(
   return `${body.slice(0, bodyLimit)}${marker}${suffix}`;
 }
 
+/** Every encoding below contains one of these; testing bytes avoids decoding ordinary files. */
+const PRIVATE_KEY_MARKERS = ["PRIVATE KEY", '"private_key"', "PuTTY-User-Key-File-"].map((marker) =>
+  Buffer.from(marker),
+);
+
 function containsPrivateKeyMaterial(buffer: Buffer): boolean {
   // Keep this check limited to unambiguous key encodings; ordinary source and
   // documentation may contain credential-shaped prose that must remain readable.
+  if (!PRIVATE_KEY_MARKERS.some((marker) => buffer.includes(marker))) return false;
   const sample = buffer.toString("utf8");
   return (
     /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u.test(sample) ||
@@ -737,15 +805,24 @@ function containsPrivateKeyMaterial(buffer: Buffer): boolean {
   );
 }
 
+function rejectPrivateKeyMaterial(buffer: Buffer): void {
+  if (containsPrivateKeyMaterial(buffer)) {
+    throw new Error(
+      "Reading credential files is disabled to keep workspace secrets out of model context.",
+    );
+  }
+}
+
 function rejectProtectedCredential(
   root: string,
   fullPath: string,
   suppliedPath: string,
   finalKind: ProtectedPathFinalKind = "unknown",
 ): void {
+  const relative = path.relative(root, fullPath);
   if (
-    isProtectedCredentialPath(suppliedPath, finalKind) ||
-    isProtectedCredentialPath(path.relative(root, fullPath), finalKind)
+    isProtectedCredentialPath(relative, finalKind) ||
+    (suppliedPath !== relative && isProtectedCredentialPath(suppliedPath, finalKind))
   ) {
     throw new Error(
       "Reading credential files is disabled to keep workspace secrets out of model context.",
@@ -891,17 +968,36 @@ export function summarizeToolCall(toolName: string, args: unknown): string {
   }
 }
 
+const READ_FILE_DESCRIPTION =
+  "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.";
+const READ_FILE_PARAMETERS = Type.Object({
+  path: Type.String({ description: "File path relative to the workspace folder." }),
+  offset: Type.Optional(
+    Type.Integer({ minimum: 1, description: "First line to read, counted from 1." }),
+  ),
+  limit: Type.Optional(Type.Integer({ minimum: 1, description: "Number of lines to read." })),
+});
+
+function requestedLineRange(params: unknown): LineRange | undefined {
+  const { offset, limit } = params as { offset?: number; limit?: number };
+  return offset === undefined && limit === undefined ? undefined : { offset: offset ?? 1, limit };
+}
+
+function renderFileRead(buffer: Buffer, truncated: boolean, range: LineRange | undefined): string {
+  if (range) return readLineRange(buffer, truncated, range, MAX_READ_BYTES);
+  if (truncated) return describeTruncatedRead(buffer);
+  return buffer.toString("utf8") || "[empty file]";
+}
+
 function makeSubagentReadFile(workspace: WorkspaceRootGuard): AgentTool {
   return {
     name: "read_file",
     label: "Read File",
-    description:
-      "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root.",
-    parameters: Type.Object({
-      path: Type.String({ description: "File path relative to the workspace folder." }),
-    }),
+    description: READ_FILE_DESCRIPTION,
+    parameters: READ_FILE_PARAMETERS,
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
       const { path: p } = params as { path: string };
+      const range = requestedLineRange(params);
       const lexical = resolveInRoot(workspace.lexical, p);
       const realRoot = await verifyWorkspaceRoot(workspace, signal);
       rejectProtectedCredential(realRoot, lexical, p, "file");
@@ -910,11 +1006,11 @@ function makeSubagentReadFile(workspace: WorkspaceRootGuard): AgentTool {
         realRoot,
         lexical,
         p,
-        MAX_READ_BYTES,
+        range ? MAX_RANGED_READ_BYTES : MAX_READ_BYTES,
         signal,
       );
-      const text = buffer.toString("utf-8");
-      return textResult(truncated ? `${text}\n… [truncated]` : text || "[empty file]");
+      rejectPrivateKeyMaterial(buffer);
+      return textResult(renderFileRead(buffer, truncated, range));
     },
   };
 }
@@ -944,10 +1040,14 @@ async function readParentFile(
     const stat = await handle.stat();
     throwIfAborted(signal, "File read cancelled.");
     if (!stat.isFile()) throw new Error("The requested path is not a regular file.");
-    const verified = assertRealPathInRoot(root, await fs.realpath(full), full);
+    const verified = await fs.realpath(full);
     throwIfAborted(signal, "File read cancelled.");
+    // The same path was already accepted above; the read fence may look at the file, so it runs again.
+    if (verified !== canonical) {
+      assertRealPathInRoot(root, verified, full);
+      rejectEnvironmentSecret(root, verified);
+    }
     await workspace.assertReadPath?.(verified);
-    rejectEnvironmentSecret(root, verified);
     if (!sameFile(stat, await fs.stat(verified))) throw new Error("File changed while opening.");
     throwIfAborted(signal, "File read cancelled.");
     await workspace.testObserver?.afterFileStat?.(full);
@@ -970,11 +1070,19 @@ interface ParentScanBudget {
   warnings: Set<string>;
 }
 
+function searchEntryLimit(workspace: WorkspaceRootGuard): number {
+  return workspace.testObserver?.maxSearchEntries ?? MAX_SEARCH_ENTRIES;
+}
+
+function grepByteLimit(workspace: WorkspaceRootGuard): number {
+  return workspace.testObserver?.maxGrepBytes ?? MAX_GREP_BYTES;
+}
+
 function parentScanBudget(): ParentScanBudget {
   return {
     entries: 0,
     bytes: 0,
-    deadline: Date.now() + MAX_GREP_DURATION_MS,
+    deadline: Date.now() + SEARCH_BUDGET_MS,
     stopped: false,
     warnings: new Set(),
   };
@@ -984,7 +1092,7 @@ function parentScanStopped(budget: ParentScanBudget, signal?: AbortSignal): bool
   throwIfAborted(signal, "File search cancelled.");
   if (Date.now() >= budget.deadline) {
     budget.stopped = true;
-    budget.warnings.add(`… [search stopped after ${MAX_GREP_DURATION_MS} ms]`);
+    budget.warnings.add(`… [search stopped after ${SEARCH_BUDGET_MS} ms]`);
   }
   return budget.stopped;
 }
@@ -1005,7 +1113,8 @@ async function parentDirectoryEntries(
   await workspace.assertReadPath?.(canonical);
   const before = await fs.stat(canonical);
   throwIfAborted(signal, "Directory traversal cancelled.");
-  const remainingBudget = Math.max(0, MAX_GLOB_ENTRIES - budget.entries);
+  const maxEntries = searchEntryLimit(workspace);
+  const remainingBudget = Math.max(0, maxEntries - budget.entries);
   const directory = await fs.opendir(canonical, {
     bufferSize: Math.min(128, Math.max(16, remainingBudget + 1)),
   });
@@ -1021,9 +1130,9 @@ async function parentDirectoryEntries(
     const entries: Dirent[] = [];
     while (!parentScanStopped(budget, signal)) {
       // No lookahead beyond the work budget: reaching it is conservatively incomplete.
-      if (budget.entries >= MAX_GLOB_ENTRIES) {
+      if (budget.entries >= maxEntries) {
         budget.stopped = true;
-        budget.warnings.add(`… [scan stopped after ${MAX_GLOB_ENTRIES} entries]`);
+        budget.warnings.add(`… [scan stopped after ${maxEntries} entries]`);
         break;
       }
       const entry = await directory.read();
@@ -1062,7 +1171,7 @@ async function parentDirectoryEntries(
   }
 }
 
-function validateParentPattern(pattern: string): void {
+function validateSearchPattern(pattern: string): void {
   if (typeof pattern !== "string" || pattern.length > MAX_SEARCH_PATTERN_CHARS) {
     throw new Error(`Search pattern must be at most ${MAX_SEARCH_PATTERN_CHARS} characters.`);
   }
@@ -1072,25 +1181,21 @@ function makeParentReadFile(workspace: WorkspaceRootGuard): AgentTool {
   return {
     name: "read_file",
     label: "Read File",
-    description:
-      "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root.",
-    parameters: Type.Object({
-      path: Type.String({ description: "File path relative to the workspace folder." }),
-    }),
+    description: READ_FILE_DESCRIPTION,
+    parameters: READ_FILE_PARAMETERS,
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
       const { path: p } = params as { path: string };
+      const range = requestedLineRange(params);
       const { root: realRoot, full } = await resolveExistingInRoot(workspace, p, signal);
       rejectEnvironmentSecret(realRoot, full);
       const { buffer, truncated } = await readParentFile(
         workspace,
         realRoot,
         full,
-        MAX_READ_BYTES,
+        range ? MAX_RANGED_READ_BYTES : MAX_READ_BYTES,
         signal,
       );
-      const decoder = new StringDecoder("utf8");
-      const text = decoder.write(buffer) + (truncated ? "" : decoder.end());
-      return textResult(truncated ? `${text}\n… [truncated]` : text || "[empty file]");
+      return textResult(renderFileRead(buffer, truncated, range));
     },
   };
 }
@@ -1540,7 +1645,12 @@ function makeEditFile(workspace: WorkspaceRootGuard, binary?: string): AgentTool
       ) {
         count += 1;
       }
-      if (count === 0) throw new Error(`old_string not found in ${p}.`);
+      if (count === 0) {
+        const numbered = old_string.split("\n").every((line) => /^(?:\d+\t|$)/.test(line));
+        throw new Error(
+          `old_string not found in ${p}.${numbered ? " Leave out the line numbers read_file adds." : ""}`,
+        );
+      }
       if (count > 1)
         throw new Error(`old_string is not unique in ${p} (${count} matches). Add more context.`);
       await workspace.testObserver?.beforeWriteCommit?.(full);
@@ -1723,8 +1833,8 @@ function makeParentListDir(workspace: WorkspaceRootGuard): AgentTool {
   };
 }
 
-function makeSubagentGlob(workspace: WorkspaceRootGuard): AgentTool {
-  const root = workspace.lexical;
+function makeSubagentGlob(guard: WorkspaceRootGuard): AgentTool {
+  const root = guard.lexical;
   return {
     name: "glob",
     label: "Find Files",
@@ -1741,141 +1851,156 @@ function makeSubagentGlob(workspace: WorkspaceRootGuard): AgentTool {
         throw new Error(`Glob pattern must be at most ${MAX_SEARCH_PATTERN_CHARS} characters.`);
       }
       const matcher = await compileSafeGlob(pattern, signal);
-      const matches: string[] = [];
-      let matchTruncated = false;
-      let traversalTruncated = false;
-      let skippedInputs = false;
-      let visited = 0;
-      throwIfAborted(signal, "File search cancelled.");
-      const realRoot = await verifyWorkspaceRoot(workspace, signal);
-      throwIfAborted(signal, "File search cancelled.");
-      const pendingDirectories = [""];
-      let pendingIndex = 0;
+      const workspace = withSharedRootChecks(guard);
+      try {
+        const matches: string[] = [];
+        let matchTruncated = false;
+        let traversalTruncated = false;
+        let skippedInputs = false;
+        let visited = 0;
+        let timedOut = false;
+        const maxEntries = searchEntryLimit(workspace);
+        const deadline = Date.now() + SEARCH_BUDGET_MS;
+        throwIfAborted(signal, "File search cancelled.");
+        const realRoot = await verifyWorkspaceRoot(workspace, signal);
+        throwIfAborted(signal, "File search cancelled.");
+        const pendingDirectories = [""];
+        let pendingIndex = 0;
 
-      traversal: while (pendingIndex < pendingDirectories.length) {
-        const relativeDirectory = pendingDirectories[pendingIndex] ?? "";
-        pendingIndex += 1;
-        let directory: Dir;
-        try {
-          directory = await openVerifiedDirectory(
-            workspace,
-            path.join(root, relativeDirectory),
-            signal,
-          );
-        } catch {
-          throwIfAborted(signal, "File search cancelled.");
-          await verifyWorkspaceRoot(workspace, signal);
-          skippedInputs = true;
-          continue;
-        }
-        const entries: Dirent[] = [];
-        const remainingEntryBudget = MAX_GLOB_ENTRIES - visited;
-        try {
-          for await (const entry of directory) {
+        traversal: while (pendingIndex < pendingDirectories.length) {
+          const relativeDirectory = pendingDirectories[pendingIndex] ?? "";
+          pendingIndex += 1;
+          let directory: Dir;
+          try {
+            directory = await openVerifiedDirectory(
+              workspace,
+              path.join(root, relativeDirectory),
+              signal,
+            );
+          } catch {
             throwIfAborted(signal, "File search cancelled.");
-            entries.push(entry);
-            if (entries.length > remainingEntryBudget) {
-              // Never let filesystem enumeration order choose a bounded
-              // subset. Preserve prior deterministic results and omit this
-              // entire over-cap directory.
-              entries.length = 0;
-              traversalTruncated = true;
-              break;
-            }
+            await verifyWorkspaceRoot(workspace, signal);
+            skippedInputs = true;
+            continue;
           }
-        } catch {
-          throwIfAborted(signal, "File search cancelled.");
-          await verifyWorkspaceRoot(workspace, signal);
-          skippedInputs = true;
-          continue;
-        }
-        entries.sort(compareEntryNames);
-        for (let offset = 0; offset < entries.length; offset += READ_BATCH_CONCURRENCY) {
-          throwIfAborted(signal, "File search cancelled.");
-          const chunk = entries.slice(offset, offset + READ_BATCH_CONCURRENCY);
-          const verifiedChunk = await Promise.all(
-            chunk.map(async (entry) => {
-              if (entry.isSymbolicLink()) return { kind: "skip" as const };
-              const relativePath = path.join(relativeDirectory, entry.name);
-              const globPath = relativePath.split(path.sep).join("/");
-              const entryKind: ProtectedPathFinalKind = entry.isDirectory()
-                ? "directory"
-                : entry.isFile()
-                  ? "file"
-                  : "unknown";
-              if (isProtectedCredentialPath(relativePath, entryKind)) {
-                return { kind: "skip" as const };
+          const entries: Dirent[] = [];
+          const remainingEntryBudget = maxEntries - visited;
+          try {
+            for await (const entry of directory) {
+              throwIfAborted(signal, "File search cancelled.");
+              entries.push(entry);
+              if (entries.length > remainingEntryBudget) {
+                // Never let filesystem enumeration order choose a bounded
+                // subset. Preserve prior deterministic results and omit this
+                // entire over-cap directory.
+                entries.length = 0;
+                traversalTruncated = true;
+                break;
               }
-              const lexical = resolveInRoot(root, relativePath);
-              try {
-                await workspace.testObserver?.beforeEntryAccess?.(lexical);
-                await verifyWorkspaceRoot(workspace, signal);
-                const realPath = await fs.realpath(lexical);
-                assertRealPathInRoot(realRoot, realPath, relativePath);
-                const verifiedStat = await fs.stat(realPath);
-                const verifiedKind: ProtectedPathFinalKind = verifiedStat.isDirectory()
+            }
+          } catch {
+            throwIfAborted(signal, "File search cancelled.");
+            await verifyWorkspaceRoot(workspace, signal);
+            skippedInputs = true;
+            continue;
+          }
+          entries.sort(compareEntryNames);
+          for (let offset = 0; offset < entries.length; offset += READ_BATCH_CONCURRENCY) {
+            throwIfAborted(signal, "File search cancelled.");
+            if (Date.now() >= deadline) {
+              timedOut = true;
+              break traversal;
+            }
+            const chunk = entries.slice(offset, offset + READ_BATCH_CONCURRENCY);
+            const verifiedChunk = await Promise.all(
+              chunk.map(async (entry) => {
+                if (entry.isSymbolicLink()) return { kind: "skip" as const };
+                const relativePath = path.join(relativeDirectory, entry.name);
+                const globPath = relativePath.split(path.sep).join("/");
+                const entryKind: ProtectedPathFinalKind = entry.isDirectory()
                   ? "directory"
-                  : verifiedStat.isFile()
+                  : entry.isFile()
                     ? "file"
                     : "unknown";
-                rejectProtectedCredential(realRoot, realPath, relativePath, verifiedKind);
-                await verifyWorkspaceRoot(workspace, signal);
-                if (!verifiedStat.isDirectory() && !verifiedStat.isFile()) {
+                if (isProtectedCredentialPath(relativePath, entryKind)) {
                   return { kind: "skip" as const };
                 }
-                return {
-                  kind: "ok" as const,
-                  entryName: entry.name,
-                  relativePath,
-                  globPath,
-                  isDirectory: verifiedStat.isDirectory(),
-                };
-              } catch {
-                throwIfAborted(signal, "File search cancelled.");
-                await verifyWorkspaceRoot(workspace, signal);
-                return { kind: "skip" as const };
-              }
-            }),
-          );
-          for (const item of verifiedChunk) {
-            throwIfAborted(signal, "File search cancelled.");
-            visited += 1;
-            if (item.kind === "skip") {
-              skippedInputs = true;
-              continue;
-            }
-            if (matcher.test(item.globPath)) {
-              matches.push(item.globPath);
-              if (matches.length > MAX_GLOB_MATCHES) {
-                matches.pop();
-                matchTruncated = true;
-                break traversal;
-              }
-            }
-            if (item.isDirectory) {
-              if (SKIP_DIRS.has(item.entryName)) {
+                const lexical = resolveInRoot(root, relativePath);
+                try {
+                  await workspace.testObserver?.beforeEntryAccess?.(lexical);
+                  await verifyWorkspaceRoot(workspace, signal);
+                  const realPath = await fs.realpath(lexical);
+                  assertRealPathInRoot(realRoot, realPath, relativePath);
+                  const verifiedStat = await fs.stat(realPath);
+                  const verifiedKind: ProtectedPathFinalKind = verifiedStat.isDirectory()
+                    ? "directory"
+                    : verifiedStat.isFile()
+                      ? "file"
+                      : "unknown";
+                  rejectProtectedCredential(realRoot, realPath, relativePath, verifiedKind);
+                  await verifyWorkspaceRoot(workspace, signal);
+                  if (!verifiedStat.isDirectory() && !verifiedStat.isFile()) {
+                    return { kind: "skip" as const };
+                  }
+                  return {
+                    kind: "ok" as const,
+                    entryName: entry.name,
+                    relativePath,
+                    globPath,
+                    isDirectory: verifiedStat.isDirectory(),
+                  };
+                } catch {
+                  throwIfAborted(signal, "File search cancelled.");
+                  await verifyWorkspaceRoot(workspace, signal);
+                  return { kind: "skip" as const };
+                }
+              }),
+            );
+            for (const item of verifiedChunk) {
+              throwIfAborted(signal, "File search cancelled.");
+              visited += 1;
+              if (item.kind === "skip") {
                 skippedInputs = true;
-              } else {
-                pendingDirectories.push(item.relativePath);
+                continue;
+              }
+              if (matcher.test(item.globPath)) {
+                matches.push(item.globPath);
+                if (matches.length > MAX_GLOB_MATCHES) {
+                  matches.pop();
+                  matchTruncated = true;
+                  break traversal;
+                }
+              }
+              if (item.isDirectory) {
+                if (SKIP_DIRS.has(item.entryName)) {
+                  skippedInputs = true;
+                } else {
+                  pendingDirectories.push(item.relativePath);
+                }
               }
             }
           }
+          if (traversalTruncated) break;
         }
-        if (traversalTruncated) break;
-      }
-      throwIfAborted(signal, "File search cancelled.");
-      matches.sort();
-      const warnings: string[] = [];
-      if (matchTruncated) warnings.push(`… [truncated at ${MAX_GLOB_MATCHES} matches]`);
-      if (traversalTruncated) {
-        warnings.push(`… [truncated after ${MAX_GLOB_ENTRIES} entries]`);
-      }
-      if (skippedInputs) {
-        warnings.push(
-          "… [search incomplete: linked, protected, ignored, unreadable, or non-regular paths skipped]",
+        throwIfAborted(signal, "File search cancelled.");
+        matches.sort();
+        const warnings: string[] = [];
+        if (matchTruncated) warnings.push(`… [truncated at ${MAX_GLOB_MATCHES} matches]`);
+        if (traversalTruncated) {
+          warnings.push(`… [truncated after ${maxEntries} entries]`);
+        }
+        if (timedOut) warnings.push(`… [truncated after ${SEARCH_BUDGET_MS} ms]`);
+        if (skippedInputs) {
+          warnings.push(
+            "… [search incomplete: linked, protected, ignored, unreadable, or non-regular paths skipped]",
+          );
+        }
+        return textResult(
+          formatBoundedSearchResult(matches, noMatches(traversalTruncated || timedOut), warnings),
         );
+      } finally {
+        releaseSafeRegex(matcher);
       }
-      return textResult(formatBoundedSearchResult(matches, "[no matches]", warnings));
     },
   };
 }
@@ -1895,7 +2020,7 @@ function makeParentGlob(workspace: WorkspaceRootGuard): AgentTool {
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
       const { pattern } = params as { pattern: string };
       throwIfAborted(signal, "File search cancelled.");
-      validateParentPattern(pattern);
+      validateSearchPattern(pattern);
       const budget = parentScanBudget();
       const matches = new Set<string>();
       const root = await verifyWorkspaceRoot(workspace, signal);
@@ -1966,9 +2091,11 @@ function makeParentGlob(workspace: WorkspaceRootGuard): AgentTool {
             if (prepared.done || parentScanStopped(budget, signal)) continue;
             let entries: { name: string; directory: boolean; link: boolean }[];
             if (prepared.literal !== undefined) {
-              if (budget.entries >= MAX_GLOB_ENTRIES) {
+              if (budget.entries >= searchEntryLimit(workspace)) {
                 budget.stopped = true;
-                budget.warnings.add(`… [scan stopped after ${MAX_GLOB_ENTRIES} entries]`);
+                budget.warnings.add(
+                  `… [scan stopped after ${searchEntryLimit(workspace)} entries]`,
+                );
                 break;
               }
               budget.entries++;
@@ -2016,277 +2143,284 @@ function makeParentGlob(workspace: WorkspaceRootGuard): AgentTool {
         });
       } catch (error) {
         if (!(error instanceof CodingToolMatchTimeout)) throw error;
-        budget.warnings.add(`… [search stopped after ${MAX_GREP_DURATION_MS} ms]`);
+        budget.stopped = true;
+        budget.warnings.add(`… [search stopped after ${SEARCH_BUDGET_MS} ms]`);
       }
       await verifyWorkspaceRoot(workspace, signal);
       return textResult(
-        formatBoundedSearchResult([...matches].sort(), "[no matches]", [...budget.warnings]),
+        formatBoundedSearchResult([...matches].sort(), noMatches(budget.stopped), [
+          ...budget.warnings,
+        ]),
       );
     },
   };
 }
 
-interface GrepBudget {
-  visited: number;
-  bytesRead: number;
-  deadline: number;
-  exhausted: boolean;
-  matchTruncated: boolean;
-  bytesExhausted: boolean;
-  timedOut: boolean;
-  skippedInputs: boolean;
+interface PendingGrepItem {
+  full: string;
+  kind: "dir" | "file" | "unknown";
 }
 
-function grepDeadlineReached(budget: GrepBudget, signal?: AbortSignal): boolean {
-  throwIfAborted(signal, "File search cancelled.");
-  if (Date.now() < budget.deadline) return false;
-  budget.timedOut = true;
-  return true;
+const MAX_UNSEARCHED_NAMES = 8;
+const SEARCH_THE_REST = "… [set path to a subdirectory to search the rest]";
+
+/** Names what a stopped search did not finish, so the next one can go there. */
+function describeUnsearched(
+  root: string,
+  start: string,
+  pending: readonly PendingGrepItem[],
+): string {
+  const depth = (relative: string) => relative.split(path.sep).length;
+  const places = new Set<string>();
+  for (const { full, kind } of pending) {
+    if (full === start) continue;
+    const folder = kind === "dir" ? full : path.dirname(full);
+    // Naming the folder just searched would not narrow the next search.
+    places.add(
+      folder === start ? path.relative(root, full) : `${path.relative(root, folder)}${path.sep}`,
+    );
+  }
+  if (places.size === 0) return SEARCH_THE_REST;
+  const sorted = [...places].sort(
+    (left, right) => depth(left) - depth(right) || (left < right ? -1 : 1),
+  );
+  const more = sorted.length - MAX_UNSEARCHED_NAMES;
+  return `… [not fully searched: ${sorted.slice(0, MAX_UNSEARCHED_NAMES).join(", ")}${more > 0 ? ` and ${more} more` : ""}; set path to search one]`;
 }
 
-async function grepSubagentDir(
-  dir: string,
+/** Files to read at once: as many as could all be full size without passing the byte limit. */
+function grepBatchSize(remainingBytes: number): number {
+  return Math.min(
+    READ_BATCH_CONCURRENCY,
+    Math.max(1, Math.floor(remainingBytes / GREP_BATCH_RESERVATION_BYTES)),
+  );
+}
+
+/** Text tested with one RE2 call, and the most done between two checks of the clock. */
+const RE2_BLOCK_CHARS = 16 * 1024;
+/** RE2 runs on the main thread, so a search hands it back this often. */
+const MAIN_THREAD_SLICE_MS = 10;
+
+/**
+ * Whether a pattern that matches one line also matches any text containing that
+ * line. In multiline mode only absolute anchors and inline flags can break that.
+ */
+function canTestWholeBlocks(pattern: string): boolean {
+  return !/\\[Az]|\(\?(?!:|P?<)/.test(pattern);
+}
+
+async function grepSubagentTree(
   workspace: WorkspaceRootGuard,
   root: string,
+  start: PendingGrepItem,
+  pattern: string,
   re: RE2Matcher,
-  out: string[],
-  budget: GrepBudget,
   signal?: AbortSignal,
-): Promise<void> {
-  if (budget.matchTruncated || budget.exhausted || budget.bytesExhausted || budget.timedOut) {
-    return;
-  }
-  throwIfAborted(signal, "File search cancelled.");
-  const entries: Dirent[] = [];
-  let directory: Dir;
-  try {
-    directory = await openVerifiedDirectory(workspace, dir, signal);
-  } catch {
+): Promise<string> {
+  const mayMatch = literalPrefilter(pattern);
+  const testBlocks = canTestWholeBlocks(pattern);
+  const entryLimit = searchEntryLimit(workspace);
+  const byteLimit = grepByteLimit(workspace);
+  const deadline = Date.now() + SEARCH_BUDGET_MS;
+  const out: string[] = [];
+  const warnings: string[] = [];
+  let visited = 0;
+  let bytesRead = 0;
+  let stopped = false;
+  let matchLimited = false;
+  let skippedInputs = false;
+  let sliceStart = performance.now();
+
+  const stop = (reason: string) => {
+    stopped = true;
+    warnings.push(`… [truncated ${reason}]`);
+  };
+  const timedOut = (): boolean => {
+    throwIfAborted(signal, "File search cancelled.");
+    if (!stopped && Date.now() >= deadline) stop(`after ${SEARCH_BUDGET_MS} ms`);
+    return stopped;
+  };
+  /** A path that cannot be read is skipped, but only while the root itself is unchanged. */
+  const skipUnreadable = async () => {
     throwIfAborted(signal, "File search cancelled.");
     await verifyWorkspaceRoot(workspace, signal);
-    budget.skippedInputs = true;
-    return;
-  }
-  try {
-    const remainingEntryBudget = MAX_GREP_ENTRIES - budget.visited;
-    for await (const entry of directory) {
-      if (grepDeadlineReached(budget, signal)) break;
-      entries.push(entry);
-      if (entries.length > remainingEntryBudget) {
+    skippedInputs = true;
+  };
+
+  /** Sorted entries; undefined when the folder does not fit in the entry limit. */
+  const readFolder = async (full: string): Promise<Dirent[] | undefined> => {
+    const entries: Dirent[] = [];
+    try {
+      for await (const entry of await openVerifiedDirectory(workspace, full, signal)) {
+        if (timedOut()) return undefined;
         // Preserve prior deterministic results instead of retaining whichever
         // names the filesystem happened to enumerate first.
-        entries.length = 0;
-        budget.exhausted = true;
-        break;
+        if (visited + entries.length >= entryLimit) return undefined;
+        entries.push(entry);
       }
+    } catch {
+      await skipUnreadable();
+      return [];
     }
-  } catch {
-    throwIfAborted(signal, "File search cancelled.");
-    await verifyWorkspaceRoot(workspace, signal);
-    budget.skippedInputs = true;
-    return;
-  }
-  entries.sort(compareEntryNames);
-  const flushSubagentBatch = async (
-    batch: Array<{ full: string; rel: string }>,
-  ): Promise<boolean> => {
-    if (batch.length === 0) return true;
-    const remainingBytes = MAX_GREP_BYTES - budget.bytesRead;
-    if (remainingBytes <= 0) {
-      budget.bytesExhausted = true;
-      return false;
+    visited += entries.length;
+    return entries.sort(compareEntryNames);
+  };
+
+  const classify = (folder: string, entry: Dirent): PendingGrepItem | undefined => {
+    const kind = entry.isDirectory() ? "dir" : entry.isFile() ? "file" : undefined;
+    const full = path.join(folder, entry.name);
+    const skipped =
+      kind === undefined ||
+      (kind === "dir" && SKIP_DIRS.has(entry.name)) ||
+      isProtectedCredentialPath(path.relative(root, full), kind === "dir" ? "directory" : "file");
+    if (skipped) skippedInputs = true;
+    return skipped ? undefined : { full, kind };
+  };
+
+  const readCandidate = async (full: string) => {
+    try {
+      await workspace.testObserver?.beforeEntryAccess?.(full);
+      const limit = Math.min(MAX_GREP_FILE_BYTES, byteLimit - bytesRead);
+      const relative = path.relative(root, full);
+      const read = await readBoundedVerifiedFile(workspace, root, full, relative, limit, signal);
+      const { buffer, truncated } = read;
+      let text: string | undefined;
+      if (!truncated && !isBinarySample(buffer) && mayMatch(buffer)) {
+        rejectPrivateKeyMaterial(buffer);
+        text = buffer.toString("utf8");
+      }
+      return { bytes: buffer.length, relative, truncated, text };
+    } catch {
+      await skipUnreadable();
+      return undefined;
     }
-    const perFileLimit = Math.min(512_000, remainingBytes);
-    const reads = await Promise.all(
-      batch.map(async (item) => {
-        try {
-          await workspace.testObserver?.beforeEntryAccess?.(item.full);
-          const read = await readBoundedVerifiedFile(
-            workspace,
-            root,
-            item.full,
-            item.rel,
-            perFileLimit,
-            signal,
-          );
-          return { ok: true as const, rel: item.rel, read };
-        } catch {
-          throwIfAborted(signal, "File search cancelled.");
-          await verifyWorkspaceRoot(workspace, signal);
-          return { ok: false as const };
-        }
-      }),
-    );
-    for (const item of reads) {
-      if (grepDeadlineReached(budget, signal)) return false;
-      if (!item.ok) {
-        budget.skippedInputs = true;
-        continue;
+  };
+
+  /** False when the search has to stop inside this text. */
+  const matchText = async (relative: string, text: string): Promise<boolean> => {
+    let lineNumber = 0;
+    for (let from = 0; from < text.length; ) {
+      if (performance.now() - sliceStart > MAIN_THREAD_SLICE_MS) {
+        await yieldToEventLoop();
+        sliceStart = performance.now();
       }
-      budget.bytesRead += item.read.buffer.length;
-      if (item.read.truncated) {
-        if (perFileLimit < 512_000) {
-          budget.bytesExhausted = true;
-          return false;
-        }
-        budget.skippedInputs = true;
-        continue;
-      }
-      if (isBinarySample(item.read.buffer)) continue;
-      const lines = item.read.buffer.toString("utf-8").split("\n");
-      for (let i = 0; i < lines.length; i++) {
-        if (i % 128 === 0 && grepDeadlineReached(budget, signal)) return false;
-        if (re.test(lines[i])) {
+      if (timedOut()) return false;
+      const newline = text.indexOf("\n", from + RE2_BLOCK_CHARS);
+      const to = newline === -1 ? text.length : newline + 1;
+      const block = text.slice(from, to);
+      const lines = textLines(block);
+      if (!testBlocks || re.test(block)) {
+        for (const [index, line] of lines.entries()) {
+          if (!re.test(line)) continue;
           if (out.length >= MAX_GREP_MATCHES) {
-            budget.matchTruncated = true;
+            matchLimited = true;
+            stop(`at ${MAX_GREP_MATCHES} matches`);
             return false;
           }
-          const resultLine = `${item.rel}:${i + 1}: ${lines[i].trim().slice(0, 200)}`;
-          out.push(resultLine);
+          out.push(`${relative}:${lineNumber + index + 1}: ${line.trim().slice(0, 200)}`);
         }
       }
+      lineNumber += lines.length;
+      from = to;
     }
     return true;
   };
-  let index = 0;
-  while (index < entries.length) {
-    if (grepDeadlineReached(budget, signal)) return;
-    if (budget.matchTruncated || budget.bytesExhausted) return;
-    const remainingBytes = MAX_GREP_BYTES - budget.bytesRead;
+
+  // A stack: the end is searched next, and whatever is left was never searched.
+  const pending: PendingGrepItem[] = [start];
+  let entriesExhausted = false;
+  while (pending.length > 0 && !entriesExhausted && !timedOut()) {
+    const remainingBytes = byteLimit - bytesRead;
     if (remainingBytes <= 0) {
-      budget.bytesExhausted = true;
-      return;
+      stop(`after ${byteLimit} bytes`);
+      break;
     }
-    const batchConcurrency =
-      remainingBytes <= GREP_BATCH_RESERVATION_BYTES
-        ? 1
-        : Math.min(
-            READ_BATCH_CONCURRENCY,
-            Math.floor(remainingBytes / GREP_BATCH_RESERVATION_BYTES),
-          );
-    const batch: Array<{ full: string; rel: string }> = [];
-    while (index < entries.length && batch.length < batchConcurrency) {
-      const entry = entries[index]!;
-      const full = path.join(dir, entry.name);
-      const rel = path.relative(root, full);
-      const entryKind: ProtectedPathFinalKind = entry.isDirectory()
-        ? "directory"
-        : entry.isFile()
-          ? "file"
-          : "unknown";
-      if (
-        entry.isSymbolicLink() ||
-        entry.isDirectory() ||
-        !entry.isFile() ||
-        isProtectedCredentialPath(rel, entryKind)
-      ) {
-        break;
-      }
-      budget.visited += 1;
-      batch.push({ full, rel });
-      index += 1;
-    }
-    if (batch.length > 0) {
-      if (!(await flushSubagentBatch(batch))) return;
-      continue;
-    }
-    const entry = entries[index++]!;
-    budget.visited += 1;
-    if (entry.isSymbolicLink()) {
-      budget.skippedInputs = true;
-      continue;
-    }
-    const full = path.join(dir, entry.name);
-    const rel = path.relative(root, full);
-    const entryKind: ProtectedPathFinalKind = entry.isDirectory()
-      ? "directory"
-      : entry.isFile()
-        ? "file"
-        : "unknown";
-    if (isProtectedCredentialPath(rel, entryKind)) {
-      budget.skippedInputs = true;
-      continue;
-    }
-    if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) {
-        budget.skippedInputs = true;
+    // Opening folders until a batch is full keeps reads parallel across small folders.
+    const batch: PendingGrepItem[] = [];
+    while (pending.length > 0 && batch.length < grepBatchSize(remainingBytes) && !timedOut()) {
+      const item = pending.pop()!;
+      if (item.kind === "file") {
+        batch.push(item);
         continue;
       }
-      await grepSubagentDir(full, workspace, root, re, out, budget, signal);
-      continue;
+      const entries = await readFolder(item.full);
+      if (!entries) {
+        pending.push(item);
+        entriesExhausted = !stopped;
+        break;
+      }
+      // Reverse push preserves the sorted depth-first order.
+      for (const entry of entries.reverse()) {
+        const child = classify(item.full, entry);
+        if (child) pending.push(child);
+      }
     }
-    budget.skippedInputs = true;
+    if (timedOut()) {
+      pending.push(...batch);
+      break;
+    }
+    const reads = await Promise.all(batch.map(({ full }) => readCandidate(full)));
+    for (const [index, read] of reads.entries()) {
+      if (!read) continue;
+      bytesRead += read.bytes;
+      if (read.truncated && remainingBytes < MAX_GREP_FILE_BYTES) stop(`after ${byteLimit} bytes`);
+      else if (read.truncated) skippedInputs = true;
+      if (timedOut() || (read.text && !(await matchText(read.relative, read.text)))) {
+        pending.push(...batch.slice(index));
+        break;
+      }
+    }
   }
+  if (entriesExhausted && !stopped) stop(`after ${entryLimit} entries`);
+  if (stopped && !matchLimited) warnings.push(describeUnsearched(root, start.full, pending));
+  if (skippedInputs) {
+    warnings.push(
+      "… [search incomplete: hidden, linked, oversized, unreadable, or non-regular paths skipped]",
+    );
+  }
+  return formatBoundedSearchResult(out, noMatches(stopped), warnings);
 }
+
+const GREP_PATH_PARAMETER = Type.Optional(
+  Type.String({ description: "Folder or file to limit the search to (default root)." }),
+);
 
 function makeSubagentGrep(workspace: WorkspaceRootGuard): AgentTool {
   return {
     name: "grep",
     label: "Search Files",
     description:
-      "Search the workspace folder for lines matching a regular expression. Returns file:line: match, capped at 200 hits.",
+      "Search the workspace folder for lines matching a regular expression. Returns file:line: match, capped at 200 hits. A search that stops early says what it did not reach.",
     parameters: Type.Object({
       pattern: Type.String({
         maxLength: MAX_SEARCH_PATTERN_CHARS,
         description: "RE2 regular expression to search for.",
       }),
-      path: Type.Optional(
-        Type.String({ description: "Subdirectory to limit the search to (default root)." }),
-      ),
+      path: GREP_PATH_PARAMETER,
     }),
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
       const { pattern, path: p } = params as { pattern: string; path?: string };
       throwIfAborted(signal, "File search cancelled.");
-      if (typeof pattern !== "string" || pattern.length > MAX_SEARCH_PATTERN_CHARS) {
-        throw new Error(`Search pattern must be at most ${MAX_SEARCH_PATTERN_CHARS} characters.`);
-      }
+      validateSearchPattern(pattern);
       let re: RE2Matcher;
       try {
-        re = await compileSafeRegex(pattern, signal);
+        re = await compileSafeRegex(pattern, "um", signal);
       } catch (e) {
         throwIfAborted(signal, "File search cancelled.");
         throw new Error(
           `Invalid RE2 regular expression: ${e instanceof Error ? e.message : String(e)}`,
         );
       }
-      const { root: realRoot, full: start } = await resolveExistingInRoot(
-        workspace,
-        p ?? ".",
-        signal,
-      );
-      rejectProtectedCredential(realRoot, start, p ?? ".", "directory");
-      const out: string[] = [];
-      const budget: GrepBudget = {
-        visited: 0,
-        bytesRead: 0,
-        deadline: Date.now() + MAX_GREP_DURATION_MS,
-        exhausted: false,
-        matchTruncated: false,
-        bytesExhausted: false,
-        timedOut: false,
-        skippedInputs: false,
-      };
-      await grepSubagentDir(start, workspace, realRoot, re, out, budget, signal);
-      throwIfAborted(signal, "File search cancelled.");
-      const warnings: string[] = [];
-      if (budget.matchTruncated) {
-        warnings.push(`… [truncated at ${MAX_GREP_MATCHES} matches]`);
+      try {
+        const search = withSharedRootChecks(workspace);
+        const { root, full } = await resolveExistingInRoot(search, p ?? ".", signal);
+        const isFile = (await fs.stat(full)).isFile();
+        rejectProtectedCredential(root, full, p ?? ".", isFile ? "file" : "directory");
+        const start: PendingGrepItem = { full, kind: isFile ? "file" : "dir" };
+        return textResult(await grepSubagentTree(search, root, start, pattern, re, signal));
+      } finally {
+        releaseSafeRegex(re);
       }
-      if (budget.exhausted) {
-        warnings.push(`… [truncated after ${MAX_GREP_ENTRIES} entries]`);
-      }
-      if (budget.bytesExhausted) {
-        warnings.push(`… [truncated after ${MAX_GREP_BYTES} bytes]`);
-      }
-      if (budget.timedOut) {
-        warnings.push(`… [truncated after ${MAX_GREP_DURATION_MS} ms]`);
-      }
-      if (budget.skippedInputs) {
-        warnings.push(
-          "… [search incomplete: hidden, linked, oversized, unreadable, or non-regular paths skipped]",
-        );
-      }
-      return textResult(formatBoundedSearchResult(out, "[no matches]", warnings));
     },
   };
 }
@@ -2296,181 +2430,171 @@ function makeParentGrep(workspace: WorkspaceRootGuard): AgentTool {
     name: "grep",
     label: "Search Files",
     description:
-      "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Large searches return an incomplete-result notice.",
+      "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Skips hidden, dependency and build folders unless path names one. A search that stops early says what it did not reach.",
     parameters: Type.Object({
       pattern: Type.String({
         maxLength: MAX_SEARCH_PATTERN_CHARS,
         description: "JavaScript regular expression to search for.",
       }),
-      path: Type.Optional(
-        Type.String({ description: "Subdirectory to limit the search to (default root)." }),
-      ),
+      path: GREP_PATH_PARAMETER,
     }),
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
       const { pattern, path: p } = params as { pattern: string; path?: string };
       throwIfAborted(signal, "File search cancelled.");
-      validateParentPattern(pattern);
+      validateSearchPattern(pattern);
       const budget = parentScanBudget();
-      const { root, full: start } = await resolveExistingInRoot(workspace, p ?? ".", signal);
+      const search = withSharedRootChecks(workspace);
+      const { root, full: start } = await resolveExistingInRoot(search, p ?? ".", signal);
       const out: string[] = [];
+      const byteLimit = grepByteLimit(search);
+      const mayMatch = literalPrefilter(pattern);
+      let matchLimited = false;
+      // A stack: the end is searched next, and whatever is left was never searched.
+      const pending: PendingGrepItem[] = [{ full: start, kind: "unknown" }];
+      /** Files taken off the stack but not known to be searched yet. */
+      let batch: PendingGrepItem[] = [];
+      const searchedThrough = (full: string) => {
+        batch = batch.slice(batch.findIndex((file) => file.full === full) + 1);
+      };
+
+      const skipUnreadable = async (error: unknown) => {
+        if (error instanceof ForegroundReadCleanupError) throw error;
+        throwIfAborted(signal, "File search cancelled.");
+        await verifyWorkspaceRoot(search, signal);
+        budget.warnings.add("… [search incomplete: unreadable or changed paths skipped]");
+      };
+
+      /** Replaces a folder, or an entry of unknown type, with what it holds. */
+      const expand = async ({ full, kind }: PendingGrepItem): Promise<void> => {
+        try {
+          if (kind === "unknown") {
+            const stat = await fs.lstat(full);
+            if (stat.isFile()) pending.push({ full, kind: "file" });
+            if (!stat.isDirectory()) return;
+          }
+          const entries = await parentDirectoryEntries(search, full, budget, signal);
+          if (budget.stopped) {
+            pending.push({ full, kind: "dir" });
+            return;
+          }
+          // Reverse push preserves the sorted depth-first order.
+          for (const entry of entries.reverse()) {
+            if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+            if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
+            pending.push({
+              full: path.join(full, entry.name),
+              kind: entry.isDirectory() ? "dir" : entry.isFile() ? "file" : "unknown",
+            });
+          }
+        } catch (error) {
+          await skipUnreadable(error);
+        }
+      };
+
+      /** The file's text when it can hold a match; undefined when there is nothing to test. */
+      const readCandidate = async (full: string, remaining: number) => {
+        try {
+          const stat = await fs.lstat(full);
+          if (!stat.isFile()) return undefined;
+          const limit = Math.min(MAX_GREP_FILE_BYTES, remaining - 1);
+          const read =
+            stat.size > MAX_GREP_FILE_BYTES
+              ? undefined
+              : await readParentFile(search, root, full, limit, signal, (bytes) => {
+                  budget.bytes += bytes;
+                });
+          if (read?.truncated && limit < MAX_GREP_FILE_BYTES) {
+            budget.stopped = true;
+            budget.warnings.add(`… [scan stopped after ${byteLimit} bytes]`);
+          } else if (!read || read.truncated) {
+            budget.warnings.add("… [search incomplete: oversized files skipped]");
+          } else if (!isBinarySample(read.buffer) && mayMatch(read.buffer)) {
+            return { full, text: read.buffer.toString("utf8") };
+          }
+        } catch (error) {
+          await skipUnreadable(error);
+        }
+        return undefined;
+      };
+
       try {
         await withCodingToolMatcher("grep", pattern, budget.deadline, signal, async (match) => {
-          type PendingGrepItem = { full: string; kind: "dir" | "file" | "unknown" };
-          const pending: PendingGrepItem[] = [{ full: start, kind: "unknown" }];
-          while (pending.length && !parentScanStopped(budget, signal)) {
-            const top = pending[pending.length - 1]!;
-            if (top.kind !== "file") {
-              pending.pop();
-              let kind = top.kind;
-              if (kind === "unknown") {
-                const stat = await fs.lstat(top.full).catch(() => null);
-                if (!stat) {
-                  budget.warnings.add("… [search incomplete: unreadable paths skipped]");
-                  continue;
-                }
-                if (stat.isDirectory()) kind = "dir";
-                else if (stat.isFile()) {
-                  pending.push({ full: top.full, kind: "file" });
-                  continue;
-                } else continue;
-              }
-              let entries: Dirent[];
-              try {
-                entries = await parentDirectoryEntries(workspace, top.full, budget, signal);
-              } catch (error) {
-                if (error instanceof ForegroundReadCleanupError) throw error;
-                throwIfAborted(signal, "File search cancelled.");
-                await verifyWorkspaceRoot(workspace, signal);
-                budget.warnings.add("… [search incomplete: unreadable or changed paths skipped]");
-                continue;
-              }
-              // Reverse push preserves the original sorted depth-first order.
-              for (const entry of entries.reverse()) {
-                if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
-                if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
-                if (entry.isDirectory()) {
-                  pending.push({ full: path.join(top.full, entry.name), kind: "dir" });
-                } else if (entry.isFile()) {
-                  pending.push({ full: path.join(top.full, entry.name), kind: "file" });
-                } else {
-                  pending.push({ full: path.join(top.full, entry.name), kind: "unknown" });
-                }
-              }
-              continue;
-            }
-            const remaining = MAX_GREP_BYTES - budget.bytes;
+          let entriesExhausted = false;
+          while (pending.length > 0 && !entriesExhausted && !parentScanStopped(budget, signal)) {
+            const remaining = byteLimit - budget.bytes;
             if (remaining <= 1) {
-              budget.warnings.add(`… [scan stopped after ${MAX_GREP_BYTES} bytes]`);
+              budget.stopped = true;
+              budget.warnings.add(`… [scan stopped after ${byteLimit} bytes]`);
               break;
             }
-            const batchConcurrency =
-              remaining <= GREP_BATCH_RESERVATION_BYTES
-                ? 1
-                : Math.min(
-                    READ_BATCH_CONCURRENCY,
-                    Math.floor(remaining / GREP_BATCH_RESERVATION_BYTES),
-                  );
-            const batch: string[] = [];
+            // Opening folders until a batch is full keeps reads parallel across small folders.
+            batch = [];
             while (
-              batch.length < batchConcurrency &&
               pending.length > 0 &&
-              pending[pending.length - 1]!.kind === "file"
+              batch.length < grepBatchSize(remaining) &&
+              !parentScanStopped(budget, signal)
             ) {
-              batch.push(pending.pop()!.full);
+              const item = pending.pop()!;
+              if (item.kind === "file") batch.push(item);
+              else await expand(item);
             }
-            const perFileLimit = Math.min(512_000, remaining - 1);
-            const fileResults = await Promise.all(
-              batch.map(async (full) => {
-                const stat = await fs.lstat(full).catch(() => null);
-                if (!stat) return { status: "missing" as const };
-                if (!stat.isFile()) return { status: "skip" as const };
-                if (stat.size > 512_000) return { status: "oversized" as const };
-                let read: Awaited<ReturnType<typeof readParentFile>>;
-                try {
-                  read = await readParentFile(
-                    workspace,
-                    root,
-                    full,
-                    perFileLimit,
-                    signal,
-                    (bytes) => {
-                      budget.bytes += bytes;
-                    },
-                  );
-                } catch (error) {
-                  if (error instanceof ForegroundReadCleanupError) throw error;
-                  throwIfAborted(signal, "File search cancelled.");
-                  await verifyWorkspaceRoot(workspace, signal);
-                  return { status: "unreadable" as const };
-                }
-                if (read.truncated) return { status: "truncated" as const };
-                if (isBinarySample(read.buffer)) return { status: "binary" as const };
-                return {
-                  status: "text" as const,
-                  relPath: path.relative(root, full),
-                  lines: read.buffer.toString("utf8").split("\n"),
-                };
-              }),
-            );
-            const batchLines: string[] = [];
-            const fileStarts: Array<{ start: number; end: number; relPath: string }> = [];
-            for (const item of fileResults) {
-              if (item.status === "missing") {
-                budget.warnings.add("… [search incomplete: unreadable paths skipped]");
-              } else if (item.status === "unreadable") {
-                budget.warnings.add("… [search incomplete: unreadable or changed paths skipped]");
-              } else if (item.status === "oversized") {
-                budget.warnings.add("… [search incomplete: oversized files skipped]");
-              } else if (item.status === "truncated") {
-                budget.warnings.add(
-                  remaining <= GREP_BATCH_RESERVATION_BYTES
-                    ? `… [scan stopped after ${MAX_GREP_BYTES} bytes]`
-                    : "… [search incomplete: oversized files skipped]",
-                );
-                if (remaining <= GREP_BATCH_RESERVATION_BYTES) {
-                  budget.stopped = true;
-                  break;
-                }
-              } else if (item.status === "text") {
-                const startOffset = batchLines.length;
-                for (let i = 0; i < item.lines.length; i++) {
-                  batchLines.push(item.lines[i]!);
-                }
-                fileStarts.push({
-                  start: startOffset,
-                  end: batchLines.length,
-                  relPath: item.relPath,
-                });
-              }
+            // The entry limit ends the walk, but files already found are still searched.
+            if (budget.stopped && Date.now() < budget.deadline) {
+              entriesExhausted = true;
+              budget.stopped = false;
             }
-            if (budget.stopped || parentScanStopped(budget, signal)) break;
-            if (batchLines.length === 0) continue;
-            const indices = await match(batchLines, MAX_GREP_MATCHES + 1 - out.length);
-            let fileCursor = 0;
-            for (const flatIndex of indices) {
-              while (fileCursor < fileStarts.length && flatIndex >= fileStarts[fileCursor]!.end) {
-                fileCursor++;
-              }
-              const fileInfo = fileStarts[fileCursor];
-              if (!fileInfo) break;
-              if (out.length === MAX_GREP_MATCHES) {
-                budget.warnings.add(`… [truncated at ${MAX_GREP_MATCHES} matches]`);
-                budget.stopped = true;
-                break;
-              }
-              const lineIndex = flatIndex - fileInfo.start;
-              out.push(
-                `${fileInfo.relPath}:${lineIndex + 1}: ${batchLines[flatIndex]!.trim().slice(0, 200)}`,
+            const files = budget.stopped
+              ? []
+              : await Promise.all(batch.map(({ full }) => readCandidate(full, remaining)));
+            if (parentScanStopped(budget, signal)) {
+              pending.push(...batch);
+              break;
+            }
+            const candidates = files.filter((file) => file !== undefined);
+            for (let from = 0, to = 0; from < candidates.length && !matchLimited; from = to) {
+              let size = 0;
+              do size += candidates[to++]!.text.length;
+              while (
+                to < candidates.length &&
+                size + candidates[to]!.text.length <= MAX_GREP_STEP_CHARS
               );
+              const step = candidates.slice(from, to);
+              const hits: CodingGrepHit[] = [];
+              try {
+                await match(
+                  step.map(({ text }) => text),
+                  MAX_GREP_MATCHES + 1 - out.length,
+                  hits,
+                );
+                searchedThrough(step[step.length - 1]!.full);
+              } finally {
+                for (const { text, line, preview } of hits) {
+                  out.push(`${path.relative(root, step[text]!.full)}:${line}: ${preview}`);
+                }
+                if (hits.length > 0) searchedThrough(step[hits[hits.length - 1]!.text]!.full);
+              }
+              if (out.length > MAX_GREP_MATCHES) {
+                out.length = MAX_GREP_MATCHES;
+                matchLimited = true;
+                budget.stopped = true;
+                budget.warnings.add(`… [truncated at ${MAX_GREP_MATCHES} matches]`);
+              }
             }
           }
+          if (entriesExhausted) budget.stopped = true;
         });
       } catch (error) {
         if (!(error instanceof CodingToolMatchTimeout)) throw error;
-        budget.warnings.add(`… [search stopped after ${MAX_GREP_DURATION_MS} ms]`);
+        budget.stopped = true;
+        budget.warnings.add(`… [search stopped after ${SEARCH_BUDGET_MS} ms]`);
+        pending.push(...batch);
       }
-      await verifyWorkspaceRoot(workspace, signal);
-      return textResult(formatBoundedSearchResult(out, "[no matches]", [...budget.warnings]));
+      if (budget.stopped && !matchLimited)
+        budget.warnings.add(describeUnsearched(root, start, pending));
+      await verifyWorkspaceRoot(search, signal);
+      return textResult(
+        formatBoundedSearchResult(out, noMatches(budget.stopped), [...budget.warnings]),
+      );
     },
   };
 }
@@ -2745,7 +2869,7 @@ function withForegroundReadScope(tool: AgentTool): AgentTool {
     execute: (id, params, signal, onUpdate) =>
       foregroundReads.run(
         signal,
-        tool.name === "read_file" ? undefined : MAX_GREP_DURATION_MS,
+        tool.name === "read_file" ? undefined : SEARCH_DEADLINE_MS,
         (operationSignal) =>
           tool.execute(
             id,
@@ -2757,7 +2881,7 @@ function withForegroundReadScope(tool: AgentTool): AgentTool {
                 }
               : undefined,
           ),
-        () => textResult(`… [search stopped after ${MAX_GREP_DURATION_MS} ms]`),
+        () => textResult(`… [search stopped after ${SEARCH_DEADLINE_MS} ms]`),
       ),
   };
 }

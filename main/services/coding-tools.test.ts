@@ -36,6 +36,7 @@ import {
   withCodingToolGlob,
   withCodingToolMatcher,
 } from "./coding-tool-matcher.js";
+import { literalPrefilter, requiredLiterals } from "./coding-tool-literals.js";
 import { createShareImageTool } from "./share-image-tool.js";
 import { agentCommandEnvironment } from "./agent-command-environment.js";
 import { runToolCall } from "@earendil-works/pi-agent-core";
@@ -3015,7 +3016,7 @@ test("traversal caps preserve prefix matches and report incomplete empty searche
         ),
       );
     }
-    const tools = buildSubagentCodingTools(root, ["glob", "grep"]);
+    const tools = buildSubagentCodingTools(root, ["glob", "grep"], { maxSearchEntries: 10_000 });
     const byName = (name: string) => tools.find((tool) => tool.name === name)!;
     const globMatch = await byName("glob").execute("traversal", { pattern: "target.ts" });
     const globEmpty = await byName("glob").execute("traversal", { pattern: "absent.ts" });
@@ -3029,11 +3030,17 @@ test("traversal caps preserve prefix matches and report incomplete empty searche
     };
 
     assert.match(text(globMatch), /^target\.ts\n… \[truncated after 10000 entries\]$/);
-    assert.equal(text(globEmpty), "[no matches]\n… [truncated after 10000 entries]");
-    assert.equal(text(globOverflowDirectory), "[no matches]\n… [truncated after 10000 entries]");
+    assert.equal(
+      text(globEmpty),
+      "[no matches in the part searched]\n… [truncated after 10000 entries]",
+    );
+    assert.equal(
+      text(globOverflowDirectory),
+      "[no matches in the part searched]\n… [truncated after 10000 entries]",
+    );
     assert.match(
       text(grepEmpty),
-      /^\[no matches\]\n… \[truncated after (?:10000 entries|5000 ms)\]$/,
+      /^\[no matches in the part searched\]\n… \[truncated after (?:10000 entries|4500 ms)\]\n… \[not fully searched: /,
       "grep may correctly reach either its entry or wall-clock budget first",
     );
 
@@ -3371,17 +3378,19 @@ test("grep reports protected, oversized, and total-byte incompleteness", async (
   try {
     await fs.mkdir(path.join(root, ".private"));
     await fs.writeFile(path.join(root, ".private", "secret.txt"), "only-protected-match\n", "utf8");
-    for (let index = 0; index < 21; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       const handle = await fs.open(path.join(root, `large-${index}.txt`), "w");
-      await handle.truncate(600_000);
+      await handle.truncate(2_500_000);
       await handle.close();
     }
-    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const grep = buildSubagentCodingTools(root, ["grep"], {
+      maxGrepBytes: 10 * 1024 * 1024,
+    })[0]!;
     const result = await grep.execute("incomplete", { pattern: "only-protected-match" });
     const block = result.content[0];
     const text = block?.type === "text" ? block.text : "";
 
-    assert.match(text, /^\[no matches\]/);
+    assert.match(text, /^\[no matches in the part searched\]/);
     assert.match(text, /truncated after 10485760 bytes/);
     assert.match(
       text,
@@ -3424,7 +3433,7 @@ test(
 async function foregroundText(
   root: string,
   name: string,
-  params: Record<string, string>,
+  params: Record<string, string | number>,
   signal?: AbortSignal,
   observer?: Parameters<typeof buildCodingTools>[1],
 ): Promise<string> {
@@ -3536,7 +3545,7 @@ test("foreground grep retains JS patterns and stays cancellable during catastrop
     assert.equal(await foregroundText(root, "grep", { pattern: "not-present" }), "[no matches]");
     assert.match(
       await foregroundText(root, "grep", { pattern: "^(a+)+$" }),
-      /search stopped after 5000 ms/,
+      /^\[no matches in the part searched\]\n… \[search stopped after 4500 ms\]/,
     );
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -3647,6 +3656,7 @@ test("foreground scans cap work on wide no-match directories and bound output", 
     ] as const) {
       let entries = 0;
       const text = await foregroundText(root, name, params, undefined, {
+        maxSearchEntries: 10_000,
         onDirectoryEntry: () => {
           entries++;
         },
@@ -3671,6 +3681,7 @@ test("foreground grep caps bytes even when files grow, and skips ignored directo
       await fs.writeFile(path.join(root, `${index}.txt`), "x".repeat(500_000));
     let bytes = 0;
     const result = await foregroundText(root, "grep", { pattern: "needle" }, undefined, {
+      maxGrepBytes: 10 * 1024 * 1024,
       onFileRead: (count) => {
         bytes += count;
       },
@@ -3681,6 +3692,7 @@ test("foreground grep caps bytes even when files grow, and skips ignored directo
     const growing = await fs.realpath(path.join(root, "0.txt"));
     let growthBytes = 0;
     const text = await foregroundText(root, "grep", { pattern: "x" }, undefined, {
+      maxGrepBytes: 10 * 1024 * 1024,
       afterFileStat: async (full) => {
         if (full === growing) {
           const h = await fs.open(full, "r+");
@@ -3836,7 +3848,7 @@ test("foreground matcher capacity rejects excess work and recovers after concurr
     await withCodingToolMatcher("grep", "safe", Date.now() + 5_000, undefined, async (match) =>
       match(["other", "safe"], 1),
     ),
-    [1],
+    [{ text: 1, line: 1, preview: "safe" }],
   );
 });
 
@@ -4111,7 +4123,7 @@ test(
       await withCodingToolMatcher("grep", "safe", Date.now() + 5_000, undefined, async (match) =>
         match(["safe"], 1),
       ),
-      [0],
+      [{ text: 0, line: 1, preview: "safe" }],
     );
   },
 );
@@ -4679,7 +4691,7 @@ test("coding-tool matcher pool reuses warm workers, isolates timeout/abort termi
       undefined,
       (match) => match(["haystack", "needle-1"], 10),
     );
-    assert.deepEqual(first, [1]);
+    assert.deepEqual(first, [{ text: 1, line: 1, preview: "needle-1" }]);
 
     const second = await withCodingToolGlob(
       "src/*.ts",
@@ -4704,7 +4716,7 @@ test("coding-tool matcher pool reuses warm workers, isolates timeout/abort termi
       undefined,
       (match) => match(["beta", "alpha-2"], 10),
     );
-    assert.deepEqual(third, [1]);
+    assert.deepEqual(third, [{ text: 1, line: 1, preview: "alpha-2" }]);
 
     // All three sequential searches reused the single warm pooled worker without terminating it.
     assert.equal(postedWorkers.size, 1);
@@ -4745,7 +4757,7 @@ test("coding-tool matcher pool reuses warm workers, isolates timeout/abort termi
       undefined,
       (match) => match(["ok"], 10),
     );
-    assert.deepEqual(recovered, [0]);
+    assert.deepEqual(recovered, [{ text: 0, line: 1, preview: "ok" }]);
     assert.equal(postedWorkers.size, 3);
 
     // Disposing the pool terminates the remaining warm worker.
@@ -4904,5 +4916,352 @@ test("run_command redacts secrets and multiline PEM blocks from streaming onUpda
     assert.equal(combined.includes("secretKeyBodyLine"), false);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("required literals are only claimed when every match must contain one", () => {
+  const cases: Array<[string, string[] | null]> = [
+    ["truncateMiddle", ["truncateMiddle"]],
+    ["\\bfoo\\b.*barbaz", ["barbaz"]],
+    ["export (async )?function (run|stop)Prepass", ["function "]],
+    ["(alpha|beta)+Z", ["alpha", "beta"]],
+    ["readChat|write(?:Chat|Note)", ["readChat", "write"]],
+    ["colou?r", ["colo"]],
+    ["x*", null],
+    ["ab*", ["a"]],
+    ["abc{2,3}", ["ab"]],
+    ["import \\{ a \\}", ["import { a }"]],
+    ["(?<=foo)bar", ["bar"]],
+    ["(?!foo)", null],
+    ["(needle)?", null],
+    ["(needle){0}", null],
+    ["foo|", null],
+    ["\\w+", null],
+    // Unclear or dialect-specific syntax never filters.
+    ["(?i)foo", null],
+    ["\\x41bc", null],
+    ["\\u0041bc", null],
+    ["\\Qa.b\\E", null],
+    ["(a)\\1bcd", null],
+    ["[]a]bcd", null],
+    ["[^]a]bcd", null],
+    ["[[:alpha:]]bcd", null],
+    ["foo)", null],
+    ["foo\\", null],
+  ];
+  for (const [pattern, expected] of cases) {
+    assert.deepEqual(requiredLiterals(pattern), expected, pattern);
+  }
+});
+
+test("the literal prefilter never drops a line either search dialect matches", () => {
+  // Deterministic pseudo-random patterns over a tiny alphabet, so matches are common.
+  let state = 20_261_222;
+  const next = (limit: number) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fffffff;
+    return (state >>> 8) % limit;
+  };
+  const pick = <T>(items: readonly T[]) => items[next(items.length)]!;
+  const atoms = ["a", "b", "c", "é", ".", "[ab]", "[^c]", "\\w", "\\b", "\\.", "^", "$", "{", " "];
+  const quantifiers = ["", "", "", "*", "+", "?", "{0,2}", "{2}", "+?", "*?"];
+  const build = (depth: number): string =>
+    Array.from({ length: 1 + next(4) }, () => {
+      if (depth > 0 && next(4) === 0) {
+        return `${pick(["(", "(?:", "(?=", "(?!", "(?<=", "(?<n>"])}${build(depth - 1)})${pick(quantifiers)}`;
+      }
+      const atom = pick(atoms);
+      return "^$".includes(atom) || atom === "\\b" || atom === "{"
+        ? atom
+        : atom + pick(quantifiers);
+    }).join("") + (next(5) === 0 ? `|${build(0)}` : "");
+  const { RE2 } = createRequire(import.meta.url)("re2-wasm") as typeof import("re2-wasm");
+  let matched = 0;
+  let filtered = 0;
+  for (let round = 0; round < 4_000; round++) {
+    const pattern = build(2);
+    const engines: Array<{ test(line: string): boolean }> = [];
+    try {
+      engines.push(new RegExp(pattern));
+    } catch {
+      // Not valid JavaScript.
+    }
+    try {
+      engines.push(new RE2(pattern, "u"));
+    } catch {
+      // Not valid RE2.
+    }
+    const mayMatch = literalPrefilter(pattern);
+    for (let sample = 0; sample < 6; sample++) {
+      const line = Array.from({ length: next(8) }, () => pick(["a", "b", "c", "é", ".", "{", " "]));
+      const text = line.join("");
+      const kept = mayMatch(Buffer.from(text, "utf8"));
+      if (!kept) filtered++;
+      for (const engine of engines) {
+        if (!engine.test(text)) continue;
+        matched++;
+        assert.ok(kept, `${pattern} matches ${JSON.stringify(text)} but was filtered out`);
+      }
+    }
+  }
+  assert.ok(matched > 1_000 && filtered > 1_000, `${matched} matched, ${filtered} filtered`);
+});
+
+test("grep reaches matches behind many megabytes and inside files over 512 KB", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-reach-"));
+  try {
+    const filler = `${"x".repeat(99)}\n`.repeat(10_000);
+    for (let index = 0; index < 14; index++) {
+      await fs.writeFile(path.join(root, `a-${String(index).padStart(2, "0")}.txt`), filler);
+    }
+    await fs.mkdir(path.join(root, "src"));
+    await fs.writeFile(path.join(root, "src", "z.ts"), `${filler}const needle = 1;\n`);
+    for (const tools of [buildCodingTools(root), buildSubagentCodingTools(root, ["grep"])]) {
+      const grep = tools.find((tool) => tool.name === "grep")!;
+      for (const pattern of ["needle", "[n]eedl[e]"]) {
+        const result = await grep.execute("reach", { pattern });
+        const block = result.content[0];
+        assert.equal(
+          block?.type === "text" ? block.text : "",
+          `${path.join("src", "z.ts")}:10001: const needle = 1;`,
+          pattern,
+        );
+      }
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a grep that stops early keeps its matches and names what it did not finish", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-partial-"));
+  try {
+    for (const folder of ["early", "middle", "zeta"]) await fs.mkdir(path.join(root, folder));
+    await fs.writeFile(path.join(root, "early", "a.txt"), "aa\n");
+    await fs.writeFile(path.join(root, "middle", "slow.txt"), `${"a".repeat(100_000)}!\n`);
+    await fs.writeFile(path.join(root, "zeta", "b.txt"), "aa\n");
+    assert.equal(
+      await foregroundText(root, "grep", { pattern: "^(a+)+$" }),
+      [
+        `${path.join("early", "a.txt")}:1: aa`,
+        "… [search stopped after 4500 ms]",
+        `… [not fully searched: middle${path.sep}, zeta${path.sep}; set path to search one]`,
+      ].join("\n"),
+    );
+    const capped = await foregroundText(root, "grep", { pattern: "absent" }, undefined, {
+      maxSearchEntries: 5,
+    });
+    assert.match(
+      capped,
+      /^\[no matches in the part searched\]\n… \[scan stopped after 5 entries\]/,
+    );
+    assert.match(capped, /not fully searched: middle.*zeta/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("read_file returns numbered line ranges and says how to continue", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-range-"));
+  try {
+    await fs.writeFile(path.join(root, "small.txt"), "one\ntwo\nthree\nfour\n");
+    await fs.writeFile(path.join(root, "bare.txt"), "one\r\ntwo");
+    await fs.writeFile(path.join(root, "empty.txt"), "");
+    const lines = Array.from({ length: 30_000 }, (_, index) => `line ${index + 1} é`);
+    await fs.writeFile(path.join(root, "large.txt"), `${lines.join("\n")}\n`);
+    await fs.writeFile(path.join(root, "wide.txt"), `${"é".repeat(150_000)}\nafter\n`);
+    for (const tools of [buildCodingTools(root), buildSubagentCodingTools(root, ["read_file"])]) {
+      const tool = tools.find((candidate) => candidate.name === "read_file")!;
+      const read = async (params: Record<string, unknown>) => {
+        const block = (await tool.execute("range", params)).content[0];
+        return block?.type === "text" ? block.text : "";
+      };
+      assert.equal(
+        await read({ path: "small.txt", offset: 2, limit: 2 }),
+        "2\ttwo\n3\tthree\n… [lines 2-3 of 4; continue with offset=4]",
+      );
+      assert.equal(await read({ path: "small.txt", offset: 4 }), "4\tfour");
+      assert.equal(
+        await read({ path: "small.txt", limit: 99 }),
+        "1\tone\n2\ttwo\n3\tthree\n4\tfour",
+      );
+      assert.equal(await read({ path: "bare.txt", offset: 1 }), "1\tone\r\n2\ttwo");
+      assert.equal(await read({ path: "empty.txt", offset: 1 }), "[empty file]");
+      await assert.rejects(read({ path: "small.txt", offset: 5 }), /past the end .* 4 lines/);
+
+      // Following the notes from a whole-file read reproduces the entire file.
+      const collected: string[] = [];
+      let text = await read({ path: "large.txt" });
+      const whole = text.split("\n");
+      let note = whole.pop()!;
+      collected.push(...whole);
+      while (/continue with offset=/.test(note)) {
+        const offset = Number(/offset=(\d+)/.exec(note)![1]);
+        assert.equal(offset, collected.length + 1);
+        text = await read({ path: "large.txt", offset });
+        assert.ok(Buffer.byteLength(text) <= 200_200);
+        const part = text.split("\n");
+        note = part[part.length - 1]!;
+        if (note.startsWith("…")) part.pop();
+        collected.push(...part.map((line) => line.slice(line.indexOf("\t") + 1)));
+      }
+      assert.deepEqual(collected, lines);
+
+      const wide = await read({ path: "wide.txt", offset: 1 });
+      assert.match(
+        wide,
+        /^1\té+\n… \[line 1 is cut short; lines 1-1 of 2; continue with offset=2\]$/,
+      );
+      assert.equal(await read({ path: "wide.txt", offset: 2 }), "2\tafter");
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a line range cannot step around the private key check for subagents", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-range-key-"));
+  try {
+    await fs.writeFile(
+      path.join(root, "notes.txt"),
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nKEY_BODY\n-----END OPENSSH PRIVATE KEY-----\nafter\n",
+    );
+    const read = buildSubagentCodingTools(root, ["read_file"])[0]!;
+    for (const offset of [2, 4]) {
+      await assert.rejects(
+        read.execute("key", { path: "notes.txt", offset, limit: 1 }),
+        /credential files is disabled/,
+      );
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("edit_file explains a failed match that includes read_file line numbers", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-edit-numbered-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "one\ntwo\n");
+    const edit = buildCodingTools(root).find((tool) => tool.name === "edit_file")!;
+    const attempt = (old_string: string) =>
+      edit.execute("edit", { path: "a.txt", old_string, new_string: "x" });
+    await assert.rejects(attempt("1\tone\n2\ttwo"), /Leave out the line numbers/);
+    await assert.rejects(attempt("missing"), /not found in a\.txt\.$/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a grep cut off inside a folder keeps the hits it already had there", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-partial-step-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "aa\n");
+    await fs.writeFile(path.join(root, "slow.txt"), `${"a".repeat(100_000)}!\n`);
+    await fs.mkdir(path.join(root, "zeta"));
+    await fs.writeFile(path.join(root, "zeta", "b.txt"), "aa\n");
+    assert.equal(
+      await foregroundText(root, "grep", { pattern: "^(a+)+$" }),
+      [
+        "a.txt:1: aa",
+        "… [search stopped after 4500 ms]",
+        `… [not fully searched: slow.txt, zeta${path.sep}; set path to search one]`,
+      ].join("\n"),
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("grep takes one file as its path and does not report a line after the final newline", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-file-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "one\n\nneedle\n");
+    await fs.writeFile(path.join(root, "b.txt"), "needle\n");
+    await fs.writeFile(path.join(root, "credentials.json"), "needle\n");
+    const subagent = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const parent = buildCodingTools(root).find((tool) => tool.name === "grep")!;
+    for (const grep of [parent, subagent]) {
+      const search = async (pattern: string) => {
+        const block = (await grep.execute("file", { pattern, path: "a.txt" })).content[0];
+        return block?.type === "text" ? block.text : "";
+      };
+      assert.equal(await search("needle"), "a.txt:3: needle");
+      assert.equal(await search("^$"), "a.txt:2: ");
+    }
+    await assert.rejects(
+      subagent.execute("file", { pattern: "needle", path: "credentials.json" }),
+      /credential files is disabled/,
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("subagent grep can be cancelled while it is matching", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-yield-"));
+  try {
+    await fs.writeFile(path.join(root, "dense.txt"), "ab\n".repeat(690_000));
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("stopped by the user")), 50);
+    try {
+      // An absolute anchor makes RE2 test every line, which takes seconds here.
+      await assert.rejects(
+        grep.execute("yield", { pattern: "\\A\\d" }, controller.signal),
+        /stopped by the user/,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("subagent searches release their patterns from the fixed RE2 heap", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-release-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "needle\n");
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    for (let round = 0; round < 600; round++) {
+      const block = (await grep.execute("release", { pattern: "needle|[a-z]{300}x" })).content[0];
+      assert.equal(block?.type === "text" ? block.text : "", "a.txt:1: needle");
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("grep results match a line-by-line RE2 search when blocks of lines are tested first", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-blocks-"));
+  try {
+    const lines = Array.from({ length: 5_000 }, (_, index) =>
+      index % 997 === 0 ? `Mark ${index}` : `filler ${index}`,
+    );
+    await fs.writeFile(path.join(root, "a.txt"), lines.join("\n"));
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const { RE2 } = createRequire(import.meta.url)("re2-wasm") as typeof import("re2-wasm");
+    for (const pattern of [
+      "[M]\\w+ \\d+$",
+      "^[M]",
+      "\\A[M]",
+      "[7]9\\z",
+      "(?-m)^[M]",
+      "(?i)MARK",
+      "[r]\\s[M]",
+      "[^filer\\d ]{3}",
+    ]) {
+      const regex = new RE2(pattern, "u");
+      const expected = lines.flatMap((line, index) =>
+        regex.test(line) ? [`a.txt:${index + 1}: ${line}`] : [],
+      );
+      const block = (await grep.execute("blocks", { pattern })).content[0];
+      assert.equal(
+        block?.type === "text" ? block.text : "",
+        expected.join("\n") || "[no matches]",
+        pattern,
+      );
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });
