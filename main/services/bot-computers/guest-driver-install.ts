@@ -11,7 +11,7 @@
 // - The service keeps the daemon alive only while an "enabled" file exists, so
 //   computer sign-in can stop it without a password (`guestDriverSuspendScript`).
 // - The CLI shape (`serve --socket`, `mcp --embedded --socket`) is cua-driver
-//   0.38.0's documented one.
+//   0.84.1's documented one.
 
 import { quoteRemoteArg } from "../devices/ssh-device-script.js";
 import { CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN } from "../computer-use/binary.js";
