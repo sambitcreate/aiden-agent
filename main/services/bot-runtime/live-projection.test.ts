@@ -38,6 +38,7 @@ import {
   createBotTranscriptCheckpoint,
   createQueuedInputClassifier,
   liveBotActivity,
+  livePartialText,
   liveQueuedInputIds,
   liveQueuedMessages,
   projectBotTranscript,
@@ -4980,5 +4981,165 @@ test("transient connectCardStatus lookup failure is not permanently memoized and
     sub.unsubscribe();
     resolveClosed();
     await projection.close();
+  }
+});
+
+test("quiet-capable turns fold marker-shaped silent lookalikes while direct user turns keep them visible", () => {
+  const assistantRecord = (id: number, text: string) => ({
+    id,
+    kind: "pi.assistant",
+    model: [
+      {
+        role: "assistant",
+        stopReason: "stop",
+        timestamp: id * 100,
+        content: [{ type: "text", text }],
+      },
+    ],
+  });
+  const userRecord = (id: number, text: string, kind = "pi.user", data?: unknown) => ({
+    id,
+    kind,
+    ...(data === undefined ? {} : { data }),
+    model: [{ role: "user", content: [{ type: "text", text }], timestamp: id * 100 }],
+  });
+
+  const entries = [
+    // Routine turns with lookalikes are hidden.
+    {
+      id: 1,
+      kind: "aiden.bot-notice",
+      data: { notice: "routine", label: "Check 1", requestId: "routine:r1:1" },
+    },
+    userRecord(2, "Check inbox"),
+    assistantRecord(3, "[silent]"),
+    {
+      id: 4,
+      kind: "aiden.bot-notice",
+      data: { notice: "routine", label: "Check 2", requestId: "routine:r2:1" },
+    },
+    userRecord(5, "Check calendar"),
+    assistantRecord(6, "[[SILENT]]"),
+    {
+      id: 7,
+      kind: "aiden.bot-notice",
+      data: { notice: "routine", label: "Check 3", requestId: "routine:r3:1" },
+    },
+    userRecord(8, "Check PRs"),
+    assistantRecord(9, "[NO_UPDATE]"),
+    {
+      id: 10,
+      kind: "aiden.bot-notice",
+      data: { notice: "routine", label: "Check 4", requestId: "routine:r4:1" },
+    },
+    userRecord(11, "Check logs"),
+    assistantRecord(12, "(no update)"),
+    {
+      id: 13,
+      kind: "aiden.bot-notice",
+      data: { notice: "routine", label: "Check 5", requestId: "routine:r5:1" },
+    },
+    userRecord(14, "Check alerts"),
+    assistantRecord(15, "[[]]"),
+    // Hidden turn with lookalike is hidden.
+    { id: 16, kind: "aiden.bot-notice", data: { notice: "hidden_input" } },
+    userRecord(17, "Hidden check"),
+    assistantRecord(18, "[NO_UPDATE]"),
+    // Inter-Bot message turn with lookalike is hidden.
+    userRecord(19, "Ping from Scout", "aiden.bot-message-input", {
+      kind: "request",
+      botId: "bot-scout",
+      botName: "Scout",
+      text: "Anything new?",
+    }),
+    assistantRecord(20, "(no update)"),
+    // Peer turn with lookalike is hidden.
+    {
+      id: 21,
+      kind: "aiden.bot-peer-input",
+      data: {
+        peer: {
+          exchangeId: "ex-1",
+          direction: "received",
+          peerBotId: "bot-ops",
+          peerName: "Ops",
+          messageKind: "request",
+        },
+      },
+      model: [{ role: "user", content: [{ type: "text", text: "Check status" }], timestamp: 2100 }],
+    },
+    assistantRecord(22, "[silent]"),
+    // Routine turn with genuine short answer stays visible.
+    {
+      id: 23,
+      kind: "aiden.bot-notice",
+      data: { notice: "routine", label: "Visible check", requestId: "routine:r6:1" },
+    },
+    userRecord(24, "Any reply from Alex?"),
+    assistantRecord(25, "No reply."),
+    // Direct user chat turn keeps lookalike tokens visible, while exact [SILENT] still hides.
+    userRecord(26, "What token did the other bot emit?"),
+    assistantRecord(27, "[NO_UPDATE]"),
+    userRecord(28, "Say nothing"),
+    assistantRecord(29, "[SILENT]"),
+  ];
+
+  const projected = projectBotTranscript(entries as never);
+  assert.deepEqual(
+    projected.map((entry) =>
+      entry.type === "routine"
+        ? `routine:${entry.label}`
+        : entry.type === "user" || entry.type === "assistant"
+          ? `${entry.type}:${entry.text}`
+          : entry.type,
+    ),
+    [
+      "routine:Visible check",
+      "assistant:No reply.",
+      "user:What token did the other bot emit?",
+      "assistant:[NO_UPDATE]",
+    ],
+  );
+});
+
+test("livePartialText holds marker-opener silent prefixes and releases diverging or non-marker partials", () => {
+  const partialFor = (text: string) =>
+    livePartialText({
+      "pi.live": {
+        generation: { message: { content: [{ type: "text", text }] } },
+      },
+    });
+
+  // Held while starting with a marker opener and still matching an allowlisted silent phrase.
+  for (const held of [
+    "[",
+    "[[",
+    "[SIL",
+    "[silent",
+    "[silent]",
+    "[[SILENT]]",
+    "[NO_UP",
+    "[NO_UPDATE]",
+    "(no ",
+    "(no update)",
+    "[[]]",
+    "<!-- ",
+    "<!-- routine_no",
+    "`[SIL",
+  ]) {
+    assert.equal(partialFor(held), null, `expected partial ${JSON.stringify(held)} to be held`);
+  }
+
+  // Released immediately once diverging from silent phrases, lacking a marker opener, or > 32 chars.
+  for (const shown of [
+    "[Done]",
+    "[link](https://example.com)",
+    "[SILENT] extra detail",
+    "No reply.",
+    "No updates today.",
+    "Silent mode is on.",
+    `[${"a".repeat(33)}]`,
+  ]) {
+    assert.equal(partialFor(shown), shown, `expected partial ${JSON.stringify(shown)} to show`);
   }
 });

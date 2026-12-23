@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isSilentReply } from "../../../renderer/shared/bot-live.js";
 import {
   BOT_PEER_LIMITS,
   parseBotPeerId,
@@ -2075,7 +2076,7 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
       reply.requestId === requestId &&
       receipt.responseDigest === reply.digest &&
       reply.text.trim() &&
-      reply.text.trim() !== "[SILENT]"
+      !isSilentReply(reply.text)
     ) {
       await markResult(
         row.id,
@@ -2146,7 +2147,7 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
         reply.requestId === requestId &&
         reply.digest === receipt.responseDigest &&
         reply.text.trim() &&
-        reply.text.trim() !== "[SILENT]";
+        !isSilentReply(reply.text);
       const final = {
         text: verified
           ? root.reply!.text
