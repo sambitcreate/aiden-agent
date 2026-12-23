@@ -466,7 +466,7 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
     }
   }
 
-  // End-to-end through the guest driver, with elements shaped as cua-driver 0.38.0 writes them (no editable flag or
+  // End-to-end through the guest driver, with elements shaped as cua-driver 0.84.1 writes them (no editable flag or
   // state set): Backspace and Delete in an entry, or in a text field holding EditableText content, edit text; on
   // static text, a selectable row or a disabled field they are presses the rules read as deleting.
   const dir = tempHome();
