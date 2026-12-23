@@ -14,7 +14,7 @@ import { formatContextTokenCount, type ChatContextPressureV1 } from "../shared/c
 
 import * as React from "react";
 import { flushSync } from "react-dom";
-import { Button, Input, Text, Textarea } from "./ui-core";
+import { Button, Text, Textarea } from "./ui-core";
 import { AlertDialog, Dialog } from "./ui-overlays";
 import { toast } from "./ui-toast";
 import { ProviderIcon } from "./provider-icon";
@@ -69,8 +69,24 @@ const LazyFollowThroughChips = React.lazy(() =>
 const LazyChatPullRequestsChip = React.lazy(() =>
   import("./chat-pull-requests").then((m) => ({ default: m.ChatPullRequestsChip })),
 );
+const LazyReviewCommentChips = React.lazy(() =>
+  import("./review-comment-chip").then((m) => ({ default: m.ReviewCommentChips })),
+);
 const LazyStartedChatsChip = React.lazy(() =>
   import("./started-chats-chip").then((m) => ({ default: m.StartedChatsChip })),
+);
+const loadSessionDialogBodies = () => import("./composer-session-dialog-bodies");
+const LazyForkTurnDialogBody = React.lazy(() =>
+  loadSessionDialogBodies().then((m) => ({ default: m.ForkTurnDialogBody })),
+);
+const LazySessionDetailsDialogBody = React.lazy(() =>
+  loadSessionDialogBodies().then((m) => ({ default: m.SessionDetailsDialogBody })),
+);
+const LazyRecordedRetryConsentDialog = React.lazy(() =>
+  loadSessionDialogBodies().then((m) => ({ default: m.RecordedRetryConsentDialog })),
+);
+const LazyRenameChatDialogBody = React.lazy(() =>
+  loadSessionDialogBodies().then((m) => ({ default: m.RenameChatDialogBody })),
 );
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { ChatTaskChip } from "./chat-task-chips";
@@ -80,10 +96,6 @@ import { WorkspacePicker, type WorkspaceMenuRequest } from "./workspace-picker";
 import { workspaceChangeBusyReason } from "../lib/workspace-busy";
 import { useVoiceRecorder } from "../lib/use-voice-recorder";
 import { dictationInsertion } from "../lib/dictation-insertion";
-import {
-  GEMINI_RECORDED_RETRY_DESCRIPTION,
-  GEMINI_RECORDED_RETRY_TITLE,
-} from "../lib/gemini-recorded-retry";
 import { attachmentsApi, browserApi, chatsApi } from "../lib/ipc";
 import {
   browserAnnotationAttachments,
@@ -110,6 +122,13 @@ import {
   type GrabbedElementContextV1,
 } from "../shared/browser-element-grab";
 import { GrabbedElementChips } from "./grabbed-element-chip";
+import {
+  materializeReviewCommentDraft,
+  MAX_REVIEW_COMMENTS_PER_MESSAGE,
+  reviewCommentDelivery,
+  reviewCommentFileName,
+  type ReviewCommentContext,
+} from "../lib/review-comment-delivery";
 import { applyDictationDictionary, parseDictationDictionary } from "../shared/dictation-dictionary";
 import {
   useDiscoveredSkills,
@@ -212,9 +231,11 @@ import {
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
   loadComposerDraftGrabbedThumbnails,
+  loadComposerDraftReviewComments,
   markComposerSubmission,
   mergeRestoredGuidance,
   saveComposerDraftGrabbedElements,
+  saveComposerDraftReviewComments,
   saveComposerDraftText,
   settleComposerSubmission,
   subscribeGuidanceRestore,
@@ -509,22 +530,48 @@ function skillSourceLabel(source: SkillSource): string {
   return source === "configured" ? "Configured" : source === "workspace" ? "Workspace" : "Global";
 }
 
+function mergeFailedSendItems<T>(
+  submitted: readonly T[],
+  current: readonly T[],
+  keyOf: (item: T) => string,
+  max: number,
+): T[] {
+  if (submitted.length === 0) return [...current];
+  if (current.length === 0) return [...submitted];
+  const merged: T[] = [];
+  const seen = new Set<string>();
+  for (const item of [...submitted, ...current]) {
+    const key = keyOf(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+    if (merged.length >= max) break;
+  }
+  return merged;
+}
+
 function mergeFailedSendGrabbedElements(
   submitted: readonly GrabbedElementContextV1[],
   current: readonly GrabbedElementContextV1[],
 ): GrabbedElementContextV1[] {
-  if (submitted.length === 0) return [...current];
-  if (current.length === 0) return [...submitted];
-  const merged: GrabbedElementContextV1[] = [];
-  const seen = new Set<string>();
-  for (const element of [...submitted, ...current]) {
-    const key = grabbedElementDedupKey(element);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(element);
-    if (merged.length >= MAX_GRABBED_ELEMENTS_PER_MESSAGE) break;
-  }
-  return merged;
+  return mergeFailedSendItems(
+    submitted,
+    current,
+    grabbedElementDedupKey,
+    MAX_GRABBED_ELEMENTS_PER_MESSAGE,
+  );
+}
+
+function mergeFailedSendReviewComments(
+  submitted: readonly ReviewCommentContext[],
+  current: readonly ReviewCommentContext[],
+): ReviewCommentContext[] {
+  return mergeFailedSendItems(
+    submitted,
+    current,
+    (comment) => comment.id,
+    MAX_REVIEW_COMMENTS_PER_MESSAGE,
+  );
 }
 
 interface ComposerDraftState {
@@ -752,11 +799,16 @@ export const Composer = React.memo(function Composer({
   const [grabbedElements, setGrabbedElements] = React.useState<GrabbedElementContextV1[]>(() =>
     loadComposerDraftGrabbedElements(chatId),
   );
+  const [reviewComments, setReviewComments] = React.useState<ReviewCommentContext[]>(() =>
+    loadComposerDraftReviewComments(chatId),
+  );
   // `@` mentions picked into chips above the text; send writes them first, as `@path`.
   const [mentions, setMentions] = React.useState<ComposerMention[]>([]);
   const attachmentsRef = React.useRef<Attachment[]>([]);
   const grabbedElementsRef = React.useRef<GrabbedElementContextV1[]>(grabbedElements);
   const grabbedElementsRevisionRef = React.useRef(0);
+  const reviewCommentsRef = React.useRef<ReviewCommentContext[]>(reviewComments);
+  const reviewCommentsRevisionRef = React.useRef(0);
   const updateAttachments = React.useCallback((value: React.SetStateAction<Attachment[]>) => {
     const next = typeof value === "function" ? value(attachmentsRef.current) : value;
     attachmentsRef.current = next;
@@ -771,6 +823,15 @@ export const Composer = React.memo(function Composer({
       grabbedElementsRef.current = next;
       setGrabbedElements(next);
       saveComposerDraftGrabbedElements(chatId, next, thumbnails ?? attachmentsRef.current);
+    },
+    [chatId],
+  );
+  const updateReviewComments = React.useCallback(
+    (value: React.SetStateAction<ReviewCommentContext[]>) => {
+      const next = typeof value === "function" ? value(reviewCommentsRef.current) : value;
+      reviewCommentsRef.current = next;
+      setReviewComments(next);
+      saveComposerDraftReviewComments(chatId, next);
     },
     [chatId],
   );
@@ -814,7 +875,8 @@ export const Composer = React.memo(function Composer({
         const hadExistingDraft = Boolean(
           (base ?? draftRef.current.text).trim() ||
           attachmentsRef.current.length > 0 ||
-          grabbedElementsRef.current.length > 0,
+          grabbedElementsRef.current.length > 0 ||
+          reviewCommentsRef.current.length > 0,
         );
         setText((current) => failedSendDraft(restored.text, base ?? current));
         flushComposerDraft(chatId);
@@ -833,6 +895,13 @@ export const Composer = React.memo(function Composer({
             nextAttachments,
           );
         }
+        if (restored.reviewComments && restored.reviewComments.length > 0) {
+          reviewCommentsRevisionRef.current += 1;
+          bumpComposerDraftRevision(chatId);
+          updateReviewComments((current) =>
+            mergeFailedSendReviewComments(restored.reviewComments!, current),
+          );
+        }
         if (restored.selectedSkill) {
           bumpComposerDraftRevision(chatId);
           dispatchSkillSelection({ type: "restore", selected: restored.selectedSkill });
@@ -841,7 +910,14 @@ export const Composer = React.memo(function Composer({
           restoredInputSourceRef.current = restored.inputSource;
         }
       }),
-    [chatId, closeHistoryForExternalUpdate, setText, updateAttachments, updateGrabbedElements],
+    [
+      chatId,
+      closeHistoryForExternalUpdate,
+      setText,
+      updateAttachments,
+      updateGrabbedElements,
+      updateReviewComments,
+    ],
   );
   // Ambient projections (context pressure) follow the draft on a quiet cadence.
   const onDraftChangeRef = React.useRef(onDraftChange);
@@ -849,15 +925,20 @@ export const Composer = React.memo(function Composer({
     onDraftChangeRef.current = onDraftChange;
   }, [onDraftChange]);
   const steerEligible =
-    Boolean(onSteer) && attachments.length === 0 && grabbedElements.length === 0 && !selectedSkill;
+    Boolean(onSteer) &&
+    attachments.length === 0 &&
+    grabbedElements.length === 0 &&
+    reviewComments.length === 0 &&
+    !selectedSkill;
   const busyMode = effectiveBusySendMode(busyChoice ?? busyDefault, steerEligible);
   // A blocked send explains itself beside the composer, not in a toast, and the
-  // hint lasts only while the draft, attachments, grabbed elements, skill, and send mode are unchanged.
+  // hint lasts only while the draft, attachments, grabbed elements, review comments, skill, and send mode are unchanged.
   const [blockedSend, setBlockedSend] = React.useState<{
     reason: string;
     text: string;
     attachments: Attachment[];
     grabbedElements: GrabbedElementContextV1[];
+    reviewComments: ReviewCommentContext[];
     skill: typeof selectedSkill;
     busyMode: typeof busyMode;
     generating: boolean;
@@ -956,6 +1037,26 @@ export const Composer = React.memo(function Composer({
       }
       return true;
     };
+    const receiveReviewComment = (comment: ReviewCommentContext) => {
+      if (firstSendPendingRef.current || sendPendingRef.current || !available()) return false;
+      const result = materializeReviewCommentDraft(comment, reviewCommentsRef.current);
+      if (!result.accepted) {
+        const message =
+          result.reason === "limit"
+            ? `Up to ${MAX_REVIEW_COMMENTS_PER_MESSAGE} review comments per message.`
+            : "This message has reached the review comment size limit.";
+        setAttachmentStatus(message);
+        toast.info(message);
+        return true;
+      }
+      reviewCommentsRevisionRef.current += 1;
+      bumpComposerDraftRevision(chatId);
+      updateReviewComments(result.comments);
+      setAttachmentStatus(
+        `Added review comment for ${reviewCommentFileName(comment.filePath)} ${comment.rangeLabel}.`,
+      );
+      return true;
+    };
     const unregister = browserAnnotationDelivery.register({
       workspaceId: workspace.id,
       chatId,
@@ -974,6 +1075,12 @@ export const Composer = React.memo(function Composer({
       available,
       receive: receiveTerminalContext,
     });
+    const unregisterReviewComment = reviewCommentDelivery.register({
+      workspaceId: workspace.id,
+      chatId,
+      available,
+      receive: receiveReviewComment,
+    });
     const unsubscribe = browserApi.onEvent((event) => {
       if (event.type === "annotation" && event.workspaceId === workspace.id)
         receive(event.annotation);
@@ -982,6 +1089,7 @@ export const Composer = React.memo(function Composer({
       unregister();
       unregisterGrabbedElement();
       unregisterTerminalContext();
+      unregisterReviewComment();
       unsubscribe();
     };
   }, [
@@ -993,6 +1101,7 @@ export const Composer = React.memo(function Composer({
     setText,
     updateAttachments,
     updateGrabbedElements,
+    updateReviewComments,
   ]);
   const attachmentOperationRef = React.useRef(new ComposerAttachmentOperation());
   const attachmentVisionRef = React.useRef(visionSupported);
@@ -1176,11 +1285,21 @@ export const Composer = React.memo(function Composer({
       attachments,
       grabbedElements,
       mentions.length > 0 ||
+        reviewComments.length > 0 ||
         Boolean(selectedSkill) ||
         commentTray !== null ||
         elementChips.length > 0,
     );
-  }, [text, attachments, grabbedElements, mentions, selectedSkill, commentTray, elementChips]);
+  }, [
+    text,
+    attachments,
+    grabbedElements,
+    reviewComments,
+    mentions,
+    selectedSkill,
+    commentTray,
+    elementChips,
+  ]);
   const workspaceIdForChips = workspace?.id;
   React.useLayoutEffect(() => {
     noteDesignElementChipsWorkspace(chatId, workspaceIdForChips);
@@ -1278,6 +1397,7 @@ export const Composer = React.memo(function Composer({
         text.trim().length > 0 ||
         attachments.length > 0 ||
         grabbedElements.length > 0 ||
+        reviewComments.length > 0 ||
         attaching ||
         commentTray !== null ||
         elementChips.length > 0 ||
@@ -1497,6 +1617,7 @@ export const Composer = React.memo(function Composer({
     (text.trim().length > 0 ||
       attachments.length > 0 ||
       grabbedElements.length > 0 ||
+      reviewComments.length > 0 ||
       mentions.length > 0 ||
       commentTray !== null ||
       elementChips.length > 0) &&
@@ -1527,7 +1648,10 @@ export const Composer = React.memo(function Composer({
     [skillCatalog.data, slashCommands, slashSessionKind, slashSessionQuery],
   );
   const hasAttachmentsOrSelectedSkill =
-    attachments.length > 0 || grabbedElements.length > 0 || Boolean(selectedSkill);
+    attachments.length > 0 ||
+    grabbedElements.length > 0 ||
+    reviewComments.length > 0 ||
+    Boolean(selectedSkill);
   const hasPayloadAfterSlashToken = slashSession
     ? Boolean(consumeSlashToken(text, slashSession).trim()) || hasAttachmentsOrSelectedSkill
     : false;
@@ -1682,6 +1806,7 @@ export const Composer = React.memo(function Composer({
     setMentionDismissedAt(null);
     setAttachments([]);
     setGrabbedElements(loadComposerDraftGrabbedElements(chatId));
+    setReviewComments(loadComposerDraftReviewComments(chatId));
     setMentions([]);
     dispatchSkillSelection({ type: "remove" });
     setBlockedSend(null);
@@ -1723,6 +1848,7 @@ export const Composer = React.memo(function Composer({
     cancelPermissionFocusRaf();
     attachmentsRef.current = [];
     grabbedElementsRef.current = loadComposerDraftGrabbedElements(chatId);
+    reviewCommentsRef.current = loadComposerDraftReviewComments(chatId);
     selectionRef.current = { start: 0, end: 0 };
     dictationAnchorRef.current = null;
     sendPendingRef.current = false;
@@ -1735,6 +1861,7 @@ export const Composer = React.memo(function Composer({
     textRevisionRef.current += 1;
     attachmentRevisionRef.current += 1;
     grabbedElementsRevisionRef.current += 1;
+    reviewCommentsRevisionRef.current += 1;
   }, [cancelHistoryCaretRaf, cancelPermissionFocusRaf, chatId, restoredText]);
   const mentionTrigger = React.useMemo(() => {
     if (
@@ -2078,6 +2205,7 @@ export const Composer = React.memo(function Composer({
        */
       draftAttachments?: Attachment[];
       grabbedElements?: GrabbedElementContextV1[];
+      reviewComments?: ReviewCommentContext[];
       selectedSkill?: SelectedSkillInvocation;
       skillRevision: number;
       visualize?: boolean;
@@ -2115,6 +2243,7 @@ export const Composer = React.memo(function Composer({
       const submittedInputSource =
         payload.attachments.length === 0 &&
         (payload.grabbedElements?.length ?? 0) === 0 &&
+        (payload.reviewComments?.length ?? 0) === 0 &&
         !payload.selectedSkill &&
         (payload.mentions?.length ?? 0) === 0 &&
         !payload.hasDesignContext
@@ -2128,6 +2257,7 @@ export const Composer = React.memo(function Composer({
         bumpComposerDraftRevision(chatId);
       }
       const submittedGrabbedElements = payload.grabbedElements ?? [];
+      const submittedReviewComments = payload.reviewComments ?? [];
       const optimisticTextRevision = textRevisionRef.current;
       attachmentRevisionRef.current += 1;
       const optimisticAttachmentRevision = attachmentRevisionRef.current;
@@ -2135,6 +2265,9 @@ export const Composer = React.memo(function Composer({
       grabbedElementsRevisionRef.current += 1;
       const optimisticGrabbedRevision = grabbedElementsRevisionRef.current;
       updateGrabbedElements([], []);
+      reviewCommentsRevisionRef.current += 1;
+      const optimisticReviewCommentsRevision = reviewCommentsRevisionRef.current;
+      updateReviewComments([]);
       const optimisticSkillRevision = payload.skillRevision + 1;
       dispatchSkillSelection({
         type: "send-started",
@@ -2203,6 +2336,15 @@ export const Composer = React.memo(function Composer({
             chatId,
             failedSendDraft(payload.draftText, loadComposerDraft(chatId).text),
           );
+          if (submittedReviewComments.length > 0) {
+            saveComposerDraftReviewComments(
+              chatId,
+              mergeFailedSendReviewComments(
+                submittedReviewComments,
+                loadComposerDraftReviewComments(chatId),
+              ),
+            );
+          }
           throw error;
         }
         // Keep the submitted text after a rejected or uncertain acknowledgment.
@@ -2246,6 +2388,21 @@ export const Composer = React.memo(function Composer({
             updateGrabbedElements(restoredGrabbed, finalAttachments);
           }
         }
+        if (submittedReviewComments.length > 0) {
+          const currentReviewComments = reviewCommentsRef.current;
+          const restoredReviewComments = mergeFailedSendReviewComments(
+            submittedReviewComments,
+            currentReviewComments,
+          );
+          if (
+            reviewCommentsRevisionRef.current === optimisticReviewCommentsRevision ||
+            restoredReviewComments.length !== currentReviewComments.length
+          ) {
+            reviewCommentsRevisionRef.current += 1;
+            bumpComposerDraftRevision(chatId);
+            updateReviewComments(restoredReviewComments);
+          }
+        }
         // Chips, not `@path` text: as text the `@` would reopen the picker.
         if (submittedMentions.length) {
           setMentions((current) => current.reduce(addMention, [...submittedMentions]));
@@ -2279,6 +2436,7 @@ export const Composer = React.memo(function Composer({
       setText,
       updateAttachments,
       updateGrabbedElements,
+      updateReviewComments,
     ],
   );
 
@@ -2483,10 +2641,13 @@ export const Composer = React.memo(function Composer({
           }
           if (
             instruction === "btw" &&
-            (attachments.length > 0 || grabbedElements.length > 0 || selectedSkill)
+            (attachments.length > 0 ||
+              grabbedElements.length > 0 ||
+              reviewComments.length > 0 ||
+              selectedSkill)
           ) {
             toast.info(
-              "Remove attachments, browser elements, and the selected skill before asking a side question.",
+              "Remove attachments, review comments, browser elements, and the selected skill before asking a side question.",
             );
             return false;
           }
@@ -3001,11 +3162,24 @@ export const Composer = React.memo(function Composer({
     setAttachmentStatus(`Removed ${removed.label}.`);
   };
 
+  const removeReviewComment = (id: string) => {
+    if (firstSendPendingRef.current) return;
+    const removed = reviewCommentsRef.current.find((comment) => comment.id === id);
+    if (!removed) return;
+    reviewCommentsRevisionRef.current += 1;
+    bumpComposerDraftRevision(chatId);
+    updateReviewComments((current) => current.filter((comment) => comment.id !== id));
+    setAttachmentStatus(
+      `Removed review comment for ${reviewCommentFileName(removed.filePath)} ${removed.rangeLabel}.`,
+    );
+  };
+
   const sendBlockedReason =
     blockedSend &&
     blockedSend.text === text &&
     blockedSend.attachments === attachments &&
     blockedSend.grabbedElements === grabbedElements &&
+    blockedSend.reviewComments === reviewComments &&
     blockedSend.skill === selectedSkill &&
     blockedSend.busyMode === busyMode &&
     blockedSend.generating === isGenerating &&
@@ -3018,6 +3192,7 @@ export const Composer = React.memo(function Composer({
       text,
       attachments,
       grabbedElements,
+      reviewComments,
       skill: selectedSkill,
       busyMode,
       generating: isGenerating,
@@ -3051,6 +3226,7 @@ export const Composer = React.memo(function Composer({
       (!trimmed &&
         attachments.length === 0 &&
         grabbedElements.length === 0 &&
+        reviewComments.length === 0 &&
         !commentTray &&
         elementChips.length === 0) ||
       !submissionAllowed
@@ -3090,10 +3266,13 @@ export const Composer = React.memo(function Composer({
     const mode = isGenerating ? (busyModeOverride ?? busyMode) : queueing ? "queue" : undefined;
     if (
       mode === "steer" &&
-      (attachments.length > 0 || grabbedElements.length > 0 || selectedSkill)
+      (attachments.length > 0 ||
+        grabbedElements.length > 0 ||
+        reviewComments.length > 0 ||
+        selectedSkill)
     ) {
       blockSend(
-        "Steer accepts text only. Remove attachments, browser elements, and the selected skill first.",
+        "Steer accepts text only. Remove attachments, review comments, browser elements, and the selected skill first.",
       );
       return;
     }
@@ -3157,12 +3336,21 @@ export const Composer = React.memo(function Composer({
         sendText = emptyDesignChipsSentence(peekedChips.chips);
       }
     }
+    if (reviewComments.length > 0) {
+      const { appendReviewCommentsToPrompt } = await import("../lib/review-comment-context");
+      sendText = appendReviewCommentsToPrompt(sendText, reviewComments);
+      if (new TextEncoder().encode(sendText).byteLength > MAX_CHAT_MESSAGE_CONTENT_BYTES) {
+        blockSend("Message text exceeds the 1 MB limit.");
+        return;
+      }
+    }
     if (
       !trayComments &&
       !peekedChips &&
       !trimmed &&
       attachments.length === 0 &&
-      grabbedElements.length === 0
+      grabbedElements.length === 0 &&
+      reviewComments.length === 0
     ) {
       return;
     }
@@ -3198,6 +3386,7 @@ export const Composer = React.memo(function Composer({
         // The design attachments belong to this send, not the draft (S144).
         draftAttachments: attachments,
         grabbedElements,
+        reviewComments,
         selectedSkill,
         skillRevision: skillSelection.revision,
         mode,
@@ -3224,11 +3413,11 @@ export const Composer = React.memo(function Composer({
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const plainKey = !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
-    // Backspace at the very start of the text takes the last chip, whole (mentions first, then grabbed elements).
+    // Backspace at the very start of the text takes the last chip, whole (mentions first, then grabbed elements, then review comments).
     if (
       event.key === "Backspace" &&
       plainKey &&
-      (mentions.length > 0 || grabbedElements.length > 0) &&
+      (mentions.length > 0 || grabbedElements.length > 0 || reviewComments.length > 0) &&
       !isComposingKey(event) &&
       !event.currentTarget.readOnly &&
       event.currentTarget.selectionStart === 0 &&
@@ -3237,8 +3426,10 @@ export const Composer = React.memo(function Composer({
       event.preventDefault();
       if (mentions.length > 0) {
         removeMention(mentions[mentions.length - 1]!.path);
-      } else {
+      } else if (grabbedElements.length > 0) {
         removeGrabbedElement(grabbedElements[grabbedElements.length - 1]!.id);
+      } else {
+        removeReviewComment(reviewComments[reviewComments.length - 1]!.id);
       }
       return;
     }
@@ -3402,6 +3593,7 @@ export const Composer = React.memo(function Composer({
       text === "" &&
       attachments.length === 0 &&
       grabbedElements.length === 0 &&
+      reviewComments.length === 0 &&
       mentions.length === 0 &&
       !selectedSkill &&
       commentTray === null &&
@@ -3427,6 +3619,7 @@ export const Composer = React.memo(function Composer({
           !text.trim() &&
           attachments.length === 0 &&
           grabbedElements.length === 0 &&
+          reviewComments.length === 0 &&
           mentions.length === 0 &&
           !selectedSkill,
       })
@@ -3872,6 +4065,18 @@ export const Composer = React.memo(function Composer({
                 requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
               }}
             />
+            {reviewComments.length > 0 ? (
+              <React.Suspense fallback={null}>
+                <LazyReviewCommentChips
+                  comments={reviewComments}
+                  disabled={composerInputLocked}
+                  onRemove={(id) => {
+                    removeReviewComment(id);
+                    requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+                  }}
+                />
+              </React.Suspense>
+            ) : null}
             {elementChipsLive && elementChips.length > 0 ? (
               <React.Suspense fallback={null}>
                 <DesignElementChips
@@ -3920,6 +4125,7 @@ export const Composer = React.memo(function Composer({
               data-message-draft={
                 attachments.length > 0 ||
                 grabbedElements.length > 0 ||
+                reviewComments.length > 0 ||
                 mentions.length > 0 ||
                 selectedSkill
                   ? "attached"
@@ -4473,17 +4679,16 @@ export const Composer = React.memo(function Composer({
           </div>
         </div>
       </div>
-      <AlertDialog
-        open={voice.awaitingRecordedRetryConsent}
-        onOpenChange={(open) => {
-          if (!open) voice.resolveRecordedRetryConsent(false);
-        }}
-        title={GEMINI_RECORDED_RETRY_TITLE}
-        description={GEMINI_RECORDED_RETRY_DESCRIPTION}
-        confirmLabel="Retry with recording"
-        returnFocus={() => inputRef?.current ?? null}
-        onConfirm={() => voice.resolveRecordedRetryConsent(true)}
-      />
+      {voice.awaitingRecordedRetryConsent ? (
+        <React.Suspense fallback={null}>
+          <LazyRecordedRetryConsentDialog
+            open={voice.awaitingRecordedRetryConsent}
+            confirmLabel="Retry with recording"
+            returnFocus={() => inputRef?.current ?? null}
+            onResolve={(approved) => voice.resolveRecordedRetryConsent(approved)}
+          />
+        </React.Suspense>
+      ) : null}
       <Dialog
         open={renameDialogOpen}
         onOpenChange={setRenameDialogOpen}
@@ -4495,19 +4700,15 @@ export const Composer = React.memo(function Composer({
         returnFocus={() => inputRef?.current ?? null}
         onConfirm={saveRename}
       >
-        <Input
-          value={renameTitle}
-          onChange={(event) => setRenameTitle(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void saveRename();
-            }
-          }}
-          maxLength={120}
-          autoFocus
-          aria-label="Chat title"
-        />
+        {renameDialogOpen ? (
+          <React.Suspense fallback={null}>
+            <LazyRenameChatDialogBody
+              renameTitle={renameTitle}
+              onRenameTitleChange={setRenameTitle}
+              onSaveRename={() => void saveRename()}
+            />
+          </React.Suspense>
+        ) : null}
       </Dialog>
       <Dialog
         open={forkDialogVisible}
@@ -4526,88 +4727,23 @@ export const Composer = React.memo(function Composer({
         returnFocus={() => inputRef?.current ?? null}
       >
         {forkDialogVisible ? (
-          <>
-            <Input
-              value={forkQuery}
-              onChange={(event) =>
-                setForkQuery(event.target.value.slice(0, MAX_FORK_QUERY_CODE_UNITS))
-              }
-              maxLength={MAX_FORK_QUERY_CODE_UNITS}
-              placeholder="Search completed turns"
-              aria-label="Search completed turns"
-              autoFocus
+          <React.Suspense fallback={null}>
+            <LazyForkTurnDialogBody
+              forkQuery={forkQuery}
+              maxForkQueryCodeUnits={MAX_FORK_QUERY_CODE_UNITS}
+              visibleForkTurns={visibleForkTurns}
+              completedForkTurnsCount={completedForkTurns.length}
+              sessionCommandBusy={sessionCommandBusy}
+              forkSummaryTurnIds={forkSummaryTurnIds}
+              onForkQueryChange={setForkQuery}
+              onForkFromTurn={(messageId, mode) => void forkFromTurn(messageId, mode)}
+              onForkWithSummary={(turnId) => {
+                setForkDialogOpen(false);
+                setForkQuery("");
+                onForkWithSummary?.(turnId, "after");
+              }}
             />
-            <Text
-              variant="small"
-              color="tertiary"
-              className="mb-2 mt-2"
-              role="status"
-              aria-live="polite"
-            >
-              {visibleForkTurns.length === completedForkTurns.length
-                ? `${completedForkTurns.length} completed ${completedForkTurns.length === 1 ? "turn" : "turns"}`
-                : `${visibleForkTurns.length} shown · search by text or turn number`}
-            </Text>
-            <ul className="flex flex-col gap-1" aria-label="Completed turns">
-              {visibleForkTurns.length > 0 ? (
-                visibleForkTurns.map((turn) => (
-                  <li key={turn.id} className="flex items-center gap-1">
-                    <Button
-                      variant="transparent"
-                      className="h-auto min-h-11 min-w-0 flex-1 justify-start px-3 py-2 text-left"
-                      disabled={sessionCommandBusy}
-                      onClick={() => void forkFromTurn(turn.id)}
-                    >
-                      <span className="min-w-0">
-                        <span className="block truncate text-small-strong">
-                          Turn {turn.turnNumber}: {turn.label}
-                        </span>
-                        <span className="block text-small text-tertiary">
-                          Completed {new Date(turn.createdAt).toLocaleString()}
-                        </span>
-                      </span>
-                    </Button>
-                    {turn.userMessageId ? (
-                      <Button
-                        variant="transparent"
-                        size="small"
-                        className="shrink-0"
-                        disabled={sessionCommandBusy}
-                        aria-label={`Edit turn ${turn.turnNumber} prompt in a fork`}
-                        onClick={() => void forkFromTurn(turn.userMessageId!, "before")}
-                      >
-                        Edit in fork
-                      </Button>
-                    ) : null}
-                    {forkSummaryTurnIds?.has(turn.id) ? (
-                      <Button
-                        variant="transparent"
-                        size="small"
-                        className="shrink-0"
-                        disabled={sessionCommandBusy}
-                        aria-label={`Fork from turn ${turn.turnNumber} with a summary of what followed`}
-                        onClick={() => {
-                          setForkDialogOpen(false);
-                          setForkQuery("");
-                          onForkWithSummary?.(turn.id, "after");
-                        }}
-                      >
-                        With summary…
-                      </Button>
-                    ) : null}
-                  </li>
-                ))
-              ) : (
-                <li>
-                  <Text variant="small" color="secondary">
-                    {forkQuery.trim()
-                      ? "No completed turns match that search."
-                      : "This chat does not have a completed assistant turn yet."}
-                  </Text>
-                </li>
-              )}
-            </ul>
-          </>
+          </React.Suspense>
         ) : null}
       </Dialog>
       <Dialog
@@ -4619,35 +4755,9 @@ export const Composer = React.memo(function Composer({
         returnFocus={() => inputRef?.current ?? null}
       >
         {sessionDialogOpen && sessionChat ? (
-          <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-x-4 gap-y-2 text-small">
-            <dt className="text-tertiary">Title</dt>
-            <dd className="min-w-0 break-words text-primary">{sessionChat.title}</dd>
-            <dt className="text-tertiary">Workspace</dt>
-            <dd className="min-w-0 break-words text-primary">
-              {workspace?.name ?? sessionChat.workspaceId ?? "Default"}
-            </dd>
-            <dt className="text-tertiary">Provider</dt>
-            <dd className="min-w-0 break-words text-primary">
-              {sessionChat.providerId ?? "Not stored"}
-            </dd>
-            <dt className="text-tertiary">Model</dt>
-            <dd className="min-w-0 break-words text-primary">
-              {sessionChat.model ?? "Not stored"}
-            </dd>
-            <dt className="text-tertiary">Messages</dt>
-            <dd className="text-primary">{sessionChat.messages.length}</dd>
-            <dt className="text-tertiary">Attachments</dt>
-            <dd className="text-primary">
-              {sessionChat.messages.reduce(
-                (count, message) => count + (message.attachments?.length ?? 0),
-                0,
-              )}
-            </dd>
-            <dt className="text-tertiary">Created</dt>
-            <dd className="text-primary">{new Date(sessionChat.createdAt).toLocaleString()}</dd>
-            <dt className="text-tertiary">Last updated</dt>
-            <dd className="text-primary">{new Date(sessionChat.updatedAt).toLocaleString()}</dd>
-          </dl>
+          <React.Suspense fallback={null}>
+            <LazySessionDetailsDialogBody sessionChat={sessionChat} workspace={workspace} />
+          </React.Suspense>
         ) : null}
       </Dialog>
       <Dialog

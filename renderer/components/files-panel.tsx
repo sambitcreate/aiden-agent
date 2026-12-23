@@ -11,11 +11,18 @@ import {
   FolderOpen,
   Globe,
   Link2,
+  MessageSquarePlus,
   RefreshCw,
   Save,
   WrapText,
 } from "lucide-react";
-import { AlertDialog, Button, Callout, EmptyState, Text, toast } from "./ui";
+import { AlertDialog, Button, Callout, EmptyState, Input, Text, toast } from "./ui";
+import {
+  buildFileReviewComment,
+  formatReviewCommentRangeLabel,
+  REVIEW_COMMENT_UNAVAILABLE,
+  reviewCommentDelivery,
+} from "../lib/review-comment-context";
 import { ListSearchField } from "./list-search-field";
 import { browserApi, onNotification, workspacesApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
@@ -493,7 +500,23 @@ function FilesEditorPane({
   const [saved, setSaved] = React.useState(false);
   const [openingBrowser, setOpeningBrowser] = React.useState(false);
   const [wrap, setWrap] = React.useState(false);
-  const gutterRef = React.useRef<HTMLPreElement>(null);
+  const [commentDraft, setCommentDraft] = React.useState<{
+    path: string;
+    anchorLine: number;
+    startLine: number;
+    endLine: number;
+    comment: string;
+  } | null>(null);
+  const [textSelectionRange, setTextSelectionRange] = React.useState<{
+    path: string;
+    startLine: number;
+    endLine: number;
+  } | null>(null);
+  const [commentedRanges, setCommentedRanges] = React.useState<
+    Array<{ path: string; startLine: number; endLine: number }>
+  >([]);
+  const gutterRef = React.useRef<HTMLDivElement>(null);
+  const commentInputRef = React.useRef<HTMLInputElement>(null);
   const alertReturnFocusRef = React.useRef<HTMLElement | null>(null);
   const loadRequestRef = React.useRef(0);
   const saveRequestRef = React.useRef(0);
@@ -731,6 +754,138 @@ function FilesEditorPane({
 
   const lineCount = countTextLines(draft);
   const lineNumbers = React.useMemo(() => formatLineNumbers(lineCount), [lineCount]);
+  const activeComment =
+    commentDraft && selectedPath && commentDraft.path === selectedPath
+      ? {
+          ...commentDraft,
+          startLine: Math.max(1, Math.min(commentDraft.startLine, lineCount)),
+          endLine: Math.max(
+            Math.max(1, Math.min(commentDraft.startLine, lineCount)),
+            Math.min(commentDraft.endLine, lineCount),
+          ),
+        }
+      : null;
+  const activeCommentRangeLabel = activeComment
+    ? formatReviewCommentRangeLabel(activeComment.startLine, activeComment.endLine)
+    : "";
+  const activeTextSelection =
+    textSelectionRange && selectedPath && textSelectionRange.path === selectedPath
+      ? textSelectionRange
+      : null;
+
+  const syncTextareaSelection = React.useCallback(
+    (textarea: HTMLTextAreaElement) => {
+      if (!selectedPath) return;
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? start;
+      if (start === end) {
+        setTextSelectionRange((current) => (current ? null : current));
+        return;
+      }
+      const normalizedStart = Math.min(start, end);
+      const normalizedEnd = Math.max(start, end);
+      const effectiveEnd =
+        normalizedEnd > normalizedStart && textarea.value[normalizedEnd - 1] === "\n"
+          ? normalizedEnd - 1
+          : normalizedEnd;
+      const startLine = textarea.value.slice(0, normalizedStart).split("\n").length;
+      const endLine = textarea.value.slice(0, effectiveEnd).split("\n").length;
+      setTextSelectionRange({
+        path: selectedPath,
+        startLine: Math.max(1, startLine),
+        endLine: Math.max(1, endLine),
+      });
+    },
+    [selectedPath],
+  );
+
+  const handleGutterLineClick = React.useCallback(
+    (lineNumber: number, shiftKey: boolean) => {
+      if (!selectedPath || !documentState.data || interactionBlocked) return;
+      setCommentDraft((current) => {
+        if (shiftKey && current && current.path === selectedPath) {
+          return {
+            ...current,
+            startLine: Math.min(current.anchorLine, lineNumber),
+            endLine: Math.max(current.anchorLine, lineNumber),
+          };
+        }
+        return {
+          path: selectedPath,
+          anchorLine: lineNumber,
+          startLine: lineNumber,
+          endLine: lineNumber,
+          comment: current && current.path === selectedPath ? current.comment : "",
+        };
+      });
+      requestAnimationFrame(() => commentInputRef.current?.focus({ preventScroll: true }));
+    },
+    [documentState.data, interactionBlocked, selectedPath],
+  );
+
+  const openCommentFromSelection = React.useCallback(() => {
+    if (!selectedPath || !documentState.data || interactionBlocked) return;
+    let range = activeTextSelection;
+    if (!range && textareaRef.current) {
+      const textarea = textareaRef.current;
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? start;
+      const normalizedStart = Math.min(start, end);
+      const normalizedEnd = Math.max(start, end);
+      const effectiveEnd =
+        normalizedEnd > normalizedStart && textarea.value[normalizedEnd - 1] === "\n"
+          ? normalizedEnd - 1
+          : normalizedEnd;
+      range = {
+        path: selectedPath,
+        startLine: Math.max(1, textarea.value.slice(0, normalizedStart).split("\n").length),
+        endLine: Math.max(1, textarea.value.slice(0, effectiveEnd).split("\n").length),
+      };
+    }
+    const startLine = range?.startLine ?? 1;
+    const endLine = range?.endLine ?? startLine;
+    setCommentDraft({
+      path: selectedPath,
+      anchorLine: startLine,
+      startLine,
+      endLine,
+      comment: activeComment?.comment ?? "",
+    });
+    requestAnimationFrame(() => commentInputRef.current?.focus({ preventScroll: true }));
+  }, [
+    activeComment?.comment,
+    activeTextSelection,
+    documentState.data,
+    interactionBlocked,
+    selectedPath,
+    textareaRef,
+  ]);
+
+  const handleCancelComment = React.useCallback(() => {
+    setCommentDraft(null);
+  }, []);
+
+  const handleSubmitComment = React.useCallback(() => {
+    if (!workspaceId || !selectedPath || !activeComment) return;
+    const payload = buildFileReviewComment({
+      id: crypto.randomUUID(),
+      filePath: selectedPath,
+      content: draftRef.current,
+      startLine: activeComment.startLine,
+      endLine: activeComment.endLine,
+      comment: activeComment.comment,
+    });
+    const recipient = reviewCommentDelivery.capture(workspaceId);
+    if (!recipient || !recipient.deliver(payload)) {
+      toast.info(REVIEW_COMMENT_UNAVAILABLE);
+      return;
+    }
+    setCommentedRanges((current) => [
+      ...current,
+      { path: selectedPath, startLine: activeComment.startLine, endLine: activeComment.endLine },
+    ]);
+    setCommentDraft(null);
+  }, [activeComment, selectedPath, workspaceId]);
 
   return (
     <>
@@ -815,6 +970,20 @@ function FilesEditorPane({
                   <Globe />
                 </Button>
               ) : null}
+              <Button
+                variant="transparent"
+                size="small"
+                onClick={openCommentFromSelection}
+                disabled={!documentState.data || interactionBlocked || !workspaceId}
+                aria-label="Comment on selection"
+                title={
+                  activeTextSelection
+                    ? `Comment on ${formatReviewCommentRangeLabel(activeTextSelection.startLine, activeTextSelection.endLine)}`
+                    : "Comment on selected lines"
+                }
+              >
+                <MessageSquarePlus /> Comment on selection
+              </Button>
               <Button
                 variant="transparent"
                 size="small"
@@ -907,58 +1076,148 @@ function FilesEditorPane({
                   ) : null}
                 </div>
               ) : documentState.data ? (
-                <div
-                  className={cn(
-                    "code-font-sized grid h-full min-h-0 overflow-hidden bg-background font-mono leading-5",
-                    wrap ? "grid-cols-1" : "grid-cols-[auto_minmax(0,1fr)]",
-                  )}
-                >
-                  <pre
-                    ref={gutterRef}
-                    aria-hidden="true"
+                <div className="flex h-full min-h-0 flex-col">
+                  <div
                     className={cn(
-                      "m-0 min-w-10 overflow-hidden border-r border-separator bg-well px-2 py-3 text-right tabular-nums text-tertiary select-none",
-                      wrap && "hidden",
+                      "code-font-sized grid min-h-0 flex-1 overflow-hidden bg-background font-mono leading-5",
+                      wrap ? "grid-cols-1" : "grid-cols-[auto_minmax(0,1fr)]",
                     )}
                   >
-                    {lineNumbers}
-                  </pre>
-                  <textarea
-                    data-command-scope="fileEditor"
-                    ref={textareaRef}
-                    value={draft}
-                    onChange={(event) => {
-                      if (interactionBlocked) return;
-                      const nextDraft = event.target.value;
-                      draftRef.current = nextDraft;
-                      onEditorStateChange?.(
-                        {
-                          workspaceId: reportedWorkspaceId,
-                          path: selectedPath,
-                          dirty: Boolean(
-                            documentState.data && nextDraft !== documentState.data.content,
-                          ),
-                          saving,
-                        },
-                        { touch: true },
-                      );
-                      setDraft(nextDraft);
-                      setSaveError((current) =>
-                        current?.code === "changed_on_disk" ? current : null,
-                      );
-                      setSaved(false);
-                    }}
-                    onScroll={(event) => {
-                      if (gutterRef.current)
-                        gutterRef.current.scrollTop = event.currentTarget.scrollTop;
-                    }}
-                    aria-label={`Edit ${selectedPath}`}
-                    aria-readonly={saving || interactionBlocked}
-                    readOnly={saving || interactionBlocked}
-                    wrap={wrap ? "soft" : "off"}
-                    spellCheck={false}
-                    className="h-full min-h-0 w-full resize-none overflow-auto border-0 bg-transparent p-3 text-primary outline-none select-text"
-                  />
+                    <div
+                      ref={gutterRef}
+                      data-file-editor-gutter=""
+                      className={cn(
+                        "min-w-10 overflow-hidden border-r border-separator bg-well py-3 text-right tabular-nums text-tertiary select-none",
+                        wrap && "hidden",
+                      )}
+                    >
+                      {lineCount <= 5_000 ? (
+                        Array.from({ length: lineCount }, (_, index) => {
+                          const lineNumber = index + 1;
+                          const isSelected = Boolean(
+                            activeComment &&
+                            lineNumber >= activeComment.startLine &&
+                            lineNumber <= activeComment.endLine,
+                          );
+                          const isCommented = commentedRanges.some(
+                            (range) =>
+                              range.path === selectedPath &&
+                              lineNumber >= range.startLine &&
+                              lineNumber <= range.endLine,
+                          );
+                          return (
+                            <button
+                              key={lineNumber}
+                              type="button"
+                              data-file-gutter-line={lineNumber}
+                              data-file-gutter-selected={isSelected ? "true" : undefined}
+                              aria-label={`Select line ${lineNumber}`}
+                              onClick={(event) => handleGutterLineClick(lineNumber, event.shiftKey)}
+                              className={cn(
+                                "block h-5 w-full cursor-pointer border-0 bg-transparent px-2 text-right font-mono leading-5 outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
+                                isSelected &&
+                                  "bg-status-accent-surface font-medium text-status-accent",
+                                !isSelected &&
+                                  isCommented &&
+                                  "bg-status-accent-surface/50 text-accent-text",
+                              )}
+                            >
+                              {lineNumber}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <pre aria-hidden="true" className="m-0 px-2">
+                          {lineNumbers}
+                        </pre>
+                      )}
+                    </div>
+                    <textarea
+                      data-command-scope="fileEditor"
+                      ref={textareaRef}
+                      value={draft}
+                      onChange={(event) => {
+                        if (interactionBlocked) return;
+                        const nextDraft = event.target.value;
+                        draftRef.current = nextDraft;
+                        onEditorStateChange?.(
+                          {
+                            workspaceId: reportedWorkspaceId,
+                            path: selectedPath,
+                            dirty: Boolean(
+                              documentState.data && nextDraft !== documentState.data.content,
+                            ),
+                            saving,
+                          },
+                          { touch: true },
+                        );
+                        setDraft(nextDraft);
+                        setSaveError((current) =>
+                          current?.code === "changed_on_disk" ? current : null,
+                        );
+                        setSaved(false);
+                      }}
+                      onSelect={(event) => syncTextareaSelection(event.currentTarget)}
+                      onKeyUp={(event) => syncTextareaSelection(event.currentTarget)}
+                      onMouseUp={(event) => syncTextareaSelection(event.currentTarget)}
+                      onScroll={(event) => {
+                        if (gutterRef.current)
+                          gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+                      }}
+                      aria-label={`Edit ${selectedPath}`}
+                      aria-readonly={saving || interactionBlocked}
+                      readOnly={saving || interactionBlocked}
+                      wrap={wrap ? "soft" : "off"}
+                      spellCheck={false}
+                      className="h-full min-h-0 w-full resize-none overflow-auto border-0 bg-transparent p-3 text-primary outline-none select-text"
+                    />
+                  </div>
+                  {activeComment ? (
+                    <div
+                      data-file-comment-inline-popover=""
+                      className="shrink-0 border-t border-separator bg-well/70 px-3 py-2.5"
+                    >
+                      <div className="max-w-lg rounded-popover bg-popover p-3 shadow-popover">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <Text variant="small" color="secondary">
+                            Comment on{" "}
+                            <span className="font-mono font-medium text-accent-text">
+                              {activeCommentRangeLabel}
+                            </span>
+                          </Text>
+                        </div>
+                        <Input
+                          ref={commentInputRef}
+                          value={activeComment.comment}
+                          onChange={(event) =>
+                            setCommentDraft((current) =>
+                              current ? { ...current, comment: event.target.value } : current,
+                            )
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.shiftKey) {
+                              event.preventDefault();
+                              handleSubmitComment();
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              handleCancelComment();
+                            }
+                          }}
+                          placeholder="Add a comment for Aiden (optional)…"
+                          aria-label={`Review comment for ${activeCommentRangeLabel}`}
+                          className="w-full"
+                        />
+                        <div className="mt-2.5 flex items-center justify-end gap-2">
+                          <Button variant="transparent" size="small" onClick={handleCancelComment}>
+                            Cancel
+                          </Button>
+                          <Button variant="filled" size="small" onClick={handleSubmitComment}>
+                            Add to chat
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>

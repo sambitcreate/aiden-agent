@@ -228,3 +228,77 @@ test("typing in the file editor updates draft state without rebuilding or cleari
   assert.ok(await screen.findByText("Edited"));
   assert.ok(screen.getByRole("button", { name: "a.ts" }));
 });
+
+test("FilesPanel supports gutter line-range selection and Comment on selection delivery without breaking editing", async () => {
+  const { reviewCommentDelivery } = await import("../lib/review-comment-context");
+  const received: Array<{
+    source: string;
+    filePath: string;
+    rangeLabel: string;
+    comment: string;
+    excerpt: string;
+    fenceLanguage: string;
+  }> = [];
+  const unregister = reviewCommentDelivery.register({
+    workspaceId: WORKSPACE.id,
+    chatId: "chat-files",
+    available: () => true,
+    receive: (payload) => {
+      received.push(payload);
+      return true;
+    },
+  });
+
+  try {
+    installBotTestIpc({
+      "workspaces:files": () => index(entry("src/helper.ts", "file")),
+      "workspaces:readFile": (_wsId, path) => ({
+        path,
+        content: "const one = 1;\nconst two = 2;\nconst three = 3;\nconst four = 4;",
+        size: 62,
+        modifiedAt: 0,
+        version: "v1",
+      }),
+    });
+
+    render(panel({ requestedPath: "src/helper.ts", requestedPathKey: 1 }));
+    const editor = (await screen.findByRole("textbox", {
+      name: "Edit src/helper.ts",
+    })) as HTMLTextAreaElement;
+
+    // 1. Gutter click + shift-click range selection
+    fireEvent.click(screen.getByRole("button", { name: "Select line 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select line 3" }), { shiftKey: true });
+    assert.ok(screen.getByText("L2-L3"));
+
+    const noteInput = screen.getByRole("textbox", { name: "Review comment for L2-L3" });
+    fireEvent.change(noteInput, { target: { value: "Combine these constants" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+
+    assert.equal(received.length, 1);
+    assert.equal(received[0]?.source, "file");
+    assert.equal(received[0]?.filePath, "src/helper.ts");
+    assert.equal(received[0]?.rangeLabel, "L2-L3");
+    assert.equal(received[0]?.comment, "Combine these constants");
+    assert.equal(received[0]?.excerpt, "const two = 2;\nconst three = 3;");
+    assert.equal(received[0]?.fenceLanguage, "ts");
+
+    // 2. Text selection + "Comment on selection" works even when line wrapping is toggled on
+    fireEvent.click(screen.getByRole("button", { name: "Wrap long lines" }));
+    editor.setSelectionRange(0, 14);
+    fireEvent.select(editor);
+    fireEvent.click(screen.getByRole("button", { name: "Comment on selection" }));
+    assert.ok(screen.getByText("L1"));
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+
+    assert.equal(received.length, 2);
+    assert.equal(received[1]?.rangeLabel, "L1");
+    assert.equal(received[1]?.excerpt, "const one = 1;");
+
+    // 3. Text editing still works normally
+    fireEvent.change(editor, { target: { value: "const one = 10;\n" } });
+    assert.equal(editor.value, "const one = 10;\n");
+  } finally {
+    unregister();
+  }
+});

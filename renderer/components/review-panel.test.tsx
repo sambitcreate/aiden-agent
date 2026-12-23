@@ -167,6 +167,158 @@ test("ReviewPanel caches file diffs in React Query across file switches and inac
   assert.equal(diffCalls, 2);
 });
 
+test("ReviewPanel supports single-line click, shift-click range selection, and delivers review comment to composer", async () => {
+  const { reviewCommentDelivery } = await import("../lib/review-comment-context");
+  const received: Array<{
+    filePath: string;
+    rangeLabel: string;
+    comment: string;
+    excerpt: string;
+  }> = [];
+  const unregister = reviewCommentDelivery.register({
+    workspaceId: WORKSPACE.id,
+    chatId: "chat-1",
+    available: () => true,
+    receive: (payload) => {
+      received.push(payload);
+      return true;
+    },
+  });
+
+  try {
+    const review: GitReview = {
+      isRepo: true,
+      branch: "main",
+      summary: {
+        fileCount: 1,
+        additions: 3,
+        deletions: 1,
+        unavailableStats: 0,
+        stagedFiles: 0,
+        unstagedFiles: 1,
+        conflictedFiles: 0,
+      },
+      commit: {
+        allowed: true,
+        snapshot: "snap-inline",
+        snapshotComplete: true,
+        repositoryRoot: true,
+      },
+      files: [
+        {
+          path: "renderer/components/review-panel.tsx",
+          status: "modified",
+          staged: false,
+          unstaged: true,
+          binary: false,
+        },
+      ],
+    };
+    const diff: GitFileDiff = {
+      path: "renderer/components/review-panel.tsx",
+      binary: false,
+      truncated: false,
+      patch: [
+        "@@ -10,3 +10,5 @@",
+        " const start = 1;",
+        "-const oldVal = 2;",
+        "+const newVal = 3;",
+        "+const extra = 4;",
+        " const end = 5;",
+      ].join("\n"),
+    };
+
+    installBotTestIpc({ "git:diff": () => diff });
+    const qc = createBotTestQueryClient();
+    qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ReviewPanel
+            workspace={WORKSPACE}
+            active
+            mode="changes"
+            onModeChange={() => {}}
+            onOpenFile={() => {}}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("const newVal = 3;");
+    const line10Btn = screen.getByRole("button", { name: "Select diff line 10" });
+    const line12Btn = screen.getByRole("button", { name: "Select diff line 12" });
+
+    fireEvent.click(line10Btn);
+    assert.ok(screen.getByText("L10"));
+    assert.ok(container.querySelector("[data-review-comment-inline-popover]"));
+
+    fireEvent.click(line12Btn, { shiftKey: true });
+    assert.ok(screen.getByText("L10-L12"));
+
+    const input = screen.getByRole("textbox", { name: "Review comment for L10-L12" });
+    fireEvent.change(input, { target: { value: "Handle truncated diffs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+
+    assert.equal(received.length, 1);
+    assert.equal(received[0]?.filePath, "renderer/components/review-panel.tsx");
+    assert.equal(received[0]?.rangeLabel, "L10-L12");
+    assert.equal(received[0]?.comment, "Handle truncated diffs");
+    assert.ok(received[0]?.excerpt.includes("+const newVal = 3;"));
+    assert.ok(received[0]?.excerpt.includes("+const extra = 4;"));
+    assert.equal(container.querySelector("[data-review-comment-inline-popover]"), null);
+    assert.ok(container.querySelector("[data-diff-line-commented='true']"));
+  } finally {
+    unregister();
+  }
+});
+
+test("ReviewPanel disables line selection for binary diffs", async () => {
+  const review: GitReview = {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 1,
+      additions: 0,
+      deletions: 0,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 1,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot: "snap-bin",
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [{ path: "logo.png", status: "modified", staged: false, unstaged: true, binary: true }],
+  };
+  installBotTestIpc({
+    "git:diff": () => ({ path: "logo.png", binary: true, truncated: false, patch: "" }),
+  });
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+  const { container } = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("Binary change");
+  assert.equal(container.querySelector("[data-diff-gutter-new]"), null);
+});
+
 test("reviewRequest focuses the requested file and filters to the reply until Show all is clicked", async () => {
   const review: GitReview = {
     isRepo: true,
