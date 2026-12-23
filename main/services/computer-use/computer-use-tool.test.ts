@@ -28,6 +28,7 @@ import {
   actionResult,
   codedRefusal,
   dragAndDropSessionRefusal,
+  jpegHeaderBase64,
   windowServerConnectionRefusal,
   toolListResult,
 } from "./fixtures/cua-driver-catalog.mjs";
@@ -37,6 +38,7 @@ const SCREENSHOT_SENTINEL = Buffer.concat([
   Buffer.alloc(8),
   Buffer.from([0, 0, 1, 144, 0, 0, 0, 200]),
 ]).toString("base64");
+const JPEG_SENTINEL = jpegHeaderBase64(400, 200);
 
 interface Call {
   name: string;
@@ -45,7 +47,7 @@ interface Call {
   signal?: AbortSignal;
 }
 
-/** Aiden's allowlisted 0.38.0 catalog, parsed exactly as a live session parses it. */
+/** Aiden's allowlisted 0.84.1 catalog, parsed exactly as a live session parses it. */
 function pinnedCatalog(): Map<string, CuaDriverToolInfo> {
   return parseCuaDriverTools(toolListResult([...CUA_DRIVER_ALLOWED_TOOLS])).tools;
 }
@@ -59,6 +61,10 @@ class FakeSession implements CuaDriverSessionLike {
   handler?: (call: Call) => unknown | Promise<unknown>;
 
   constructor(readonly driver = new FakeCuaDriver()) {}
+
+  get platform(): "darwin" | "linux" {
+    return this.driver.platform;
+  }
 
   supports(tool: string, capability: string): boolean {
     return this.toolCatalog.get(tool)?.capabilities.has(capability) ?? false;
@@ -122,7 +128,7 @@ class FakeHost implements CuaDriverHostLike {
   }
 }
 
-/** The 0.38.0 driver's answer, with extra driver data Aiden must not forward. */
+/** The 0.84.1 driver's answer, with extra driver data Aiden must not forward. */
 function fakeResponse(call: Call, driver: FakeCuaDriver): unknown {
   const result = driver.call(call.name, call.args) as {
     structuredContent?: Record<string, unknown>;
@@ -757,29 +763,37 @@ test("maps capture modes to Pi images only for positively vision-capable models"
   const som = await capture(vision.controller, "som");
   assert.equal(som.content.length, 2);
   assert.equal(som.content[1].type, "image");
-  assert.equal((som.content[1] as { data: string }).data, SCREENSHOT_SENTINEL);
-  assert.equal((som.content[0] as { text: string }).text.includes(SCREENSHOT_SENTINEL), false);
-  assert.equal(JSON.stringify(som.details).includes(SCREENSHOT_SENTINEL), false);
+  assert.equal((som.content[1] as { mimeType: string }).mimeType, "image/jpeg");
+  assert.equal((som.content[1] as { data: string }).data, JPEG_SENTINEL);
+  assert.equal((som.content[0] as { text: string }).text.includes(JPEG_SENTINEL), false);
+  assert.equal(JSON.stringify(som.details).includes(JPEG_SENTINEL), false);
   assert.equal(JSON.stringify(som.details).includes("SHOULD_NOT_LEAK"), false);
   const captureCall = vision.session.calls.find((call) => call.name === "get_window_state")!;
-  // 0.36 ignores the deprecated capture_mode, so Aiden never sends it.
+  // 0.84.1 ignores the deprecated capture_mode and requests JPEG quality 80 by default.
   assert.deepEqual(captureCall.args, {
     pid: 42,
     window_id: 7,
     include_screenshot: true,
     max_elements: 500,
     tree_format: "elements",
+    screenshot_format: "jpeg",
+    screenshot_quality: 80,
   });
   assert.equal(som.details.elementCount, 2);
+  assert.equal(som.details.width, 400);
+  assert.equal(som.details.height, 200);
   const pixels = await capture(vision.controller, "vision");
   assert.equal(pixels.details.mode, "vision");
   assert.equal(pixels.content[1].type, "image");
+  assert.equal((pixels.content[1] as { mimeType: string }).mimeType, "image/jpeg");
   assert.deepEqual(vision.session.calls[vision.session.calls.length - 1]?.args, {
     pid: 42,
     window_id: 7,
     include_accessibility_tree: false,
     include_screenshot: true,
     tree_format: "markdown",
+    screenshot_format: "jpeg",
+    screenshot_quality: 80,
   });
   // The screenshot-only snapshot still anchors pixel actions.
   await approved(vision.controller, "vision-click", { action: "click", coordinate: [10, 10] });
@@ -1199,7 +1213,7 @@ test("desktop resolution ignores Finder folders and desktop-named third-party ap
   await missing.controller.close();
 });
 
-test("maps every action to arguments the pinned 0.38.0 schemas admit", async () => {
+test("maps every action to arguments the pinned 0.84.1 schemas admit", async () => {
   const { controller, session } = harness(true);
   const tokens: string[] = [];
   await capture(controller, "som");
@@ -1249,7 +1263,7 @@ test("maps every action to arguments the pinned 0.38.0 schemas admit", async () 
         },
       ],
       ["scroll", { target: SAFARI_TARGET, direction: "down", amount: 3, x: 7, y: 8 }],
-      ["type_text", { target: SAFARI_TARGET, text: "hello" }],
+      ["type_text", { target: SAFARI_TARGET, text: "hello", literal: true }],
       ["hotkey", { target: SAFARI_TARGET, keys: ["cmd", "s"] }],
       ["press_key", { target: SAFARI_TARGET, key: "return" }],
       ["set_value", { pid: 42, window_id: 7, element_token: tokens[1], value: "Blue" }],
@@ -1466,7 +1480,9 @@ test("a pixel action without the driver's same-session screenshot asks for a rec
   const approval = await controller.approvalFor(args);
   assert.ok(approval);
   controller.authorize("pixels", args, approval);
-  // A tree-only snapshot replaces the one that carried the screenshot.
+  // A tree-only snapshot after a window resize drops the prior screenshot frame.
+  const safari = session.driver.windows.find((w) => w.pid === 42 && w.window_id === 7)!;
+  safari.bounds = { ...safari.bounds, width: safari.bounds.width + 40 };
   session.driver.call("get_window_state", { pid: 42, window_id: 7, include_screenshot: false });
   await assert.rejects(
     () => controller.execute("pixels", args),
@@ -1912,6 +1928,7 @@ test("the system prompt carries Computer Use guidance only when the tool is offe
       /For any action, use delivery_mode foreground only after a foreground_required error/u,
     );
     assert.match(guidance, /drag_released[^.;]*capture and check/u);
+    assert.match(guidance, /parent AXRow[^.;]*parent_index/u);
   }
   // The parameter schema repeats the rules where the model fills each field.
   const describe = (field: keyof typeof ComputerUseParameters.properties) =>
@@ -2363,7 +2380,7 @@ test("select_menu_would_raise_window keeps the capture and steers to set_value",
   await controller.close();
 });
 
-test("isError 0.38 refusal preserves bounded top-level recovery hint alongside code, effect, reason, and execution_state", async () => {
+test("isError 0.84.1 refusal preserves bounded top-level recovery hint alongside code, effect, reason, and execution_state", async () => {
   const { controller, session } = harness(false);
   await capture(controller, "ax");
   session.handler = (call) =>
@@ -2460,7 +2477,7 @@ test("isError 0.38 refusal preserves bounded top-level recovery hint alongside c
   await controller.close();
 });
 
-test("refused ActionResult falls back to 0.38 top-level recovery hint when error.hint is absent", async () => {
+test("refused ActionResult falls back to 0.84.1 top-level recovery hint when error.hint is absent", async () => {
   const { controller, session } = harness(false);
   await capture(controller, "ax");
   session.handler = (call) =>
@@ -2573,5 +2590,584 @@ test("mapped isError refusal preserves full recovery hint even when driver text 
     },
   );
 
+  await controller.close();
+});
+
+test("list_windows forwards pid and app filters and list_apps supports running_only", async () => {
+  const { controller, session } = harness(false);
+  session.driver.apps.push({
+    pid: 0,
+    name: "StoppedApp",
+    bundle_id: "com.example.stopped",
+    running: false,
+    active: false,
+  });
+
+  const filteredWindows = await controller.execute("windows-by-pid", {
+    action: "list_windows",
+    pid: 42,
+    app: "Safari",
+  });
+  const winPayload = JSON.parse((filteredWindows.content[0] as { text: string }).text) as {
+    count: number;
+    windows: Array<{ pid: number; app_name: string }>;
+  };
+  assert.equal(winPayload.count, 1);
+  assert.equal(winPayload.windows[0]?.pid, 42);
+  assert.deepEqual(session.calls.find((call) => call.name === "list_windows")?.args, {
+    app: "Safari",
+    pid: 42,
+  });
+
+  const runningApps = await controller.execute("apps-running", {
+    action: "list_apps",
+    running_only: true,
+  });
+  const appPayload = JSON.parse((runningApps.content[0] as { text: string }).text) as {
+    running_only: boolean;
+    apps: Array<{ name: string; running?: boolean }>;
+  };
+  assert.equal(appPayload.running_only, true);
+  assert.equal(
+    appPayload.apps.some((app) => app.name === "StoppedApp"),
+    false,
+  );
+  await controller.close();
+});
+
+test("ax re-capture of the same unchanged window preserves screenshot dimensions for pixel actions", async () => {
+  const { controller, session } = harness(true);
+  await capture(controller, "som");
+  // Read-only ax re-capture of the exact same unmutated, unresized window.
+  await capture(controller, "ax");
+  // Pixel click using coordinates from the fresh som screenshot must still succeed.
+  await approved(controller, "pixel-after-ax", { action: "click", coordinate: [10, 10] });
+  assert.equal(
+    session.calls.some((call) => call.name === "click"),
+    true,
+  );
+
+  // After a mutation, an ax capture alone must NOT re-enable pixel coordinates.
+  await capture(controller, "ax");
+  await assert.rejects(
+    () => approved(controller, "pixel-after-mutate-ax", { action: "click", coordinate: [10, 10] }),
+    (error: Error & { code?: string }) => error.code === "snapshot_required",
+  );
+
+  // If the window resizes between som and ax, stale screenshot dimensions must be dropped.
+  await capture(controller, "som");
+  const resized = session.driver.windows.find((w) => w.pid === 42 && w.window_id === 7)!;
+  resized.bounds = { ...resized.bounds, width: resized.bounds.width + 50 };
+  await capture(controller, "ax");
+  await assert.rejects(
+    () => approved(controller, "pixel-after-resize-ax", { action: "click", coordinate: [10, 10] }),
+    (error: Error & { code?: string }) => error.code === "snapshot_required",
+  );
+  await controller.close();
+});
+
+test("key repeat executes multiple presses with one capture_after and preserves vision mode and max_image_dimension", async () => {
+  const { controller, session } = harness(true);
+  await controller.execute("vision-cap", {
+    action: "capture",
+    mode: "vision",
+    pid: 42,
+    window_id: 7,
+    max_image_dimension: 1024,
+  });
+
+  const result = await approved(controller, "repeat-down", {
+    action: "key",
+    keys: "down",
+    repeat: 4,
+    capture_after: true,
+  });
+  const payload = JSON.parse((result.content[0] as { text: string }).text) as {
+    repeat?: number;
+    capture?: { mode?: string };
+  };
+  assert.equal(payload.repeat, 4);
+  assert.equal(payload.capture?.mode, "vision");
+
+  const keyCalls = session.calls.filter((call) => call.name === "press_key");
+  assert.equal(keyCalls.length, 4);
+  const captureCalls = session.calls.filter((call) => call.name === "get_window_state");
+  const lastCaptureCall = captureCalls[captureCalls.length - 1]!;
+  assert.equal(lastCaptureCall.args.include_accessibility_tree, false);
+  assert.equal(lastCaptureCall.args.include_screenshot, true);
+  assert.equal(lastCaptureCall.args.max_image_dimension, 1024);
+  await controller.close();
+});
+
+test("list_windows omits macOS window_sharing_indicator overlays", async () => {
+  const { controller, session } = harness(false);
+  session.driver.windows.unshift({
+    pid: 42,
+    window_id: 999,
+    app_name: "Safari",
+    title: "Window",
+    bounds: { x: 100, y: 50, width: 200, height: 100 },
+    layer: 0,
+    z_index: 99,
+    is_on_screen: true,
+    kind: "window_sharing_indicator",
+  } as (typeof session.driver.windows)[number] & { kind: string });
+
+  const listed = await controller.execute("list-no-indicator", {
+    action: "list_windows",
+    app: "Safari",
+  });
+  const payload = JSON.parse((listed.content[0] as { text: string }).text) as {
+    windows: Array<{ window_id: number }>;
+  };
+  assert.deepEqual(
+    payload.windows.map((window) => window.window_id),
+    [7],
+  );
+  await controller.close();
+});
+
+test("0.84.1 refusal codes map to actionable recovery errors with expected snapshot invalidation", async () => {
+  for (const [driverCode, expectedCode, expectedPattern, keepsCapture] of [
+    ["app_unresponsive", "app_unresponsive", /did not respond/iu, false],
+    [
+      "security_prompt_protected",
+      "security_prompt_protected",
+      /security or consent prompt/iu,
+      true,
+    ],
+    ["user_busy", "user_busy", /typing or dragging/iu, true],
+    ["element_disabled", "element_disabled", /disables this control/iu, true],
+    ["target_occluded", "target_occluded", /covers that target/iu, false],
+    ["automation_consent_required", "permission_required", /automation_consent_required/u, true],
+    ["save_indeterminate", "execution_unknown", /save_indeterminate/u, false],
+    ["invalid_element_token", "stale_element", /no longer valid/iu, false],
+    ["input_interrupted", "input_interrupted", /Focus left the target window/iu, false],
+    ["foreground_unavailable", "foreground_unavailable", /foreground delivery/iu, false],
+    ["primary_target_busy", "primary_target_busy", /busy with another input/iu, true],
+    ["client_not_bound", "client_not_bound", /not bound for input/iu, true],
+    ["stale_revision", "stale_revision", /UI tree changed/iu, false],
+  ] as const) {
+    const { controller, error } = await refuseAfterCapture(driverCode, "click", {
+      action: "click",
+      element: 0,
+    });
+    assert.equal(error.code, expectedCode, driverCode);
+    assert.match(error.message, expectedPattern, driverCode);
+    assert.equal(controller.lifecycleState, "ready", driverCode);
+    assert.equal(await captureStillUsable(controller), keepsCapture, driverCode);
+    await controller.close();
+  }
+});
+
+test("key repeat stops early on suspected_noop/partial, reports completed & stopped_early, and handles hotkey repeat", async () => {
+  const { controller, session } = harness(false);
+  await capture(controller, "ax");
+  let callCount = 0;
+  session.handler = (call) => {
+    if (call.name === "press_key") {
+      callCount += 1;
+      if (callCount === 2) {
+        return actionResult("press_key", {
+          effect: "suspected_noop",
+          route: "synthetic_events",
+          delivery: { mode: "background" },
+          hint: "List reached its end.",
+        });
+      }
+      return actionResult("press_key", {
+        effect: "confirmed",
+        route: "synthetic_events",
+        delivery: { mode: "background" },
+      });
+    }
+    return fakeResponse(call, session.driver);
+  };
+
+  const result = await approved(controller, "repeat-early-stop", {
+    action: "key",
+    keys: "down",
+    repeat: 5,
+  });
+  const payload = JSON.parse((result.content[0] as { text: string }).text) as {
+    repeat?: number;
+    completed?: number;
+    effect?: string;
+    hint?: string;
+    stopped_early?: { reason: string; after_step: number };
+  };
+  assert.equal(callCount, 2);
+  assert.equal(payload.repeat, 5);
+  assert.equal(payload.completed, 2);
+  assert.equal(payload.effect, "suspected_noop");
+  assert.equal(payload.hint, "List reached its end.");
+  assert.deepEqual(payload.stopped_early, { reason: "suspected_noop", after_step: 2 });
+
+  // Intermediate repeat step uses post_action_wait: "none".
+  const pressCalls = session.calls.filter((call) => call.name === "press_key");
+  assert.equal(pressCalls[0]?.args.post_action_wait, "none");
+  assert.equal(pressCalls[1]?.args.post_action_wait, "none");
+
+  // Hotkey repeat (cmd+z ×3) runs hotkey 3 times; intermediate steps skip post_action_wait, final step omits it.
+  session.handler = (call) => fakeResponse(call, session.driver);
+  await capture(controller, "ax");
+  const hotkeyResult = await approved(controller, "hotkey-repeat", {
+    action: "key",
+    keys: "cmd+z",
+    repeat: 3,
+  });
+  const hotkeyPayload = JSON.parse((hotkeyResult.content[0] as { text: string }).text) as {
+    repeat?: number;
+    completed?: number;
+    stopped_early?: unknown;
+  };
+  assert.equal(hotkeyPayload.repeat, 3);
+  assert.equal(hotkeyPayload.completed, 3);
+  assert.equal(hotkeyPayload.stopped_early, undefined);
+  const hotkeyCalls = session.calls.filter((call) => call.name === "hotkey");
+  assert.equal(hotkeyCalls.length, 3);
+  assert.equal(hotkeyCalls[0]?.args.post_action_wait, "none");
+  assert.equal(hotkeyCalls[1]?.args.post_action_wait, "none");
+  assert.equal(hotkeyCalls[2]?.args.post_action_wait, undefined);
+  await controller.close();
+});
+
+test("key repeat partial failure invalidates snapshot, updates focus facts, and throws execution_unknown", async () => {
+  const { controller, session } = harness(true, 0, { elements: () => FORM_ELEMENTS });
+  await capture(controller, "som");
+  // Click password field so focusedElement is tracked.
+  await approved(controller, "focus-pw", { action: "click", element: 1 });
+  await capture(controller, "som");
+
+  let step = 0;
+  session.handler = (call) => {
+    if (call.name === "press_key") {
+      step += 1;
+      if (step === 3) {
+        return refusedAction("window_not_key");
+      }
+      return actionResult("press_key", {
+        effect: "confirmed",
+        route: "synthetic_events",
+        delivery: { mode: "background" },
+      });
+    }
+    return fakeResponse(call, session.driver);
+  };
+
+  let raised: (Error & { code?: string }) | undefined;
+  await assert.rejects(
+    () => approved(controller, "repeat-partial-fail", { action: "key", keys: "tab", repeat: 4 }),
+    (error: Error & { code?: string }) => {
+      raised = error;
+      return true;
+    },
+  );
+  assert.equal(raised?.code, "execution_unknown");
+  assert.match(raised!.message, /2 of 4 key presses already ran/u);
+  assert.equal(controller.lifecycleState, "ready");
+  // Snapshot is invalidated (elements and screenshot cannot be reused).
+  assert.equal(await captureStillUsable(controller), false);
+  await assert.rejects(
+    () => controller.approvalFor({ action: "click", coordinate: [10, 10] }),
+    /fresh screenshot/u,
+  );
+  // recordFocus ran for Tab, clearing stale focusedElement so later typing doesn't report Password.
+  const nextTypeApproval = await controller.approvalFor({ action: "type", text: "abc" });
+  assert.equal(nextTypeApproval?.focusedElement, undefined);
+  await controller.close();
+});
+
+test("post_action_wait is set to none on capture_after mutations and omitted when schema lacks it", async () => {
+  const { controller, session } = harness(true);
+  await capture(controller, "som");
+  await approved(controller, "click-with-after", {
+    action: "click",
+    element: 0,
+    capture_after: true,
+  });
+  const clickCall = session.calls.find((call) => call.name === "click")!;
+  assert.equal(clickCall.args.post_action_wait, "none");
+
+  // When schema omits post_action_wait and literal (older/mocked schema), controller omits them gracefully.
+  const typeTool = session.toolCatalog.get("type_text")!;
+  const typeProps = {
+    ...(typeTool.inputSchema as { properties: Record<string, unknown> }).properties,
+  };
+  delete typeProps.post_action_wait;
+  delete typeProps.literal;
+  session.toolCatalog.set("type_text", {
+    ...typeTool,
+    inputSchema: { type: "object", additionalProperties: false, properties: typeProps },
+  });
+  await approved(controller, "type-legacy-schema", {
+    action: "type",
+    text: "hello</tag>",
+    capture_after: true,
+  });
+  const typeCall = session.calls.find((call) => call.name === "type_text")!;
+  assert.equal(typeCall.args.post_action_wait, undefined);
+  assert.equal(typeCall.args.literal, undefined);
+  await controller.close();
+});
+
+test("target snapshot state machine preserves capture preferences across ax, changes_only, focus_app, and text-only degraded vision", async () => {
+  // 1. vision(1024) -> ax -> capture_after stays vision with max_image_dimension 1024.
+  const visionFlow = harness(true);
+  await visionFlow.controller.execute("v1", {
+    action: "capture",
+    mode: "vision",
+    app: "Safari",
+    max_image_dimension: 1024,
+  });
+  await visionFlow.controller.execute("ax1", {
+    action: "capture",
+    mode: "ax",
+    app: "Safari",
+  });
+  const afterAx = await approved(visionFlow.controller, "click-after-ax", {
+    action: "click",
+    element: 0,
+    capture_after: true,
+  });
+  const afterAxPayload = JSON.parse((afterAx.content[0] as { text: string }).text) as {
+    capture?: { mode?: string };
+  };
+  assert.equal(afterAxPayload.capture?.mode, "vision");
+  const lastVisionCall = visionFlow.session.calls
+    .filter((call) => call.name === "get_window_state")
+    .slice(-1)[0]!;
+  assert.equal(lastVisionCall.args.include_accessibility_tree, false);
+  assert.equal(lastVisionCall.args.max_image_dimension, 1024);
+  await visionFlow.controller.close();
+
+  // 2. som(512) -> changes_only -> capture_after keeps max_image_dimension 512.
+  const changesFlow = harness(true);
+  await changesFlow.controller.execute("s1", {
+    action: "capture",
+    mode: "som",
+    app: "Safari",
+    max_image_dimension: 512,
+  });
+  await changesFlow.controller.execute("c1", {
+    action: "capture",
+    mode: "ax",
+    app: "Safari",
+    changes_only: true,
+  });
+  await approved(changesFlow.controller, "type-after-changes", {
+    action: "type",
+    text: "hi",
+    capture_after: true,
+  });
+  const lastChangesCall = changesFlow.session.calls
+    .filter((call) => call.name === "get_window_state")
+    .slice(-1)[0]!;
+  assert.equal(lastChangesCall.args.max_image_dimension, 512);
+  assert.equal(lastChangesCall.args.tree_format, "elements");
+
+  // 3. som(512) -> focus_app same window -> capture_after keeps max_image_dimension 512.
+  await approved(changesFlow.controller, "focus-same", {
+    action: "focus_app",
+    app: "Safari",
+    capture_after: true,
+  });
+  const lastFocusCall = changesFlow.session.calls
+    .filter((call) => call.name === "get_window_state")
+    .slice(-1)[0]!;
+  assert.equal(lastFocusCall.args.max_image_dimension, 512);
+  await changesFlow.controller.close();
+
+  // 4. degraded text-only vision -> capture_after stays som (elements, no screenshot, no re-degrade note).
+  const textFlow = harness(false);
+  const deg = await capture(textFlow.controller, "vision");
+  assert.equal(deg.details.degradedToAccessibility, true);
+  const afterDeg = await approved(textFlow.controller, "type-after-deg", {
+    action: "type",
+    text: "hello",
+    capture_after: true,
+  });
+  const afterDegPayload = JSON.parse((afterDeg.content[0] as { text: string }).text) as {
+    capture?: { mode?: string; note?: string; elements?: unknown[] };
+  };
+  assert.equal(afterDegPayload.capture?.mode, "som");
+  assert.equal(afterDegPayload.capture?.note, undefined);
+  assert.ok((afterDegPayload.capture?.elements?.length ?? 0) > 0);
+  await textFlow.controller.close();
+});
+
+test("Linux platform retires screenshot frame on ax re-capture and falls back to PNG when schema omits screenshot_format", async () => {
+  const linux = harness(true, 0, { platform: "linux" });
+  // Simulate Linux get_window_state schema (omits screenshot_format and screenshot_quality).
+  const gws = linux.session.toolCatalog.get("get_window_state")!;
+  const props = { ...(gws.inputSchema as { properties: Record<string, unknown> }).properties };
+  delete props.screenshot_format;
+  delete props.screenshot_quality;
+  linux.session.toolCatalog.set("get_window_state", {
+    ...gws,
+    inputSchema: { type: "object", additionalProperties: false, properties: props },
+  });
+
+  const som = await capture(linux.controller, "som");
+  assert.equal((som.content[1] as { mimeType: string }).mimeType, "image/png");
+  const somCall = linux.session.calls.find((call) => call.name === "get_window_state")!;
+  assert.equal(somCall.args.screenshot_format, undefined);
+  assert.equal(somCall.args.screenshot_quality, undefined);
+
+  // On Linux, ax re-read of the same unresized window MUST retire the screenshot frame.
+  await capture(linux.controller, "ax");
+  await assert.rejects(
+    () =>
+      approved(linux.controller, "linux-pixel-after-ax", { action: "click", coordinate: [10, 10] }),
+    (error: Error & { code?: string }) => error.code === "snapshot_required",
+  );
+  await linux.controller.close();
+});
+
+test("window_sharing_indicator as sole match yields no windows on list_windows and capture", async () => {
+  const { controller, session } = harness(false);
+  session.driver.windows = [
+    {
+      pid: 42,
+      window_id: 999,
+      app_name: "Safari",
+      title: "Sharing Indicator",
+      bounds: { x: 100, y: 50, width: 200, height: 40 },
+      layer: 0,
+      z_index: 99,
+      is_on_screen: true,
+      kind: "window_sharing_indicator",
+    } as (typeof session.driver.windows)[number] & { kind: string },
+  ];
+
+  const listed = await controller.execute("sole-indicator-list", {
+    action: "list_windows",
+    app: "Safari",
+  });
+  const listPayload = JSON.parse((listed.content[0] as { text: string }).text) as {
+    count: number;
+    windows: unknown[];
+  };
+  assert.equal(listPayload.count, 0);
+  assert.deepEqual(listPayload.windows, []);
+
+  await assert.rejects(
+    () =>
+      controller.execute("sole-indicator-capture", {
+        action: "capture",
+        mode: "ax",
+        app: "Safari",
+      }),
+    /No window matched app "Safari"/u,
+  );
+  await controller.close();
+});
+
+test("forwards query and max_depth on capture, on_screen_only on list_windows, and surfaces bounded observations, committed, and hint", async () => {
+  const { controller, session } = harness(false, 0, {
+    elements: () => [
+      { role: "AXButton", label: "Save", depth: 1, frame: { x: 110, y: 60, w: 20, h: 20 } },
+      { role: "AXButton", label: "Deep", depth: 8, frame: { x: 140, y: 60, w: 20, h: 20 } },
+    ],
+    observations: [
+      {
+        role: "AXStaticText",
+        label: "Total",
+        value: "42",
+        depth: 2,
+        parent_index: 0,
+        raw_secret: "MUST_NOT_LEAK",
+      },
+      "Status: Ready",
+    ],
+    observationsTruncated: true,
+  });
+
+  // on_screen_only filters out Hidden App (is_on_screen: false).
+  const onScreen = await controller.execute("on-screen-windows", {
+    action: "list_windows",
+    on_screen_only: true,
+  });
+  const onScreenPayload = JSON.parse((onScreen.content[0] as { text: string }).text) as {
+    on_screen_only?: boolean;
+    windows: Array<{ app_name: string }>;
+  };
+  assert.equal(onScreenPayload.on_screen_only, true);
+  assert.equal(
+    onScreenPayload.windows.some((w) => w.app_name === "Hidden App"),
+    false,
+  );
+  assert.equal(
+    session.calls.find((call) => call.name === "list_windows")?.args.on_screen_only,
+    true,
+  );
+
+  // query and max_depth forwarded to get_window_state; observations and observations_truncated surfaced safely.
+  const cap = await controller.execute("filtered-cap", {
+    action: "capture",
+    mode: "ax",
+    app: "Safari",
+    query: "Save",
+    max_depth: 3,
+  });
+  const gwsCall = session.calls.find((call) => call.name === "get_window_state")!;
+  assert.equal(gwsCall.args.query, "Save");
+  assert.equal(gwsCall.args.max_depth, 3);
+  const capPayload = JSON.parse((cap.content[0] as { text: string }).text) as {
+    elements: Array<{ label: string }>;
+    observations?: unknown[];
+    observations_truncated?: boolean;
+  };
+  assert.deepEqual(
+    capPayload.elements.map((el) => el.label),
+    ["Save"],
+  );
+  assert.equal(capPayload.observations_truncated, true);
+  assert.deepEqual(capPayload.observations, [
+    { role: "AXStaticText", label: "Total", value: "42", depth: 2, parent_index: 0 },
+    "Status: Ready",
+  ]);
+  assert.equal(JSON.stringify(capPayload).includes("MUST_NOT_LEAK"), false);
+
+  // committed and bounded hint surfaced on non-refused ActionResult; invalid committed dropped.
+  const longHint = `${"Try clicking parent AXRow. ".repeat(25)}TRUNCATED_TAIL`;
+  session.handler = (call) =>
+    call.name === "set_value"
+      ? actionResult("set_value", {
+          effect: "confirmed",
+          route: "accessibility",
+          committed: "committed",
+          hint: longHint,
+        })
+      : fakeResponse(call, session.driver);
+  const setRes = await approved(controller, "set-committed", {
+    action: "set_value",
+    element: 0,
+    value: "42",
+  });
+  const setPayload = JSON.parse((setRes.content[0] as { text: string }).text) as {
+    committed?: string;
+    hint?: string;
+  };
+  assert.equal(setPayload.committed, "committed");
+  assert.equal(setRes.details.committed, "committed");
+  assert.ok(setPayload.hint && setPayload.hint.length <= 400);
+  assert.equal(setPayload.hint?.includes("TRUNCATED_TAIL"), false);
+
+  await capture(controller, "ax");
+  session.handler = (call) =>
+    call.name === "click"
+      ? actionResult("click", {
+          effect: "unverifiable",
+          route: "accessibility",
+          committed: "bogus_value",
+        })
+      : fakeResponse(call, session.driver);
+  const badCommit = await approved(controller, "bad-commit", { action: "click", element: 0 });
+  const badCommitPayload = JSON.parse((badCommit.content[0] as { text: string }).text) as {
+    committed?: string;
+  };
+  assert.equal(badCommitPayload.committed, undefined);
+  assert.equal(badCommit.details.committed, undefined);
   await controller.close();
 });
