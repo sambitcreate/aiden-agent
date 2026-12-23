@@ -17,14 +17,12 @@ fit a signed desktop product.
 
 ## Driver release policy
 
-Aiden pins both the macOS universal `cua-driver` 0.38.0 artifact (for Computer
-Use on macOS) and the Linux arm64 `cua-driver` 0.38.0 artifact (for Linux Bot
-computers in Lume) from tag `cua-driver-rs-v0.38.0` (published 2026-10-21) and
-source commit `85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19` (upgraded from 0.36.0
-on 2026-11-24; 0.38.0 is the newest release with at least 7 quiet days before
-the next upstream tag — 16.3 days until 0.39.0 on 2026-11-06 — avoiding the
-multi-release-per-day 0.39–0.61 burst; 0.36.0 replaced 0.34.1 on 2026-10-19;
-0.34.1 replaced 0.8.3 on 2026-10-09).
+Aiden pins both the macOS universal `cua-driver` 0.84.1 artifact (for Computer
+Use on macOS) and the Linux arm64 `cua-driver` 0.84.1 artifact (for Linux Bot
+computers in Lume) from tag `cua-driver-rs-v0.84.1` (published 2026-12-22) and
+source commit `7146d0d8ae3869bc5ddff8738603231f3a50bcbc` (upgraded from 0.38.0
+on 2026-12-22; 0.38.0 replaced 0.36.0 on 2026-11-24; 0.36.0 replaced 0.34.1 on
+2026-10-19; 0.34.1 replaced 0.8.3 on 2026-10-09).
 The exact URL, archive byte size, archive SHA-256, extracted binary byte size,
 and binary SHA-256 are recorded in `resources/computer-use/cua-driver-artifact.json`
 (macOS universal) and `resources/computer-use/cua-driver-linux-arm64-artifact.json`
@@ -47,61 +45,136 @@ configuration. The broker also starts the driver with
 `CUA_DRIVER_DISABLE_RUN_SCRIPT=1`, so 0.35+'s on-by-default `run_script`
 (sandboxed JavaScript that drives the driver's own tools) is not offered; it,
 the `run_steps` batch tool (with its `run_actions` alias), 0.37's `get_guide`
-skill-pack reader, and 0.37's `browser_select` are also denied by the broker
-and filtered from the catalog the model sees. The broker's environment allowlist
-never forwards `CUA_DRIVER_ALLOW_BRIEF_FOREGROUND` (0.37's daemon-level
-brief-foreground drag auto-escalation, off by default), preserving Aiden's
-explicit foreground approval. 0.37's `PreventUserIdleDisplaySleep` guard
+skill-pack reader, browser tools (`browser_select`, `browser_motion_policy`,
+etc.), 0.84.1's `agent_display`, `set_agent_cursor_badge`, and
+`parse_visual_regions`, plus the packed surface tools (`apps`, `computer`,
+`browser`, `recording`) are all denied by the broker and filtered from the
+catalog the model sees. The broker's environment allowlist never forwards
+`CUA_DRIVER_ALLOW_BRIEF_FOREGROUND` (daemon-level brief-foreground drag
+auto-escalation, off by default), `CUA_DRIVER_FAST_PATH`,
+`CUA_DRIVER_DISABLE_SCREENCAPTURE`, `CUA_DRIVER_RS_INHERITED_SOCKET_LOCK_FD`,
+`CUA_DRIVER_MANAGED_POLICY_FILE`, `CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT`, or
+`CUA_DRIVER_DISABLE_UNRESTRICTED`, preserving Aiden's explicit foreground
+approval and pinned `ActionResult` contract. `PreventUserIdleDisplaySleep`
 (`CUA_DRIVER_KEEP_DISPLAY_AWAKE`, default 600 s idle window after tool calls)
 stays at its upstream default: it only defers idle display sleep while an agent
 is actively working and never wakes a sleeping display or bypasses a lock.
-No CLI flags used by Aiden (`mcp --embedded --direct --host-bundle-id`,
+In 0.84.1 bare `cua-driver mcp` defaults to a packed `computer` surface, while
+both `--embedded` and `--socket` stay on the full tool catalog; no CLI flags
+used by Aiden (`mcp --embedded --direct --host-bundle-id`,
 `mcp --embedded --socket`, `serve --socket --pid-file --no-overlay
---no-permissions-gate`) were removed between 0.36.0 and 0.38.0. The MIT notice
+--no-permissions-gate`) were removed between 0.38.0 and 0.84.1. The MIT notice
 ships beside the helper.
 
 Since 0.36 the driver caps screenshots at 1366 px on the long edge by default
 (0.34 used 1568); Aiden passes `max_image_dimension` only when the model asks
-for a different cap. Since 0.37 macOS window screenshots also exclude the
+for a different cap. When the pinned schema advertises `screenshot_format` and
+`screenshot_quality` (macOS 0.84.1), Aiden requests JPEG at quality 80 by default
+to reduce token and IPC overhead, falling back to PNG when a platform schema
+omits those fields (Linux 0.84.1). Since 0.37 macOS window screenshots also exclude the
 user's pointer (#5480), and Electron background drags deliver through the main
 process (#5351). Captures request `tree_format: "elements"` for `som` and
 `ax` (0.35+ returns a lean markdown tree otherwise) and `"markdown"` for
-`vision`; items of a closed menu are not in a capture, so the model opens menu
-items with the `menu` action and a path. `type` refuses text that contains a
-line break or tab, because 0.35+ sends those as Return and Tab; the model sends
-Return or Tab with the `key` action as its own step. Capture by app sends
-`list_windows({app})`, which the driver filters by app-name substring or exact
-bundle identifier. An optional `changes_only` capture (not with `vision`) sends
-`since` with the window's previous snapshot and returns the driver's diff rows
-or `no_change` without element numbers. Either way the previous numbers are
+`vision`, and forward optional `query` (substring / `a|b` filter, max 256 chars)
+and `max_depth` (`1–64`) for `som`/`ax` reads while surfacing bounded read-only
+`observations` and `observations_truncated` when present; items of a closed menu
+are not in a capture, so the model opens menu items with the `menu` action and a
+path. `type` refuses text that contains a line break or tab, because 0.35+ sends
+those as Return and Tab; the model sends Return or Tab with the `key` action as
+its own step. When `type_text` declares `literal`, Aiden sends `literal: true` so
+the driver never strips trailing XML closing tags behind the approval summary.
+Capture by app sends `list_windows({app})`, which the driver filters by app-name
+substring or exact bundle identifier; direct `list_windows` calls also accept
+optional `pid` (capped at 32-bit `2_147_483_647` alongside `capture`), `app`,
+and `on_screen_only: true` filters, and `list_apps` accepts `running_only: true`
+to omit stopped installed apps.
+
+Target/snapshot lifecycle and key-repeat execution are modeled as explicit pure
+discriminated-union state machines in `main/services/computer-use/state-machine.ts`:
+
+- **Target & snapshot lifecycle (`TargetSnapshotState`):** `none` → `bound`
+  (active window with capture preferences `{ preferredAfterMode, maxImageDimension }`
+  but no element tokens or screenshot frame) ↔ `captured` (elements and optional
+  `ScreenshotFrame`). On macOS (`darwin`), a full read-only `ax` re-read of the
+  same unmutated window preserves the prior screenshot frame only while the
+  window size stays within 0.5 pt (matching `cua-driver`'s `SnapshotCache`); on
+  Linux, `ax` always retires the screenshot frame (matching upstream Linux
+  `publish_for_session` with `window_size = None`). `ax` captures, `changes_only`
+  diffs, and same-window `focus_app` calls preserve capture preferences
+  (`preferredAfterMode` and `maxImageDimension`) for subsequent `capture_after`
+  reads, while degraded text-only `vision` captures stay on `som` for
+  `capture_after`.
+- **Key repeat execution (`KeyRepeatState`):** `ready` → `running` → `completed`
+  | `failed_before_input` | `partial_failure`. `key` accepts `repeat` (`1–20`)
+  and sends `post_action_wait: "none"` on intermediate steps (`step < total - 1`)
+  and on any mutation with `capture_after: true` (when the schema declares it).
+  Execution stops early on `suspected_noop` or `partial` (reporting `completed`
+  and `stopped_early` so later presses never mask an earlier degraded outcome).
+  Any failure after one or more presses already ran (`partial_failure`)
+  invalidates the snapshot, updates focus facts, and raises `execution_unknown`
+  stating how many of the requested presses already ran.
+
+An optional `changes_only` capture (not with `vision`) sends `since` with the window's previous snapshot and returns the driver's diff rows or `no_change` without element numbers. Either way the previous numbers are
 cleared and the model takes a full capture before acting by number, because
 upstream prunes unrendered echo text rows while keeping their indices and its
-`no_change` ignores reindexing, so indices can shift under `no_change`. On
-`no_change` the driver's `focused_element` row is passed through. On macOS
-0.38.0, refusal codes actively emitted by the driver include:
+`no_change` ignores reindexing, so indices can shift under `no_change`. On `no_change` the driver's `focused_element` row is passed through.
+In 0.84.1 `start_session` uses a closed schema (`additionalProperties: false`,
+`capture_scope` and `session.capture_scope` removed, `cursor_badge` added),
+`get_window_state` drops the deprecated `capture_mode` and `max_dimension`
+arguments and adds `screenshot_format`/`screenshot_quality` plus read-only
+`observations` and `ui_tree_revision`, `invoke_menu` advertises `delivery_mode`
+and `input.delivery_mode`, `ActionResult` adds `committed` (`committed` |
+`not_committed` | `unproven`) and bounded `hint` (max 400 chars, surfaced on
+non-refused results too), and `list_windows` tags macOS window-sharing
+indicator overlays with `kind: "window_sharing_indicator"` (which Aiden omits
+when normalizing windows). On macOS/Linux 0.84.1, refusal codes mapped by Aiden
+include:
 `write_not_applied` (the control read back unchanged, so choose another route),
 `window_not_key` (focus or document menu context not confirmed, including
-0.37's sibling-window `invoke_menu` guard #5520), `target_focus_unconfirmed`
-(0.37's `press_key` target-focus check #5372, mapped alongside `window_not_key`
-to `focus_unconfirmed`), `screen_locked` (0.37's locked-screen / screen-saver
-refusal #5483, which invalidates the capture and asks the user to unlock
-without offering a foreground retry, since foreground input would reach the
-lock screen), `select_menu_would_raise_window` (0.37's background web
-`<select>` click refusal #5353, which keeps the capture and steers the model to
-`set_value`), `desktop_coordinate_scope_required` and
-`element_bounds_unavailable` (window target refusals), and
-`background_unavailable`. Aiden reads `background_unavailable` by its
-`reason` and `effect`: reason `windowserver_connection_invalid` (a daemon with
-no valid WindowServer connection; nothing was sent) is reported as
-`permission_required` with the setup text, not a foreground retry; reason
-`drag_and_drop_session` with effect `no_drop` (the drag's press and moves were
-posted and released at once) and any other effect besides `refused` invalidate
-the capture and ask the model to capture and check before any foreground retry
-(`drag_released`, or `execution_unknown` for a non-drag action); anything else
-offers the approved foreground retry. On refused `ActionResult` payloads Aiden
-also reads 0.37's top-level recovery `hint` (#5493) when `error.hint` is
-omitted, while omitting raw driver `next_call` tool names from the consolidated
-`computer_use` surface. The remaining mappings stay forward-compatible:
+sibling-window `invoke_menu` guard), `target_focus_unconfirmed` (`press_key`
+target-focus check, mapped alongside `window_not_key` to `focus_unconfirmed`),
+`input_interrupted` (focus left the target window mid-input; invalidates the
+capture because partial input may already have run),
+`foreground_unavailable` (driver could not confirm foreground delivery;
+invalidates the capture),
+`primary_target_busy` (target is occupied by another input operation; nothing
+sent, wait briefly and retry),
+`client_not_bound` (window's client backend is not bound for input; nothing
+sent),
+`stale_revision` (UI tree changed since the previous capture; invalidates the
+capture and asks to capture again),
+`screen_locked` (locked-screen / screen-saver refusal, which invalidates the
+capture and asks the user to unlock without offering a foreground retry, since
+foreground input would reach the lock screen), `app_unresponsive` (the app's
+main thread did not answer AX in time; invalidates the capture and asks the
+model to wait and capture again), `security_prompt_protected` (a system
+security or consent prompt; tells the model not to interact with it and to wait
+for the user), `user_busy` (the user is actively typing or dragging; retry in a
+few seconds), `element_disabled` (control currently disabled; capture again or
+use a menu/shortcut), `target_occluded` (another window or sheet of the same
+app covers the target point; invalidates the capture),
+`automation_consent_required` (macOS Apple Events Automation consent required,
+mapped to `permission_required`), `save_indeterminate` (Save Automation timed
+out or was unconfirmed, mapped to `execution_unknown`),
+`select_menu_would_raise_window` (background web `<select>` click refusal,
+which keeps the capture and steers the model to `set_value`),
+`invalid_element_token` (mapped alongside `stale_element_token` to
+`stale_element`), `window_target_mismatch`,
+`desktop_coordinate_scope_required`, and `element_bounds_unavailable` (window
+target refusals), and `background_unavailable`. Aiden reads
+`background_unavailable` by its `reason` and `effect`: reason
+`windowserver_connection_invalid` (a daemon with no valid WindowServer
+connection; nothing was sent) is reported as `permission_required` with the
+setup text, not a foreground retry; reason `drag_and_drop_session` with effect
+`no_drop` (the drag's press and moves were posted and released at once) and any
+other effect besides `refused` invalidate the capture and ask the model to
+capture and check before any foreground retry (`drag_released`, or
+`execution_unknown` for a non-drag action); anything else (including
+`popup_menu_would_raise_window` and `context_menu_would_raise_window`) offers
+the approved foreground retry. On refused `ActionResult` payloads Aiden also
+reads top-level recovery `hint` when `error.hint` is omitted, while omitting
+raw driver `next_call` tool names from the consolidated `computer_use` surface.
+The remaining mappings stay forward-compatible:
 `windowserver_connection_invalid`, `permission_required` and
 `direct_capture_consent_required` as codes (reported as
 `permission_required`), `electron_main_process_unavailable` (foreground
@@ -120,7 +193,7 @@ length and SHA-256 pinned in `driver.rs` afterwards). The generator uses Apple's
 LightweightCodeRequirements encoder and reproduces the former 0.8.3 bytes
 exactly.
 
-Every upstream `cua-driver-rs` release, including the pinned 0.38.0, is marked pre-release. Aiden treats
+Every upstream `cua-driver-rs` release, including the pinned 0.84.1, is marked pre-release. Aiden treats
 Computer Use as a gated beta until the real-driver smoke matrix and release
 signing checks in Phase 4 pass. The bare universal asset carries Cua's valid
 Developer ID signature (`YCK386LBJ7`) but Gatekeeper does not accept it as an
@@ -199,7 +272,7 @@ user's window (#5352), and a bundle-identifier approval counts as that consent
 (#5402). Whether the consent now appears during **Request access** in Aiden,
 given the status-only rewrite, is unverified until packaged acceptance; if it
 appears over the first capture instead, Aiden's fallback is unverified: the
-macOS 0.38.0 driver does not send a `direct_capture_consent_required` code, so
+macOS 0.84.1 driver does not send a `direct_capture_consent_required` code, so
 the mapping that reports it as `permission_required` with the setup text is
 forward-compatible only (Aiden does not yet reopen the readiness checklist
 mid-chat). Readiness therefore rests on the
@@ -264,7 +337,7 @@ Use unavailable.
 ## Guest lane in Bot computers
 
 Bot computers (`docs/bot-computers.md`, "Guest driver lane") run the pinned
-Linux arm64 `cua-driver` 0.38.0 binary
+Linux arm64 `cua-driver` 0.84.1 binary
 (`resources/computer-use/cua-driver-linux-arm64-artifact.json`) inside each
 Bot's Debian 13 + XFCE virtual machine for element reads and element clicks
 over AT-SPI:
@@ -285,7 +358,7 @@ over AT-SPI:
   AT-SPI accessibility works without macOS TCC grants or a manual live-view
   permissions step.
 - Each session is one SSH child running `cua-driver mcp --embedded --socket
-<guest socket>`. `CuaDriverSession` checks the exact 0.38.0 catalog,
+<guest socket>`. `CuaDriverSession` checks the exact 0.84.1 catalog,
   Aiden's allowlist and every required tool before any call, and
   `ComputerUseController` keeps the same denied tools, safety refusals and
   element-token binding as on the Mac. Its per-action access cards don't
@@ -451,17 +524,18 @@ Computer Use smoke is accepted until its identity-bound receipt exists.
 
 - Hermes: `tools/computer_use/schema.py`, `tool.py`, `cua_backend.py`,
   `permissions.py`, and multimodal routing in `run_agent.py`.
-- Cua: the 0.8.3, 0.34.1, 0.36.0 and 0.38.0 release checksums, `Skills/cua-driver/EMBEDDING.md`,
-  `WORKFLOW.md` and `MACOS.md` (0.34.1), the action-result contract, telemetry
+- Cua: the 0.8.3, 0.34.1, 0.36.0, 0.38.0, and 0.84.1 release checksums, `Skills/cua-driver/EMBEDDING.md`,
+  `WORKFLOW.md` and `MACOS.md`, the action-result contract, telemetry
   documentation, platform support, installer scripts, and release workflow.
-  Re-audited for 0.38.0 (tag `cua-driver-rs-v0.38.0`, commit
-  `85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19`): macOS universal and Linux arm64
-  release tarballs, `SHA256SUMS`, `release-manifest.json`, Sigstore bundles,
-  Mach-O CodeDirectory CDHashes, `scripts/docs-generators/cli-specs/cua-driver-mcp-{macos,linux}.json`,
-  `libs/cua-driver/contract/manifest.json`, `libs/cua-driver/rust/CHANGELOG.md`,
-  `cua-driver-core/src/{background_input,delivery,recovery_hint,tool}.rs`,
-  `platform-macos/src/{display_awake,tools/{click,drag,get_window_state,hotkey,invoke_menu,press_key,type_text}}.rs`,
-  `platform-linux/src/tools/impl_.rs`, and `crates/cua-driver/src/{cli,main,serve}.rs`.
+  Re-audited for 0.84.1 (tag `cua-driver-rs-v0.84.1`, commit
+  `7146d0d8ae3869bc5ddff8738603231f3a50bcbc`): macOS universal and Linux arm64
+  release tarballs, `SHA256SUMS`, Sigstore bundles, Mach-O CodeDirectory
+  CDHashes, `libs/cua-driver/contract/manifest.json`,
+  `cua-driver-contract/src/{lib,inputs,outputs,window_id,windows}.rs`,
+  `cua-driver-core/src/{action_target,background_input,delivery,expectation,health_report,post_action_wait,recovery_hint,security_prompt,session_tools,tool,ui_tree_revision,user_activity,window_state_view}.rs`,
+  `platform-macos/src/tools/{bring_to_front,check_permissions,click,double_click,drag,get_window_state,health_report,hotkey,invoke_menu,list_apps,list_windows,menu_raise,mod,press_key,right_click,scroll,set_value,set_window_frame,type_text}.rs`,
+  `platform-linux/src/{atspi/native,tools/{check_permissions,get_window_state,impl_}}.rs`,
+  and `crates/cua-driver/src/{cli,main,serve}.rs`.
 - Aiden: Pi agent/tool types, `llm-client.ts`, generic MCP manager, approval UI,
   config/chat persistence, Electron lifecycle, preload allowlists, and packaging.
 
