@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  appendLiveToolOutput,
   captureDetachedLifecycleChat,
+  clearAllLiveToolOutputs,
   clearInactiveDetachedLifecycleChat,
   clearObservedRunProjection,
   detachedLifecycleChatProjection,
   detachedTextStreamingRemaining,
   fallbackDetachedLifecycleStream,
+  getLiveToolOutput,
   MAX_RECONCILIATION_ATTEMPTS,
   isDetachedLifecycleChatDraining,
   parseChatReadResponse,
@@ -23,9 +26,11 @@ import {
   subscribeDetachedLifecycleStreams,
   subscribeChatSettlements,
   subscribeDetachedTerminalChats,
+  subscribeLiveToolOutput,
   visibleDetachedLifecycleProjection,
   waitForDetachedLifecycleSettlement,
 } from "./chat-terminal-sync.js";
+import { MAX_LIVE_TOOL_OUTPUT_CHARS } from "../shared/tool-output.js";
 import type { DetachedLifecycleProjection } from "./chat-terminal-sync.js";
 import type { Chat, ChatMessage } from "./types.js";
 import type { SubagentRunSnapshotV1 } from "../shared/subagent-runs.js";
@@ -1227,6 +1232,110 @@ test("settlement waits keep waiting while main reports busy but give up when the
     }),
     "deleted",
   );
+});
+
+test("chat:tool-output buffers bounded ephemeral output and clears on end, timeline completion, and turn settlement", () => {
+  clearAllLiveToolOutputs();
+  const listeners = new Map<string, Set<(payload: unknown) => void>>();
+  let notifications = 0;
+  const unsubStore = subscribeLiveToolOutput(() => {
+    notifications += 1;
+  });
+  const unsubChannels = subscribeDetachedTerminalChats(
+    (channel, handler) => {
+      const set = listeners.get(channel) ?? new Set();
+      set.add(handler);
+      listeners.set(channel, set);
+      return () => set.delete(handler);
+    },
+    () => undefined,
+  );
+  const emit = (channel: string, payload: unknown) => {
+    for (const handler of listeners.get(channel) ?? []) handler(payload);
+  };
+  try {
+    emit("chat:tool-output", {
+      streamId: "stream-live-1",
+      toolCallId: "tool-1",
+      chunks: [
+        { stream: "stdout", text: "line 1\n" },
+        { stream: "stderr", text: "warn 1\n" },
+      ],
+    });
+    assert.deepEqual(getLiveToolOutput("stream-live-1", "tool-1"), {
+      text: "line 1\nwarn 1\n",
+      truncated: false,
+    });
+    assert.ok(notifications >= 1);
+
+    // Exceeding the 32 KiB ring buffer rolls off older lines and marks truncated.
+    const bigLine = "x".repeat(4_000) + "\n";
+    for (let i = 0; i < 10; i += 1) {
+      appendLiveToolOutput("stream-live-1", "tool-1", [
+        { stream: "stdout", text: `row-${i}:${bigLine}` },
+      ]);
+    }
+    const bounded = getLiveToolOutput("stream-live-1", "tool-1");
+    assert.ok(bounded);
+    assert.equal(bounded.truncated, true);
+    assert.ok(bounded.text.length <= MAX_LIVE_TOOL_OUTPUT_CHARS);
+    assert.match(bounded.text, /row-9:/u);
+
+    // Explicit clear notification drops the tool call's buffer.
+    emit("chat:tool-output", {
+      streamId: "stream-live-1",
+      toolCallId: "tool-1",
+      clear: true,
+    });
+    assert.equal(getLiveToolOutput("stream-live-1", "tool-1"), null);
+
+    // Terminal tool step in chat:timeline clears its buffer.
+    emit("chat:tool-output", {
+      streamId: "stream-live-1",
+      toolCallId: "call-2",
+      chunks: [{ stream: "stdout", text: "running...\n" }],
+    });
+    assert.ok(getLiveToolOutput("stream-live-1", "call-2"));
+    emit("chat:timeline", {
+      streamId: "stream-live-1",
+      timeline: {
+        version: 3,
+        generationId: "stream-live-1",
+        status: "running",
+        startedAt: 1,
+        steps: [
+          {
+            id: "tool-2",
+            order: 0,
+            kind: "tool",
+            toolCallId: "call-2",
+            toolName: "run_command",
+            label: "Run Command",
+            status: "completed",
+            startedAt: 1,
+            updatedAt: 2,
+            finishedAt: 2,
+            contentOffset: 0,
+          },
+        ],
+      },
+    });
+    assert.equal(getLiveToolOutput("stream-live-1", "call-2"), null);
+
+    // chat:done clears all buffers for a non-detached active stream too.
+    emit("chat:tool-output", {
+      streamId: "stream-live-active",
+      toolCallId: "tool-3",
+      chunks: [{ stream: "stdout", text: "active output\n" }],
+    });
+    assert.ok(getLiveToolOutput("stream-live-active", "tool-3"));
+    emit("chat:done", { streamId: "stream-live-active" });
+    assert.equal(getLiveToolOutput("stream-live-active", "tool-3"), null);
+  } finally {
+    unsubStore();
+    unsubChannels();
+    clearAllLiveToolOutputs();
+  }
 });
 
 test("subscribeDetachedTerminalChats applies constant-size delta settlements without falling back to full refresh", async () => {

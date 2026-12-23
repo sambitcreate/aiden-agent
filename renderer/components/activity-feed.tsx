@@ -16,18 +16,14 @@ import {
   type ActivityLine,
 } from "../lib/agent-steps";
 import { isToolStep, type AgentStep, type GenerationTimeline } from "../shared/generation-timeline";
-import {
-  applyCommandOutputFrame,
-  applyCommandOutputSnapshot,
-  initialCommandOutputViewState,
-  isValidCommandToolCallId,
-  parseCommandOutputFrame,
-  type CommandOutputViewState,
-} from "../shared/command-output";
-import { onNotification } from "../lib/ipc-bridge";
-import { subscribeCommandOutput, unsubscribeCommandOutput } from "../lib/ipc";
+import { isValidCommandToolCallId } from "../shared/command-output";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { workDetailsOpen } from "../lib/work-details";
+import {
+  getLiveToolOutput,
+  subscribeLiveToolOutput,
+  type LiveToolOutputSnapshot,
+} from "../lib/chat-terminal-sync";
 import { DisclosureCollapseBoundary } from "./disclosure-collapse-boundary";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { usePresence } from "../lib/use-presence";
@@ -117,132 +113,103 @@ const TickerRow = React.memo(function TickerRow({
   );
 });
 
-let nextCommandOutputSubscriptionSeq = 0;
+const LazyLiveCommandOutputWell = React.lazy(() =>
+  import("./live-command-output-well").then((m) => ({ default: m.LiveCommandOutputWell })),
+);
+const LazyTickerLiveCommandOutput = React.lazy(() =>
+  import("./live-command-output-well").then((m) => ({ default: m.TickerLiveCommandOutput })),
+);
 
-function createCommandOutputSubscriptionId(): string {
-  nextCommandOutputSubscriptionSeq += 1;
-  return `cmd-sub-${nextCommandOutputSubscriptionSeq}`;
-}
-
-function emptyCommandOutputLabel(output: CommandOutputViewState): string {
-  if (!output.loaded) return "Loading output…";
-  if (output.status === "evicted") return "Command output is no longer buffered.";
-  if (output.status === "unavailable") return "Output is no longer available.";
-  if (output.status === "finished") return "Command finished with no output.";
-  return "No output yet.";
-}
-
-const CommandOutputPanel = React.memo(function CommandOutputPanel({
-  streamId,
-  toolCallId,
-}: {
-  streamId: string;
-  toolCallId: string;
-}) {
-  const [output, setOutput] = React.useState<CommandOutputViewState>(initialCommandOutputViewState);
-
-  React.useEffect(() => {
-    let active = true;
-    const subscriptionId = createCommandOutputSubscriptionId();
-    setOutput(initialCommandOutputViewState());
-    const unsub = onNotification<unknown>("chat:command-output", (payload) => {
-      if (!active) return;
-      const frame = parseCommandOutputFrame(payload);
-      if (!frame || frame.streamId !== streamId || frame.toolCallId !== toolCallId) return;
-      if (frame.subscriptionId !== undefined && frame.subscriptionId !== subscriptionId) return;
-      setOutput((prev) => applyCommandOutputFrame(prev, frame));
-    });
-
-    void subscribeCommandOutput(streamId, toolCallId, subscriptionId)
-      .then((snapshot) => {
-        if (!active) return;
-        if (snapshot) {
-          setOutput((prev) => applyCommandOutputSnapshot(prev, snapshot));
-        } else {
-          setOutput((prev) =>
-            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
-          );
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setOutput((prev) =>
-            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
-          );
-        }
-      });
-
-    return () => {
-      active = false;
-      unsub();
-      void unsubscribeCommandOutput(streamId, toolCallId, subscriptionId).catch(() => undefined);
-    };
-  }, [streamId, toolCallId]);
-
-  return (
-    <div className="mt-1 mb-1.5 min-w-0 rounded-control bg-list-hover px-2.5 py-1.5">
-      {output.truncated ? (
-        <div className="mb-1 text-mini text-tertiary">Showing latest output (truncated)</div>
-      ) : null}
-      {output.status === "evicted" ? (
-        <div className="mb-1 text-mini text-tertiary">Live output buffer was evicted.</div>
-      ) : null}
-      <pre
-        data-testid="command-output-text"
-        data-command-output-status={output.status}
-        data-command-output-finished={output.finished ? "true" : "false"}
-        className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-mini text-secondary"
-      >
-        {output.text || emptyCommandOutputLabel(output)}
-      </pre>
-    </div>
+function useLiveToolOutput(
+  streamId: string | undefined,
+  toolCallId: string | undefined,
+): LiveToolOutputSnapshot | null {
+  return React.useSyncExternalStore(
+    subscribeLiveToolOutput,
+    () => getLiveToolOutput(streamId, toolCallId),
+    () => getLiveToolOutput(streamId, toolCallId),
   );
-});
+}
+
+function isRunningCommandStep(step: AgentStep): step is Extract<AgentStep, { kind: "tool" }> {
+  return isToolStep(step) && step.toolName === "run_command" && step.status === "running";
+}
+
+const LazyCommandOutputPanel = React.lazy(() =>
+  import("./command-output-panel").then((m) => ({ default: m.CommandOutputPanel })),
+);
 
 const TrailRow = React.memo(function TrailRow({
+  generationId,
   step,
   stopped,
-  streamId,
+  showLiveOutput,
 }: {
+  generationId: string;
   step: AgentStep;
   stopped: boolean;
-  streamId?: string;
+  showLiveOutput: boolean;
 }) {
-  const [expanded, setExpanded] = React.useState(false);
+  const [commandOutputExpanded, setCommandOutputExpanded] = React.useState(false);
   const canInspectOutput = Boolean(
-    streamId &&
+    generationId &&
     isToolStep(step) &&
     step.toolName === "run_command" &&
     isValidCommandToolCallId(step.toolCallId),
   );
-
+  const activeCommand = showLiveOutput && isRunningCommandStep(step);
+  const output = useLiveToolOutput(
+    activeCommand ? generationId : undefined,
+    activeCommand ? step.toolCallId : undefined,
+  );
+  const [liveOutputExpanded, setLiveOutputExpanded] = React.useState(true);
+  const hasLiveOutput = Boolean(activeCommand && output?.text);
   return (
     <div
       className="flex min-h-5 min-w-0 flex-col py-px"
       role="listitem"
       data-activity-stage={activityLine(step).stage}
     >
-      <div className="flex min-w-0 items-start gap-1">
-        {canInspectOutput ? (
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <div className="flex min-w-0 items-start gap-1">
+          {canInspectOutput ? (
+            <button
+              type="button"
+              aria-expanded={commandOutputExpanded}
+              aria-label={commandOutputExpanded ? "Hide command output" : "Show command output"}
+              onClick={() => setCommandOutputExpanded((prev) => !prev)}
+              className="mt-0.5 inline-flex shrink-0 items-center justify-center rounded-control p-0.5 text-tertiary transition-colors hover:bg-list-hover hover:text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+            >
+              <ChevronRight
+                className={`size-3 transition-transform ${commandOutputExpanded ? "rotate-90" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+          ) : null}
+          <span className="activity-feed-detail-label min-w-0 break-words text-mini text-secondary">
+            <StepLine step={step} stopped={stopped} />
+          </span>
+        </div>
+        {hasLiveOutput ? (
           <button
             type="button"
-            aria-expanded={expanded}
-            aria-label={expanded ? "Hide command output" : "Show command output"}
-            onClick={() => setExpanded((prev) => !prev)}
-            className="mt-0.5 inline-flex shrink-0 items-center justify-center rounded-control p-0.5 text-tertiary transition-colors hover:bg-list-hover hover:text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+            onClick={() => setLiveOutputExpanded((prev) => !prev)}
+            className="shrink-0 rounded-xs text-mini font-medium text-tertiary transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            data-live-output-toggle="true"
           >
-            <ChevronRight
-              className={`size-3 transition-transform ${expanded ? "rotate-90" : ""}`}
-              aria-hidden="true"
-            />
+            {liveOutputExpanded ? "Hide output" : "Show output"}
           </button>
         ) : null}
-        <span className="activity-feed-detail-label min-w-0 break-words text-mini text-secondary">
-          <StepLine step={step} stopped={stopped} />
-        </span>
       </div>
-      {canInspectOutput && expanded && streamId && isToolStep(step) ? (
-        <CommandOutputPanel streamId={streamId} toolCallId={step.toolCallId} />
+      {canInspectOutput && commandOutputExpanded && generationId && isToolStep(step) ? (
+        <React.Suspense fallback={null}>
+          <LazyCommandOutputPanel streamId={generationId} toolCallId={step.toolCallId} />
+        </React.Suspense>
+      ) : null}
+      {hasLiveOutput && output ? (
+        <React.Suspense fallback={null}>
+          <LazyLiveCommandOutputWell output={output} expanded={liveOutputExpanded} />
+        </React.Suspense>
       ) : null}
     </div>
   );
@@ -338,6 +305,9 @@ export const ActivityFeed = React.memo(
     const showTicker = mode === "standard" && (running || retainDetails) && (!open || !disclosure);
     const rows = visible.steps.slice(-TICKER_ROWS);
     const newest = visible.steps[visible.steps.length - 1];
+    const activeRunningCommand = running
+      ? [...visible.steps].reverse().find(isRunningCommandStep)
+      : undefined;
     const presence = exiting ? "exiting" : "visible";
     const header = (
       <>
@@ -402,73 +372,85 @@ export const ActivityFeed = React.memo(
     }
 
     return (
-      <DisclosureCollapseBoundary
-        expanded={open}
-        beforeCollapse={noteAutomaticCollapse}
-        afterCollapse={restoreAfterCollapse}
-      >
-        <details
-          ref={setSection}
-          onFocusCapture={onFocusCapture}
-          className="transcript-sticky-section activity-feed group/activity min-w-0"
-          data-presence={presence}
-          data-animate={animate ? "true" : "false"}
-          data-state={open ? "open" : "closed"}
-          open={open}
+      <>
+        <DisclosureCollapseBoundary
+          expanded={open}
+          beforeCollapse={noteAutomaticCollapse}
+          afterCollapse={restoreAfterCollapse}
         >
-          <summary
-            ref={headerRef}
-            onClick={(event) => {
-              event.preventDefault();
-              if (open) noteCollapse();
-              setChoice(!open);
-            }}
-            className={`transcript-sticky-header -mx-1.5 flex min-w-0 list-none gap-2 rounded-control px-1.5 py-0.5 outline-none transition-colors ${
-              showTicker ? "items-end" : "items-center"
-            }`}
+          <details
+            ref={setSection}
+            onFocusCapture={onFocusCapture}
+            className="transcript-sticky-section activity-feed group/activity min-w-0"
+            data-presence={presence}
+            data-animate={animate ? "true" : "false"}
+            data-state={open ? "open" : "closed"}
+            open={open}
           >
-            {header}
-            <ChevronRight
-              className="agent-activity-chevron size-3.5 shrink-0 text-tertiary transition-transform group-open/activity:rotate-90"
-              aria-hidden="true"
-            />
-          </summary>
-          <div className="mt-0.5 flex flex-col">
-            {stepInHeader ? null : (
-              <div className="flex flex-col" role="list">
-                {visible.steps.map((step) => (
-                  <TrailRow
-                    key={step.id}
-                    step={step}
-                    stopped={isStoppedByUser(visible, step)}
-                    streamId={visible.generationId}
+            <summary
+              ref={headerRef}
+              onClick={(event) => {
+                event.preventDefault();
+                if (open) noteCollapse();
+                setChoice(!open);
+              }}
+              className={`transcript-sticky-header -mx-1.5 flex min-w-0 list-none gap-2 rounded-control px-1.5 py-0.5 outline-none transition-colors ${
+                showTicker ? "items-end" : "items-center"
+              }`}
+            >
+              {header}
+              <ChevronRight
+                className="agent-activity-chevron size-3.5 shrink-0 text-tertiary transition-transform group-open/activity:rotate-90"
+                aria-hidden="true"
+              />
+            </summary>
+            <div className="mt-0.5 flex flex-col">
+              {stepInHeader ? null : (
+                <div className="flex flex-col" role="list">
+                  {visible.steps.map((step) => (
+                    <TrailRow
+                      key={step.id}
+                      generationId={visible.generationId}
+                      step={step}
+                      stopped={isStoppedByUser(visible, step)}
+                      showLiveOutput={open}
+                    />
+                  ))}
+                </div>
+              )}
+              {visible.claimCheck ? (
+                <div
+                  className="mt-1.5 flex items-start gap-2 rounded-control bg-status-warning-surface px-2.5 py-2"
+                  role={animate ? "alert" : "note"}
+                >
+                  <CircleAlert
+                    className="mt-0.5 size-3.5 shrink-0 text-status-warning"
+                    aria-hidden="true"
                   />
-                ))}
-              </div>
-            )}
-            {visible.claimCheck ? (
-              <div
-                className="mt-1.5 flex items-start gap-2 rounded-control bg-status-warning-surface px-2.5 py-2"
-                role={animate ? "alert" : "note"}
-              >
-                <CircleAlert
-                  className="mt-0.5 size-3.5 shrink-0 text-status-warning"
-                  aria-hidden="true"
-                />
-                <span className="min-w-0">
-                  <Text as="span" variant="small-strong" className="block text-status-warning">
-                    Success not verified
-                  </Text>
-                  <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                    A required action or check did not complete. Review the issues above before
-                    relying on this response.
-                  </Text>
-                </span>
-              </div>
-            ) : null}
-          </div>
-        </details>
-      </DisclosureCollapseBoundary>
+                  <span className="min-w-0">
+                    <Text as="span" variant="small-strong" className="block text-status-warning">
+                      Success not verified
+                    </Text>
+                    <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
+                      A required action or check did not complete. Review the issues above before
+                      relying on this response.
+                    </Text>
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          </details>
+        </DisclosureCollapseBoundary>
+        {!open && activeRunningCommand ? (
+          <React.Suspense fallback={null}>
+            <LazyTickerLiveCommandOutput
+              key={activeRunningCommand.toolCallId}
+              generationId={visible.generationId}
+              toolCallId={activeRunningCommand.toolCallId}
+            />
+          </React.Suspense>
+        ) : null}
+      </>
     );
   },
   (prev, next) =>

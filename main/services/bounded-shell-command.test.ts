@@ -98,6 +98,90 @@ test("the deadline still stops a command that never exits", posixOnly, async () 
   assert.ok(Date.now() - started < 5_000);
 });
 
+test(
+  "onOutput streams stdout and stderr chunks in order while the command is still running",
+  posixOnly,
+  async () => {
+    const chunks: Array<{ stream: "stdout" | "stderr"; text: string; at: number }> = [];
+    const started = Date.now();
+    const result = await run(
+      "node -e \"process.stdout.write('line-1\\n'); setTimeout(() => { process.stderr.write('err-1\\n'); setTimeout(() => process.stdout.write('line-2\\n'), 60); }, 60);\"",
+      {
+        onOutput: (chunk) => chunks.push({ ...chunk, at: Date.now() - started }),
+      },
+    );
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout, "line-1\nline-2\n");
+    assert.equal(result.stderr, "err-1\n");
+    const stdoutText = chunks
+      .filter((chunk) => chunk.stream === "stdout")
+      .map((chunk) => chunk.text)
+      .join("");
+    const stderrText = chunks
+      .filter((chunk) => chunk.stream === "stderr")
+      .map((chunk) => chunk.text)
+      .join("");
+    assert.equal(stdoutText, "line-1\nline-2\n");
+    assert.equal(stderrText, "err-1\n");
+    const firstStdoutIdx = chunks.findIndex((chunk) => chunk.text.includes("line-1"));
+    const firstStderrIdx = chunks.findIndex((chunk) => chunk.text.includes("err-1"));
+    const secondStdoutIdx = chunks.findIndex((chunk) => chunk.text.includes("line-2"));
+    assert.ok(
+      firstStdoutIdx >= 0 && firstStderrIdx > firstStdoutIdx && secondStdoutIdx > firstStderrIdx,
+    );
+  },
+);
+
+test(
+  "onOutput decodes split multibyte UTF-8 sequences without replacement characters",
+  posixOnly,
+  async () => {
+    const chunks: string[] = [];
+    const result = await run(
+      "node -e \"const b = Buffer.from('✓ café 🚀\\n', 'utf8'); process.stdout.write(b.subarray(0, 2)); setTimeout(() => { process.stdout.write(b.subarray(2, 7)); setTimeout(() => process.stdout.write(b.subarray(7)), 25); }, 25);\"",
+      {
+        onOutput: (chunk) => {
+          if (chunk.stream === "stdout") chunks.push(chunk.text);
+        },
+      },
+    );
+    assert.equal(result.exitCode, 0);
+    const streamed = chunks.join("");
+    assert.equal(streamed, "✓ café 🚀\n");
+    assert.equal(streamed.includes("\uFFFD"), false);
+  },
+);
+
+test("onOutput honors abort signals and output byte limits", posixOnly, async () => {
+  const controller = new AbortController();
+  const seenBeforeAbort: string[] = [];
+  const abortedResult = await run(
+    "node -e \"process.stdout.write('ready\\n'); setInterval(() => {}, 1000);\"",
+    {
+      signal: controller.signal,
+      onOutput: (chunk) => {
+        seenBeforeAbort.push(chunk.text);
+        if (chunk.text.includes("ready")) controller.abort();
+      },
+    },
+  );
+  assert.equal(abortedResult.aborted, true);
+  assert.match(seenBeforeAbort.join(""), /ready/u);
+
+  let streamedBytes = 0;
+  const cappedResult = await run(
+    "node -e \"process.stdout.write('a'.repeat(4096)); setInterval(() => {}, 1000);\"",
+    {
+      maxOutputBytes: 512,
+      onOutput: (chunk) => {
+        streamedBytes += Buffer.byteLength(chunk.text, "utf8");
+      },
+    },
+  );
+  assert.equal(cappedResult.outputLimitExceeded, true);
+  assert.ok(streamedBytes <= 512, `expected streamed bytes <= 512, got ${streamedBytes}`);
+});
+
 test("onChunk streams UTF-8 decoded stdout and stderr before process exit", posixOnly, async () => {
   const chunks: Array<{ stream: "stdout" | "stderr"; text: string; at: number }> = [];
   let exitedAt = 0;
