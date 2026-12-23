@@ -1,4 +1,4 @@
-// Types for the shared 0.38.0 fake driver used by the TypeScript tests.
+// Types for the shared 0.84.1 fake driver used by the TypeScript tests.
 
 export interface FakeToolResult {
   content: Array<Record<string, unknown>>;
@@ -30,7 +30,12 @@ export interface FakeCuaDriverOptions {
   windows?: FakeWindow[];
   apps?: Array<Record<string, unknown>>;
   elements?: (window: FakeWindow) => FakeElementRow[];
+  observations?:
+    | Array<string | Record<string, unknown>>
+    | ((window: FakeWindow) => Array<string | Record<string, unknown>>);
+  observationsTruncated?: boolean;
   screenshotScale?: number;
+  platform?: "darwin" | "linux";
   hostBundleId?: string;
   permissions?: { accessibility: boolean; screen_recording: boolean };
   actionOverrides?: Record<
@@ -68,12 +73,14 @@ export function staleTokenRefusal(pid: number): FakeToolResult;
 export function screenshotContextRefusal(pid: number, windowId: number): FakeToolResult;
 export function elementToken(snapshotId: number, index: number): string;
 export function pngHeaderBase64(width: number, height: number): string;
+export function jpegHeaderBase64(width: number, height: number): string;
 
 export class FakeSnapshotStore {
   publish(
     pid: number,
     windowId: number,
     withScreenshot: boolean,
+    windowSize?: { width: number; height: number },
   ): {
     id: number;
     invalidated: string[];
@@ -82,7 +89,7 @@ export class FakeSnapshotStore {
     snapshotId: string,
     pid: number,
     windowId: number,
-    viewKey: number | null,
+    viewKey: string | number | null,
     markdown: string,
   ): void;
   admit(name: string, args: Record<string, unknown>): FakeToolResult | null;
@@ -93,6 +100,7 @@ export class FakeCuaDriver {
   windows: FakeWindow[];
   apps: Array<Record<string, unknown>>;
   elements: (window: FakeWindow) => FakeElementRow[];
+  platform: "darwin" | "linux";
   readonly snapshots: FakeSnapshotStore;
   call(name: string, args?: Record<string, unknown>): FakeToolResult;
 }

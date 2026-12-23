@@ -18,8 +18,8 @@ function captureResult(elements: Array<Record<string, unknown>>): AgentToolResul
   };
 }
 
-test("parseBotComputerElementCapture derives editability from the fields cua-driver 0.38.0 emits, without keeping value", () => {
-  // The element shapes `build_element_entry` in cua-driver 0.38.0 writes for Linux AT-SPI:
+test("parseBotComputerElementCapture derives editability from the fields cua-driver 0.84.1 emits, without keeping value", () => {
+  // The element shapes `build_element_entry` in cua-driver 0.84.1 writes for Linux AT-SPI:
   // role, label, value (EditableText content or a Value number), enabled, selected; never
   // an editable flag or state set.
   const parsed = parseBotComputerElementCapture(
@@ -49,7 +49,7 @@ test("parseBotComputerElementCapture derives editability from the fields cua-dri
       { element_index: 8, role: "push button", label: "Save", actions: ["click"], depth: 2 },
       { element_index: 9, role: "AXTextField", label: "URL", enabled: false },
       { element_index: 10, role: "entry", label: "Driver says read-only", editable: false },
-      // A text-role control with a Value interface: 0.38.0 writes its number as `value`, editable or not.
+      // A text-role control with a Value interface: 0.84.1 writes its number as `value`, editable or not.
       { element_index: 11, role: "text", label: "Volume readout", value: "3.0", depth: 3 },
       { element_index: 12, role: "ROLE_TEXT", label: "Progress", value: "-1.5e-7", depth: 3 },
       { element_index: 13, role: "text", label: "Gauge", value: "NaN", depth: 3 },
