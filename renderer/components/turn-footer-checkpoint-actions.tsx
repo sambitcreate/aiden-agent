@@ -3,6 +3,7 @@
 import * as React from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { Check, Copy, GitCompareArrows, RotateCcw } from "lucide-react";
+import { EnvironmentPanelContext } from "./environment-panel";
 import { turnCheckpointQueryKeys, turnCheckpointsApi } from "../lib/ipc-turn-checkpoints";
 import { queryKeys } from "../lib/query-keys";
 import type {
@@ -17,7 +18,7 @@ export interface TurnFooterCheckpointActionsProps {
   checkpoint: TurnCheckpointSummaryV1;
   workspaceId?: string;
   chatId?: string;
-  onOpenTurnDiff: (turnId: string) => void;
+  onOpenTurnDiff?: (turnId: string) => void;
   onRollbackTurn?: (turnId: string) => Promise<GitTurnRollbackResult | void>;
   onCopyReversePatch?: (turnId: string) => Promise<boolean>;
 }
@@ -33,6 +34,14 @@ export default function TurnFooterCheckpointActions({
   onCopyReversePatch,
 }: TurnFooterCheckpointActionsProps) {
   const queryClient = React.useContext(QueryClientContext);
+  const environmentPanel = React.useContext(EnvironmentPanelContext);
+  const openTurnDiff = () => {
+    if (onOpenTurnDiff) {
+      onOpenTurnDiff(checkpoint.turnId);
+    } else {
+      environmentPanel?.openReview("turn", { turnId: checkpoint.turnId });
+    }
+  };
   const [confirmingRollback, setConfirmingRollback] = React.useState(false);
   const [rollingBack, setRollingBack] = React.useState(false);
   const [rolledBackLocally, setRolledBackLocally] = React.useState(false);
@@ -124,7 +133,7 @@ export default function TurnFooterCheckpointActions({
           <button
             type="button"
             data-turn-footer-action="diff"
-            onClick={() => onOpenTurnDiff(checkpoint.turnId)}
+            onClick={openTurnDiff}
             className="inline-flex items-center gap-1 rounded-menu px-1.5 py-0.5 text-mini text-secondary transition-colors hover:bg-well hover:text-primary focus-visible:bg-list-selection focus-visible:outline-none"
             title={`Inspect ${checkpoint.fileCount} changed ${checkpoint.fileCount === 1 ? "file" : "files"} from this turn`}
           >
@@ -205,7 +214,7 @@ export default function TurnFooterCheckpointActions({
             <button
               type="button"
               data-turn-footer-action="blocked-view-diff"
-              onClick={() => onOpenTurnDiff(checkpoint.turnId)}
+              onClick={openTurnDiff}
               className="inline-flex items-center gap-1 rounded-menu bg-popover px-2 py-0.5 text-mini font-medium text-primary shadow-control hover:opacity-90"
             >
               <GitCompareArrows className="size-3" aria-hidden="true" />

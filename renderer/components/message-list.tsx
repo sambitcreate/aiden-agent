@@ -229,8 +229,6 @@ interface MessageListProps {
   onLoadOlder?: () => void;
   /** Load the next page of newer messages when scrolling near the bottom while viewing history. */
   onLoadNewer?: () => void;
-  /** Open the per-turn diff in ReviewPanel for a settled assistant turn. */
-  onOpenTurnDiff?: (turnId: string) => void;
   /** Jump directly to the oldest page when pressing `Home`. */
   onJumpToOldest?: () => void;
   /** Jump directly to the newest page when pressing `End` while viewing history. */
@@ -975,26 +973,14 @@ function proselessActions(
 
 function settledTurnFooter(
   message: ChatMessage,
-  options?: {
-    workspaceId?: string;
-    chatId?: string;
-    onOpenTurnDiff?: (turnId: string) => void;
-  },
+  workspaceId?: string,
+  chatId?: string,
 ): React.ReactNode {
   const items = turnFooterItems(message);
   const checkpoint = message.turnCheckpoint;
-  const hasCheckpointActions = Boolean(
-    checkpoint && checkpoint.hasChanges && options?.onOpenTurnDiff,
-  );
-  if (items.length === 0 && !hasCheckpointActions) return undefined;
+  if (items.length === 0 && !(checkpoint?.hasChanges && workspaceId)) return undefined;
   return (
-    <TurnFooter
-      items={items}
-      checkpoint={checkpoint}
-      workspaceId={options?.workspaceId}
-      chatId={options?.chatId}
-      onOpenTurnDiff={options?.onOpenTurnDiff}
-    />
+    <TurnFooter items={items} checkpoint={checkpoint} workspaceId={workspaceId} chatId={chatId} />
   );
 }
 
@@ -1043,7 +1029,6 @@ interface SettledMessageRowProps {
   /** False for a chat stored on a paired host: Save and Copy read this Mac's chats. */
   storedImageActions?: boolean;
   workspaceId?: string;
-  onOpenTurnDiff?: (turnId: string) => void;
 }
 
 /**
@@ -1080,7 +1065,6 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   renderSettledUiVisual,
   storedImageActions = true,
   workspaceId,
-  onOpenTurnDiff,
 }: SettledMessageRowProps) {
   const placements = message?.htmlArtifactPlacements;
   const { visualPlacements, wideVisuals } = React.useMemo(() => {
@@ -1189,11 +1173,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
           // Snapshots exist for phones; Aiden Agent draws the visual itself.
           attachments={attachmentsShownWithVisuals(message)}
           readAloud={readAloud}
-          footer={settledTurnFooter(message, {
-            workspaceId,
-            chatId,
-            onOpenTurnDiff,
-          })}
+          footer={settledTurnFooter(message, workspaceId, chatId)}
           fork={fork}
           imageActions={imageActions}
           imagePlacements={imagePlacements}
@@ -1611,7 +1591,6 @@ export const MessageList = React.memo(function MessageList({
   storedImageActions = true,
   draftWorktreeSend,
   draftWorktreeGrabbedElements,
-  onOpenTurnDiff,
   compact = false,
 }: MessageListProps) {
   const workDetails = useAppearancePreference("workDetails");
@@ -2342,7 +2321,6 @@ export const MessageList = React.memo(function MessageList({
                 draftWorktreeSend={draftWorktreeSend}
                 draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
                 workspaceId={liveTurnContext?.workspaceId}
-                onOpenTurnDiff={onOpenTurnDiff}
                 onOpenSubagent={onOpenSubagent}
                 subagentsEnabled={subagentsEnabled}
                 backgroundSubagents={backgroundSubagents}
@@ -2431,7 +2409,6 @@ interface SettledTranscriptProps {
   settlingIndex: number;
   liveSubagentRunIds: readonly string[];
   workspaceId?: string;
-  onOpenTurnDiff?: (turnId: string) => void;
 }
 
 const SettledTranscript = React.memo(function SettledTranscript({
@@ -2470,7 +2447,6 @@ const SettledTranscript = React.memo(function SettledTranscript({
   settlingIndex,
   liveSubagentRunIds,
   workspaceId,
-  onOpenTurnDiff,
 }: SettledTranscriptProps) {
   const transcriptRows: React.ReactNode[] = [];
 
@@ -2535,7 +2511,6 @@ const SettledTranscript = React.memo(function SettledTranscript({
         renderSettledUiVisual={renderSettledUiVisual}
         storedImageActions={storedImageActions}
         workspaceId={workspaceId}
-        onOpenTurnDiff={onOpenTurnDiff}
       />,
     );
     if (forkSummary?.afterMessageId === message.id) {

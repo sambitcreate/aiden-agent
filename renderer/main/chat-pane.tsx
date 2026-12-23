@@ -6296,7 +6296,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   onFork={forkFromTranscript}
                   forkDisabledReason={forkDisabledReason}
                   onForkWithSummary={handleForkWithSummary}
-                  onOpenTurnDiff={effectiveWorkspaceId ? environmentPanel.openTurnDiff : undefined}
                   hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
                   hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
                   onLoadOlder={openedDraft ? undefined : handleLoadOlder}

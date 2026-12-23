@@ -29,7 +29,7 @@ export function TurnFooter({
   onRollbackTurn,
   onCopyReversePatch,
 }: TurnFooterProps) {
-  const hasCheckpointActions = Boolean(checkpoint && checkpoint.hasChanges && onOpenTurnDiff);
+  const hasCheckpointActions = Boolean(checkpoint?.hasChanges && (onOpenTurnDiff || workspaceId));
   if (items.length === 0 && !hasCheckpointActions) return null;
 
   const description = items.map((item) => item.description).join(", ");
@@ -61,7 +61,7 @@ export function TurnFooter({
       </p>
     ) : null;
 
-  if (hasCheckpointActions && checkpoint && onOpenTurnDiff) {
+  if (hasCheckpointActions && checkpoint) {
     return (
       <React.Suspense fallback={itemsNode}>
         <LazyTurnFooterCheckpointActions

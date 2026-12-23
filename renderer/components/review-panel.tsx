@@ -988,6 +988,7 @@ function TurnDiffPanel({
   active,
   selectedTurnId,
   onSelectTurnId,
+  reviewRequest,
   onOpenFile,
 }: {
   workspace: Workspace | undefined;
@@ -995,20 +996,34 @@ function TurnDiffPanel({
   active: boolean;
   selectedTurnId?: string | null;
   onSelectTurnId?: (turnId: string | null) => void;
+  reviewRequest?: Pick<
+    EnvironmentReviewRequest,
+    "id" | "focusPath" | "highlightPaths" | "turnId"
+  > | null;
   onOpenFile: (path: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const [userSelection, setUserSelection] = React.useState<{
+    requestId: number | null;
+    turnId: string;
+  } | null>(null);
+  const requestId = reviewRequest?.id ?? null;
+  const preferredTurnId =
+    selectedTurnId ??
+    (userSelection?.requestId === requestId ? userSelection.turnId : null) ??
+    reviewRequest?.turnId ??
+    null;
   const checkpointsQuery = useGitTurnCheckpoints(workspace?.id, chatId, active);
   const checkpoints = React.useMemo(
     () => checkpointsQuery.data?.checkpoints ?? [],
     [checkpointsQuery.data?.checkpoints],
   );
   const effectiveTurnId = React.useMemo(() => {
-    if (selectedTurnId && checkpoints.some((item) => item.checkpoint.turnId === selectedTurnId)) {
-      return selectedTurnId;
+    if (preferredTurnId && checkpoints.some((item) => item.checkpoint.turnId === preferredTurnId)) {
+      return preferredTurnId;
     }
     return checkpoints.length > 0 ? checkpoints[checkpoints.length - 1]!.checkpoint.turnId : null;
-  }, [checkpoints, selectedTurnId]);
+  }, [checkpoints, preferredTurnId]);
 
   const activeItem = React.useMemo(
     () => checkpoints.find((item) => item.checkpoint.turnId === effectiveTurnId) ?? null,
@@ -1171,6 +1186,7 @@ function TurnDiffPanel({
               setBlocked(null);
               setRollbackError(null);
               setConfirmRollback(false);
+              setUserSelection({ requestId, turnId: nextTurnId });
               onSelectTurnId?.(nextTurnId);
             }}
           >
@@ -1389,7 +1405,10 @@ export function ReviewPanel({
   mode: EnvironmentReviewMode;
   selectedTurnId?: string | null;
   onSelectTurnId?: (turnId: string | null) => void;
-  reviewRequest?: Pick<EnvironmentReviewRequest, "id" | "focusPath" | "highlightPaths"> | null;
+  reviewRequest?: Pick<
+    EnvironmentReviewRequest,
+    "id" | "focusPath" | "highlightPaths" | "turnId"
+  > | null;
   onModeChange: (mode: EnvironmentReviewMode) => void;
   onOpenFile: (path: string) => void;
 }) {
@@ -1467,6 +1486,7 @@ export function ReviewPanel({
             active={active}
             selectedTurnId={selectedTurnId}
             onSelectTurnId={onSelectTurnId}
+            reviewRequest={reviewRequest}
             onOpenFile={onOpenFile}
           />
         )}

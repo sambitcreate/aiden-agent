@@ -670,8 +670,6 @@ export function EnvironmentPanelSurface({
             chatId={surface.activeChat.chatId ?? undefined}
             active={presented && surface.tab === "review"}
             mode={surface.reviewMode}
-            selectedTurnId={surface.selectedReviewTurnId}
-            onSelectTurnId={actions.selectReviewTurn}
             reviewRequest={activeReviewRequest}
             onModeChange={actions.openReview}
             onOpenFile={actions.openFile}
