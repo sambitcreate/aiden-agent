@@ -24,6 +24,7 @@ import {
 } from "./pi-verification-store.js";
 import { ensurePrivateDirectory } from "./private-storage.js";
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
+import { configureSqliteWalConnection } from "./sqlite-connection.js";
 import { initializeSqliteReclamation, reclaimSqlitePages } from "./sqlite-reclamation.js";
 import { WorkflowEvidenceStore } from "./workflow-evidence-store.js";
 import { toolOutputScope } from "./tool-output-store.js";
@@ -336,9 +337,9 @@ function removeStaleSqliteSidecars(dbPath: string): void {
   for (const suffix of ["-wal", "-shm", "-journal"]) unlinkIfPresent(dbPath + suffix);
 }
 
-function checkpointAndReclaim(db: DatabaseSync): void {
+function checkpointAndReclaim(db: DatabaseSync, mode: "PASSIVE" | "TRUNCATE" = "PASSIVE"): void {
   try {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.exec(`PRAGMA wal_checkpoint(${mode})`);
   } catch {
     // Housekeeping cannot fail a committed write or prevent closing a handle.
   }
@@ -865,30 +866,29 @@ export class PiRuntimeEffectStore {
     const db = new DatabaseSync(dbPath);
     let sql: Statements;
     try {
-      db.exec("PRAGMA busy_timeout=100;");
-      initializeSqliteReclamation(db);
-      db.exec("PRAGMA foreign_keys=ON;");
+      let version = 0;
+      configureSqliteWalConnection(db, {
+        beforeWal: () => {
+          version = Number(
+            (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+          );
+          if (version !== 0 && version !== 1) {
+            throw new QuarantineError(
+              "Pi runtime effect storage has an unsupported shape and was preserved.",
+            );
+          }
+          if (
+            version === 0 &&
+            db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").get()
+          ) {
+            throw new QuarantineError(
+              "Pi runtime effect storage has an unsupported shape and was preserved.",
+            );
+          }
+        },
+      });
 
-      const version = Number(
-        (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-      );
-      if (version !== 0 && version !== 1) {
-        throw new QuarantineError(
-          "Pi runtime effect storage has an unsupported shape and was preserved.",
-        );
-      }
-      if (
-        version === 0 &&
-        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").get()
-      ) {
-        throw new QuarantineError(
-          "Pi runtime effect storage has an unsupported shape and was preserved.",
-        );
-      }
-
-      db.exec(
-        "PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256;",
-      );
+      db.exec("PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=256;");
       if (version === 0) {
         db.exec("BEGIN IMMEDIATE;");
         try {
@@ -1020,7 +1020,7 @@ export class PiRuntimeEffectStore {
 
   close(): void {
     if (!this.db) return;
-    checkpointAndReclaim(this.db);
+    checkpointAndReclaim(this.db, "TRUNCATE");
     this.db.close();
     this.db = undefined;
     this.sql = undefined;

@@ -1,4 +1,5 @@
-import { initializeSqliteReclamation, reclaimSqlitePages } from "../sqlite-reclamation.js";
+import { configureSqliteWalConnection } from "../sqlite-connection.js";
+import { reclaimSqlitePages } from "../sqlite-reclamation.js";
 import { createHash } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -826,9 +827,7 @@ function openDatabase(file: string): { db: DatabaseSync; recovering: boolean } {
   closeSync(openSync(file, "a", 0o600));
   const db = new DatabaseSync(file);
   try {
-    db.exec("PRAGMA busy_timeout=100;");
-    initializeSqliteReclamation(db);
-    db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+    configureSqliteWalConnection(db);
     const { user_version: version } = db.prepare("PRAGMA user_version").get() as {
       user_version: number;
     };
