@@ -75,23 +75,18 @@ const LazyReviewCommentChips = React.lazy(() =>
 const LazyStartedChatsChip = React.lazy(() =>
   import("./started-chats-chip").then((m) => ({ default: m.StartedChatsChip })),
 );
+const loadSessionDialogBodies = () => import("./composer-session-dialog-bodies");
 const LazyForkTurnDialogBody = React.lazy(() =>
-  import("./composer-session-dialog-bodies").then((m) => ({ default: m.ForkTurnDialogBody })),
+  loadSessionDialogBodies().then((m) => ({ default: m.ForkTurnDialogBody })),
 );
 const LazySessionDetailsDialogBody = React.lazy(() =>
-  import("./composer-session-dialog-bodies").then((m) => ({
-    default: m.SessionDetailsDialogBody,
-  })),
+  loadSessionDialogBodies().then((m) => ({ default: m.SessionDetailsDialogBody })),
 );
 const LazyRecordedRetryConsentDialog = React.lazy(() =>
-  import("./composer-session-dialog-bodies").then((m) => ({
-    default: m.RecordedRetryConsentDialog,
-  })),
+  loadSessionDialogBodies().then((m) => ({ default: m.RecordedRetryConsentDialog })),
 );
 const LazyRenameChatDialogBody = React.lazy(() =>
-  import("./composer-session-dialog-bodies").then((m) => ({
-    default: m.RenameChatDialogBody,
-  })),
+  loadSessionDialogBodies().then((m) => ({ default: m.RenameChatDialogBody })),
 );
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { ChatTaskChip } from "./chat-task-chips";
