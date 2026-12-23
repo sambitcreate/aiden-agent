@@ -5,12 +5,14 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Eye,
   File,
   FileCode2,
   Folder,
   FolderOpen,
   Globe,
   Link2,
+  Pencil,
   RefreshCw,
   Save,
   WrapText,
@@ -20,6 +22,8 @@ import { ListSearchField } from "./list-search-field";
 import { browserApi, onNotification, workspacesApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
 import { queryKeys, useWorkspaceFileIndex } from "../lib/queries";
+import { useHighlightCode } from "../lib/syntax-highlight-hooks";
+import { resolveHighlightLanguageForPath } from "../lib/syntax-highlight-languages";
 import { cn } from "../lib/ui-utils";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
@@ -493,6 +497,17 @@ function FilesEditorPane({
   const [saved, setSaved] = React.useState(false);
   const [openingBrowser, setOpeningBrowser] = React.useState(false);
   const [wrap, setWrap] = React.useState(false);
+  const [previewPath, setPreviewPath] = React.useState<string | null>(null);
+  const previewMode = previewPath !== null && previewPath === selectedPath;
+  const fileLanguage = React.useMemo(
+    () => resolveHighlightLanguageForPath(selectedPath ?? undefined),
+    [selectedPath],
+  );
+  const highlightedPreview = useHighlightCode(
+    draft,
+    fileLanguage,
+    previewMode && Boolean(documentState.data),
+  );
   const gutterRef = React.useRef<HTMLPreElement>(null);
   const alertReturnFocusRef = React.useRef<HTMLElement | null>(null);
   const loadRequestRef = React.useRef(0);
@@ -819,6 +834,20 @@ function FilesEditorPane({
                 variant="transparent"
                 size="small"
                 iconOnly
+                disabled={!documentState.data}
+                onClick={() =>
+                  setPreviewPath((current) => (current === selectedPath ? null : selectedPath))
+                }
+                aria-label={previewMode ? "Edit file" : "Preview syntax highlighting"}
+                aria-pressed={previewMode}
+                title={previewMode ? "Edit file" : "Preview syntax highlighting"}
+              >
+                {previewMode ? <Pencil /> : <Eye />}
+              </Button>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
                 onClick={() => setWrap((value) => !value)}
                 aria-label={wrap ? "Turn off line wrapping" : "Wrap long lines"}
                 aria-pressed={wrap}
@@ -923,42 +952,67 @@ function FilesEditorPane({
                   >
                     {lineNumbers}
                   </pre>
-                  <textarea
-                    data-command-scope="fileEditor"
-                    ref={textareaRef}
-                    value={draft}
-                    onChange={(event) => {
-                      if (interactionBlocked) return;
-                      const nextDraft = event.target.value;
-                      draftRef.current = nextDraft;
-                      onEditorStateChange?.(
-                        {
-                          workspaceId: reportedWorkspaceId,
-                          path: selectedPath,
-                          dirty: Boolean(
-                            documentState.data && nextDraft !== documentState.data.content,
-                          ),
-                          saving,
-                        },
-                        { touch: true },
-                      );
-                      setDraft(nextDraft);
-                      setSaveError((current) =>
-                        current?.code === "changed_on_disk" ? current : null,
-                      );
-                      setSaved(false);
-                    }}
-                    onScroll={(event) => {
-                      if (gutterRef.current)
-                        gutterRef.current.scrollTop = event.currentTarget.scrollTop;
-                    }}
-                    aria-label={`Edit ${selectedPath}`}
-                    aria-readonly={saving || interactionBlocked}
-                    readOnly={saving || interactionBlocked}
-                    wrap={wrap ? "soft" : "off"}
-                    spellCheck={false}
-                    className="h-full min-h-0 w-full resize-none overflow-auto border-0 bg-transparent p-3 text-primary outline-none select-text"
-                  />
+                  {previewMode ? (
+                    <pre
+                      role="region"
+                      aria-label={`Preview ${selectedPath}`}
+                      tabIndex={0}
+                      onScroll={(event) => {
+                        if (gutterRef.current)
+                          gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+                      }}
+                      className={cn(
+                        "m-0 h-full min-h-0 w-full overflow-auto bg-transparent p-3 text-primary outline-none select-text",
+                        wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+                      )}
+                    >
+                      {highlightedPreview !== null ? (
+                        <code
+                          className="hljs font-mono"
+                          dangerouslySetInnerHTML={{ __html: highlightedPreview }}
+                        />
+                      ) : (
+                        <code className="hljs font-mono">{draft}</code>
+                      )}
+                    </pre>
+                  ) : (
+                    <textarea
+                      data-command-scope="fileEditor"
+                      ref={textareaRef}
+                      value={draft}
+                      onChange={(event) => {
+                        if (interactionBlocked) return;
+                        const nextDraft = event.target.value;
+                        draftRef.current = nextDraft;
+                        onEditorStateChange?.(
+                          {
+                            workspaceId: reportedWorkspaceId,
+                            path: selectedPath,
+                            dirty: Boolean(
+                              documentState.data && nextDraft !== documentState.data.content,
+                            ),
+                            saving,
+                          },
+                          { touch: true },
+                        );
+                        setDraft(nextDraft);
+                        setSaveError((current) =>
+                          current?.code === "changed_on_disk" ? current : null,
+                        );
+                        setSaved(false);
+                      }}
+                      onScroll={(event) => {
+                        if (gutterRef.current)
+                          gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+                      }}
+                      aria-label={`Edit ${selectedPath}`}
+                      aria-readonly={saving || interactionBlocked}
+                      readOnly={saving || interactionBlocked}
+                      wrap={wrap ? "soft" : "off"}
+                      spellCheck={false}
+                      className="h-full min-h-0 w-full resize-none overflow-auto border-0 bg-transparent p-3 text-primary outline-none select-text"
+                    />
+                  )}
                 </div>
               ) : null}
             </div>
