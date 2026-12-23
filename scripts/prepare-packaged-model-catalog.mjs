@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,10 +35,11 @@ export function compactModelCatalog(source) {
   return compact;
 }
 
-export async function preparePackagedModelCatalog({
-  source = SOURCE_MODEL_CATALOG,
-  destination = PACKAGED_MODEL_CATALOG,
-} = {}) {
+export function modelCatalogDigest(compact) {
+  return createHash("sha256").update(compact, "utf8").digest("hex");
+}
+
+async function readCompactSourceCatalog(source = SOURCE_MODEL_CATALOG) {
   const sourceInfo = await lstat(source);
   if (
     !sourceInfo.isFile() ||
@@ -47,10 +49,24 @@ export async function preparePackagedModelCatalog({
     throw new Error("Source models.dev capability snapshot must be a bounded regular file.");
   }
   const compact = compactModelCatalog(await readFile(source, "utf8"));
+  return { sourceBytes: sourceInfo.size, compact };
+}
+
+export async function expectedPackagedModelCatalogDigest(source = SOURCE_MODEL_CATALOG) {
+  const { compact } = await readCompactSourceCatalog(source);
+  return modelCatalogDigest(compact);
+}
+
+export async function preparePackagedModelCatalog({
+  source = SOURCE_MODEL_CATALOG,
+  destination = PACKAGED_MODEL_CATALOG,
+} = {}) {
+  const { sourceBytes, compact } = await readCompactSourceCatalog(source);
   await writeFileAtomically(compact, destination);
   return {
-    sourceBytes: sourceInfo.size,
+    sourceBytes,
     packagedBytes: Buffer.byteLength(compact, "utf8"),
+    sha256: modelCatalogDigest(compact),
   };
 }
 

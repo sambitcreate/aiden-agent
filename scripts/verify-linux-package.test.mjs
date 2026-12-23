@@ -19,10 +19,15 @@ import {
   verifyLinuxSpeechEngine,
   verifyPackagedMainBundle,
 } from "./verify-linux-package.mjs";
+import { verifyPackagedModelCatalogResources } from "./verify-macos-package.mjs";
 
 const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const releaseWorkflow = readFileSync(
   new URL("../.github/workflows/release.yml", import.meta.url),
+  "utf8",
+);
+const linuxInstallersWorkflow = readFileSync(
+  new URL("../.github/workflows/linux-installers.yml", import.meta.url),
   "utf8",
 );
 
@@ -102,9 +107,58 @@ test("Linux package configuration requires desktop association and runtime libra
   }
 });
 
-test("Linux distribution refreshes models.dev only through the explicit release step", () => {
+test("Linux distribution packages the committed model catalog offline without live models:refresh", () => {
   assert.doesNotMatch(packageJson.scripts["dist:linux"], /models:refresh/u);
-  assert.match(releaseWorkflow, /npm run models:refresh\s+npm run dist:linux/u);
+  assert.match(packageJson.scripts["dist:linux"], /package:model-catalog/u);
+  assert.doesNotMatch(releaseWorkflow, /models:refresh|release:update-model-capabilities/u);
+  assert.doesNotMatch(linuxInstallersWorkflow, /models:refresh|release:update-model-capabilities/u);
+});
+
+test("Linux package verification rejects a packed model catalog whose digest drifts from the source snapshot", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "aiden-linux-catalog-digest-")));
+  const source = path.join(root, "source");
+  const resources = path.join(source, "resources");
+  const committedSource = path.join(root, "committed-model-capabilities.json");
+  const fixture = {
+    openai: {
+      models: {
+        "gpt-6.2-sol": {
+          name: "GPT-6.2 Sol",
+          limit: { context: 1_050_000, output: 128_000 },
+        },
+      },
+    },
+  };
+  try {
+    await mkdir(resources, { recursive: true });
+    await writeFile(committedSource, `${JSON.stringify(fixture, null, 2)}\n`, "utf8");
+    await writeFile(
+      path.join(resources, "model-capabilities.json"),
+      JSON.stringify(fixture),
+      "utf8",
+    );
+    const matchingAsar = path.join(root, "matching.asar");
+    await createPackage(source, matchingAsar);
+    await assert.doesNotReject(
+      verifyPackagedModelCatalogResources(matchingAsar, { expectedSourcePath: committedSource }),
+    );
+
+    const drifted = structuredClone(fixture);
+    drifted.openai.models["gpt-6.2-sol"].limit.context = 128_000;
+    await writeFile(
+      path.join(resources, "model-capabilities.json"),
+      JSON.stringify(drifted),
+      "utf8",
+    );
+    const driftedAsar = path.join(root, "drifted.asar");
+    await createPackage(source, driftedAsar);
+    await assert.rejects(
+      verifyPackagedModelCatalogResources(driftedAsar, { expectedSourcePath: committedSource }),
+      /digest .* does not match the committed source snapshot/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("Linux releases preserve the exact declared desktop version", () => {

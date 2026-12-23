@@ -9,6 +9,7 @@ import { statFile } from "@electron/asar";
 import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
 import { verifyNativeHelper } from "./native-helpers.mjs";
 import { OPENCODE_PTY_EXECUTABLE, opencodePtyTargetSpec } from "./opencode-pty-pins.mjs";
+import { SOURCE_MODEL_CATALOG } from "./prepare-packaged-model-catalog.mjs";
 import { sha256File } from "./vendor-opencode-pty.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
@@ -418,7 +419,9 @@ export async function verifyLinuxPackage(appDirectory) {
 
   verifyPackagedRendererCsp(asar);
   await verifyPackagedMainBundle(asar);
-  await verifyPackagedModelCatalogResources(asar);
+  await verifyPackagedModelCatalogResources(asar, {
+    expectedSourcePath: SOURCE_MODEL_CATALOG,
+  });
   await verifyPackagedSlimness(asar);
   await verifyPackagedSubagentInferenceWorker(asar);
   await verifyPackagedLocalSpeechWorker(asar);

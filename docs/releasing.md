@@ -15,12 +15,14 @@ paths, idempotence, and rejection of unexpected source/version changes.
 ## Model catalog refreshes
 
 `resources/model-capabilities.json` is the packaged, immutable models.dev snapshot used for
-runtime limits and request admission. `npm run dist` refreshes and validates it before every
-package; `release.yml` runs the same refresh for the published build. There is no post-merge
-catalog workflow: the bot that refreshed the tracked snapshot after every push to `main` was removed
-on 2026-10-27, so the checked-in file changes only when someone runs `npm run models:refresh` and
-commits the result through a normal pull request. A failed fetch leaves the known-good snapshot
-untouched.
+runtime limits and request admission. `npm run dist`, `npm run dist:linux`, `release.yml`,
+`linux-installers.yml`, and `server-bundle.yml` validate and package this committed snapshot
+offline without contacting models.dev, so every attested desktop and server deliverable built from
+the same `main` commit embeds the exact same compact catalog digest. There is no post-merge catalog
+workflow: the bot that refreshed the tracked snapshot after every push to `main` was removed on
+2026-10-27, so the checked-in file changes only when someone runs `npm run models:refresh` (which
+retries transient errors and preserves curated overrides) and commits the result through a normal
+pull request. A failed fetch leaves the known-good snapshot untouched.
 
 The live app contacts models.dev only when a user chooses **Update model catalogs** in Settings →
 Providers → Advanced. That foreground request uses the fixed anonymous endpoint and writes a validated,
@@ -60,7 +62,7 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
 - GitHub-hosted macOS VMs do not enforce Aiden's live kernel launch constraint. CI still verifies
   its exact pinned requirement bytes and the other 39 broker tests; the two live enforcement
   checks remain mandatory on a physical Mac during packaged acceptance.
-- `npm run dist` refreshes only the approved release-time model snapshot, builds the app and
+- `npm run dist` packages the committed model catalog snapshot offline, builds the app and
   native helpers, signs with Developer ID, notarizes, staples, and verifies the app, DMG, and ZIP.
 - Before publication, the signed app must launch from a disposable profile whose committed
   V1-to-V2 subagent migration has identical source bytes but a deliberately stale native file
