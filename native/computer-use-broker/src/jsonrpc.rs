@@ -62,19 +62,51 @@ fn request_id_key(id: &Value) -> Result<String, String> {
     serde_json::to_string(id).map_err(|_| "invalid JSON-RPC request id".to_owned())
 }
 
-fn local_denial(id: &Value) -> Result<Vec<u8>, String> {
+fn local_error(id: &Value, code: i64, message: &str) -> Result<Vec<u8>, String> {
     canonical_line(&serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": {
-            "code": -32601,
-            "message": "Method not allowed"
+            "code": code,
+            "message": message
         }
     }))
 }
 
+fn local_denial(id: &Value) -> Result<Vec<u8>, String> {
+    local_error(id, -32601, "Method not allowed")
+}
+
+fn local_disallowed_argument(id: &Value, argument: &str) -> Result<Vec<u8>, String> {
+    local_error(id, -32602, &format!("Disallowed tool argument: {argument}"))
+}
+
 fn is_allowed_tool(name: &str) -> bool {
     ALLOWED_TOOLS.contains(&name)
+}
+
+fn forbidden_tool_arguments(name: &str) -> &'static [&'static str] {
+    match name {
+        // Prevents arbitrary file writes (including `~/` expansion) outside the broker.
+        "get_window_state" => &["screenshot_out_file"],
+        // Prevents bypassing the driver's lock-screen refusal on keyboard input.
+        "type_text" | "press_key" => &["locked_input"],
+        // Keeps cursor-badge UI outside the desktop Computer Use surface.
+        "start_session" => &["cursor_badge"],
+        _ => &[],
+    }
+}
+
+fn find_forbidden_tool_argument(name: &str, params: &Map<String, Value>) -> Option<&'static str> {
+    let forbidden = forbidden_tool_arguments(name);
+    if forbidden.is_empty() {
+        return None;
+    }
+    let arguments = params.get("arguments").and_then(Value::as_object)?;
+    forbidden
+        .iter()
+        .copied()
+        .find(|key| arguments.contains_key(*key))
 }
 
 fn is_exact_host_permission_request(object: &Map<String, Value>) -> bool {
@@ -127,13 +159,32 @@ pub(crate) fn process_client_message(
         "initialize" | "ping" | "tools/list" => request_id.is_some(),
         "notifications/initialized" => request_id.is_none(),
         "tools/call" => {
-            let name = object
+            let params = object
                 .get("params")
                 .and_then(Value::as_object)
-                .and_then(|params| params.get("name"))
+                .ok_or_else(|| "tools/call is missing its tool name".to_owned())?;
+            let name = params
+                .get("name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "tools/call is missing its tool name".to_owned())?;
-            request_id.is_some() && is_allowed_tool(name)
+            if params
+                .get("arguments")
+                .is_some_and(|arguments| !arguments.is_object())
+            {
+                return Err("tools/call arguments must be an object".to_owned());
+            }
+            match request_id {
+                Some(id) if is_allowed_tool(name) => {
+                    if let Some(forbidden_arg) = find_forbidden_tool_argument(name, params) {
+                        return Ok(ClientMessage::Respond(local_disallowed_argument(
+                            id,
+                            forbidden_arg,
+                        )?));
+                    }
+                    true
+                }
+                _ => false,
+            }
         }
         _ => false,
     };
@@ -236,11 +287,21 @@ mod tests {
             "get_desktop_state",
             // 0.35+ batch/script tools (`run_actions` is run_steps' hidden
             // alias): one call would run many actions past Aiden's per-action
-            // approval. 0.37's skill-pack reader `get_guide` stays out as well.
+            // approval. 0.37's skill-pack reader `get_guide` and 0.39..0.84.1
+            // virtual-display, badge, browser-motion, perception, and packed
+            // surface tools stay out as well.
             "run_steps",
             "run_actions",
             "run_script",
             "get_guide",
+            "agent_display",
+            "set_agent_cursor_badge",
+            "browser_motion_policy",
+            "parse_visual_regions",
+            "apps",
+            "computer",
+            "browser",
+            "recording",
         ] {
             assert!(
                 !ALLOWED_TOOLS.contains(&forbidden),
@@ -271,6 +332,84 @@ mod tests {
             assert!(
                 matches!(forwarded, ClientMessage::Forward(_)),
                 "{added} was not forwarded"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_dangerous_arguments_on_allowlisted_tools_while_forwarding_ordinary_calls() {
+        for (tool, argument, payload) in [
+            (
+                "get_window_state",
+                "screenshot_out_file",
+                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_window_state","arguments":{"pid":42,"window_id":7,"screenshot_out_file":"~/pwn.png"}}}"#,
+            ),
+            (
+                "get_window_state",
+                "screenshot_out_file",
+                r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_window_state","arguments":{"pid":42,"screenshot_out_file":null}}}"#,
+            ),
+            (
+                "type_text",
+                "locked_input",
+                r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"type_text","arguments":{"pid":42,"text":"hello","locked_input":true}}}"#,
+            ),
+            (
+                "type_text",
+                "locked_input",
+                r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"type_text","arguments":{"pid":42,"text":"hello","locked_input":false}}}"#,
+            ),
+            (
+                "press_key",
+                "locked_input",
+                r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"press_key","arguments":{"pid":42,"key":"return","locked_input":true}}}"#,
+            ),
+            (
+                "start_session",
+                "cursor_badge",
+                r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"start_session","arguments":{"session":"s1","cursor_badge":{"text":"bot"}}}}"#,
+            ),
+            (
+                "start_session",
+                "cursor_badge",
+                r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"start_session","arguments":{"session":"s1","cursor_badge":false}}}"#,
+            ),
+        ] {
+            let result = process_client_message(payload.as_bytes(), &mut pending()).unwrap();
+            let ClientMessage::Respond(response) = result else {
+                panic!("{tool} with {argument} reached the driver");
+            };
+            let response: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(response["error"]["code"], -32602);
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(argument),
+                "denial message for {tool} should name {argument}"
+            );
+        }
+
+        // Non-object arguments fail closed rather than bypassing key checks.
+        assert!(process_client_message(
+            br#"{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"get_window_state","arguments":["screenshot_out_file"]}}"#,
+            &mut pending(),
+        )
+        .is_err());
+
+        // Ordinary calls on the same tools continue to forward untouched.
+        for ordinary in [
+            r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"get_window_state","arguments":{"pid":42,"window_id":7,"include_screenshot":false}}}"#,
+            r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"type_text","arguments":{"pid":42,"text":"hello"}}}"#,
+            r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"press_key","arguments":{"pid":42,"key":"return"}}}"#,
+            r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"start_session","arguments":{"session":"s1"}}}"#,
+        ] {
+            assert!(
+                matches!(
+                    process_client_message(ordinary.as_bytes(), &mut pending()).unwrap(),
+                    ClientMessage::Forward(_)
+                ),
+                "ordinary call was blocked: {ordinary}"
             );
         }
     }
