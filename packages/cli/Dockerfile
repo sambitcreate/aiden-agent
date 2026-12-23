@@ -1,4 +1,4 @@
-FROM mirror.gcr.io/library/node:22-bookworm AS build
+FROM mirror.gcr.io/library/node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f AS build
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1 PI_TELEMETRY=0 PI_OFFLINE=1
 WORKDIR /build
 # iproute2 (`ss`) verifies inherited Linux AF_UNIX stdio socketpairs for MCP orphan cleanup.
@@ -31,12 +31,12 @@ RUN npm test --prefix packages/cli
 # worker, the optional sherpa-onnx speech engine). Everything else, the pi
 # packages included, is bundled and lives in devDependencies. No esbuild,
 # TypeScript, sources, or tests reach the final image.
-FROM mirror.gcr.io/library/node:22-bookworm AS runtime-deps
+FROM mirror.gcr.io/library/node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f AS runtime-deps
 WORKDIR /deps
 COPY packages/cli/package.json packages/cli/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
 
-FROM mirror.gcr.io/library/node:22-bookworm-slim
+FROM mirror.gcr.io/library/node:22.23.4-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
 # iproute2 (`ss`) verifies inherited Linux AF_UNIX stdio socketpairs for MCP orphan cleanup.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \

@@ -119,8 +119,8 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   suite runs in its own Ubuntu `catalog` job, in `npm test`, and in `release.yml`.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
   `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
-  every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
-  and `archlinux:latest` container keys from host Ubuntu runners because
+  every root `npm ci` that runs `electron/install.js` (isolating digest-pinned
+  `fedora:44` and `archlinux:base-*` container keys from host Ubuntu runners because
   container `HOME` differs, and
   never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
   `electron-builder` caches on all packaging jobs,
@@ -307,7 +307,7 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
   unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
   job as `linux-rpm-x64-<run_id>` and its verified DEB to the Arch Linux
-  `linux-arch` (`archlinux:latest`) job as `linux-deb-x64-<run_id>`, each with
+  `linux-arch` (dated, digest-pinned `archlinux:base-*`) job as `linux-deb-x64-<run_id>`, each with
   `overwrite: true`, the run-scoped handoffs that let re-running only
   `linux-rpm` or `linux-arch` still find the producer's artifact while a `linux`
   re-run replaces it. `linux-arch` verifies the AUR `aiden-agent-bin` `PKGBUILD`,
@@ -316,7 +316,9 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   without `vulkan-icd-loader`, and `.tar.bz2` extraction (`tar` + `bzip2`).
   Unlike `Linux x64 · Fedora RPM`, the `Linux x64 · Arch Linux` check is
   advisory: it is not in the `main` ruleset or any required aggregate, because
-  its rolling `pacman -Syu` image can break on upstream churn. Treat a red Arch
+  its rolling `pacman -Syu` upgrade (retained to avoid Arch partial-upgrade ABI
+  breaks) can fail on upstream churn, and its pinned `archlinux:base-*` digest
+  needs periodic refreshes when Arch keyrings expire. Treat a red Arch
   check as a real regression unless the log shows a mirror or keyring failure.
   `scripts/linux-hyprland-smoke.sh` (headless Hyprland, PipeWire, portal, and
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
