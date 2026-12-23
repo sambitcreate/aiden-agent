@@ -39,6 +39,20 @@ export const BOT_ROUTINE_SILENT_INSTRUCTION =
   "If there is nothing new to report, reply exactly [SILENT].";
 export const BOT_ROUTINE_NAME_LIMIT = 120;
 export const BOT_ROUTINE_PROMPT_LIMIT = 32 * 1024;
+/** Maximum characters of a routine reply written into the main chat report notice. */
+export const BOT_ROUTINE_REPORT_MAX_CHARS = 1_200;
+
+/** Bound a routine's reply text before posting a report notice into the main conversation. */
+export function boundRoutineReportText(text: string): { text: string; truncated: boolean } {
+  const trimmed = text.trim();
+  if (trimmed.length <= BOT_ROUTINE_REPORT_MAX_CHARS) {
+    return { text: trimmed, truncated: false };
+  }
+  return {
+    text: `${trimmed.slice(0, BOT_ROUTINE_REPORT_MAX_CHARS - 1).trimEnd()}…`,
+    truncated: true,
+  };
+}
 
 /** How far back a fire skipped while the Bot was paused is still caught up. */
 export const BOT_ROUTINE_CATCH_UP_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -152,17 +166,37 @@ export interface BotRoutineExecutorPorts extends BotRoutinePorts {
     },
   ): Promise<{ claimId: string }>;
   wakeUpAllowed?(botId: string, generation: string | undefined): Promise<boolean>;
-  canRetryRoutineRequest?(botId: string, requestId: string): Promise<boolean>;
+  canRetryRoutineRequest?(botId: string, requestId: string, routineId?: string): Promise<boolean>;
   /** The notes this routine kept from earlier runs, rendered; "" when none. */
   routineNotes?(botId: string, taskId: string): Promise<string>;
   /** True once when the Bot explicitly called `routine_no_update` on this routine run. */
-  consumeNoUpdate?(botId: string, requestId: string): boolean | Promise<boolean>;
+  consumeNoUpdate?(
+    botId: string,
+    requestId: string,
+    routineId?: string,
+  ): boolean | Promise<boolean>;
   /** True once when the stuck-run watchdog stopped this Bot's current run. */
   consumeStall?(botId: string, submissionId: string): boolean | Promise<boolean>;
   /** The Bot's behavior fingerprint now, recorded on the run. */
   fingerprint?(botId: string): Promise<string | undefined>;
   /** The newest turn's claim check: a reply that says a failed step worked. */
-  checkClaims?(botId: string): Promise<{ stepIds: string[]; toolNames: string[] } | undefined>;
+  checkClaims?(
+    botId: string,
+    routineId?: string,
+  ): Promise<{ stepIds: string[]; toolNames: string[] } | undefined>;
+  /** Appends a bounded routine report notice to the Bot's main conversation. */
+  appendRoutineReport?(
+    botId: string,
+    report: {
+      routineId: string;
+      routineName: string;
+      runId: string;
+      text: string;
+      truncated?: boolean;
+      unverifiedTools?: string[];
+      at: number;
+    },
+  ): Promise<void>;
   /** Why a spending limit stopped the run serving `requestId`, if one did. */
   spendingStop?(botId: string, requestId: string): string | undefined;
   /** The Bot's folder, where its `RoutineRun` and `RoutineFailed` hooks run. No folder, no hooks. */
@@ -427,6 +461,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     const prompt = task.wakeUp ? botWakeUpPrompt(task.wakeUp.setAt, note, task.timezone) : note;
     if (signal.aborted) throw new Error("Routine was cancelled.");
     const origin = task.wakeUp ? undefined : routineOrigin(task, trigger, requestId);
+    const routineId = task.wakeUp ? undefined : task.id;
     const timing = routineTiming(task, trigger);
     const retry = origin && trigger.kind === "retry" ? { retryOf: trigger.failedRunId } : {};
     if (origin && !existingSubmissionId && ports.claimExecution)
@@ -439,7 +474,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         }),
         signal,
       );
-    const state = await abortable(ports.state(task.botId), signal);
+    const state = await abortable(ports.state(task.botId, routineId), signal);
     // A new fire cannot start while the person has paused the whole Bot.
     // An admitted fire remains pending so its reply can be observed after Resume.
     if (state.kind === "paused") {
@@ -471,7 +506,9 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         const prior = [trigger.failedRunId];
         if (trigger.attempt === 2) prior.push(botRoutineRetryRequestId(trigger.failedRunId, 1));
         for (const id of prior) {
-          if (!(await ports.canRetryRoutineRequest?.(task.botId, id).catch(() => false))) {
+          if (
+            !(await ports.canRetryRoutineRequest?.(task.botId, id, routineId).catch(() => false))
+          ) {
             throw new RoutineFailure(
               "This routine may already have taken action. Check its chat before running it again.",
               { kind: "other", code: "retry_effect_unknown" },
@@ -505,6 +542,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
               trigger.kind === "event" ? botRoutineEventBlock(trigger.source, trigger.payload) : "",
             ),
             requestId,
+            ...(routineId ? { routineId } : {}),
             ...(origin ? { routineOrigin: origin, routineTiming: timing, ...retry } : {}),
             ifNotInterrupted: true,
             ...(label ? { label } : {}),
@@ -523,7 +561,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           // terminal pre-admission failure or an outcome to recover later.
           let admitted: string | undefined;
           try {
-            admitted = await ports.submissionForRequest(task.botId, requestId);
+            admitted = await ports.submissionForRequest(task.botId, requestId, routineId);
           } catch {
             throw new RoutineOutcomeUnknown(message(error));
           }
@@ -538,7 +576,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     let outcome: Awaited<ReturnType<BotRoutineExecutorPorts["awaitReply"]>>;
     try {
       outcome = await abortable(
-        ports.awaitReply(task.botId, submission.submissionId, signal),
+        ports.awaitReply(task.botId, submission.submissionId, signal, routineId),
         signal,
       );
     } catch (error) {
@@ -547,7 +585,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     // Always clear any stale quiet flag on non-completed exits so a later retry/catch-up isn't poisoned.
     if (outcome.kind !== "completed") {
-      await ports.consumeNoUpdate?.(task.botId, requestId);
+      await ports.consumeNoUpdate?.(task.botId, requestId, routineId);
     }
     // The watchdog stopped a run that made no progress: a retryable stall,
     // not the person's Stop.
@@ -578,7 +616,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
       if (replayable(trigger) && !outcome.settled)
         throw new RoutineOutcomeUnknown("The Bot turn is waiting for Resume.");
       // Paused mid-run: the person stopped it on purpose, so nothing surfaces.
-      const after = await ports.state(task.botId).catch(() => undefined);
+      const after = await ports.state(task.botId, routineId).catch(() => undefined);
       if (after?.kind === "paused") {
         return { result: "skipped", reason: "paused_by_person", output: "", surface: false };
       }
@@ -586,13 +624,14 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         return { result: "skipped", reason: "bot_paused", output: "", surface: false };
       throw new Error("The Bot was interrupted while working on this routine.");
     }
-    const markedNoUpdate = (await ports.consumeNoUpdate?.(task.botId, requestId)) === true;
+    const markedNoUpdate =
+      (await ports.consumeNoUpdate?.(task.botId, requestId, routineId)) === true;
     const claim = ports.checkClaims
-      ? await ports.checkClaims(task.botId).catch(() => undefined)
+      ? await ports.checkClaims(task.botId, routineId).catch(() => undefined)
       : undefined;
     if ((isSilentBotRoutineReply(outcome.text) || markedNoUpdate) && !claim?.toolNames.length) {
       try {
-        await ports.markSilent(task.botId, submission.submissionId);
+        await ports.markSilent(task.botId, submission.submissionId, routineId);
       } catch (error) {
         if (replayable(trigger)) throw new RoutineOutcomeUnknown(message(error));
         throw error;
@@ -651,6 +690,25 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
               )
                 await dependencies.store.recordRun(prior);
               if (prior.result === "success" || prior.result === "error") {
+                if (prior.result === "success" && !task.wakeUp && prior.output.trim()) {
+                  try {
+                    const reportPorts = await dependencies.ports();
+                    const bounded = boundRoutineReportText(prior.output);
+                    await reportPorts.appendRoutineReport?.(task.botId, {
+                      routineId: task.id,
+                      routineName: task.name?.trim() || "Routine",
+                      runId: requestId,
+                      text: bounded.text,
+                      ...(bounded.truncated ? { truncated: true } : {}),
+                      ...(prior.claimCheck?.toolNames.length
+                        ? { unverifiedTools: prior.claimCheck.toolNames }
+                        : {}),
+                      at: prior.finishedAt,
+                    });
+                  } catch {
+                    // Best effort: delivery and summary repair must not fail if runtime is unavailable.
+                  }
+                }
                 await dependencies.deliver?.({
                   botId: task.botId,
                   class: "routine_result",
@@ -691,10 +749,15 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           trigger.kind === "catch_up"
             ? await dependencies.store.runById(task.id, requestId)
             : undefined;
+        const routineId = task.wakeUp ? undefined : task.id;
         let existingSubmissionId: string | undefined;
         if (recovering) {
           try {
-            existingSubmissionId = await ports.submissionForRequest(task.botId, requestId);
+            existingSubmissionId = await ports.submissionForRequest(
+              task.botId,
+              requestId,
+              routineId,
+            );
           } catch (error) {
             throw new RoutineOutcomeUnknown(message(error));
           }
@@ -807,6 +870,24 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
       // A failure that will be tried again is not the last word: only the
       // final attempt (or the success) reaches the person.
       if (outcome.surface && !retrying) {
+        if (!task.wakeUp && outcome.result === "success" && outcome.output.trim()) {
+          const bounded = boundRoutineReportText(outcome.output);
+          try {
+            await ports?.appendRoutineReport?.(task.botId, {
+              routineId: task.id,
+              routineName: task.name?.trim() || "Routine",
+              runId: requestId,
+              text: bounded.text,
+              ...(bounded.truncated ? { truncated: true } : {}),
+              ...(outcome.claimCheck?.toolNames.length
+                ? { unverifiedTools: outcome.claimCheck.toolNames }
+                : {}),
+              at: run.finishedAt,
+            });
+          } catch {
+            // Best effort: delivery funnel still delivers the result even if main chat append fails.
+          }
+        }
         try {
           await dependencies.deliver?.({
             botId: task.botId,

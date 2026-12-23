@@ -1758,8 +1758,12 @@ const runWatchdog = createBotRunWatchdog({
  */
 export async function botTurnClaims(
   botId: string,
+  routineId?: string,
 ): Promise<{ stepIds: string[]; toolNames: string[] } | undefined> {
-  const conversation = await (await botSessionRuntime()).conversation(botId);
+  const runtime = await botSessionRuntime();
+  const conversation = routineId
+    ? await runtime.routineConversation(botId, routineId)
+    : await runtime.conversation(botId);
   const entries = await projectNewestBotTurnEntries(conversation);
   const connectors = toolSources.mcpToolNames(botId);
   const result = checkBotTurnClaims(entries, { isConnectorTool: (name) => connectors.has(name) });
@@ -1782,6 +1786,7 @@ export function botLiveProjection(): BotLiveProjection {
     handoff: (botId) => botHandoffs.pending(botId)[0] ?? null,
     accessRequest: (botId) => botAccessRequests.pending(botId)[0] ?? null,
     plan: (botId) => botPlans.current(botId),
+    activeRoutines: async (botId) => (await botSessionRuntime()).activeRoutines(botId),
     approvalPending: (botId) => botApprovals.pending(botId).length > 0,
     issuePending: async (botId) => (await botIssues.list(botId, { open: true })).length > 0,
     connectCardStatus,
@@ -1933,6 +1938,9 @@ const botSessionLifecycle = createBotSessionLifecycleController<BotSessionRuntim
       // Announced only here, after the session resumed, never by a route ahead of `resume`.
       onResumed: (botId) => botTurnIntents.announce(botId, "resuming"),
       onStopped: (botId) => planLifecycle.stopped(botId),
+      onActiveRoutinesChange: (botId, active) => {
+        liveProjection?.setActiveRoutines(botId, active);
+      },
       onStateChange: (botId, state) => {
         if (!isShutdownCommitted() && !botSessionLifecycle.isShutdownLatched()) {
           void import("../bot-peers/host-main.js").then(({ wakeBotPeers }) => {

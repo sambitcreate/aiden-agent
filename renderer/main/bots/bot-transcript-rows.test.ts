@@ -618,3 +618,36 @@ test("a turn's finished calls get one apps row above its answer at every activit
     assert.equal(rows[at + 1]?.id, "a2", level);
   }
 });
+
+test("routine_report entries map to routine_report rows with routine metadata", () => {
+  const rows = botTranscriptRows(
+    [
+      {
+        id: "r1",
+        type: "routine_report",
+        routineId: "routine-1",
+        routineName: "Morning brief",
+        runId: "run-1",
+        text: "3 new alerts.",
+        truncated: true,
+        unverifiedTools: ["slack_post"],
+        at: 1_000,
+      },
+    ],
+    null,
+    { running: false, level: "summary" },
+  );
+  assert.deepEqual(rows, [
+    {
+      kind: "routine_report",
+      id: "r1",
+      routineId: "routine-1",
+      routineName: "Morning brief",
+      runId: "run-1",
+      text: "3 new alerts.",
+      truncated: true,
+      unverifiedTools: ["slack_post"],
+      at: 1_000,
+    },
+  ]);
+});

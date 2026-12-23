@@ -10,6 +10,7 @@ import { queryKeys } from "../../lib/queries";
 import { buildFixBotRoutinePrompt } from "../../lib/scheduled-task-view";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import type { BotDefinition } from "../../shared/bots";
+import type { BotActiveRoutine } from "../../shared/bot-live";
 import { formatBotRoutineLabel } from "../../shared/bot-routine-label";
 import { BOT_DAILY_CHECKIN_SUGGESTION } from "../../shared/bot-routine-proposals";
 import { cn } from "../../lib/ui-utils";
@@ -267,10 +268,12 @@ export function BotRoutineRowSummary({
   routine,
   titleClassName = "text-strong",
   showError = false,
+  running = false,
 }: {
   routine: BotRoutine;
   titleClassName?: string;
   showError?: boolean;
+  running?: boolean;
 }) {
   return (
     <>
@@ -280,7 +283,9 @@ export function BotRoutineRowSummary({
           {routine.name}
         </span>
         <span className="mt-0.5 block truncate text-small text-secondary">{routine.label}</span>
-        {routine.pendingFireCount > 0 ? (
+        {running ? (
+          <span className="mt-0.5 block text-small text-primary">Running</span>
+        ) : routine.pendingFireCount > 0 ? (
           <span className="mt-0.5 block text-small text-status-warning">
             Finishing an earlier run
           </span>
@@ -369,16 +374,43 @@ export function ScheduledBotRoutineEditor({
 export function BotRoutines({
   bot,
   compact = false,
+  activeRoutines,
+  onStopRoutine,
   onFixWithAiden,
 }: {
   bot: Pick<BotDefinition, "id" | "name">;
   /** The side panel's narrower column: the same smaller heading as Memory there. */
   compact?: boolean;
+  /** Currently running isolated routines for this Bot. */
+  activeRoutines?: readonly BotActiveRoutine[];
+  /** Optional override for stopping a running routine; defaults to `botsApi.routines.stop`. */
+  onStopRoutine?: (routineId: string) => void | Promise<void>;
   /** Optional handler for one-click repair of a failing routine; defaults to sending to the Bot chat. */
   onFixWithAiden?: (prompt: string, routine: BotRoutine) => void | Promise<void>;
 }) {
   const sectionRef = React.useRef<HTMLElement>(null);
   const addButtonRef = React.useRef<HTMLButtonElement>(null);
+  const [stoppingIds, setStoppingIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const activeRoutineIds = React.useMemo(
+    () => new Set((activeRoutines ?? []).map((item) => item.routineId)),
+    [activeRoutines],
+  );
+  const stopRoutine = async (routine: BotRoutine) => {
+    if (stoppingIds.has(routine.id)) return;
+    setStoppingIds((prev) => new Set(prev).add(routine.id));
+    try {
+      if (onStopRoutine) await onStopRoutine(routine.id);
+      else await botsApi.routines.stop(bot.id, routine.id);
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, `Aiden couldn’t stop ${routine.name}.`));
+    } finally {
+      setStoppingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(routine.id);
+        return next;
+      });
+    }
+  };
   const {
     routines,
     list,
@@ -505,11 +537,26 @@ export function BotRoutines({
                       }
                       onClick={() => setEditing(routine)}
                     >
-                      <BotRoutineRowSummary routine={routine} showError />
+                      <BotRoutineRowSummary
+                        routine={routine}
+                        showError
+                        running={activeRoutineIds.has(routine.id)}
+                      />
                     </FieldRowButton>
                   )}
                   {!routine.wakeUp ? (
                     <div className="flex shrink-0 items-center gap-1 pr-3">
+                      {activeRoutineIds.has(routine.id) ? (
+                        <Button
+                          size="small"
+                          variant="filled"
+                          aria-label={`Stop ${routine.name}`}
+                          disabled={stoppingIds.has(routine.id)}
+                          onClick={() => void stopRoutine(routine)}
+                        >
+                          {stoppingIds.has(routine.id) ? "Stopping…" : "Stop"}
+                        </Button>
+                      ) : null}
                       {hasError ? (
                         <Button
                           size="small"

@@ -98,6 +98,10 @@ export type BotRoutineEndpoints = {
     readonly args: readonly [input: BotRoutineRunNowInput];
     readonly result: unknown;
   };
+  "bots:routines:stop": {
+    readonly args: readonly [input: BotRoutineRunNowInput];
+    readonly result: BotSessionState;
+  };
   "bots:routineProposals:respond": {
     readonly args: readonly [input: BotRoutineProposalRespondInput];
     readonly result: BotRoutineProposalRespondResult;
@@ -675,6 +679,7 @@ export const BOT_ROUTINE_IPC_GROUP = defineIpcGroup<BotRoutineEndpoints, "bot-ro
     "bots:routines:update": "main-window",
     "bots:routines:delete": "main-window",
     "bots:routines:runNow": "main-window",
+    "bots:routines:stop": "main-window",
     "bots:routineProposals:respond": "main-window",
   },
 );

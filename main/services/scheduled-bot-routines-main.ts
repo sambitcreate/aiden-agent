@@ -1,4 +1,11 @@
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { app, ipcMain, logger } from "../platform.js";
+import {
+  BOT_ROUTINES_DIR,
+  botDirectoryName,
+  routineDirectoryName,
+} from "./bot-runtime/harness-host.js";
 import { botApplicationService } from "./bot-application-service-main.js";
 import { botRoutineNoUpdateTracker } from "./bot-routine-no-update.js";
 import { createBotRoutineNotesStore } from "./bot-routine-notes.js";
@@ -94,15 +101,18 @@ export const botRoutineNotes = createBotRoutineNotesStore({
  * through these ports.
  */
 export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
-  const { botSessionRuntime, botSpendingStop } = await import("./bot-runtime/bot-session-main.js");
+  const { BOT_NOTICE_ENTRY_KIND, botSessionRuntime, botSpendingStop } =
+    await import("./bot-runtime/bot-session-main.js");
   const runtime = await botSessionRuntime();
   return {
     wakeUpAllowed: async (botId, generation) => {
       const { botStore } = await import("./bot-store.js");
       return (await botStore.wakeUpGeneration(botId)) === (generation ?? "");
     },
-    canRetryRoutineRequest: (botId, requestId) => runtime.canRetryRoutineRequest(botId, requestId),
-    submissionForRequest: (botId, requestId) => runtime.submissionForRequest(botId, requestId),
+    canRetryRoutineRequest: (botId, requestId, routineId) =>
+      runtime.canRetryRoutineRequest(botId, requestId, routineId),
+    submissionForRequest: (botId, requestId, routineId) =>
+      runtime.submissionForRequest(botId, requestId, routineId),
     claimExecution: claimBotRoutineInputExecution,
     send: createBotRoutineOriginSender({
       send: (botId, input) => runtime.send(botId, input),
@@ -110,9 +120,24 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
       resolveOrigin: async (...args) =>
         (await import("./bot-open-work/service-main.js")).resolveBotOpenWorkRoutineOrigin(...args),
     }),
-    state: (botId) => runtime.routineState(botId),
-    awaitReply: (botId, submissionId, signal) => runtime.awaitReply(botId, submissionId, signal),
-    markSilent: (botId, submissionId) => runtime.markSilent(botId, submissionId),
+    state: (botId, routineId) => runtime.routineState(botId, routineId),
+    awaitReply: (botId, submissionId, signal, routineId) =>
+      runtime.awaitReply(botId, submissionId, signal, routineId),
+    markSilent: (botId, submissionId, routineId) =>
+      runtime.markSilent(botId, submissionId, routineId),
+    appendRoutineReport: async (botId, report) => {
+      await runtime.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, {
+        notice: "routine_report",
+        effectId: `routine-report:${report.runId}`,
+        routineId: report.routineId,
+        routineName: report.routineName,
+        runId: report.runId,
+        text: report.text,
+        ...(report.truncated ? { truncated: true } : {}),
+        ...(report.unverifiedTools?.length ? { unverifiedTools: report.unverifiedTools } : {}),
+        at: report.at,
+      });
+    },
     // Notes, lessons, and open continuation waits for this routine.
     routineNotes: async (botId, taskId) => {
       const [{ botLessons }, { renderRoutineLessons }, { botWaits }, { renderActiveBotWaits }] =
@@ -135,16 +160,18 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
         .filter(Boolean)
         .join("\n\n");
     },
-    consumeNoUpdate: async (botId, requestId) => {
+    consumeNoUpdate: async (botId, requestId, routineId) => {
       const inMemory = botRoutineNoUpdateTracker.consume(botId, requestId);
-      const persisted = await runtime.consumeRoutineNoUpdate(botId, requestId).catch(() => false);
+      const persisted = await runtime
+        .consumeRoutineNoUpdate(botId, requestId, routineId)
+        .catch(() => false);
       return inMemory || persisted;
     },
     fingerprint: async (botId) =>
       (await import("./bot-learning/learning-main.js")).botFingerprint(botId),
     consumeStall: (botId, submissionId) => botRunStalls.consume(botId, submissionId),
-    checkClaims: async (botId) =>
-      (await import("./bot-runtime/bot-session-main.js")).botTurnClaims(botId),
+    checkClaims: async (botId, routineId) =>
+      (await import("./bot-runtime/bot-session-main.js")).botTurnClaims(botId, routineId),
     spendingStop: (_botId, requestId) => botSpendingStop(requestId),
     // RoutineRun / RoutineFailed hooks run in the Bot's folder.
     hookCwd: async (botId) =>
@@ -181,6 +208,28 @@ export const botRoutineService = createBotRoutineService({
     await import("./bot-waits/service-main.js")
       .then(({ botWaits }) => botWaits.clearForRoutine(botId, routineId))
       .catch(() => undefined);
+    try {
+      const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+      await (await botSessionRuntime()).destroyRoutine(botId, routineId);
+    } catch (error) {
+      // Fallback if runtime is unavailable: remove the isolated routine directory directly.
+      try {
+        const dir = path.join(
+          app.getPath("userData"),
+          "bots",
+          botDirectoryName(botId),
+          BOT_ROUTINES_DIR,
+          routineDirectoryName(routineId),
+        );
+        await fs.rm(dir, { recursive: true, force: true });
+      } catch {
+        logger.warn(
+          "bots",
+          `Bot ${botId} routine ${routineId} harness could not be removed.`,
+          error,
+        );
+      }
+    }
     try {
       const { settleBotIssuesForRoutine } = await import("./bot-issues/service-main.js");
       await settleBotIssuesForRoutine(botId, routineId);

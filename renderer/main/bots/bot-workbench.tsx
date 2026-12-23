@@ -24,6 +24,8 @@ import {
 import { returnFocus } from "../../lib/focus-return";
 import { useLayer } from "../../lib/layer-stack";
 import { useBot } from "../../lib/queries-bots";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
+import type { BotDefinition } from "../../shared/bots";
 import { cn } from "../../lib/ui-utils";
 import { useContainerWidth } from "../../lib/use-container-width";
 import { BotAdvancedTab, clearUnsavedBotName, getUnsavedBotName } from "./bot-advanced";
@@ -286,7 +288,7 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
         // routines and wake-ups list first, then event routines and app watches.
         return (
           <LiveGuard guard="you">
-            <BotRoutines bot={bot} compact />
+            <BotWorkbenchRoutinesSection bot={bot} liveHere={liveHere} />
             <BotEventRoutines bot={bot} />
             <BotConnectorWatches bot={bot} />
           </LiveGuard>
@@ -441,4 +443,15 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
       ) : null}
     </div>
   );
+}
+
+function BotWorkbenchRoutinesSection({
+  bot,
+  liveHere,
+}: {
+  bot: Pick<BotDefinition, "id" | "name">;
+  liveHere: boolean;
+}) {
+  const live = useBotLiveCommitted(liveHere ? bot.id : undefined);
+  return <BotRoutines bot={bot} compact activeRoutines={live.snapshot?.activeRoutines} />;
 }

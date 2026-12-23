@@ -4,7 +4,15 @@
 // callback out and the row hides that action (or the row itself).
 
 import * as React from "react";
-import { CircleAlert, CircleCheck, CircleSlash, FileText, LogIn, RotateCcw } from "lucide-react";
+import {
+  CircleAlert,
+  CircleCheck,
+  CircleSlash,
+  Clock,
+  FileText,
+  LogIn,
+  RotateCcw,
+} from "lucide-react";
 import { ConnectCard } from "../../components/bots/connect-card";
 import { RoutinesSkippedCard } from "../../components/bots/routines-skipped-card";
 import { RoutineProposalCard } from "../../components/bots/routine-proposal-card";
@@ -317,6 +325,17 @@ function areBotTranscriptRowsEqual(a: BotTranscriptRow, b: BotTranscriptRow): bo
       return b.kind === "wake_up" && a.wakeUpId === b.wakeUpId && a.fireAt === b.fireAt;
     case "routines_skipped":
       return b.kind === "routines_skipped" && a.since === b.since && a.routines === b.routines;
+    case "routine_report":
+      return (
+        b.kind === "routine_report" &&
+        a.routineId === b.routineId &&
+        a.routineName === b.routineName &&
+        a.runId === b.runId &&
+        a.text === b.text &&
+        a.truncated === b.truncated &&
+        a.at === b.at &&
+        a.unverifiedTools === b.unverifiedTools
+      );
   }
 }
 
@@ -345,6 +364,7 @@ interface BotTranscriptRowItemProps {
   onOpenMemory: (() => void) | undefined;
   onViewExchange: ((exchangeId: string) => void) | undefined;
   onRunRoutine: ((routineId: string) => Promise<void>) | undefined;
+  onOpenRoutine: ((routineId: string) => void) | undefined;
   onRespondToProposal:
     | ((
         proposalId: string,
@@ -397,6 +417,7 @@ function areBotTranscriptRowPropsEqual(
     prev.onOpenMemory === next.onOpenMemory &&
     prev.onViewExchange === next.onViewExchange &&
     prev.onRunRoutine === next.onRunRoutine &&
+    prev.onOpenRoutine === next.onOpenRoutine &&
     prev.onRespondToProposal === next.onRespondToProposal &&
     prev.onNewRoutineLink === next.onNewRoutineLink &&
     prev.onRespondToSkill === next.onRespondToSkill &&
@@ -432,6 +453,7 @@ const BotTranscriptRowItem = React.memo(function BotTranscriptRowItem({
   onOpenMemory,
   onViewExchange,
   onRunRoutine,
+  onOpenRoutine,
   onRespondToProposal,
   onNewRoutineLink,
   onRespondToSkill,
@@ -639,6 +661,34 @@ const BotTranscriptRowItem = React.memo(function BotTranscriptRowItem({
         <RoutinesSkippedCard routines={row.routines} onRunNow={onRunRoutine} />
       ) : null;
       break;
+    case "routine_report":
+      content = (
+        <BotNoticeCard
+          label={`Routine report: ${row.routineName}`}
+          icon={row.unverifiedTools?.length ? <CircleAlert /> : <Clock />}
+          iconTone={row.unverifiedTools?.length ? "warning" : undefined}
+          title={row.routineName}
+          actions={
+            onOpenRoutine ? (
+              <Button
+                variant="transparent"
+                size="small"
+                onClick={() => onOpenRoutine(row.routineId)}
+              >
+                Routines
+              </Button>
+            ) : undefined
+          }
+        >
+          <p className="whitespace-pre-wrap">{row.text}</p>
+          {row.unverifiedTools?.length ? (
+            <p className="mt-1 text-status-warning">
+              Unverified claim: {row.unverifiedTools.join(", ")} failed during this run.
+            </p>
+          ) : null}
+        </BotNoticeCard>
+      );
+      break;
     case "routine_proposal":
       content = folded ? (
         <FoldedSuggestion
@@ -824,6 +874,7 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
   onOpenMemory,
   onViewExchange,
   onRunRoutine,
+  onOpenRoutine,
   onRespondToProposal,
   onNewRoutineLink,
   proposalDeclineReasons = true,
@@ -860,6 +911,8 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
   onViewExchange?(exchangeId: string): void;
   /** Run now on a routine skipped while paused; rejects when it didn't start. Absent where routines can't run. */
   onRunRoutine?(routineId: string): Promise<void>;
+  /** Open the Routines view from a routine report card. */
+  onOpenRoutine?(routineId: string): void;
   onRespondToProposal?(
     proposalId: string,
     decision: BotRoutineProposalDecision,
@@ -981,6 +1034,7 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
         onOpenMemory={onOpenMemory}
         onViewExchange={onViewExchange}
         onRunRoutine={onRunRoutine}
+        onOpenRoutine={onOpenRoutine}
         onRespondToProposal={onRespondToProposal}
         onNewRoutineLink={onNewRoutineLink}
         onRespondToSkill={onRespondToSkill}

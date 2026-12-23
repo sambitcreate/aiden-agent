@@ -19,7 +19,7 @@ import {
   nextBotAnnouncement,
   type BotAnnouncement,
 } from "../../shared/bot-activity";
-import type { BotLiveActivity } from "../../shared/bot-live";
+import type { BotActiveRoutine, BotLiveActivity } from "../../shared/bot-live";
 import type { BotChatActivityWording } from "../../shared/bots";
 import { pauseWhenUnseen } from "../../lib/offscreen-pause";
 import { getBotLastProgressAt, subscribeBotLiveProgress } from "../../lib/use-bot-live";
@@ -199,6 +199,52 @@ export function BotStatusLine({
           {takingLonger ? BOT_TAKING_LONGER_TEXT : BOT_STILL_GOING_TEXT}
         </Text>
       ) : null}
+    </div>
+  );
+}
+
+/** Subtle indicator for isolated routines running in the background, with per-run Stop. */
+export function BotActiveRoutinesLine({
+  activeRoutines,
+  stoppingIds,
+  onStopRoutine,
+}: {
+  activeRoutines: readonly BotActiveRoutine[];
+  stoppingIds?: ReadonlySet<string>;
+  onStopRoutine?(routineId: string): void;
+}) {
+  if (activeRoutines.length === 0) return null;
+  return (
+    <div
+      role="status"
+      aria-label="Running routines"
+      data-bot-active-routines
+      className="flex flex-wrap items-center gap-2 py-1"
+    >
+      {activeRoutines.map((routine) => {
+        const label = routine.name || "Routine";
+        const stopping = stoppingIds?.has(routine.routineId) === true;
+        return (
+          <div
+            key={routine.routineId}
+            className="flex min-w-0 items-center gap-1.5 rounded-pill bg-well px-2.5 py-1 text-small text-secondary"
+          >
+            <AidenActivityMark mark="helix-calm" size={14} className="shrink-0 text-primary" />
+            <span className="truncate">{label}</span>
+            {onStopRoutine ? (
+              <button
+                type="button"
+                disabled={stopping}
+                aria-label={`Stop ${label}`}
+                onClick={() => onStopRoutine(routine.routineId)}
+                className="ml-0.5 text-small font-medium text-primary hover:underline disabled:opacity-50"
+              >
+                {stopping ? "Stopping…" : "Stop"}
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
     </div>
   );
 }
