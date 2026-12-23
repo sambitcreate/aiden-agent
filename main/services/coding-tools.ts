@@ -52,6 +52,9 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { RE2 as RE2Matcher } from "re2-wasm";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import { boundedToolOutput } from "./tool-output-context.js";
+import { MAX_PDF_BYTES } from "./attachments.js";
+import { formatExtractedPdfForPrompt, isPdfMagicBytes } from "./pdf-extract-core.js";
+import { extractPdfTextIsolated } from "./pdf-extract.js";
 import { parseProducedFile, type ProducedFile } from "../../renderer/shared/produced-file.js";
 import { resolveSubagentFileMutatorBinary } from "./subagents/subagent-file-mutator-io.js";
 import { assertAgentMayWriteConfigPath } from "./protected-agent-config-paths.js";
@@ -960,8 +963,23 @@ export function summarizeToolCall(toolName: string, args: unknown): string {
   }
 }
 
+async function formatWorkspacePdfReadResult(
+  filePath: string,
+  buffer: Buffer,
+  truncated: boolean,
+): Promise<AgentToolResult<null>> {
+  const name = path.basename(filePath);
+  if (truncated) {
+    throw new Error(
+      `${name} is too large to read as a PDF (max ${MAX_PDF_BYTES / 1024 / 1024} MB).`,
+    );
+  }
+  const extracted = await extractPdfTextIsolated(buffer);
+  return textResult(formatExtractedPdfForPrompt(name, extracted));
+}
+
 const READ_FILE_DESCRIPTION =
-  "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.";
+  "Read a UTF-8 text file or extract text from a PDF file in the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.";
 const READ_FILE_PARAMETERS = Type.Object({
   path: Type.String({ description: "File path relative to the workspace folder." }),
   offset: Type.Optional(
@@ -993,14 +1011,32 @@ function makeSubagentReadFile(workspace: WorkspaceRootGuard): AgentTool {
       const lexical = resolveInRoot(workspace.lexical, p);
       const realRoot = await verifyWorkspaceRoot(workspace, signal);
       rejectProtectedCredential(realRoot, lexical, p, "file");
+      const isPdfPath = path.extname(p).toLowerCase() === ".pdf";
       const { buffer, truncated } = await readBoundedVerifiedFile(
         workspace,
         realRoot,
         lexical,
         p,
-        range ? MAX_RANGED_READ_BYTES : MAX_READ_BYTES,
+        isPdfPath ? MAX_PDF_BYTES : range ? MAX_RANGED_READ_BYTES : MAX_READ_BYTES,
         signal,
       );
+      if (isPdfPath || isPdfMagicBytes(buffer)) {
+        if (!isPdfPath && truncated) {
+          const fullPdf = await readBoundedVerifiedFile(
+            workspace,
+            realRoot,
+            lexical,
+            p,
+            MAX_PDF_BYTES,
+            signal,
+          );
+          return formatWorkspacePdfReadResult(p, fullPdf.buffer, fullPdf.truncated);
+        }
+        if (!isPdfPath && buffer.length > MAX_PDF_BYTES) {
+          return formatWorkspacePdfReadResult(p, buffer, true);
+        }
+        return formatWorkspacePdfReadResult(p, buffer, truncated);
+      }
       rejectPrivateKeyMaterial(buffer);
       return textResult(renderFileRead(buffer, truncated, range));
     },
@@ -1180,13 +1216,24 @@ function makeParentReadFile(workspace: WorkspaceRootGuard): AgentTool {
       const range = requestedLineRange(params);
       const { root: realRoot, full } = await resolveExistingInRoot(workspace, p, signal);
       rejectEnvironmentSecret(realRoot, full);
+      const isPdfPath = path.extname(p).toLowerCase() === ".pdf";
       const { buffer, truncated } = await readParentFile(
         workspace,
         realRoot,
         full,
-        range ? MAX_RANGED_READ_BYTES : MAX_READ_BYTES,
+        isPdfPath ? MAX_PDF_BYTES : range ? MAX_RANGED_READ_BYTES : MAX_READ_BYTES,
         signal,
       );
+      if (isPdfPath || isPdfMagicBytes(buffer)) {
+        if (!isPdfPath && truncated) {
+          const fullPdf = await readParentFile(workspace, realRoot, full, MAX_PDF_BYTES, signal);
+          return formatWorkspacePdfReadResult(p, fullPdf.buffer, fullPdf.truncated);
+        }
+        if (!isPdfPath && buffer.length > MAX_PDF_BYTES) {
+          return formatWorkspacePdfReadResult(p, buffer, true);
+        }
+        return formatWorkspacePdfReadResult(p, buffer, truncated);
+      }
       return textResult(renderFileRead(buffer, truncated, range));
     },
   };

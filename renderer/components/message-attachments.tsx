@@ -12,7 +12,11 @@ import {
 import type { Attachment } from "../lib/types";
 import { cn } from "../lib/ui-utils";
 import { imagePixelSize } from "../shared/image-dimensions";
-import { isCanonicalRasterImageMimeType } from "../shared/attachment-contract";
+import {
+  formatAttachmentSize,
+  isCanonicalDocumentMimeType,
+  isCanonicalRasterImageMimeType,
+} from "../shared/attachment-contract";
 import { withoutGrabbedElementThumbnails } from "../shared/browser-element-grab";
 import { chatsApi } from "../lib/ipc";
 import { Button } from "./ui-core";
@@ -36,6 +40,14 @@ export function hasInlineImageSource(attachment: Attachment): boolean {
   return Boolean(attachment.data || attachment.url?.startsWith("aiden-attachment:"));
 }
 
+function cachedDataUrl(attachment: Attachment): string {
+  const cached = inlineDataUrlCache.get(attachment);
+  if (cached) return cached;
+  const url = `data:${attachment.mimeType};base64,${attachment.data}`;
+  inlineDataUrlCache.set(attachment, url);
+  return url;
+}
+
 /**
  * What an `<img>` loads for an image attachment: its inline bytes, or the
  * private `aiden-attachment:` link of an image stored beside the chat.
@@ -46,14 +58,21 @@ export function inlineImageSource(attachment: Attachment): string | undefined {
   if (attachment.kind !== "image" || !isCanonicalRasterImageMimeType(attachment.mimeType)) {
     return undefined;
   }
-  if (attachment.data) {
-    const cached = inlineDataUrlCache.get(attachment);
-    if (cached) return cached;
-    const url = `data:${attachment.mimeType};base64,${attachment.data}`;
-    inlineDataUrlCache.set(attachment, url);
-    return url;
-  }
+  if (attachment.data) return cachedDataUrl(attachment);
   return attachment.url?.startsWith("aiden-attachment:") ? attachment.url : undefined;
+}
+
+/**
+ * What a PDF viewer loads for a document attachment: its private
+ * `aiden-attachment://document/...` link when stored beside the chat, or its
+ * inline base64 bytes while still unsaved.
+ */
+export function inlineDocumentSource(attachment: Attachment): string | undefined {
+  if (attachment.kind !== "document" || !isCanonicalDocumentMimeType(attachment.mimeType)) {
+    return undefined;
+  }
+  if (attachment.url?.startsWith("aiden-attachment:")) return attachment.url;
+  return attachment.data ? cachedDataUrl(attachment) : undefined;
 }
 
 /** Pixel size from the image's header bytes, or the size recorded when it was stored. */
@@ -66,21 +85,68 @@ function attachmentPixelSize(
     : undefined;
 }
 
-function fileSize(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
-  return `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
+const ATTACHMENT_CARD_CLASS = "flex min-w-0 items-center rounded-lg bg-control px-2.5 py-2";
 
-function AttachmentCard({ attachment }: { attachment: Attachment }) {
+function AttachmentCard({
+  attachment,
+  onOpenDocument,
+}: {
+  attachment: Attachment;
+  onOpenDocument?: (attachment: Attachment, trigger: HTMLButtonElement) => void;
+}) {
+  const isDocument = attachment.kind === "document";
   const Icon = attachment.kind === "image" ? FileImage : FileText;
-  return (
-    <div className="flex min-w-0 items-center gap-2 rounded-lg bg-control px-2.5 py-2">
-      <Icon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-      <div className="min-w-0">
-        <div className="max-w-[14rem] truncate text-small text-primary">{attachment.name}</div>
-        <div className="text-mini text-tertiary">{fileSize(attachment.size)}</div>
+  const body = (
+    <>
+      {isDocument ? (
+        <span
+          aria-hidden="true"
+          className="grid size-8 shrink-0 place-items-center rounded-md bg-accent/15 text-accent-text"
+        >
+          <FileText className="size-4" />
+        </span>
+      ) : (
+        <Icon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
+      )}
+      <div className={cn("min-w-0", isDocument && "text-left")}>
+        <div
+          className={cn(
+            "max-w-[14rem] truncate text-small text-primary",
+            isDocument && "font-medium",
+          )}
+        >
+          {attachment.name}
+        </div>
+        <div className="text-mini text-tertiary">
+          {formatAttachmentSize(attachment.size)}
+          {isDocument ? " · PDF" : null}
+        </div>
       </div>
+    </>
+  );
+  if (isDocument && inlineDocumentSource(attachment) && onOpenDocument) {
+    return (
+      <button
+        type="button"
+        data-attachment-preview-id={attachment.id}
+        data-attachment-kind="document"
+        aria-label={`Open ${attachment.name} preview`}
+        onClick={(event) => onOpenDocument(attachment, event.currentTarget)}
+        className={cn(
+          ATTACHMENT_CARD_CLASS,
+          "gap-2.5 outline-none transition-colors hover:bg-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none",
+        )}
+      >
+        {body}
+      </button>
+    );
+  }
+  return (
+    <div
+      data-attachment-kind={isDocument ? "document" : undefined}
+      className={cn(ATTACHMENT_CARD_CLASS, isDocument ? "gap-2.5" : "gap-2")}
+    >
+      {body}
     </div>
   );
 }
@@ -97,14 +163,16 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
-function deduplicatePreviewImages(
+function deduplicatePreviewItems(
   items: readonly Attachment[],
   failedImageIds: ReadonlySet<string>,
 ): Attachment[] {
   const unique: Attachment[] = [];
   const seen = new Set<string>();
   for (const item of items) {
-    if (seen.has(item.id) || failedImageIds.has(item.id) || !hasInlineImageSource(item)) continue;
+    if (seen.has(item.id)) continue;
+    const isLoadableImage = !failedImageIds.has(item.id) && hasInlineImageSource(item);
+    if (!isLoadableImage && !inlineDocumentSource(item)) continue;
     seen.add(item.id);
     unique.push(item);
   }
@@ -160,7 +228,7 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
   const previewBodyRef = React.useRef<HTMLDivElement | null>(null);
 
   const validItems = React.useMemo(
-    () => (session ? deduplicatePreviewImages(session.items, failedImageIds) : []),
+    () => (session ? deduplicatePreviewItems(session.items, failedImageIds) : []),
     [failedImageIds, session],
   );
   const activeIndexRaw = session
@@ -168,7 +236,10 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
     : -1;
   const currentIndex = activeIndexRaw >= 0 ? activeIndexRaw : 0;
   const preview = validItems[currentIndex] ?? null;
-  const previewSource = preview ? inlineImageSource(preview) : undefined;
+  const previewImageSource =
+    preview && !failedImageIds.has(preview.id) ? inlineImageSource(preview) : undefined;
+  const previewDocumentSource = preview ? inlineDocumentSource(preview) : undefined;
+  const previewSource = previewImageSource ?? previewDocumentSource;
   const hasCarousel = validItems.length > 1;
   const chatId = session?.imageActions?.chatId;
 
@@ -181,7 +252,7 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
   const stepPreview = React.useCallback((delta: -1 | 1) => {
     setSession((current) => {
       if (!current) return null;
-      const available = deduplicatePreviewImages(current.items, failedImageIdsRef.current);
+      const available = deduplicatePreviewItems(current.items, failedImageIdsRef.current);
       if (available.length <= 1) return current;
       const currentIdx = Math.max(
         0,
@@ -224,7 +295,6 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [hasCarousel, previewSource, stepPreview]);
-
   const markDecodeFailed = React.useCallback((attachment: Attachment) => {
     setFailedImageIds((current) => {
       if (current.has(attachment.id)) return current;
@@ -255,7 +325,7 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
           gallery && gallery.length > 0 && gallery.some((item) => item.id === attachment.id)
             ? gallery
             : [attachment];
-        const items = deduplicatePreviewImages(sourceItems, failed);
+        const items = deduplicatePreviewItems(sourceItems, failed);
         if (items.length === 0) return;
         const target = items.find((item) => item.id === attachment.id) ?? items[0];
         previewTriggerRef.current = trigger;
@@ -280,8 +350,8 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
 
   const description = preview
     ? hasCarousel
-      ? `${currentIndex + 1} of ${validItems.length} · ${fileSize(preview.size)}`
-      : fileSize(preview.size)
+      ? `${currentIndex + 1} of ${validItems.length} · ${formatAttachmentSize(preview.size)}`
+      : formatAttachmentSize(preview.size)
     : undefined;
 
   return (
@@ -298,7 +368,7 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
         size="full"
         returnFocus={returnFocus}
       >
-        {previewSource && preview ? (
+        {previewImageSource && preview ? (
           // Natural size up to the viewport: a small image is never upscaled.
           <div
             ref={previewBodyRef}
@@ -325,7 +395,7 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
               ) : null}
               <img
                 key={preview.id}
-                src={previewSource}
+                src={previewImageSource}
                 alt={preview.name}
                 data-attachment-full-view=""
                 onError={() => markDecodeFailed(preview)}
@@ -366,6 +436,13 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
               </div>
             ) : null}
           </div>
+        ) : previewDocumentSource ? (
+          <iframe
+            src={previewDocumentSource}
+            title={preview?.name ?? "PDF preview"}
+            data-attachment-document-view=""
+            className="size-full min-h-[70vh] rounded-card border-0 bg-canvas"
+          />
         ) : null}
       </Dialog>
     </MessageAttachmentPreviewContext.Provider>
@@ -552,7 +629,7 @@ function AssistantImage({
           tiny image still gets a 9rem figure, room for its name and actions. */}
       <figcaption className="mt-1 flex w-0 min-w-full items-center gap-0.5 pl-1">
         <span className="min-w-0 flex-1 truncate text-mini text-tertiary">
-          {attachment.name} · {fileSize(attachment.size)}
+          {attachment.name} · {formatAttachmentSize(attachment.size)}
         </span>
         <ImageCaptionAction label="Expand" onClick={open}>
           <Expand aria-hidden="true" className="size-3.5" />
@@ -648,7 +725,11 @@ function MessageAttachmentsContent({
       {files.length ? (
         <div className={cn("flex flex-wrap gap-2", role === "user" && "justify-end")}>
           {files.map((attachment) => (
-            <AttachmentCard key={attachment.id} attachment={attachment} />
+            <AttachmentCard
+              key={attachment.id}
+              attachment={attachment}
+              onOpenDocument={openPreview}
+            />
           ))}
         </div>
       ) : null}

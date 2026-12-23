@@ -47,7 +47,7 @@ export function acceptComposerAttachments(
     if (remainingSlots === 0) break;
     if (ids.has(attachment.id) || (!includeImages && attachment.kind === "image")) continue;
     const bytes =
-      attachment.kind === "image"
+      attachment.kind === "image" || attachment.kind === "document"
         ? attachment.size
         : new TextEncoder().encode(attachment.text ?? "").byteLength;
     if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > remainingBytes) continue;

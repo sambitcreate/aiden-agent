@@ -24,6 +24,7 @@ import {
 } from "./generation-runtime.js";
 import { withOpenCodeSessionAttribution } from "./opencode-session-attribution.js";
 import { withoutMessageThreads } from "./pi-message-threads.js";
+import { withNativePdfDocumentStreams } from "./pi-provider-compatibility.js";
 import { withPromptCacheBreakpoints } from "./prompt-cache-breakpoints.js";
 import type { RuntimeModelLimits } from "./models-catalog-core.js";
 import type { StoredProvider } from "./types.js";
@@ -98,7 +99,7 @@ export function buildModel(
     provider: provider.id,
     baseUrl: resolveRuntimeBaseUrl(provider),
     reasoning: limits.reasoning,
-    input: limits.input,
+    input: limits.input as Model<Api>["input"],
     cost: ZERO_COST,
     contextWindow: limits.contextWindow,
     maxTokens: limits.maxTokens,
@@ -194,26 +195,32 @@ export function withPinnedBotProviderAuth(
     models,
     streams: {
       // The bare provider stream skips the runtime's wrapper, so the pinned
-      // stream adds the same breakpoints itself.
-      streamSimple: withPromptCacheBreakpoints((model, context, options) =>
-        lazyStream(model, async () => {
-          if (model.provider !== runtime.model.provider || model.id !== runtime.model.id) {
-            throw new Error("Pinned Bot provider auth cannot be reused for another model.");
-          }
-          const requestModel = auth.auth.baseUrl ? { ...model, baseUrl: auth.auth.baseUrl } : model;
-          const headers =
-            auth.auth.headers || options?.headers
-              ? { ...(options?.headers ?? {}), ...(auth.auth.headers ?? {}) }
-              : undefined;
-          const env =
-            auth.env || options?.env ? { ...(options?.env ?? {}), ...(auth.env ?? {}) } : undefined;
-          return providerStream(requestModel, context, {
-            ...options,
-            apiKey: auth.auth.apiKey,
-            headers,
-            env,
-          });
-        }),
+      // stream adds the same breakpoints and native PDF transforms itself.
+      streamSimple: withNativePdfDocumentStreams(
+        withPromptCacheBreakpoints((model, context, options) =>
+          lazyStream(model, async () => {
+            if (model.provider !== runtime.model.provider || model.id !== runtime.model.id) {
+              throw new Error("Pinned Bot provider auth cannot be reused for another model.");
+            }
+            const requestModel = auth.auth.baseUrl
+              ? { ...model, baseUrl: auth.auth.baseUrl }
+              : model;
+            const headers =
+              auth.auth.headers || options?.headers
+                ? { ...(options?.headers ?? {}), ...(auth.auth.headers ?? {}) }
+                : undefined;
+            const env =
+              auth.env || options?.env
+                ? { ...(options?.env ?? {}), ...(auth.env ?? {}) }
+                : undefined;
+            return providerStream(requestModel, context, {
+              ...options,
+              apiKey: auth.auth.apiKey,
+              headers,
+              env,
+            });
+          }),
+        ),
       ),
     },
   };
@@ -253,7 +260,9 @@ export async function resolveModelRuntimeWith(
       models: dependencies.codex.models,
       apiKey: undefined,
       headers: undefined,
-      streams: { streamSimple: dependencies.codex.streamSimple },
+      streams: {
+        streamSimple: dependencies.codex.streamSimple,
+      },
       prepareIsolatedStream: dependencies.codex.prepareIsolatedStream,
     };
   }
@@ -279,7 +288,11 @@ export async function resolveModelRuntimeWith(
       apiKey: undefined,
       headers: undefined,
       // The breakpoints Pi leaves unused, on every request this runtime sends.
-      streams: { streamSimple: withPromptCacheBreakpoints(dependencies.native.streamSimple) },
+      streams: {
+        streamSimple: withNativePdfDocumentStreams(
+          withPromptCacheBreakpoints(dependencies.native.streamSimple),
+        ),
+      },
     };
   }
 
@@ -330,6 +343,10 @@ export async function resolveModelRuntimeWith(
     headers,
     // Custom endpoints now use the same Pi provider/auth/model composition as
     // built-ins; the compat adapter is only the provider's API implementation.
-    streams: { streamSimple: withPromptCacheBreakpoints(models.streamSimple.bind(models)) },
+    streams: {
+      streamSimple: withNativePdfDocumentStreams(
+        withPromptCacheBreakpoints(models.streamSimple.bind(models)),
+      ),
+    },
   };
 }

@@ -138,7 +138,7 @@ export function parseChatOnlyRequest(value: unknown): { chatId: string } {
 export interface ParsedContextPressureAttachment {
   id: string;
   name: string;
-  kind: "image" | "text";
+  kind: "image" | "text" | "document";
   mimeType: string;
   /** UTF-16 length of the text attachment payload; token estimates need only its size. */
   textLength?: number;
@@ -160,7 +160,7 @@ function parseContextPressureAttachment(value: unknown): ParsedContextPressureAt
     CONTEXT_PRESSURE_ATTACHMENT_KEYS,
     "context pressure attachment",
   );
-  if (record.kind !== "image" && record.kind !== "text") {
+  if (record.kind !== "image" && record.kind !== "text" && record.kind !== "document") {
     throw new Error("Invalid attachment kind.");
   }
   if (

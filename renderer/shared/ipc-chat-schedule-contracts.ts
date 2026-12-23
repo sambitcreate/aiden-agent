@@ -30,13 +30,13 @@ import type { VisualSnapshotRefV1 } from "./visual-snapshots.js";
 
 export type ChatRole = "user" | "assistant" | "system";
 
-export type AttachmentKind = "image" | "text";
+export type AttachmentKind = "image" | "text" | "document";
 
 /**
  * A durable file attached to a chat message. Text files carry inlined `text`.
- * An image carries base64 `data`, a `sha256` naming its file in the chat image
- * store, or both: chat files on disk keep only the hash, and the chat store
- * fills `data` back in for main-process readers.
+ * An image or PDF document carries base64 `data`, a `sha256` naming its file
+ * in the chat blob store, or both: chat files on disk keep only the hash, and
+ * the chat store fills `data` back in for main-process readers.
  */
 export interface Attachment {
   id: string;
@@ -44,14 +44,14 @@ export interface Attachment {
   mimeType: string;
   kind: AttachmentKind;
   size: number;
-  /** base64 (no data: prefix) for image attachments. */
+  /** base64 (no data: prefix) for image and document attachments. */
   data?: string;
-  /** SHA-256 (lowercase hex) of a stored image's bytes. */
+  /** SHA-256 (lowercase hex) of a stored image or document's bytes. */
   sha256?: string;
   /** Pixel size of a stored image, so a transcript reserves its box before the bytes load. */
   width?: number;
   height?: number;
-  /** Renderer only: private `aiden-attachment:` link to a stored image's bytes. */
+  /** Renderer only: private `aiden-attachment:` link to a stored image or document's bytes. */
   url?: string;
   /** UTF-8 contents for text/code attachments (truncated). */
   text?: string;
