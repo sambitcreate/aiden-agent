@@ -136,9 +136,33 @@ export function AidenUiChart({
   const radial = kind === "pie" || kind === "donut";
   const configKey = JSON.stringify([kind, rows, xKey, seriesList, stacked, format]);
 
+  const chartInputsRef = React.useRef({
+    format,
+    kind,
+    labels,
+    radial,
+    rows,
+    seriesList,
+    stacked,
+    xKey,
+  });
+  React.useInsertionEffect(() => {
+    chartInputsRef.current = { format, kind, labels, radial, rows, seriesList, stacked, xKey };
+  }, [format, kind, labels, radial, rows, seriesList, stacked, xKey]);
+
   React.useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const {
+      format: currentFormat,
+      kind: currentKind,
+      labels: currentLabels,
+      radial: currentRadial,
+      rows: currentRows,
+      seriesList: currentSeriesList,
+      stacked: currentStacked,
+      xKey: currentXKey,
+    } = chartInputsRef.current;
     let chart: { destroy(): void } | null = null;
     let cancelled = false;
     void loadChartModule()
@@ -147,14 +171,14 @@ export function AidenUiChart({
         const text = cssVar("--text-secondary");
         const grid = cssVar("--border-separator");
         const font = cssVar("--font-ui-family");
-        const datasets = seriesList.map((entry, index) => {
-          const values = rows.map((row) => asNumber(row[entry.key], Number.NaN));
+        const datasets = currentSeriesList.map((entry, index) => {
+          const values = currentRows.map((row) => asNumber(row[entry.key], Number.NaN));
           const color = seriesColor(index);
-          if (kind === "scatter") {
+          if (currentKind === "scatter") {
             return {
               label: entry.label,
-              data: rows.map((row) => ({
-                x: asNumber(row[xKey], Number.NaN),
+              data: currentRows.map((row) => ({
+                x: asNumber(row[currentXKey], Number.NaN),
                 y: asNumber(row[entry.key], Number.NaN),
               })),
               backgroundColor: color,
@@ -163,23 +187,24 @@ export function AidenUiChart({
           return {
             label: entry.label,
             data: values,
-            backgroundColor: radial
-              ? rows.map((_, rowIndex) => seriesColor(rowIndex))
-              : kind === "area"
+            backgroundColor: currentRadial
+              ? currentRows.map((_, rowIndex) => seriesColor(rowIndex))
+              : currentKind === "area"
                 ? withAlpha(color, 0.2)
                 : color,
-            borderColor: radial ? cssVar("--surface-popover") || "#fff" : color,
-            borderWidth: radial ? 2 : kind === "bar" ? 0 : 2,
-            fill: kind === "area",
+            borderColor: currentRadial ? cssVar("--surface-popover") || "#fff" : color,
+            borderWidth: currentRadial ? 2 : currentKind === "bar" ? 0 : 2,
+            fill: currentKind === "area",
             tension: 0.3,
-            pointRadius: kind === "line" || kind === "area" ? 2 : undefined,
-            borderRadius: kind === "bar" ? 4 : undefined,
+            pointRadius: currentKind === "line" || currentKind === "area" ? 2 : undefined,
+            borderRadius: currentKind === "bar" ? 4 : undefined,
           };
         });
-        const tick = (value: unknown) => formatCell(value, format);
+        const tick = (value: unknown) => formatCell(value, currentFormat);
         const created = new module.default(canvas, {
-          type: kind === "donut" ? "doughnut" : kind === "area" ? "line" : kind,
-          data: { labels, datasets },
+          type:
+            currentKind === "donut" ? "doughnut" : currentKind === "area" ? "line" : currentKind,
+          data: { labels: currentLabels, datasets },
           options: {
             responsive: true,
             maintainAspectRatio: false,
@@ -188,7 +213,7 @@ export function AidenUiChart({
             font: font ? { family: font } : undefined,
             plugins: {
               legend: {
-                display: radial || seriesList.length > 1,
+                display: currentRadial || currentSeriesList.length > 1,
                 labels: { color: text, boxWidth: 10 },
               },
               tooltip: {
@@ -198,17 +223,17 @@ export function AidenUiChart({
                 },
               },
             },
-            scales: radial
+            scales: currentRadial
               ? undefined
               : {
                   x: {
-                    stacked,
+                    stacked: currentStacked,
                     ticks: { color: text },
                     grid: { display: false },
                     border: { display: false },
                   },
                   y: {
-                    stacked,
+                    stacked: currentStacked,
                     ticks: { color: text, callback: tick },
                     grid: { color: grid },
                     border: { display: false },

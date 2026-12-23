@@ -112,11 +112,12 @@ function AppProposalCardContent({
 
   // Clear password DOM inputs before unmount so password managers do not prompt to save.
   React.useEffect(() => {
+    const passwordInputs = passwordRefs.current;
     return () => {
-      for (const el of passwordRefs.current.values()) {
+      for (const el of passwordInputs.values()) {
         el.value = "";
       }
-      passwordRefs.current.clear();
+      passwordInputs.clear();
     };
   }, []);
 

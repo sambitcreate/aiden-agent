@@ -964,7 +964,8 @@ test("the launcher offers Artifacts only when told the workspace's list is ready
 
 function PanelProbe({ chatId }: { chatId: string }) {
   const panel = useEnvironmentPanel();
-  React.useEffect(() => panel.setActiveChat(chatId, WORKSPACE.id), [chatId, panel.setActiveChat]);
+  const { setActiveChat } = panel;
+  React.useEffect(() => setActiveChat(chatId, WORKSPACE.id), [chatId, setActiveChat]);
   return (
     <>
       <output data-testid="probe">
@@ -1334,10 +1335,8 @@ test("a failed read leaves the tab open instead of treating the workspace as emp
 
 function WiredChat({ chatId, workspaceId }: { chatId: string; workspaceId: string }) {
   const panel = useEnvironmentPanel();
-  React.useEffect(
-    () => panel.setActiveChat(chatId, workspaceId),
-    [chatId, workspaceId, panel.setActiveChat],
-  );
+  const { setActiveChat } = panel;
+  React.useEffect(() => setActiveChat(chatId, workspaceId), [chatId, workspaceId, setActiveChat]);
   return (
     <button type="button" onClick={() => panel.showTools("new-tab")}>
       Open tools

@@ -845,7 +845,7 @@ export function ChatPullRequestsChip({ chatId }: { chatId: string }) {
     };
   }, [open, runRefresh]);
 
-  const views = links.data?.links ?? [];
+  const views = React.useMemo(() => links.data?.links ?? [], [links.data?.links]);
   const openCount = views.filter((view) => view.state === "open").length;
   const currentView = current.data?.pullRequest;
   const rows = React.useMemo(() => {

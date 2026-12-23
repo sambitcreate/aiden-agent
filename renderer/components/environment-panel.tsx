@@ -535,6 +535,9 @@ const EMPTY_EDITOR_STATE: FilesEditorState = {
 };
 const EMPTY_ACTIVE_CHAT: EnvironmentActiveChat = { chatId: null, workspaceId: null };
 const NO_TRANSCRIPT_REFETCH_FAILURES: Readonly<Record<string, string>> = {};
+const NO_SUBAGENT_EFFECTS: SubagentEffectActivityV1[] = [];
+const NO_SUBAGENT_STOP_PENDING_RUN_IDS: readonly string[] = [];
+const NO_SUBAGENT_ESCALATIONS: readonly SubagentPendingEscalationView[] = [];
 const EMPTY_TRANSCRIPT_REFETCH_FAILURES = {
   chatId: null,
   byRunId: NO_TRANSCRIPT_REFETCH_FAILURES,
@@ -1716,7 +1719,9 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   );
 
   const visibleSubagentEscalations =
-    subagentEscalationsState.chatId === subagents.chatId ? subagentEscalationsState.items : [];
+    subagentEscalationsState.chatId === subagents.chatId
+      ? subagentEscalationsState.items
+      : NO_SUBAGENT_ESCALATIONS;
 
   React.useEffect(() => {
     if (!subagents.chatId || !subagents.workspaceId) return;
@@ -1929,6 +1934,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     subagentsEnabled,
     commitSubagents,
     helperChatStore,
+    transcriptReader,
   ]);
 
   React.useEffect(() => {
@@ -2053,11 +2059,15 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     subagentEffectDetail.generationId === displayedSubagentView?.generationId &&
     subagentEffectDetail.revision === displayedSubagentView?.snapshot?.revision
       ? subagentEffectDetail.effects
-      : [];
+      : NO_SUBAGENT_EFFECTS;
   const subagentStopPendingRunIds =
-    subagentStopPending.ownerKey === subagentOwnerKey ? subagentStopPending.runIds : [];
+    subagentStopPending.ownerKey === subagentOwnerKey
+      ? subagentStopPending.runIds
+      : NO_SUBAGENT_STOP_PENDING_RUN_IDS;
   const subagentStopErrorsByRunId =
-    subagentStopPending.ownerKey === subagentOwnerKey ? subagentStopPending.errors : {};
+    subagentStopPending.ownerKey === subagentOwnerKey
+      ? subagentStopPending.errors
+      : NO_TRANSCRIPT_REFETCH_FAILURES;
   const subagentTranscriptRefetchFailures =
     transcriptRefetchFailures.chatId === subagents.chatId
       ? transcriptRefetchFailures.byRunId
@@ -2405,12 +2415,12 @@ export function useOptionalEnvironmentSubagents(): EnvironmentSubagentsContextVa
 export function useEnvironmentPanel(): EnvironmentPanelContextValue {
   const context = React.useContext(EnvironmentPanelContext);
   const artifactsContext = React.useContext(EnvironmentArtifactsContext);
-  if (!context)
-    throw new Error("useEnvironmentPanel must be used inside EnvironmentPanelProvider.");
-  return React.useMemo(
-    () => (artifactsContext ? { ...context, ...artifactsContext } : context),
+  const merged = React.useMemo(
+    () => (context && artifactsContext ? { ...context, ...artifactsContext } : context),
     [context, artifactsContext],
   );
+  if (!merged) throw new Error("useEnvironmentPanel must be used inside EnvironmentPanelProvider.");
+  return merged;
 }
 
 /** CSS lengths in px or rem, as the chat column tokens are written; `none` is unbounded. */
@@ -2503,12 +2513,22 @@ function useDesignWorkbenchSuspension(
   actions: EnvironmentActionsContextValue,
   panelWidth: WorkbenchWidthState,
 ): void {
-  const { tab, activeChat, navigationOwner, toolsOpen, quickViewOpen } = surface;
-  const { openTools, showTools, closeTools, showQuickView, closeQuickView } = actions;
-  const { preferredWidth, commitPreferredWidth } = panelWidth;
-  const currentChatId = chatId ?? activeChat.chatId;
+  const workbenchRef = React.useRef({ surface, actions, panelWidth, chatId });
+  React.useInsertionEffect(() => {
+    workbenchRef.current = { surface, actions, panelWidth, chatId };
+  });
   React.useLayoutEffect(() => {
     if (design === "pending") return;
+    const {
+      surface: wbSurface,
+      actions: wbActions,
+      panelWidth: wbPanelWidth,
+      chatId: wbChatId,
+    } = workbenchRef.current;
+    const { tab, activeChat, navigationOwner, toolsOpen, quickViewOpen } = wbSurface;
+    const { openTools, showTools, closeTools, showQuickView, closeQuickView } = wbActions;
+    const { preferredWidth, commitPreferredWidth } = wbPanelWidth;
+    const currentChatId = wbChatId ?? activeChat.chatId;
     const saved = readSavedWorkbench();
     if (design === "active") {
       // A saved snapshot outlives a reload (or crash) mid-design; it still holds
@@ -2626,13 +2646,14 @@ export function EnvironmentWorkbench({
         })
       : 0;
   const floatingDevice = useFloatingDevice(surface.activeChat.chatId);
+  const { showTools: showEnvironmentTools } = actions;
   const dockDevice = React.useCallback(
     (deviceChatId: string, key: string) => {
       deviceWorkspace.setFloating(deviceChatId, null);
       deviceWorkspace.updateTabs(deviceChatId, (tabs) => selectDeviceTab(tabs, key));
-      actions.showTools("devices");
+      showEnvironmentTools("devices");
     },
-    [actions.showTools],
+    [showEnvironmentTools],
   );
 
   // A dialog, menu or the compact sidebar above the panel takes Escape first.

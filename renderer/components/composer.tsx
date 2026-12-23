@@ -1966,14 +1966,14 @@ export const Composer = React.memo(function Composer({
   React.useInsertionEffect(() => {
     settleExpiredCacheRef.current = expiredCacheReturn.settle;
   }, [expiredCacheReturn.settle]);
+  const { markReturned: markExpiredCacheReturned } = expiredCacheReturn;
   React.useEffect(() => {
     // Starting to type is a return too, unless it is a slash command or transient history browsing.
     if (historyOpen) return;
     const typed = text.trim().length > 0;
-    if (typed && !typedRef.current && !text.trimStart().startsWith("/"))
-      expiredCacheReturn.markReturned();
+    if (typed && !typedRef.current && !text.trimStart().startsWith("/")) markExpiredCacheReturned();
     typedRef.current = typed;
-  }, [expiredCacheReturn.markReturned, historyOpen, text]);
+  }, [markExpiredCacheReturned, historyOpen, text]);
 
   const createWorktreeFromSlash = React.useCallback(
     async (branchName?: string) => {
@@ -2605,10 +2605,13 @@ export const Composer = React.memo(function Composer({
       });
     },
     [
+      chatId,
       commandSystem.execute,
       slashTracker.epoch,
       dismissSlash,
+      hasQueuedMessages,
       inputRef,
+      isGenerating,
       copyLatestResponse,
       openAccessMenu,
       openForkDialog,
@@ -2620,6 +2623,8 @@ export const Composer = React.memo(function Composer({
       onOpenReview,
       onOpenSettings,
       sendComposerPayload,
+      sending,
+      setText,
       attachments,
       grabbedElements,
       selectedSkill,

@@ -515,10 +515,28 @@ export function ScrollArea({
     // only their presence decides which elements are observed.
   }, [alignFooterToScrollContent, hasToolbar, hasFooter, lockViewport, scheduleFollowBottom]);
 
+  const prevAutoScrollRef = React.useRef<{
+    autoScrollToBottom: boolean | undefined;
+    autoScrollDeps: readonly unknown[];
+    scheduleFollowBottom: () => void;
+  } | null>(null);
+
   React.useLayoutEffect(() => {
-    if (lockViewport) return;
+    if (lockViewport) {
+      prevAutoScrollRef.current = null;
+      return;
+    }
+    const prev = prevAutoScrollRef.current;
+    const changed =
+      !prev ||
+      prev.autoScrollToBottom !== autoScrollToBottom ||
+      prev.scheduleFollowBottom !== scheduleFollowBottom ||
+      prev.autoScrollDeps.length !== autoScrollDeps.length ||
+      autoScrollDeps.some((dep, index) => !Object.is(dep, prev.autoScrollDeps[index]));
+    if (!changed) return;
+    prevAutoScrollRef.current = { autoScrollToBottom, autoScrollDeps, scheduleFollowBottom };
     scheduleFollowBottom();
-  }, [autoScrollToBottom, lockViewport, ...autoScrollDeps]);
+  }, [autoScrollToBottom, autoScrollDeps, lockViewport, scheduleFollowBottom]);
 
   React.useLayoutEffect(() => {
     if (autoScrollResetKey === undefined) return;

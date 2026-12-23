@@ -771,6 +771,7 @@ export function useAssistantLiveWithDependencies(
   const [computerUseError, setComputerUseError] = React.useState<string | null>(null);
   const audibleSession = React.useRef<string | null>(null);
   const receivedAudioSession = React.useRef<string | null>(null);
+  const { playConnectionCue } = dependencies;
   React.useEffect(() => {
     let cue: "connected" | "disconnected" | null = null;
     if (snapshot.state === "open" && microphoneActive && snapshot.sessionId) {
@@ -786,8 +787,8 @@ export function useAssistantLiveWithDependencies(
       cue = "disconnected";
     }
     // Audio feedback must never block capture, teardown, or reconnect recovery.
-    if (cue) void dependencies.playConnectionCue?.(cue).catch(() => undefined);
-  }, [snapshot.state, snapshot.sessionId, microphoneActive, dependencies.playConnectionCue]);
+    if (cue) void playConnectionCue?.(cue).catch(() => undefined);
+  }, [snapshot.state, snapshot.sessionId, microphoneActive, playConnectionCue]);
   const [screenSourceLabel, setScreenSourceLabel] = React.useState<string | null>(null);
   const [screenActive, setScreenActive] = React.useState(false);
   const [screenBusy, setScreenBusy] = React.useState(false);
@@ -865,7 +866,7 @@ export function useAssistantLiveWithDependencies(
         await playerRef.current?.close();
       }
     },
-    [stopScreenCapture],
+    [speechOnsets, stopScreenCapture],
   );
 
   const discardUtterance = React.useCallback(() => {
@@ -999,7 +1000,7 @@ export function useAssistantLiveWithDependencies(
         void teardownMedia();
       }
     },
-    [continueUtterance, discardUtterance, endUtterance, teardownMedia],
+    [continueUtterance, discardUtterance, endUtterance, speechOnsets, teardownMedia],
   );
 
   React.useEffect(() => {
@@ -1071,14 +1072,15 @@ export function useAssistantLiveWithDependencies(
     dependencies.geminiLive,
   ]);
 
+  const { geminiLive, getMicrophoneStatus, platform } = dependencies;
   React.useEffect(() => {
     let cancelled = false;
     setMicrophonePermission("checking");
-    if (!dependencies.geminiLive) return () => undefined;
-    void dependencies.getMicrophoneStatus().then(
+    if (!geminiLive) return () => undefined;
+    void getMicrophoneStatus().then(
       (status) => {
         if (!cancelled && mounted.current) {
-          setMicrophonePermission(normalizeMicrophonePermission(status, dependencies.platform));
+          setMicrophonePermission(normalizeMicrophonePermission(status, platform));
         }
       },
       () => {
@@ -1088,7 +1090,7 @@ export function useAssistantLiveWithDependencies(
     return () => {
       cancelled = true;
     };
-  }, [dependencies.geminiLive, dependencies.getMicrophoneStatus, dependencies.platform]);
+  }, [geminiLive, getMicrophoneStatus, platform]);
 
   React.useEffect(() => {
     const generation = ++computerUseGeneration.current;
@@ -1125,17 +1127,18 @@ export function useAssistantLiveWithDependencies(
     [computerUseBusy, computerUseStatus?.ready],
   );
 
+  const { askForMicrophone } = dependencies;
   const requestMicrophonePermission = React.useCallback(async () => {
     setError(null);
     try {
-      const granted = await dependencies.askForMicrophone();
+      const granted = await askForMicrophone();
       if (mounted.current) setMicrophonePermission(granted ? "granted" : "denied");
       return granted;
     } catch {
       if (mounted.current) setMicrophonePermission("unavailable");
       return false;
     }
-  }, [dependencies.askForMicrophone]);
+  }, [askForMicrophone]);
 
   const prepareComputerUse = React.useCallback(async () => {
     if (computerUseBusy) return;
@@ -1175,13 +1178,14 @@ export function useAssistantLiveWithDependencies(
     releaseDisplayAuthority();
   }, [releaseDisplayAuthority, stopScreenCapture]);
 
+  const { getDisplayMedia } = dependencies;
   const chooseScreenSource = React.useCallback(async () => {
     if (
       screenBusy ||
       busy ||
       active ||
       snapshot.screenShareAllowed !== true ||
-      !dependencies.getDisplayMedia ||
+      !getDisplayMedia ||
       !dependencies.api.bindDisplay
     )
       return;
@@ -1219,7 +1223,7 @@ export function useAssistantLiveWithDependencies(
         return;
       }
       screenBindingRef.current = bindingId;
-      const stream = await dependencies.getDisplayMedia();
+      const stream = await getDisplayMedia();
       if (
         !mounted.current ||
         screenPickerGeneration.current !== generation ||
@@ -1277,7 +1281,7 @@ export function useAssistantLiveWithDependencies(
     active,
     busy,
     dependencies.api,
-    dependencies.getDisplayMedia,
+    getDisplayMedia,
     screenBusy,
     snapshot.screenShareAllowed,
     stopScreenCapture,
@@ -1487,7 +1491,7 @@ export function useAssistantLiveWithDependencies(
         throw startError;
       }
     },
-    [dependencies, teardownMedia],
+    [dependencies, speechOnsets, teardownMedia],
   );
 
   const start = React.useCallback(async () => {

@@ -272,7 +272,10 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   const lspPrepassEnabled = current.lspPrepass !== false;
   const cadence: SubagentWatchdogCadence = current.cadence === "mid_run" ? "mid_run" : "boundary";
   const failClosedOnError = current.failClosedOnError === true;
-  const guidanceItems = guidanceQuery.data?.items ?? [];
+  const guidanceItems = React.useMemo(
+    () => guidanceQuery.data?.items ?? [],
+    [guidanceQuery.data?.items],
+  );
 
   const guidanceCounts = React.useMemo(() => {
     let approved = 0;

@@ -267,9 +267,9 @@ test("renderer ESLint enforces react-hooks/rules-of-hooks and react-hooks/exhaus
   );
   assert.ok(
     missingDep.some(
-      (message) => message.ruleId === "react-hooks/exhaustive-deps" && message.severity === 1,
+      (message) => message.ruleId === "react-hooks/exhaustive-deps" && message.severity === 2,
     ),
-    `expected react-hooks/exhaustive-deps warning (severity 1), got ${JSON.stringify(missingDep)}`,
+    `expected react-hooks/exhaustive-deps error (severity 2), got ${JSON.stringify(missingDep)}`,
   );
 
   const mainNonReactHook = await lintRenderer(
@@ -481,4 +481,187 @@ test("packages/cli lint runs from the repository root so CLI import bans and dis
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("renderer ESLint enforces react-hooks/rules-of-hooks", async () => {
+  const cases = [
+    {
+      label: "hook after conditional return",
+      code: [
+        'import * as React from "react";',
+        "export function Demo({ ready }: { ready: boolean }) {",
+        "  if (!ready) return null;",
+        "  const [count] = React.useState(0);",
+        "  return <div>{count}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "hook inside if branch",
+      code: [
+        'import { useState } from "react";',
+        "export function Demo({ ready }: { ready: boolean }) {",
+        "  if (ready) {",
+        "    const [count] = useState(0);",
+        "    return <div>{count}</div>;",
+        "  }",
+        "  return null;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "hook inside loop",
+      code: [
+        'import { useMemo } from "react";',
+        "export function Demo({ items }: { items: string[] }) {",
+        "  const out: string[] = [];",
+        "  for (const item of items) {",
+        "    out.push(useMemo(() => item.trim(), [item]));",
+        "  }",
+        "  return <div>{out.join(',')}</div>;",
+        "}",
+      ].join("\n"),
+    },
+  ];
+
+  for (const { label, code } of cases) {
+    const messages = await lintRenderer(code);
+    assert.ok(
+      messages.some((message) => message.ruleId === "react-hooks/rules-of-hooks"),
+      `${label}: expected react-hooks/rules-of-hooks error, got ${JSON.stringify(messages)}`,
+    );
+  }
+});
+
+test("renderer ESLint rejects hooks after conditional throws while ignoring camelCase member calls and nested functions", async () => {
+  const rejectedCases = [
+    {
+      label: "use* hook after conditional throw in custom hook",
+      code: [
+        'import { useState } from "react";',
+        "export function usePanel(ctx: { id: string } | null) {",
+        '  if (!ctx) throw new Error("missing");',
+        "  const [open] = useState(false);",
+        "  return { ctx, open };",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "React.use* hook after conditional throw in component",
+      code: [
+        'import * as React from "react";',
+        "export function Panel({ ctx }: { ctx: { id: string } | null }) {",
+        '  if (!ctx) throw new Error("missing");',
+        "  const ref = React.useRef<HTMLDivElement | null>(null);",
+        "  return <div ref={ref}>{ctx.id}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "hook after switch branch throw",
+      code: [
+        'import { useMemo } from "react";',
+        'export function Panel({ mode }: { mode: "a" | "b" }) {',
+        "  switch (mode) {",
+        '    case "a":',
+        '      throw new Error("unsupported");',
+        '    case "b":',
+        "      break;",
+        "  }",
+        "  const label = useMemo(() => mode.toUpperCase(), [mode]);",
+        "  return <div>{label}</div>;",
+        "}",
+      ].join("\n"),
+    },
+  ];
+
+  for (const { label, code } of rejectedCases) {
+    const messages = await lintRenderer(code);
+    assert.ok(
+      messages.some(
+        (message) => message.ruleId === "aiden-react-hooks/no-hooks-after-conditional-throw",
+      ),
+      `${label}: expected aiden-react-hooks/no-hooks-after-conditional-throw error, got ${JSON.stringify(messages)}`,
+    );
+  }
+
+  const allowedCases = [
+    {
+      label: "camelCase member call like scheduleApi.useOwnChat after conditional throw",
+      code: [
+        "const scheduleApi = { useOwnChat: (id: string) => id };",
+        "export function SchedulePanel({ id }: { id: string | null }) {",
+        '  if (!id) throw new Error("missing");',
+        "  const value = scheduleApi.useOwnChat(id);",
+        "  return <div>{value}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "nested function call after conditional throw does not cross function boundary",
+      code: [
+        'import * as React from "react";',
+        "export function Outer({ ready }: { ready: boolean }) {",
+        '  if (!ready) throw new Error("not ready");',
+        "  function Inner() {",
+        "    const [count] = React.useState(0);",
+        "    return <span>{count}</span>;",
+        "  }",
+        "  return <Inner />;",
+        "}",
+      ].join("\n"),
+    },
+  ];
+
+  for (const { label, code } of allowedCases) {
+    const messages = await lintRenderer(code);
+    assert.deepEqual(
+      messages,
+      [],
+      `${label}: expected no ESLint errors, got ${JSON.stringify(messages)}`,
+    );
+  }
+});
+
+test("renderer ESLint enforces react-hooks/exhaustive-deps and allows valid top-level hooks", async () => {
+  const missingDepMessages = await lintRenderer(
+    [
+      'import * as React from "react";',
+      "export function Demo({ value }: { value: string }) {",
+      "  const [label, setLabel] = React.useState('');",
+      "  React.useEffect(() => {",
+      "    setLabel(value);",
+      "  }, []);",
+      "  return <div>{label}</div>;",
+      "}",
+    ].join("\n"),
+  );
+  assert.ok(
+    missingDepMessages.some((message) => message.ruleId === "react-hooks/exhaustive-deps"),
+    `expected react-hooks/exhaustive-deps error, got ${JSON.stringify(missingDepMessages)}`,
+  );
+
+  const validMessages = await lintRenderer(
+    [
+      'import * as React from "react";',
+      "const scheduleApi = { useOwnChat: (id: string) => id };",
+      "export function usePanel(ctx: { id: string } | null) {",
+      "  const [open, setOpen] = React.useState(false);",
+      '  if (!ctx) throw new Error("missing");',
+      "  return { id: ctx.id, open, setOpen };",
+      "}",
+      "export function Demo({ value }: { value: string }) {",
+      "  const [label, setLabel] = React.useState('');",
+      "  React.useEffect(() => {",
+      "    setLabel(scheduleApi.useOwnChat(value));",
+      "  }, [value]);",
+      "  return <div>{label}</div>;",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    validMessages,
+    [],
+    `expected no ESLint errors for valid hooks and scheduleApi.useOwnChat, got ${JSON.stringify(validMessages)}`,
+  );
 });

@@ -792,6 +792,16 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
   React.useEffect(() => {
     mountedRef.current = true;
     const chatId = input.chatId;
+    const recheckTimers = recheckTimersRef.current;
+    const skipped = skippedRef.current;
+    const capturedKey = capturedKeyRef.current;
+    const forceRecapture = forceRecaptureRef.current;
+    const cancelRetries = cancelRetriesRef.current;
+    const timeoutRetries = timeoutRetriesRef.current;
+    const mismatchRetries = mismatchRetriesRef.current;
+    const retryAfter = retryAfterRef.current;
+    const rechecked = recheckedRef.current;
+    const lastCaptured = lastCapturedRef.current;
     return () => {
       sessionTokenRef.current += 1;
       clearScheduleTimer();
@@ -799,17 +809,17 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
         inFlightRef.current.locallyCanceled = true;
         inFlightRef.current = null;
       }
-      for (const entry of recheckTimersRef.current.values()) clearTimeout(entry.timer);
-      recheckTimersRef.current.clear();
-      skippedRef.current.clear();
-      capturedKeyRef.current.clear();
-      forceRecaptureRef.current.clear();
-      cancelRetriesRef.current.clear();
-      timeoutRetriesRef.current.clear();
-      mismatchRetriesRef.current.clear();
-      retryAfterRef.current.clear();
-      recheckedRef.current.clear();
-      lastCapturedRef.current.clear();
+      for (const entry of recheckTimers.values()) clearTimeout(entry.timer);
+      recheckTimers.clear();
+      skipped.clear();
+      capturedKey.clear();
+      forceRecapture.clear();
+      cancelRetries.clear();
+      timeoutRetries.clear();
+      mismatchRetries.clear();
+      retryAfter.clear();
+      rechecked.clear();
+      lastCaptured.clear();
       void apiRef.current.cancelComponentSnapshots(chatId).catch(() => undefined);
     };
   }, [input.chatId, input.workspaceId, clearScheduleTimer]);

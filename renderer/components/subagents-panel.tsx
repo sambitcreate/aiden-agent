@@ -348,18 +348,20 @@ function OwnedSubagentsPanel({
     return unsubscribe;
   }, [active, hasActiveRuns, hasUndelayedHandoff]);
 
+  const activeSelectedRunId = selectedRun?.runId;
+
   React.useLayoutEffect(() => {
     if (detailRequestVersion <= handledDetailRequestVersionRef.current) return;
     if (!active || !selectedRun) return;
     handledDetailRequestVersionRef.current = detailRequestVersion;
     restoreRunIdRef.current = subagentDetailRestoreRunId(selectedRun);
     if (compact) setCompactView("detail");
-  }, [active, compact, detailRequestVersion, selectedRun?.runId]);
+  }, [active, compact, detailRequestVersion, selectedRun]);
 
   React.useLayoutEffect(() => {
-    if (!active || !compact || compactView !== "detail" || !selectedRun) return;
+    if (!active || !compact || compactView !== "detail" || !activeSelectedRunId) return;
     detailHeadingRef.current?.focus();
-  }, [active, compact, compactView, selectedRun?.runId]);
+  }, [active, activeSelectedRunId, compact, compactView]);
 
   React.useLayoutEffect(() => {
     const previousCompact = previousCompactRef.current;
@@ -405,11 +407,17 @@ function OwnedSubagentsPanel({
     }
   }, [active, detailFocusFrame]);
 
+  const detailAnnouncementStateRef = React.useRef(detailAnnouncementState);
+  React.useInsertionEffect(() => {
+    detailAnnouncementStateRef.current = detailAnnouncementState;
+  }, [detailAnnouncementState]);
+
   React.useEffect(() => {
     if (!active) return;
+    const nextAnnouncementState = detailAnnouncementStateRef.current;
     const previous = previousAnnouncementStateRef.current;
-    previousAnnouncementStateRef.current = detailAnnouncementState;
-    const message = subagentDetailAnnouncement(previous, detailAnnouncementState);
+    previousAnnouncementStateRef.current = nextAnnouncementState;
+    const message = subagentDetailAnnouncement(previous, nextAnnouncementState);
     if (message) onDetailAnnouncement?.(ownerKey, message);
   }, [
     active,

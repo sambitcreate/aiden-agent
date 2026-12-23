@@ -147,11 +147,17 @@ export function useStylesWatch(
   /** The chat this hook last sent a list for, and whether that list held anything. */
   const sent = React.useRef<{ chatId: string; any: boolean } | null>(null);
 
+  const rootsRef = React.useRef(roots);
+  React.useInsertionEffect(() => {
+    rootsRef.current = roots;
+  }, [roots]);
+
   React.useLayoutEffect(() => {
+    const currentRoots = rootsRef.current;
     const before = sent.current;
     if (before?.any && before.chatId !== chatId)
       void sendStylesWatch(before.chatId, []).catch(() => undefined);
-    if (roots.length === 0) {
+    if (currentRoots.length === 0) {
       if (before?.any && before.chatId === chatId)
         void sendStylesWatch(chatId, []).catch(() => undefined);
       sent.current = { chatId, any: false };
@@ -161,7 +167,7 @@ export function useStylesWatch(
     }
     sent.current = { chatId, any: true };
     let active = true;
-    const listed = new Set(roots);
+    const listed = new Set(currentRoots);
     // Failures broadcast while this list's answer is out still count once it lands.
     const told = new Set<string>();
     let fromAnswer: ReadonlySet<string> | null = null;
@@ -176,7 +182,7 @@ export function useStylesWatch(
       told.add(event.appRoot);
       show();
     });
-    void sendStylesWatch(chatId, [...roots])
+    void sendStylesWatch(chatId, [...currentRoots])
       .then(
         (answer): ReadonlySet<string> =>
           "failed" in answer && Array.isArray(answer.failed)

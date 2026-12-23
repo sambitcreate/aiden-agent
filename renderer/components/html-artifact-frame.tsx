@@ -329,7 +329,9 @@ function HtmlArtifactFrameImpl({
 
   React.useEffect(() => {
     if (!src || settledArtifactId === artifact.id) return;
-    if (cachedPreview(chatId, artifact)?.height !== undefined) {
+    if (
+      cachedPreview(chatId, { id: artifact.id, mediaId: artifact.mediaId })?.height !== undefined
+    ) {
       setSettledArtifactId(artifact.id);
       return;
     }
@@ -345,7 +347,7 @@ function HtmlArtifactFrameImpl({
   // preview stays mounted and interactive until the replacement arrives —
   // clearing src here would flash the placeholder on every replace.
   React.useEffect(() => {
-    const cached = cachedPreview(chatId, artifact);
+    const cached = cachedPreview(chatId, { id: artifact.id, mediaId: artifact.mediaId });
     if (cached) {
       // A same-title replace primes the new version's preview before this
       // rerender; navigate the mounted iframe to it in place.
