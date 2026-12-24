@@ -301,7 +301,8 @@ async fn workspace_browser_access_overrides_global_defaults_and_inherit_follows_
     rejects(h.call("browser_snapshot", json!({ "includeImage": false })).await, "disabled");
 }
 
-/// ts: exposes the complete 15-operation reference browser surface
+// v0.74 renamed it to 15 operations and added `browser_close` (browser-tools.test.ts:157).
+/// ts: exposes the complete 14-operation reference browser surface
 #[test]
 fn exposes_the_complete_15_operation_reference_browser_surface() {
     let h = harness(HarnessOptions::default());

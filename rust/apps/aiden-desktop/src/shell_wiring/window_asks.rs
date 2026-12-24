@@ -4,8 +4,8 @@
 use aiden_json::{Value, json};
 use aiden_shell::window_controls::WindowAction;
 
+use super::WindowStateSnapshot;
 use crate::app::App;
-use crate::shell_wiring::WindowStateSnapshot;
 
 fn shown(state: WindowStateSnapshot) -> Value {
     json!({ "maximized": state.maximized, "fullScreen": state.full_screen })

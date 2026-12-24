@@ -2,6 +2,8 @@
 //! app_navigation, readiness, history, drafts}`, `aiden_composer_core::type_focus`,
 //! `core::native_ipc`, and `core::transcript_images`) into [`App`].
 
+mod window_asks;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
