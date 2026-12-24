@@ -1629,7 +1629,9 @@ impl SettingsHost for App {
     }
 
     fn peer_host_remove(&mut self, host_id: &str) -> Result<(), String> {
-        self.peers.remove(host_id)
+        self.peers.remove(host_id)?;
+        crate::remote_chat::queue::forget_host(self, host_id);
+        Ok(())
     }
 
     fn peer_host_remove_route(&mut self, host_id: &str, route_id: &str) -> Result<(), String> {

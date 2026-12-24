@@ -4,6 +4,8 @@
 //! The paired computer is a fake on `PeerTestFaults::override_transport`: it answers a chat's
 //! messages when the test lets it, so the 120 ms hold runs on the fake clock.
 
+mod across_launches;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 

@@ -349,7 +349,7 @@ fn chrome_view(s: &ChromeView, cx: &mut Cx<ChromeView>) -> El {
                 .child(text("Composer")),
         )
     });
-    view_with_chrome(s, cx, TranscriptChrome { toolbar, footer })
+    view_with_chrome(s, cx, TranscriptChrome { toolbar, footer, lead: None })
 }
 
 fn by_key<S>(h: &Harness<S>, key: &str) -> rune::ElementInfo {
@@ -611,6 +611,7 @@ fn a_body_replacement_stays_reachable_while_the_transcript_and_footer_behind_it_
                 s,
                 cx,
                 TranscriptChrome {
+                    lead: None,
                     toolbar: None,
                     footer: Some(
                         rune::el()

@@ -6,7 +6,7 @@
 //! show (no text, reasoning, steps or failure, and not a cancelled turn) saves nothing, and so does
 //! a run whose Stop gives the prompt back.
 
-use aiden_generation_core::contracts::GenerationEnd;
+use aiden_generation_core::contracts::{GenerationEnd, GenerationEventBody};
 use aiden_json::{Object, Value};
 
 /// `ASSISTANT_TURN_STATS_VERSION`.
@@ -31,6 +31,43 @@ pub fn should_save_reply(end: &GenerationEnd) -> bool {
             || timeline_steps(end) > 0
             || timeline_status(end) == Some("cancelled")
             || end.provider_failure.is_some())
+}
+
+/// `persisted.error`: all a person reads about why a write failed. The cause goes to the log.
+const SAVE_ERROR: &str = "local storage failed";
+const RUNTIME_FAILED: &str = "The local agent runtime failed.";
+
+/// What a turn says when its reply could not be saved: `error` is the run's own failure, if it had
+/// one, and `cancelled` whether it was stopped (`llm-client.ts`'s `chat:error` messages).
+pub fn unsaved_reply_message(error: Option<&str>, cancelled: bool) -> String {
+    match error {
+        Some(crate::service::EMPTY_RESPONSE) => {
+            format!("The model returned an empty response, and its steps could not be saved: {SAVE_ERROR}")
+        }
+        Some(RUNTIME_FAILED) => {
+            format!("The local agent runtime failed, and the partial response could not be saved: {SAVE_ERROR}")
+        }
+        Some(error) => format!("{error} The partial response could not be saved: {SAVE_ERROR}"),
+        None if cancelled => {
+            format!("Generation stopped, and the partial response could not be saved: {SAVE_ERROR}")
+        }
+        None => format!("The response completed but could not be saved: {SAVE_ERROR}"),
+    }
+}
+
+/// Turns the end of a run whose reply could not be saved into the error it reports: a reply that
+/// was not saved is never sent as `done`. A stopped run keeps its `cancelled`.
+pub fn report_unsaved_reply(body: &mut GenerationEventBody) {
+    match body {
+        GenerationEventBody::Done(end) => {
+            let message = unsaved_reply_message(None, end.cancelled);
+            *body = GenerationEventBody::Error { message, end: std::mem::take(end) };
+        }
+        GenerationEventBody::Error { message, end } => {
+            *message = unsaved_reply_message(Some(message), end.cancelled);
+        }
+        _ => {}
+    }
 }
 
 /// `turnStats` from the run's timeline (`startedAt`, and `finishedAt` no earlier than it).

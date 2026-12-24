@@ -318,6 +318,17 @@ impl ScheduleRuntime {
         }
         self.pending.clear();
     }
+
+    /// Hands the end of `chat_id`'s turn to the run that started it ([`turn_settled`]).
+    pub(crate) fn follow_turn(
+        &mut self,
+        chat_id: &str,
+        task_id: String,
+        stream_id: String,
+        finished: oneshot::Sender<TurnFinish>,
+    ) {
+        self.pending.insert(chat_id.to_owned(), PendingTurn { task_id, stream_id, finished });
+    }
 }
 
 impl Drop for ScheduleRuntime {
@@ -1291,10 +1302,7 @@ fn start_turn(
     let stream_id = app.turns.live.get(chat_id).and_then(|live| live.stream_id.clone());
     match (started, stream_id) {
         (Ok(()), Some(stream_id)) => {
-            app.scheduled
-                .runtime
-                .pending
-                .insert(chat_id.to_owned(), PendingTurn { task_id: task.id.clone(), stream_id, finished });
+            app.scheduled.runtime.follow_turn(chat_id, task.id.clone(), stream_id, finished);
             app.sync();
             Ok(true)
         }

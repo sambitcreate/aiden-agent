@@ -1957,6 +1957,11 @@ impl App {
                 chat_workspaces: s.chat_workspaces.clone(),
                 skills: s.skills.clone(),
                 home: self.paths.home.clone(),
+                inbox: crate::remote_api::window_inbox::WindowInbox {
+                    markers: Arc::clone(&self.read_marks.store),
+                    triage: Arc::clone(&self.inbox.triage_store),
+                    ui: s.ui.clone(),
+                },
                 user_data: self.paths.user_data.clone(),
                 // NOTE V7-6: the host feed's repository identities come from the window's Git reads.
                 git: Arc::clone(&s.git),
@@ -1966,6 +1971,8 @@ impl App {
                 ids: self.env.ids.clone(),
                 random: Arc::new(aiden_remote_crypto::OsRandom),
                 extensions: remote_extensions,
+                window_extensions: Arc::clone(&s.extensions),
+                display_image_artifacts: Arc::clone(&s.display_image_artifacts),
                 host_runs: Arc::clone(&s.host_runs),
                 run_records: s.run_records.clone(),
                 progress_events: Arc::clone(&s.progress_events),
@@ -4095,6 +4102,14 @@ impl App {
     pub fn chat_application(
         &self,
     ) -> aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps> {
+        self.chat_application_holding(None)
+    }
+
+    /// [`Self::chat_application`] for the deletion of a chat the caller already closed.
+    pub(crate) fn chat_application_holding(
+        &self,
+        held_deletion: Option<crate::turns::post_turn::HeldChatDeletion>,
+    ) -> aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps> {
         let deps = Arc::new(crate::chat_application::DesktopChatApplicationDeps {
             store: Arc::clone(&self.services.chats),
             home: self.paths.home.clone(),
@@ -4103,6 +4118,7 @@ impl App {
                 service: self.services.background.as_ref().map(|background| background.service.clone()),
                 admission: self.services.admission.clone(),
                 deleting: Arc::clone(&self.services.deleting_chats),
+                held_deletion: std::sync::Mutex::new(held_deletion),
                 moves: self.workspace_changes.chat_moves.clone(),
                 post_turn_settlement: Arc::clone(&self.services.post_turn_settlement),
             },
@@ -4116,7 +4132,7 @@ impl App {
             triage: Arc::clone(&self.inbox.triage_store),
             workspace_operations: Arc::clone(&self.workspace_changes.operations),
             workspaces: Arc::clone(&self.workspace_changes.service),
-            empty_artifacts: crate::chat_application::EmptyStagedArtifacts,
+            generative_ui: Arc::clone(self.services.extensions.generative_ui_artifacts()),
             subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal::new(Arc::clone(
                 &self.services.subagents_core,
             )),

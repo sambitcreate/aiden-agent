@@ -169,9 +169,6 @@ impl ComposerHost for App {
         }
     }
     fn remove_queued(&mut self, id: &str) {
-        if crate::remote_chat::remove_queued(self, id) {
-            return;
-        }
         queue::remove(self, id);
     }
     fn set_busy_mode(&mut self, mode: BusySendMode) {
@@ -955,12 +952,12 @@ impl ComposerHost for App {
     // Queue host methods (REVIEW-W1-12).
 
     fn queue_paused(&self) -> bool {
-        let chat_id = self.composer_chat_id();
+        let chat_id = crate::remote_chat::queue::composer_queue_id(self);
         self.queue.paused(&chat_id)
     }
 
     fn set_queue_paused(&mut self, paused: bool) {
-        let chat_id = self.composer_chat_id();
+        let chat_id = crate::remote_chat::queue::composer_queue_id(self);
         if paused {
             queue::pause(self, &chat_id);
         } else {
@@ -969,29 +966,31 @@ impl ComposerHost for App {
     }
 
     fn begin_queued_edit(&mut self, id: &str) -> bool {
-        let chat_id = self.composer_chat_id();
+        let chat_id = crate::remote_chat::queue::composer_queue_id(self);
         queue::begin_edit(self, &chat_id, id)
     }
 
     fn end_queued_edit(&mut self) {
-        let chat_id = self.composer_chat_id();
+        let chat_id = crate::remote_chat::queue::composer_queue_id(self);
         queue::end_edit(self, &chat_id);
     }
 
     fn edit_queued(&mut self, id: &str, text: &str) {
-        let chat_id = self.composer_chat_id();
+        let chat_id = crate::remote_chat::queue::composer_queue_id(self);
         if let Err(error) = queue::update(self, &chat_id, id, text) {
             self.toast_error_now(&error, None);
         }
     }
 
     fn reorder_queued(&mut self, id: &str, delta: isize) {
-        let chat_id = self.composer_chat_id();
+        let chat_id = crate::remote_chat::queue::composer_queue_id(self);
         queue::reorder(self, &chat_id, id, delta);
     }
 
     fn steer_queued(&mut self, id: &str) {
-        queue::begin_steer_queued(self, id);
+        if !crate::remote_chat::queue::steer_queued(self, id) {
+            queue::begin_steer_queued(self, id);
+        }
     }
 
     // -------------------------------------------------------------------------------------

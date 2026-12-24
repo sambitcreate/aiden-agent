@@ -138,6 +138,23 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
     let route = mac_a.state().route().path();
     assert!(route.starts_with(&format!("/host/{host_id}/chat/")), "Mac A shows the remote chat: {route}");
 
+    // A reply that lands while the chat is open here is read here (`markNewestRead`,
+    // `remote-chat-session.ts:318`): Mac B's read marker reaches its newest message.
+    let chat_id = route.rsplit('/').next().unwrap_or_default().to_owned();
+    wait_both(&mut mac_a, &mut mac_b, "Mac B's read marker reaches the reply", |_, b| {
+        let chat = b.state().services.chats.get(&chat_id).ok().flatten();
+        let newest =
+            chat.as_ref().and_then(|c| c.get("messages")).and_then(aiden_json::Value::as_array).and_then(|all| {
+                let last = all.last()?;
+                let reply = last.get("role").and_then(aiden_json::Value::as_str) == Some("assistant");
+                last.get("createdAt").and_then(aiden_json::Value::as_f64).filter(|_| reply)
+            });
+        let read = b.state().read_marks.store.snapshot().ok().and_then(|markers| markers.read_through(&chat_id));
+        // Mac B's own window reads the same marker.
+        let unread = b.state().sidebar.chats.iter().find(|row| row.id == chat_id).is_none_or(|row| row.unread);
+        newest.is_some() && read == newest && !unread
+    });
+
     // A follow-up in the open remote chat also runs on Mac B. Its reply waits until the chat is no
     // longer open here: a reply that lands in an open chat is read at once (`remote-chat-session.ts:318`).
     mac_b.provider.hold_completions();

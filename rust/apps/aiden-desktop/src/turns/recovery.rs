@@ -8,10 +8,12 @@ use std::collections::BTreeMap;
 
 use aiden_chat_orchestration::ChatTurnLease;
 use aiden_chats::display_image_store::DisplayImageAvailability;
+use aiden_chats::generative_ui_store::{RecoveryChat, StoreAvailability};
 use aiden_protocol::Attachment;
 use aiden_shell_core::route::Route;
 
 use crate::app::{App, ToastKind};
+use crate::turns::post_turn::{DISPLAY_IMAGE_CLEANUP_LABEL, HTML_ARTIFACT_COMMIT_LABEL};
 
 /// `VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE` (`renderer/main/chat-pane.tsx`).
 pub const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE: &str = "Visual artifact staging is unavailable. Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.";
@@ -143,31 +145,49 @@ impl TurnTestSeams {
 
 /// Computes `imageArtifactRecoveryPending` and `imageArtifactRecoveryUnavailable` for `chat_id`.
 ///
-/// While decoupled post-turn image cleanup is still queued for `chat_id`, treats staged artifacts
-/// as settling (not pending recovery) without blocking the UI thread; the cleanup task wakes the
-/// window as soon as it finishes so genuine failures still surface promptly.
+/// Both staging stores count: shown images and inline HTML visuals (`readChatForRenderer`).
+///
+/// While a store's decoupled post-turn cleanup is still queued for `chat_id`, treats its staged
+/// artifacts as settling (not pending recovery) without blocking the UI thread; the cleanup wakes
+/// the window as soon as it finishes so genuine failures still surface promptly.
 pub fn image_recovery_state(app: &App, chat_id: &str) -> ImageRecoveryState {
+    let images = &app.services.display_image_artifacts;
+    let html = app.services.extensions.generative_ui_artifacts();
     let unavailable = app.turns.test_seams.image_staging_unavailable
-        || !matches!(app.services.display_image_artifacts.availability(), Ok(DisplayImageAvailability::Available));
+        || !matches!(images.availability(), Ok(DisplayImageAvailability::Available))
+        || !matches!(html.availability(), Ok(StoreAvailability::Available));
     let busy = app.turns.live.contains_key(chat_id)
         || app.services.background.as_ref().is_some_and(|bg| bg.service.is_busy(chat_id));
-    let cleanup_queued = app
-        .services
-        .post_turn_settlement
-        .has_pending_label(chat_id, crate::turns::post_turn::DISPLAY_IMAGE_CLEANUP_LABEL);
-    let pending = if unavailable || busy || cleanup_queued {
-        false
-    } else {
-        app.turns.unpersisted_image_chats.contains(chat_id)
-            || app.services.display_image_artifacts.has_pending(chat_id).unwrap_or(false)
-    };
+    let queued = |label| app.services.post_turn_settlement.has_pending_label(chat_id, label);
+    let pending = !unavailable
+        && !busy
+        && ((!queued(DISPLAY_IMAGE_CLEANUP_LABEL)
+            && (app.turns.unpersisted_image_chats.contains(chat_id) || images.has_pending(chat_id).unwrap_or(false)))
+            || (!queued(HTML_ARTIFACT_COMMIT_LABEL) && html.has_pending(chat_id).unwrap_or(false)));
     ImageRecoveryState { pending, unavailable }
 }
 
-/// Refuses a send when image recovery blocks `chat_id`, draining any queued display-image artifact
+/// Settles what can be settled before a send or a copy is refused (`unresolvedGuiArtifactMessage`):
+/// the queued cleanup runs, and HTML the chat's saved replies already hold is committed.
+fn settle_staged_artifacts(app: &App, chat_id: &str) {
+    crate::turns::post_turn::drain_artifact_cleanup(&app.services, chat_id);
+    let html = app.services.extensions.generative_ui_artifacts();
+    if !matches!(html.availability(), Ok(StoreAvailability::Available)) || !html.has_pending(chat_id).unwrap_or(false) {
+        return;
+    }
+    let settled = app.services.chats.get(chat_id).map_err(|error| error.to_string()).and_then(|chat| match chat {
+        Some(chat) => html.reconcile_persisted(&RecoveryChat::of(chat_id, &chat)).map_err(|error| error.to_string()),
+        None => Ok(()),
+    });
+    if let Err(error) = settled {
+        eprintln!("aiden: could not settle chat {chat_id}'s staged HTML visuals: {error}");
+    }
+}
+
+/// Refuses a send when image recovery blocks `chat_id`, draining any queued artifact
 /// cleanup first so a quick next message after an image reply is not falsely blocked.
 pub fn guard_image_recovery_send(app: &App, chat_id: &str) -> Result<(), String> {
-    crate::turns::post_turn::drain_image_cleanup(&app.services, chat_id);
+    settle_staged_artifacts(app, chat_id);
     let state = image_recovery_state(app, chat_id);
     if state.unavailable {
         return Err(VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE.to_owned());
@@ -178,10 +198,10 @@ pub fn guard_image_recovery_send(app: &App, chat_id: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Refuses a copy/fork when image recovery blocks `chat_id`, draining queued display-image
-/// artifact cleanup first.
+/// Refuses a copy/fork when image recovery blocks `chat_id`, draining queued artifact
+/// cleanup first.
 pub fn guard_image_recovery_copy(app: &App, chat_id: &str) -> Result<(), String> {
-    crate::turns::post_turn::drain_image_cleanup(&app.services, chat_id);
+    settle_staged_artifacts(app, chat_id);
     let state = image_recovery_state(app, chat_id);
     if state.unavailable {
         return Err(VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE.to_owned());
