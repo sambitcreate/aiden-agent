@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use aiden_analytics::feature_reports::report_bot_routine_ran;
@@ -135,6 +135,7 @@ use crate::app::{App, UiSender};
 use crate::bots::connector_transport::{DesktopCredentialDeps, build_mcp_transport};
 use crate::bots::execution_port::DESKTOP_AUDIENCE_ID;
 use crate::bots::runtime::DesktopBotRuntime;
+use crate::quit::LateSlot;
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1580,6 +1581,10 @@ pub struct DesktopBotEventRoutinesHost {
     webhook: Arc<BotWebhookHandler>,
     notifications: BotNotificationFeed,
     signals: Arc<HostSignals>,
+    /// The runner's and the dispatcher's way back to the parts built after them; emptied on
+    /// shutdown, or the three would keep each other.
+    folders_slot: Arc<LateSlot<BotFolderWatches>>,
+    connector_service_slot: Arc<LateSlot<Arc<BotConnectorWatchService>>>,
     driver: Mutex<Option<std::thread::JoinHandle<()>>>,
     stopped: Arc<AtomicBool>,
     enabled: bool,
@@ -1812,7 +1817,7 @@ impl DesktopBotEventRoutinesHost {
             now: Some(Arc::clone(&now_fn)),
         });
 
-        let folders_slot: Arc<OnceLock<BotFolderWatches>> = Arc::default();
+        let folders_slot: Arc<LateSlot<BotFolderWatches>> = Arc::default();
         let runner = create_bot_event_runner(BotEventRunnerDependencies {
             execute: {
                 let executor = executor.clone();
@@ -1915,7 +1920,7 @@ impl DesktopBotEventRoutinesHost {
             None => (None, None),
         };
 
-        let connector_service_slot: Arc<OnceLock<Arc<BotConnectorWatchService>>> = Arc::default();
+        let connector_service_slot: Arc<LateSlot<Arc<BotConnectorWatchService>>> = Arc::default();
 
         let dispatcher = create_bot_routine_event_dispatcher(BotRoutineEventDispatcherDependencies {
             store: Arc::new(event_routines.clone()),
@@ -2453,7 +2458,7 @@ impl DesktopBotEventRoutinesHost {
             retain_source: None,
             with_bot_mutation: with_bot_mutation.clone(),
         }));
-        drop(connector_service_slot.set(Arc::clone(&connector_service)));
+        connector_service_slot.set(Arc::clone(&connector_service));
 
         // Real watch coordinator (connector, URL, script), folder watches, dispatcher, webhook.
         let watches = create_bot_watches(BotWatchDependencies {
@@ -2697,7 +2702,7 @@ impl DesktopBotEventRoutinesHost {
             set_timer: Arc::clone(&set_timer),
             realpath: None,
         });
-        drop(folders_slot.set(folders.clone()));
+        folders_slot.set(folders.clone());
 
         let webhook = Arc::new(create_bot_webhook_handler(event_routines.clone(), Arc::clone(&dispatcher_emit), {
             let now = Arc::clone(&now_fn);
@@ -2760,6 +2765,8 @@ impl DesktopBotEventRoutinesHost {
             webhook,
             notifications,
             signals,
+            folders_slot,
+            connector_service_slot,
             driver: Mutex::new(None),
             stopped: Arc::new(AtomicBool::new(false)),
             enabled,
@@ -3135,6 +3142,8 @@ impl DesktopBotEventRoutinesHost {
         self.watches.dispose();
         self.dispatcher.dispose();
         self.runner.abort_all();
+        self.folders_slot.clear();
+        self.connector_service_slot.clear();
     }
 
     async fn drive(self: Arc<Self>) {
@@ -3230,7 +3239,7 @@ impl DesktopBotEventRoutinesHost {
 
 static HOSTS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Weak<DesktopBotEventRoutinesHost>>>> =
     std::sync::LazyLock::new(Default::default);
-static TASK_TRIGGERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Arc<ScheduledTaskTriggers>>>> =
+static TASK_TRIGGERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Weak<ScheduledTaskTriggers>>>> =
     std::sync::LazyLock::new(Default::default);
 
 fn register_host(profile_dir: &Path, host: &Arc<DesktopBotEventRoutinesHost>) {
@@ -3244,14 +3253,14 @@ pub fn host_for_profile(profile_dir: &Path) -> Option<Arc<DesktopBotEventRoutine
 }
 
 /// Records the running task trigger book for the remote task-link webhook port.
-pub fn register_task_webhook_triggers(profile_dir: &Path, triggers: Arc<ScheduledTaskTriggers>) {
-    locked(&TASK_TRIGGERS).insert(profile_dir.to_path_buf(), triggers);
+fn register_task_webhook_triggers(profile_dir: &Path, triggers: &Arc<ScheduledTaskTriggers>) {
+    locked(&TASK_TRIGGERS).insert(profile_dir.to_path_buf(), Arc::downgrade(triggers));
 }
 
 /// Build the production host once for `app` (called from `hosts/scheduled.rs` at launch).
 pub fn ensure_desktop_bot_routines(app: &mut App) -> Option<Arc<DesktopBotEventRoutinesHost>> {
     if let Some(scheduler) = app.scheduled.runtime.scheduler.as_ref() {
-        register_task_webhook_triggers(&app.paths.user_data, Arc::clone(&scheduler.triggers));
+        register_task_webhook_triggers(&app.paths.user_data, &scheduler.triggers);
     }
     if let Some(existing) = host_for_profile(&app.paths.user_data) {
         app.scheduled.bot_routines = Some(Arc::clone(&existing));
@@ -3346,7 +3355,7 @@ impl DesktopTaskWebhookPort {
     fn triggers(&self) -> Option<Arc<ScheduledTaskTriggers>> {
         self.triggers.clone().or_else(|| {
             let profile_dir = self.profile_dir.as_ref()?;
-            locked(&TASK_TRIGGERS).get(profile_dir).cloned()
+            locked(&TASK_TRIGGERS).get(profile_dir)?.upgrade()
         })
     }
 }

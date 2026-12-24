@@ -1502,7 +1502,7 @@ impl App {
             extensions: Arc::clone(&self.services.extensions),
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: std::sync::Mutex::default(),
-            titles: self.services.titles.get().cloned(),
+            titles: self.services.titles.get(),
             quit: self.services.quit.clone(),
             stores: Arc::clone(&self.services.stores),
         };
@@ -1876,7 +1876,7 @@ impl App {
             extensions: Arc::clone(&self.services.extensions),
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: std::sync::Mutex::default(),
-            titles: self.services.titles.get().cloned(),
+            titles: self.services.titles.get(),
             quit: self.services.quit.clone(),
             stores: Arc::clone(&self.services.stores),
         };

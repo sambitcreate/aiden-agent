@@ -12,10 +12,14 @@ use aiden_subagents::authority_v2::{
     SubagentMcpToolScopeV2, create_subagent_authority_v2, subagent_mcp_effect_profile_fingerprint_v2,
 };
 use aiden_subagents::child_runtime::{
-    BuildProductionChildToolsInput, ProductionChildToolExecutors, build_production_subagent_child_tools,
+    BuildProductionChildToolsInput, ProductionChildToolExecutors, ProductionChildToolsAssembly,
+    SubagentChildEventListener, SubagentChildMessage, SubagentChildSession, SubagentChildSessionInput,
+    SubagentChildSessionOptions, SubagentChildSessionPolicy, SubagentChildSpec, build_production_subagent_child_tools,
+    run_subagent_child_session,
 };
+use aiden_subagents::contracts::SubagentTaskRequest;
 use aiden_subagents::network_budget_v2::SubagentNetworkBudgetV2;
-use aiden_subagents::wire::{SubagentContextModeV2, SubagentExecutionModeV2};
+use aiden_subagents::wire::{SubagentContextModeV2, SubagentExecutionModeV2, SubagentRole};
 use serde_json::json;
 use tokio::sync::Mutex;
 
@@ -441,4 +445,91 @@ async fn production_child_assembly_exposes_exact_run_command_only_behind_positiv
     })
     .unwrap();
     assert!(no_exec.tools[0].invoke("sh-2", json!({ "command": "echo hi" })).await.is_err());
+}
+
+/// A session that owns what the runner gives it, as the real harness does: its tools and hooks
+/// for as long as it lives, and every listener.
+struct OwningChild {
+    _spec: SubagentChildSpec,
+    listeners: std::sync::Mutex<Vec<SubagentChildEventListener>>,
+}
+
+impl SubagentChildSession for OwningChild {
+    fn subscribe(&self, listener: SubagentChildEventListener) {
+        self.listeners.lock().unwrap().push(listener);
+    }
+    fn state_messages(&self) -> Vec<SubagentChildMessage> {
+        Vec::new()
+    }
+    fn prompt<'a>(
+        &'a self,
+        _prompt: String,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn cancel(&self) {}
+}
+
+/// Every finished helper kept its session, and the app's stores behind it, until the app exited.
+#[tokio::test]
+async fn a_finished_helper_lets_go_of_its_session() {
+    let made: Arc<std::sync::Mutex<Option<std::sync::Weak<OwningChild>>>> = Arc::default();
+    let made_by_run = Arc::clone(&made);
+    let input = SubagentChildSessionInput {
+        chat_id: "chat-test".to_owned(),
+        generation_id: "generation-test".to_owned(),
+        workspace_root: "/unused".to_owned(),
+        permission: "full".to_owned(),
+        thinking_level: "high".to_owned(),
+        context_mode: SubagentContextModeV2::Fresh,
+        request: SubagentTaskRequest {
+            previous_run_id: None,
+            role: SubagentRole::Scout,
+            label: "Release".to_owned(),
+            task: "Investigate.".to_owned(),
+            max_turns: None,
+            capabilities: None,
+            model: None,
+            effort: None,
+            worktree: None,
+            output_schema: None,
+            acceptance: None,
+            agent: None,
+        },
+        v2_authority: None,
+        execute_nested: None,
+        policy: SubagentChildSessionPolicy::default(),
+        signal: None,
+        cancel_reason: None,
+        transcript: None,
+        telemetry: None,
+        prepare_workspace_write_approval: None,
+        on_cleanup_failure: None,
+        record_usage: None,
+        now_ms: None,
+        build_tools: Arc::new(|| {
+            Box::pin(async {
+                Ok(ProductionChildToolsAssembly {
+                    tools: Vec::new(),
+                    outbound_approval_bindings: Vec::new(),
+                    workspace_write_approval_bindings: Vec::new(),
+                    mcp_mutation_approval_bindings: Vec::new(),
+                    shell_approval_bindings: Vec::new(),
+                })
+            })
+        }),
+        create_child: Arc::new(move |spec| {
+            let child = Arc::new(OwningChild { _spec: spec, listeners: std::sync::Mutex::default() });
+            *made_by_run.lock().unwrap() = Some(Arc::downgrade(&child));
+            child
+        }),
+        options: SubagentChildSessionOptions::default(),
+    };
+
+    drop(run_subagent_child_session(input).await);
+    // The prompt task the runner spawned drops its own handle once it has finished.
+    tokio::task::yield_now().await;
+
+    let session = made.lock().unwrap().take().expect("the runner created a session");
+    assert!(session.upgrade().is_none(), "a finished helper still holds its session");
 }

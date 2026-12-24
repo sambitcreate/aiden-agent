@@ -329,3 +329,13 @@ fn page_frame_inspected_reply_reaches_probe_another_windows_doesnt_and_reload_dr
     let scroll_after = h.state().probes.borrow().frame_scroll(&f.id);
     assert_eq!((scroll_after.x, scroll_after.y), (0.0, 0.0), "the new page starts at the top");
 }
+
+/// The page's host port reaches the canvas's files and its runtime.
+#[test]
+fn a_closed_canvas_frees_the_host_port_of_a_page_that_was_live() {
+    let (state, port) = make_file(page("page-closed", "Hero page", "design/hero page.html"), Some(grant()), true);
+    assert!(state.iframe().is_some());
+    assert!(Rc::strong_count(&port) > 1);
+    drop(state);
+    assert_eq!(Rc::strong_count(&port), 1);
+}

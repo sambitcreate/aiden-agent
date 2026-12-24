@@ -18,6 +18,8 @@ use tokio::sync::oneshot::error::TryRecvError;
 
 use crate::app::{App, AppEvent, SHUTDOWN_GENERATION_GRACE_MS, UiEvent};
 use crate::schedule_runtime::ScheduleUiEvent;
+use crate::subagents_core::STOPPED_HELPERS_BUDGET;
+use crate::subagents_ui::BACKGROUND_RUN_BUDGET;
 
 /// `TEARDOWN_ORDER`.
 mod order {
@@ -37,7 +39,8 @@ mod order {
 /// The subsystems that end side by side.
 const SUBSYSTEMS: &str = "subsystems";
 
-/// `SHUTDOWN_CEILING_SLACK_MS`: what the hard ceiling allows beyond every step's whole budget.
+/// `SHUTDOWN_CEILING_SLACK_MS`: what the hard ceiling allows beyond the whole budget of every step
+/// and of [`crate::quit`]'s release after them.
 const CEILING_SLACK: Duration = Duration::from_secs(5);
 
 /// `PRE_SHUTDOWN_BUDGET_MS.computerUseSettings`.
@@ -52,9 +55,6 @@ const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
 
 /// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
 const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
-
-/// How long subagent children may take to stop, within the step's budget.
-const SUBAGENT_STOP_MS: u64 = 6_000;
 
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -84,6 +84,7 @@ fn steps() -> Vec<TeardownStep<App>> {
     type Step = TeardownStep<App>;
     vec![
         Step::on_host("work that starts work", order::LISTENERS, ms(2_000), stop_starting_work),
+        Step::on_host("background subagents", order::LISTENERS, BACKGROUND_RUN_BUDGET, stop_subagents),
         Step::on_worker("storage cleanup", order::STORAGE_AND_VOICE, ms(6_000), |s| s.storage.end_cleanup()),
         // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
         Step::on_host("Aiden Live", order::STORAGE_AND_VOICE, ms(3_000), |s| s.live.shutdown()),
@@ -93,14 +94,12 @@ fn steps() -> Vec<TeardownStep<App>> {
         // The checks and jobs bound their own stops.
         Step::on_host("background jobs", order::BACKGROUND_WORK, ms(6_000), |s| s.goals.shutdown_checks()),
         Step::on_host("follow-through", order::BACKGROUND_WORK, ms(1_000), |s| s.services.github.shutdown()),
-        Step::on_worker("subagents", order::SUBAGENTS, ms(SUBAGENT_STOP_MS + 1_000), stop_subagents),
-        Step::on_worker("subagent records", order::SUBAGENTS, ms(3_000), |s| {
-            let core = Arc::clone(&s.services.subagents_core);
+        // Their last words, their conversations and their runs.
+        Step::on_worker("subagents", order::SUBAGENTS, STOPPED_HELPERS_BUDGET + ms(500), |s| {
             // Without the background half nothing ran, so nothing waits to be written.
-            s.services.background.as_ref()?;
-            work(move || {
-                core.flush_persistence(ms(2_500));
-            })
+            let handle = s.services.background.as_ref()?.runtime.handle().clone();
+            let core = Arc::clone(&s.services.subagents_core);
+            work(move || core.save_stopped_helpers(&handle))
         }),
         Step::on_worker("spending and usage", order::ACCOUNTING_AND_ANALYTICS, ms(1_000), |s| {
             let (spending, usage) = (Arc::clone(&s.services.limits.spending), Arc::clone(&s.services.limits.usage));
@@ -271,15 +270,14 @@ fn save_finished_replies(s: &mut App) -> Option<TeardownWork> {
     work(move || crate::turns::post_turn::shutdown(&settlement, &chats))
 }
 
-/// `subagentRuntimeRegistry.shutdown()`: the children were told to stop when the quit began.
-fn stop_subagents(s: &mut App) -> Option<TeardownWork> {
-    let handle = s.services.background.as_ref()?.runtime.handle().clone();
-    let children = s.services.subagents.runtime_registry();
-    work(move || {
-        if !handle.block_on(children.shutdown_with_timeout(SUBAGENT_STOP_MS)) {
-            eprintln!("aiden: a subagent did not stop before Aiden quit");
-        }
-    })
+/// `backgroundSubagentMain.shutdown(2_000)`, then `subagentRuntimeRegistry.abortAll()`: every
+/// helper is told to stop now, so the reply that waits for one can settle. The background runs are
+/// saved as interrupted first; a run whose helper is aborted before that is saved as failed.
+fn stop_subagents(s: &mut App) {
+    if let Some(runtime) = s.services.subagents_core.runtime_handle() {
+        s.services.subagents.interrupt_background_runs(&runtime);
+    }
+    s.services.subagents.abort_background_children_for_shutdown();
 }
 
 /// The chat list once more, for what ended after the replies did, then the diagnostics that
@@ -343,7 +341,7 @@ pub(crate) fn run(s: &mut App) {
     s.services.quit.commit();
     let ceiling = s.kernel.slots.peek(&QUIT_CEILING).cloned().flatten();
     if let Some(ceiling) = &ceiling {
-        ceiling.arm(s.kernel.teardown.worst_case() + CEILING_SLACK);
+        ceiling.arm(s.kernel.teardown.worst_case() + crate::quit::RELEASE_BUDGET + CEILING_SLACK);
     }
     s.run_teardown(&mut |event| match event {
         TeardownEvent::Started(label) => {
@@ -505,8 +503,11 @@ mod tests {
             ("replies", "replies cut short"),
             ("replies cut short", "finished replies"),
             ("finished replies", "background jobs"),
-            ("subagents", "subagent records"),
-            ("subagent records", "spending and usage"),
+            ("work that starts work", "background subagents"),
+            // A reply waits for its helpers.
+            ("background subagents", "replies"),
+            ("finished replies", "subagents"),
+            ("subagents", "spending and usage"),
             ("spending and usage", "usage data"),
             ("usage data", "Remote Access"),
             ("Bot startup", "Bots"),

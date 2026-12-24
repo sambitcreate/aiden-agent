@@ -69,6 +69,7 @@ use aiden_feature_subagents::helper_chat::{
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::environment_ui::EnvironmentTab;
 use crate::hosts::kit;
+use crate::quit::LateSlot;
 use crate::subagent_tools::DesktopSubagentTools;
 use crate::turns::generation::PiRuntime;
 
@@ -389,6 +390,11 @@ struct ChatBatchCoordinator {
     deferred: tokio::sync::Mutex<Vec<DeferredBatchReport>>,
 }
 
+/// `backgroundSubagentMain.shutdown(2_000)` (main/index.ts:897).
+const BACKGROUND_RUN_GRACE_MS: u64 = 2_000;
+/// `SHUTDOWN_BUDGET_MS.backgroundSubagents`.
+pub(crate) const BACKGROUND_RUN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Shared service owned by `Services` driving live `subagent` tool execution, cancellation,
 /// `previousRunId` conversation memory, `SubagentChatBatch` parent-steer handoff, and persisted
 /// `extra["subagents"]` references.
@@ -397,7 +403,7 @@ pub struct DesktopSubagentRuntime {
     chats: Arc<ChatStore>,
     ids: Arc<dyn IdSource>,
     subagent_tools: Arc<DesktopSubagentTools>,
-    pi_runtime: OnceLock<PiRuntime>,
+    pi_runtime: LateSlot<PiRuntime>,
     turn_contexts: Mutex<HashMap<String, (String, String, String)>>,
     /// Each chat's current turn start options (TS `chatTurnAudience(options)`), recorded by the
     /// tool catalog when the generation starts: the one source of "is this turn unattended".
@@ -453,7 +459,7 @@ impl DesktopSubagentRuntime {
             chats,
             ids,
             subagent_tools,
-            pi_runtime: OnceLock::new(),
+            pi_runtime: LateSlot::default(),
             turn_contexts: Mutex::new(HashMap::new()),
             mcp_inventories: Mutex::new(HashMap::new()),
             turn_audiences: Arc::default(),
@@ -623,7 +629,14 @@ impl DesktopSubagentRuntime {
     }
 
     pub fn set_pi_runtime(&self, runtime: PiRuntime) {
-        drop(self.pi_runtime.set(runtime));
+        self.pi_runtime.set(runtime);
+    }
+
+    /// Lets go of the attached [`PiRuntime`] and of what the turns took from it (`crate::quit`).
+    pub fn detach(&self) {
+        self.pi_runtime.clear();
+        self.model_policies.clear();
+        supervisor_bridge::release_supervisors(self);
     }
 
     /// TS `cancelChat` -> `backgroundSubagentMain.chatDeleted(chatId)`: stops the chat's
@@ -645,6 +658,22 @@ impl DesktopSubagentRuntime {
                 }
             }
         });
+    }
+
+    /// Quit, before [`Self::abort_background_children_for_shutdown`]: `backgroundSubagentMain.
+    /// shutdown(2_000)` saves every live background run as interrupted. A run whose child is
+    /// aborted first would be saved as failed.
+    pub fn interrupt_background_runs(&self, handle: &tokio::runtime::Handle) {
+        let Some(host) = supervisor_bridge::background_host::existing_host(self) else { return };
+        let runs = host.coordinator();
+        let (done, settled) = std::sync::mpsc::channel();
+        handle.spawn(async move {
+            let clean = runs.shutdown_bounded(BACKGROUND_RUN_GRACE_MS).await;
+            done.send(clean).unwrap_or_default();
+        });
+        if settled.recv_timeout(BACKGROUND_RUN_BUDGET) != Ok(true) {
+            eprintln!("aiden: background subagents did not settle before Aiden quit");
+        }
     }
 
     /// Quit: aborts live background subagent children so no child stream outlives the app, and
@@ -1118,10 +1147,8 @@ impl DesktopSubagentRuntime {
             }
         }
         control_plane::forward_snapshot(self, &snap);
-        self.ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::Snapshot {
-            chat_id: chat_id.to_owned(),
-            snapshot: snap,
-        })));
+        let manifest = self.manifest_for_run(snapshot_fields(&snap).run_id);
+        self.publish_saved(SubagentsEvent::Snapshot { chat_id: chat_id.to_owned(), snapshot: snap }, manifest);
     }
 
     fn emit_transcript(&self, chat_id: &str, transcript: SubagentTranscriptV1) {
@@ -1129,10 +1156,16 @@ impl DesktopSubagentRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(transcript.run_id.clone(), transcript.clone());
-        self.ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::SavedTranscript {
-            chat_id: chat_id.to_owned(),
-            transcript,
-        })));
+        self.publish_saved(SubagentsEvent::SavedTranscript { chat_id: chat_id.to_owned(), transcript }, None);
+    }
+
+    /// Queues the write an event stands for, then tells the window. Not the other way round: a
+    /// quitting app stops handling window events before its helpers have reported their end.
+    fn publish_saved(&self, event: SubagentsEvent, manifest: Option<SubagentPrivateRunManifestV2>) {
+        if let Some(writer) = self.run_writer() {
+            writer.on_subagents_event(&event, manifest);
+        }
+        self.ui.send(UiEvent::App(AppEvent::Subagents(event)));
     }
 
     /// The projector's `publish_context_usage` sink for a chat's runs (`onContextUsage` in
@@ -1228,7 +1261,7 @@ impl DesktopSubagentRuntime {
         // could run on something other than the parent model.
         let model_binding = match self.pi_runtime.get() {
             Some(pi) => self.model_policies.bind(
-                pi,
+                &pi,
                 tools.config_stores(),
                 &chat_id,
                 &provider_id,
@@ -1671,7 +1704,7 @@ async fn run_one_child(
             final_state = SubagentRunStateV2::Stopped;
             break;
         }
-        let Some(pi_runtime) = runtime.pi_runtime.get().cloned() else {
+        let Some(pi_runtime) = runtime.pi_runtime.get() else {
             final_state = SubagentRunStateV2::Failed;
             final_error = Some("Model runtime is not ready.".to_owned());
             break;
@@ -3594,56 +3627,7 @@ pub fn main_chat_escalation_cards(s: &App) -> Option<El> {
 }
 
 #[cfg(test)]
-mod profile_lookup_audience_tests {
-    use aiden_chats::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
-
-    use super::{SubagentTurnAudience, subagent_profile_lookup_allowed};
-
-    fn chat(store: &ChatStore, id: &str, bot_id: Option<&str>, user: aiden_json::Value) {
-        store
-            .create(NewChat { id: Some(id.to_owned()), bot_id: bot_id.map(str::to_owned), ..NewChat::default() })
-            .unwrap();
-        store.append_message(id, &user, AppendMeta::default()).unwrap();
-    }
-
-    /// TS llm-client resolves per-agent memory / refinements only for an ordinary attended turn:
-    /// a Bot chat and a woken (notice) follow-up resolve none. The follow-up is known from the
-    /// turn's own start options (`unattended: true`), not from a notice in the chat's history.
-    #[test]
-    fn only_attended_ordinary_chat_turns_resolve_agent_memory_and_refinements() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ChatStore::new(dir.path(), ChatStoreOptions::default());
-        let turns = crate::turn_audience::TurnAudiences::default();
-        let person = aiden_json::json!({ "id": "m-1", "role": "user", "content": "Ask a helper.", "createdAt": 1.0 });
-        let woken = aiden_json::json!({
-            "id": "m-1", "role": "user", "content": "A background helper ended.", "createdAt": 1.0,
-            "notice": {
-                "version": 1, "source": "subagent", "tone": "success",
-                "title": "Background helper finished", "summary": "Tidy finished."
-            }
-        });
-        chat(&store, "chat-person", None, person.clone());
-        chat(&store, "chat-bot", Some("bot-1"), person);
-        chat(&store, "chat-woken", None, woken);
-
-        let ordinary = SubagentTurnAudience::of(&turns, &store, "chat-person");
-        assert_eq!(ordinary, SubagentTurnAudience::default());
-        assert!(subagent_profile_lookup_allowed(&ordinary));
-        let bot = SubagentTurnAudience::of(&turns, &store, "chat-bot");
-        assert!(bot.bot && !subagent_profile_lookup_allowed(&bot), "{bot:?}");
-        // The person replying under a notice is an attended turn.
-        let replying = SubagentTurnAudience::of(&turns, &store, "chat-woken");
-        assert!(subagent_profile_lookup_allowed(&replying), "{replying:?}");
-        let mut options = aiden_json::Object::new();
-        options.insert("unattended", true.into());
-        options.insert("allowMcpTools", false.into());
-        turns.record("chat-woken", &aiden_chat_orchestration::unattended_turn::UnattendedTurn::of(&options));
-        let follow_up = SubagentTurnAudience::of(&turns, &store, "chat-woken");
-        assert!(follow_up.unattended && !subagent_profile_lookup_allowed(&follow_up), "{follow_up:?}");
-        let assistant = SubagentTurnAudience { assistant: true, ..SubagentTurnAudience::default() };
-        assert!(!subagent_profile_lookup_allowed(&assistant));
-    }
-}
+mod profile_lookup_audience_tests;
 
 #[cfg(test)]
 mod helper_list_tests {

@@ -1348,8 +1348,8 @@ impl DesktopBackgroundHost {
         }
     }
 
-    /// Quit: abort every live background child (TS `shutdown` interrupts them); the records are
-    /// reconciled to `interrupted` at the next launch.
+    /// Aborts every live background child. After a crash the next launch marks their records
+    /// interrupted.
     pub(crate) fn abort_children_for_shutdown(&self) {
         let children: Vec<String> = self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
         for run_id in children {
