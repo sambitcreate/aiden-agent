@@ -1,7 +1,7 @@
 //! Alerts on paired phones while their app is closed (contract revision 76, `docs/push.md`).
 //!
 //! One push service per runtime hears this app's runs, Bot messages and Bots waiting for the
-//! person. It sends nothing while the build names no relay.
+//! person. It sends nothing while the build names no relay or Remote Access is off.
 
 use std::sync::{Arc, OnceLock};
 
@@ -40,19 +40,20 @@ pub struct BotPushSources {
 }
 
 /// The runtime's alerts and the routes phones register through.
-pub(super) struct DesktopPush {
-    host: HostPush,
-    routes: Arc<PushRoutes>,
+pub(crate) struct DesktopPush {
+    /// Its [`HostPush::while_served`] is what turns the alerts on and off.
+    pub(crate) host: HostPush,
+    pub(crate) routes: Arc<PushRoutes>,
 }
 
 impl DesktopRemoteRuntime {
-    /// `/device/push*`, built once per runtime and following this app from then on.
-    pub fn push(
+    /// Built once per runtime and following this app from then on.
+    pub(crate) fn push(
         self: &Arc<Self>,
         registry: Arc<dyn PushRegistry>,
         instance_id: &str,
         runtime: tokio::runtime::Handle,
-    ) -> Arc<PushRoutes> {
+    ) -> &DesktopPush {
         let mut created = false;
         let push = self.push.get_or_init(|| {
             created = true;
@@ -85,21 +86,7 @@ impl DesktopRemoteRuntime {
                 lock(&self.host_feed_hooks).push(Box::new(move || stop.call()));
             }
         }
-        Arc::clone(&push.routes)
-    }
-
-    /// Ends sends in flight and forgets the Live Activities (Remote Access turned off, or quit).
-    pub fn suspend_push(&self) {
-        if let Some(push) = self.push.get() {
-            push.host.service().suspend();
-        }
-    }
-
-    /// Sends again (Remote Access is back on).
-    pub fn resume_push(&self) {
-        if let Some(push) = self.push.get() {
-            push.host.service().resume();
-        }
+        push
     }
 
     /// Forgets a revoked phone's Live Activities; its registration goes with its state record.
@@ -112,8 +99,10 @@ impl DesktopRemoteRuntime {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::path::Path;
     use std::process::Command;
-    use std::sync::mpsc::{Sender, channel};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
 
     use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
@@ -124,6 +113,7 @@ mod tests {
     use aiden_core::{EnvSnapshot, Platform};
     use aiden_json::{Value, json};
     use aiden_remote_crypto::open_push_preview;
+    use aiden_remote_host::lan_ports::hold_even_loopback_port;
     use aiden_remote_host::state::{DeviceType, IssueDeviceInput};
     use aiden_remote_host::util::BoxFut;
     use aiden_remote_proto::Capability;
@@ -183,63 +173,99 @@ mod tests {
         }
     }
 
-    // rust-only: main's desktop host is wired in `aiden-remote-service-main.ts`, which has no test.
-    #[test]
-    fn a_registered_phone_hears_runs_and_bots_until_remote_access_is_off_or_it_is_revoked() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let paths = test_profile(dir.path());
+    fn next(alerts: &Receiver<(String, String)>) -> (String, String) {
+        alerts.recv_timeout(Duration::from_secs(10)).expect("an alert")
+    }
+
+    fn said(body: &str) -> (String, String) {
+        ("Scout".to_owned(), body.to_owned())
+    }
+
+    /// The app over the profile in `dir`, started, and what its phones hear.
+    fn launch(dir: &Path) -> (App, Receiver<(String, String)>) {
+        let paths = test_profile(dir);
         std::fs::create_dir_all(paths.user_data.join("chats")).expect("chats dir");
         bootstrap(&paths).expect("bootstrap profile");
         let env = EnvSnapshot::from_pairs([("AIDEN_REMOTE_LOOPBACK_ONLY", "1")]);
         let mut app = App::new(paths, launch_env(&env, Platform::MacOs, (1280.0, 800.0)));
         let (relay, alerts) = channel();
         app.services.remote.set_push_sender_for_test(Arc::new(Relay(relay)));
-        let next = || alerts.recv_timeout(Duration::from_secs(10)).expect("an alert");
         app.start(Arc::new(|| {}));
-        let runtime = &app.services.background.as_ref().expect("the app started").runtime;
-        let remote = &app.services.remote;
-        let port = remote.set_enabled(runtime, true).expect("Remote Access on").status.lan_port;
+        (app, alerts)
+    }
 
-        let registry = remote.mcp_parts(runtime).expect("the state registry").registry;
-        // A phone pairs, then takes the grants an alert needs, then registers for alerts.
-        let register = |name: &str| {
-            let phone = runtime
-                .block_on(registry.issue_device(IssueDeviceInput {
-                    name: name.to_owned(),
-                    device_type: Some(DeviceType::Iphone),
-                    client_version: "1.0".to_owned(),
-                    capabilities: Some(vec![Capability::ChatRead, Capability::BotRead]),
-                    accepts_bot_capabilities: true,
-                    ..IssueDeviceInput::default()
-                }))
-                .expect("a paired phone");
-            let accepts = ["push:alerts", "runs:observe", "bot:issues", "bot:handoffs"];
-            let id = phone.device.id;
-            let upgraded = runtime.block_on(registry.upgrade_device_capabilities(&id, &accepts)).expect("saved");
-            assert!(upgraded.is_some(), "the phone takes the grants");
-            let registration = json!({
-                "platform": "ios", "apnsEnvironment": "production", "token": "a".repeat(64),
-                "previewKey": base64::engine::general_purpose::STANDARD.encode([7; 32]),
-                "preferences": {
-                    "needsAnswer": true, "responseReady": true, "runFailed": true, "botNeedsMe": true,
-                    "scheduledTasks": true, "showMessageText": true
-                }
-            });
-            let answer = Command::new("curl")
-                .args(["-s", "-k", "--max-time", "30", "-X", "PUT", "-H", "aiden-protocol-version: 1"])
-                .args(["-H", "content-type: application/json", "-H", "idempotency-key: push-register-0001"])
-                .arg("-H")
-                .arg(format!("authorization: Bearer {}", phone.credential))
-                .args(["--data-binary", &aiden_json::to_string(&registration)])
-                .arg(format!("https://127.0.0.1:{port}/api/aiden/v1/device/push"))
-                .output()
-                .expect("curl runs");
-            let answer = String::from_utf8_lossy(&answer.stdout).into_owned();
-            let enabled = aiden_json::parse(&answer).ok().and_then(|body| body.get("enabled").and_then(Value::as_bool));
-            assert_eq!(enabled, Some(true), "{answer}");
-            id
-        };
-        let phone = register("Test phone");
+    fn background(app: &App) -> &tokio::runtime::Runtime {
+        &app.services.background.as_ref().expect("the app started").runtime
+    }
+
+    /// Saves a port pair as this computer's. Every app tries the same default pair first, so another
+    /// test process could take that one while Remote Access is off here.
+    fn save_a_port_of_its_own(app: &App) -> u16 {
+        let free = |port: u32| TcpListener::bind((Ipv4Addr::LOCALHOST, u16::try_from(port).ok()?)).ok();
+        let held = std::iter::repeat_with(hold_even_loopback_port).take(100).flatten();
+        let (_held, port) = held.into_iter().find(|(_, port)| free(port + 1).is_some()).expect("a free port pair");
+        let runtime = background(app);
+        let registry = app.services.remote.mcp_parts(runtime).expect("the state registry").registry;
+        runtime.block_on(registry.commit_lan_port(i64::from(port))).expect("saved");
+        u16::try_from(port).expect("a port")
+    }
+
+    /// A phone pairs, then takes the grants an alert needs, then registers for alerts.
+    fn register(app: &App, port: u16, name: &str) -> String {
+        let runtime = background(app);
+        let registry = app.services.remote.mcp_parts(runtime).expect("the state registry").registry;
+        let phone = runtime
+            .block_on(registry.issue_device(IssueDeviceInput {
+                name: name.to_owned(),
+                device_type: Some(DeviceType::Iphone),
+                client_version: "1.0".to_owned(),
+                capabilities: Some(vec![Capability::ChatRead, Capability::BotRead]),
+                accepts_bot_capabilities: true,
+                ..IssueDeviceInput::default()
+            }))
+            .expect("a paired phone");
+        let accepts = ["push:alerts", "runs:observe", "bot:issues", "bot:handoffs"];
+        let id = phone.device.id;
+        let upgraded = runtime.block_on(registry.upgrade_device_capabilities(&id, &accepts)).expect("saved");
+        assert!(upgraded.is_some(), "the phone takes the grants");
+        let registration = json!({
+            "platform": "ios", "apnsEnvironment": "production", "token": "a".repeat(64),
+            "previewKey": base64::engine::general_purpose::STANDARD.encode([7; 32]),
+            "preferences": {
+                "needsAnswer": true, "responseReady": true, "runFailed": true, "botNeedsMe": true,
+                "scheduledTasks": true, "showMessageText": true
+            }
+        });
+        let answer = Command::new("curl")
+            .args(["-s", "-k", "--max-time", "30", "-X", "PUT", "-H", "aiden-protocol-version: 1"])
+            .args(["-H", "content-type: application/json", "-H", "idempotency-key: push-register-0001"])
+            .arg("-H")
+            .arg(format!("authorization: Bearer {}", phone.credential))
+            .args(["--data-binary", &aiden_json::to_string(&registration)])
+            .arg(format!("https://127.0.0.1:{port}/api/aiden/v1/device/push"))
+            .output()
+            .expect("curl runs");
+        let answer = String::from_utf8_lossy(&answer.stdout).into_owned();
+        let enabled = aiden_json::parse(&answer).ok().and_then(|body| body.get("enabled").and_then(Value::as_bool));
+        assert_eq!(enabled, Some(true), "{answer}");
+        id
+    }
+
+    fn deliver(app: &App, bot: &str, key: &str, body: &str) {
+        let funnel = &app.services.bots.runtime.services.delivery_funnel;
+        funnel.deliver(&message(bot, key, body)).expect("delivered");
+    }
+
+    // rust-only: main's desktop host is wired in `aiden-remote-service-main.ts`, which has no test.
+    #[test]
+    fn a_registered_phone_hears_runs_and_bots_until_remote_access_is_off_or_it_is_revoked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (app, alerts) = launch(dir.path());
+        let next = || next(&alerts);
+        let (runtime, remote) = (background(&app), &app.services.remote);
+        let port = save_a_port_of_its_own(&app);
+        remote.set_enabled(runtime, true).expect("Remote Access on");
+        let phone = register(&app, port, "Test phone");
         assert!(alerts.try_recv().is_err(), "starting the app and registering a phone send nothing");
 
         // A run of a chat, by its title.
@@ -256,34 +282,70 @@ mod tests {
         // A Bot's message, also while its chat is in front here, and a step only a person can do.
         let bots = &app.services.bots.runtime;
         let bot = bots.bot_store.create(&BotCreateInput::new("Scout", "Watch the release.")).expect("a Bot").id;
-        bots.services.delivery_funnel.deliver(&message(&bot, "issue:1", "Sign in again.")).expect("delivered");
-        assert_eq!(next(), ("Scout".to_owned(), "Sign in again.".to_owned()));
+        deliver(&app, &bot, "issue:1", "Sign in again.");
+        assert_eq!(next(), said("Sign in again."));
         bots.services.set_window_focused(true);
         bots.services.set_chat_in_front(Some(&bot));
         bots.services.clear_recorded_banners();
-        bots.services.delivery_funnel.deliver(&message(&bot, "issue:2", "Still waiting.")).expect("delivered");
+        deliver(&app, &bot, "issue:2", "Still waiting.");
         assert!(bots.services.recorded_banners().is_empty());
-        assert_eq!(next(), ("Scout".to_owned(), "Still waiting.".to_owned()));
+        assert_eq!(next(), said("Still waiting."));
         let waiting = bots.handoffs.request(handoff(&bot));
-        assert_eq!(next(), ("Scout".to_owned(), "A Bot needs you".to_owned()));
+        assert_eq!(next(), said("A Bot needs you"));
         drop(waiting);
 
         // Off: nothing leaves this computer. On again: the next change does, and only that one.
         remote.set_enabled(runtime, false).expect("Remote Access off");
         run("run-2");
         remote.set_enabled(runtime, true).expect("Remote Access on again");
-        bots.services.delivery_funnel.deliver(&message(&bot, "issue:3", "Back.")).expect("delivered");
-        assert_eq!(next(), ("Scout".to_owned(), "Back.".to_owned()));
+        deliver(&app, &bot, "issue:3", "Back.");
+        assert_eq!(next(), said("Back."));
 
         // A phone that is no longer paired hears nothing more; the other one does.
-        register("New phone");
+        register(&app, port, "New phone");
         remote.revoke_device(runtime, &phone).expect("revoked");
-        bots.services.delivery_funnel.deliver(&message(&bot, "issue:4", "One phone.")).expect("delivered");
-        assert_eq!(next(), ("Scout".to_owned(), "One phone.".to_owned()));
+        deliver(&app, &bot, "issue:4", "One phone.");
+        assert_eq!(next(), said("One phone."));
 
         // Quitting ends it.
         remote.stop_and_settle(runtime.handle());
         run("run-3");
+        assert_eq!(alerts.recv_timeout(Duration::from_millis(200)).ok(), None);
+    }
+
+    // rust-only: as above. The Remote services are also built with Remote Access off: at each launch
+    // for the outside apps' server, and for the Settings page.
+    #[test]
+    fn a_registered_phone_hears_nothing_after_a_relaunch_or_a_failed_start_with_remote_access_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (app, _) = launch(dir.path());
+        let port = save_a_port_of_its_own(&app);
+        app.services.remote.set_enabled(background(&app), true).expect("Remote Access on");
+        register(&app, port, "Test phone");
+        let bot = BotCreateInput::new("Scout", "Watch the release.");
+        let bot = app.services.bots.runtime.bot_store.create(&bot).expect("a Bot").id;
+        app.services.remote.set_enabled(background(&app), false).expect("Remote Access off");
+        drop(app);
+
+        let (app, alerts) = launch(dir.path());
+        let (runtime, remote) = (background(&app), &app.services.remote);
+        remote.refresh(runtime);
+        deliver(&app, &bot, "issue:1", "Off since the last launch.");
+        drop(app.services.bots.runtime.handoffs.request(handoff(&bot)));
+
+        // A program that was just starting may hold the closed port a moment longer.
+        let tries = std::iter::repeat_with(|| {
+            std::thread::sleep(Duration::from_millis(5));
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()
+        });
+        let taken = tries.take(1_000).flatten().next().expect("the saved port is free");
+        remote.set_enabled(runtime, true).expect_err("the port is taken");
+        deliver(&app, &bot, "issue:2", "Not turned on.");
+        drop(taken);
+
+        remote.set_enabled(runtime, true).expect("Remote Access on");
+        deliver(&app, &bot, "issue:3", "On.");
+        assert_eq!(next(&alerts), said("On."));
         assert_eq!(alerts.recv_timeout(Duration::from_millis(200)).ok(), None);
     }
 }

@@ -23,7 +23,7 @@ use aiden_remote_host::pairing_requests::{
 use aiden_remote_host::state::StateRegistry;
 use aiden_remote_server::devices::{HostSupport, pairing_hooks};
 use aiden_remote_server::router::{RequestLog, Router, RouterDeps, RouterExtensions};
-use aiden_remote_server::server::{BindMode, ListenerOptions, RunningServer, TlsConfigCell, bind, serve};
+use aiden_remote_server::server::{BindMode, ListenerOptions, RunningServer, bind, serve};
 use aiden_remote_server::sse::SseTiming;
 use base64::Engine as _;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -257,16 +257,10 @@ impl HostFixture {
         );
 
         let options = ListenerOptions {
-            port: 0,
             bind: BindMode::Loopback,
-            tls: TlsConfigCell::new(dummy_tls()),
-            max_connections: 64,
-            request_timeout: Duration::from_secs(30),
-            keep_alive_timeout: Duration::from_secs(30),
-            bind_refusal: None,
             plaintext: true,
-            admit: None,
             accept_stripped_base_path,
+            ..ListenerOptions::new(0, dummy_tls())
         };
         let listener = bind(&options).await.unwrap();
         let server = serve(router, listener, &options).unwrap();

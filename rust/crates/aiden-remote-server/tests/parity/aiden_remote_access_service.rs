@@ -28,6 +28,8 @@ use aiden_remote_server::sse::SseTiming;
 use base64::Engine as _;
 use tokio::io::AsyncReadExt as _;
 
+mod while_served;
+
 use crate::client::Client;
 use crate::support::{CountingRandom, MemStorage, TestDeps, text};
 
@@ -470,9 +472,7 @@ impl Fixture {
         let accepted_pairing_requests = Arc::new(Mutex::new(options.pairing_requests.unwrap_or(true)));
         let pairing_request_notifications = Arc::new(AtomicUsize::new(0));
         if options.pairing_requests.is_some() {
-            let accept = Arc::clone(&accepted_pairing_requests);
-            let load = Arc::clone(&accept);
-            let save = Arc::clone(&accept);
+            let [load, save] = [(); 2].map(|()| Arc::clone(&accepted_pairing_requests));
             let registry = Arc::clone(&state);
             let notifications = Arc::clone(&pairing_request_notifications);
             service.with_pairing_requests(aiden_remote_server::access::PairingRequestSettingsPort {

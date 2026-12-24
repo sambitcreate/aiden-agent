@@ -27,7 +27,8 @@ impl InboxHintChatSource for Listed {
     }
 }
 
-fn host(relay: &Arc<Relay>) -> HostPush {
+/// A host with one listening phone. It does not serve yet.
+pub(crate) fn host(relay: &Arc<Relay>) -> HostPush {
     let mut listening = phone("dev");
     listening.capabilities.push(aiden_remote_proto::Capability::parse("bot:handoffs").unwrap());
     let service = PushService::new(PushServiceDeps {
@@ -41,7 +42,7 @@ fn host(relay: &Arc<Relay>) -> HostPush {
     HostPush::new(service, Arc::new(Listed), names, "mac-1", tokio::runtime::Handle::current())
 }
 
-fn message(bot_id: &str, class: BotDeliveryClass, key: &str) -> BotDeliveryInput {
+pub(crate) fn message(bot_id: &str, class: BotDeliveryClass, key: &str) -> BotDeliveryInput {
     BotDeliveryInput {
         bot_id: bot_id.to_owned(),
         class,
@@ -67,6 +68,7 @@ fn pair(title: &str, body: &str) -> (String, String) {
 async fn a_run_of_a_listed_chat_alerts_by_its_title_and_a_bots_own_chat_never_does() {
     let relay = Arc::new(Relay::default());
     let push = host(&relay);
+    push.service().resume();
     let journal = Arc::new(HostRunRegistry::new(HostRunOptions::new(Arc::new(|| 1_000.0))));
     let stop = push.follow_runs(&journal);
     for (run, chat) in [("run-bot", "chat-bot"), ("run-gone", "chat-gone"), ("run-1", "chat-1")] {
@@ -88,6 +90,7 @@ async fn a_run_of_a_listed_chat_alerts_by_its_title_and_a_bots_own_chat_never_do
 async fn bot_messages_reach_the_phone_while_peer_replies_heads_ups_and_deleted_bots_do_not() {
     let relay = Arc::new(Relay::default());
     let push = host(&relay);
+    push.service().resume();
     relay.off.store(true, Ordering::SeqCst);
     push.deliver(&message("bot:scout", BotDeliveryClass::Issue, "off"));
     relay.off.store(false, Ordering::SeqCst);

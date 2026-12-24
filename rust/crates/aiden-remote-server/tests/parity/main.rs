@@ -95,8 +95,8 @@ mod seamless_sync {
 mod push {
     mod client;
     mod events;
-    mod host;
-    mod relay;
+    pub mod host;
+    pub mod relay;
     pub mod router;
     mod service;
 }

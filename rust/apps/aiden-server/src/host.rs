@@ -960,9 +960,8 @@ impl Host {
         let mut last_error = None;
         for candidate in candidates {
             let Ok(candidate) = u16::try_from(candidate) else { continue };
-            let mut listener_options = ListenerOptions::new(candidate, tls.current());
-            listener_options.tls = tls.clone();
-            listener_options.bind = bind;
+            let listener_options =
+                ListenerOptions { tls: tls.clone(), bind, ..ListenerOptions::new(candidate, tls.current()) };
             match aiden_remote_server::server::bind(&listener_options).await {
                 Ok(listener) => {
                     let running = aiden_remote_server::server::serve(self.router.clone(), listener, &listener_options)
@@ -976,6 +975,7 @@ impl Host {
                         return Err(failed(error.to_string()));
                     }
                     self.spawn_tls_refresh(tls);
+                    self.push.service().resume();
                     return Ok(running);
                 }
                 Err(error) => last_error = Some(error),

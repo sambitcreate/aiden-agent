@@ -18,6 +18,8 @@ const KEY: [u8; 32] = [3; 32];
 pub struct Relay {
     /// Whether the build names no relay.
     pub off: AtomicBool,
+    /// The device token of each alert.
+    pub tokens: Mutex<Vec<String>>,
     sent: Mutex<Vec<(String, String)>>,
 }
 
@@ -29,6 +31,8 @@ impl PushSender for Relay {
     fn send(&self, request: RelaySendRequest) -> BoxFut<'_, PushOutcome> {
         let body = request.to_value();
         let sealed = body.get("sealed").and_then(Value::as_str).unwrap();
+        let token = body.get("token").and_then(Value::as_str).unwrap();
+        self.tokens.lock().unwrap().push(token.to_owned());
         let preview = open_push_preview(&KEY, request.kind(), sealed).unwrap();
         self.sent.lock().unwrap().push((preview.title, preview.body));
         Box::pin(async { PushOutcome::Sent })
@@ -48,12 +52,12 @@ impl Relay {
     }
 }
 
-/// The `PUT /device/push` body of an iPhone that wants every alert with its text.
-pub fn registration() -> Value {
+/// The `PUT /device/push` body of the iPhone with `token` that wants every alert with its text.
+pub fn registration(token: &str) -> Value {
     json!({
         "platform": "ios",
         "apnsEnvironment": "production",
-        "token": "a".repeat(64),
+        "token": token,
         "previewKey": base64::engine::general_purpose::STANDARD.encode(KEY),
         "preferences": {
             "needsAnswer": true, "responseReady": true, "runFailed": true, "botNeedsMe": true,

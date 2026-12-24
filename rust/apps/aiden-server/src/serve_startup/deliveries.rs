@@ -132,3 +132,67 @@ impl CliBotDeliveries {
         self.log.forget_bot(bot_id).map_err(|error| error.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use aiden_bots::delivery::in_quiet_hours;
+    use aiden_bots::types::{BotCreateInput, BotInterruptions, BotQuietHours, BotUpdateInput};
+    use aiden_core::FakeClock;
+
+    use super::*;
+
+    /// rust-only: the flush timer of `packages/cli/src/bots.ts:661-683`, which main does not test.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_message_is_shown_once_quiet_hours_end_while_the_server_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::new(1_795_327_700_000);
+        let bots = Arc::new(BotStore::at(dir.path().join("bot-service")));
+        let bot = bots.create(&BotCreateInput::new("Scout", "Watch the release.")).unwrap();
+        let quiet = |start: &str, end: &str| {
+            let quiet_hours = BotQuietHours { enabled: true, start: start.to_owned(), end: end.to_owned() };
+            BotInterruptions { quiet_hours, daily_limit: 5 }
+        };
+        let zone = aiden_schedule::tz::system_timezone();
+        let halves = [quiet("00:00", "12:00"), quiet("12:00", "00:00")];
+        let now = halves.into_iter().find(|half| in_quiet_hours(half, clock.now_ms(), &zone));
+        bots.update(&BotUpdateInput {
+            id: bot.id.clone(),
+            expected_revision: bot.revision,
+            name: bot.name,
+            description: bot.description,
+            instructions: bot.instructions,
+            avatar: bot.avatar,
+            chat_activity: None,
+            interruptions: now,
+            self_wake_ups: None,
+            accepts_bot_messages: None,
+            messages_other_bots: None,
+            thinking_level: None,
+        })
+        .unwrap();
+        let deliveries = Arc::new(CliBotDeliveries::new(dir.path(), &bots, Arc::new(clock.clone())));
+        let stop = CancellationToken::new();
+        let showing = tokio::spawn(Arc::clone(&deliveries).show_held(stop.clone()));
+        let brief = BotRoutineDeliveryInput {
+            bot_id: bot.id.clone(),
+            class: "routine_result".to_owned(),
+            dedupe_key: "run-1".to_owned(),
+            title: "Brief".to_owned(),
+            body: "Two urgent emails.".to_owned(),
+            status: "succeeded".to_owned(),
+            task_id: "task-1".to_owned(),
+            request_id: "run-1".to_owned(),
+        };
+        deliveries.deliver(brief, true).unwrap();
+        let row = || deliveries.log.list(&bot.id).unwrap().remove(0);
+        let a_look = || tokio::time::sleep(Duration::from_millis(FLUSH_WAITS.1.unsigned_abs()) * 2);
+        a_look().await;
+        assert_eq!(row().sent_at, None, "the Bot keeps quiet");
+
+        clock.set_now_ms(row().deliver_after);
+        a_look().await;
+        assert_eq!(row().sent_at, Some(clock.now_ms()));
+        stop.cancel();
+        showing.await.unwrap();
+    }
+}

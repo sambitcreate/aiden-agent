@@ -26,7 +26,7 @@ use crate::support::{
 
 const API: &str = "/api/aiden/v1";
 
-async fn register(client: &Client, credential: &str) -> (u16, Value) {
+async fn register(client: &Client, credential: &str, token: &str) -> (u16, Value) {
     let accepts = json!({ "accepts": ["push:alerts", "runs:observe"] });
     client.post(&format!("{API}/device/capabilities"), credential, "accept-alerts-00001", &accepts).await;
     let authorization = format!("Bearer {credential}");
@@ -36,7 +36,7 @@ async fn register(client: &Client, credential: &str) -> (u16, Value) {
         ("content-type", "application/json"),
         ("idempotency-key", "register-alerts-0001"),
     ];
-    let body = aiden_json::to_string(&registration());
+    let body = aiden_json::to_string(&registration(token));
     let answer = client.send("PUT", &format!("{API}/device/push"), &headers, Some(body.as_bytes())).await;
     (answer.status, answer.json())
 }
@@ -66,17 +66,23 @@ async fn a_registered_phone_hears_a_finished_run_until_it_is_revoked() {
     let client = client.unwrap();
     let phone = host.registry().issue_device(issue_input("Phone", DeviceType::Iphone, "test")).await.unwrap();
     let desktop = host.registry().issue_device(issue_input("Mac", DeviceType::Mac, "test")).await.unwrap();
-    assert_eq!(register(&client, &desktop.credential).await.0, 403, "alerts are for phones");
-    let (status, body) = register(&client, &phone.credential).await;
+    let (token, other_token) = ("a".repeat(64), "b".repeat(64));
+    assert_eq!(register(&client, &desktop.credential, &token).await.0, 403, "alerts are for phones");
+    let (status, body) = register(&client, &phone.credential, &token).await;
     assert_eq!((status, body.get("enabled")), (200, Some(&Value::Bool(true))), "{body:?}");
 
     finish_a_run(&client, &desktop.credential, "heard-000000001").await;
     assert_eq!(relay.next(1).await.len(), 1, "one alert, and none for starting or registering");
 
+    // The other phone's alert shows that this run was told before the server stops.
+    let other = host.registry().issue_device(issue_input("Other phone", DeviceType::Iphone, "test")).await.unwrap();
+    assert_eq!(register(&client, &other.credential, &other_token).await.0, 200);
     assert!(host.revoke_device(&phone.device.id).await.unwrap());
-    finish_a_run(&client, &desktop.credential, "unheard-0000001").await;
+    finish_a_run(&client, &desktop.credential, "heard-by-other-1").await;
+    assert_eq!(relay.next(1).await.len(), 1, "a revoked phone hears nothing");
     host.stop().await;
-    assert!(relay.next(0).await.is_empty(), "a revoked phone hears nothing");
+    assert!(relay.next(0).await.is_empty(), "stopping sends nothing");
+    assert_eq!(*relay.tokens.lock().unwrap(), [token, other_token]);
 }
 
 /// The built-in relay has no address, so a server that is only started offers no alerts.
@@ -87,7 +93,7 @@ async fn a_server_without_a_relay_refuses_a_registration() {
     let env = EnvSnapshot::from_pairs([("AIDEN_PUSH_RELAY_TOKEN", "unused")]);
     let (host, client) = start_host(&fixture, false, env).await;
     let phone = host.registry().issue_device(issue_input("Phone", DeviceType::Iphone, "test")).await.unwrap();
-    assert_ne!(register(&client.unwrap(), &phone.credential).await.0, 200);
+    assert_ne!(register(&client.unwrap(), &phone.credential, &"a".repeat(64)).await.0, 200);
     host.stop().await;
 }
 
@@ -144,7 +150,7 @@ async fn a_bots_routine_alerts_a_phone_and_waits_for_the_bots_quiet_hours() {
     phone.capabilities = Some(vec![Capability::ServerRead, Capability::ChatRead, Capability::BotRead]);
     phone.accepts_bot_capabilities = true;
     let phone = host.registry().issue_device(phone).await.unwrap();
-    assert_eq!(register(&client.unwrap(), &phone.credential).await.0, 200);
+    assert_eq!(register(&client.unwrap(), &phone.credential, &"a".repeat(64)).await.0, 200);
 
     host.bots.acknowledge_notice(true).unwrap();
     let bot = serde_json::json!({

@@ -589,7 +589,6 @@ impl DesktopRemoteHost {
         }
         if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             api.close_inbox_hints();
-            api.suspend_push();
         }
         if let Some(service) = service {
             runtime.block_on(service.stop_and_settle());
@@ -652,17 +651,11 @@ impl DesktopRemoteHost {
             }
             if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
                 api.disconnect_inbox_hints();
-                api.suspend_push();
             }
         }
         let applied = runtime.block_on(init.service.set_enabled(enabled)).map_err(|e| e.to_string());
-        if enabled || applied.is_err() {
-            if let Some(read_aloud) = &read_aloud {
-                read_aloud.resume();
-            }
-            if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-                api.resume_push();
-            }
+        if let Some(read_aloud) = read_aloud.filter(|_| enabled || applied.is_err()) {
+            read_aloud.resume();
         }
         applied?;
         Ok(self.refresh_cached(runtime))
@@ -912,14 +905,18 @@ impl DesktopRemoteHost {
         };
         // The desktop's own chats, streams, workspaces, models, usage and turn runner (built
         // once per Remote instance and shared across listener restarts).
-        let workspace_api = self
-            .runtime
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .map(|runtime| runtime.workspace_api(Arc::clone(&registry)));
+        let desktop_runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let workspace_api = desktop_runtime.as_ref().map(|runtime| runtime.workspace_api(Arc::clone(&registry)));
         // NOTE R-sched-B: the MCP tools read the same memoized API.
         *self.mcp_api.lock().unwrap_or_else(PoisonError::into_inner) = workspace_api.clone();
+        let instance_id =
+            runtime.block_on(registry.snapshot()).map(|doc| doc.instance_id).unwrap_or_else(|_| names.endpoint.clone());
+        // `/device/push*`: alerts while the phone app is closed (contract revision 76). Only the
+        // listeners' API turns them on: reading it for MCP or Settings must not.
+        let push = desktop_runtime
+            .as_ref()
+            .map(|runtime| runtime.push(registry.clone(), &instance_id, runtime_handle.clone()));
+        let workspace_api = workspace_api.zip(push).map(|(api, push)| push.host.while_served(api));
         let clock = Arc::clone(&self.config.clock);
         let tailscale =
             aiden_remote_server::tailscale::TailscaleController::new(
@@ -970,9 +967,6 @@ impl DesktopRemoteHost {
         // `pairingRequestSettings`, and the service owns the request lifecycle (TS
         // `new AidenRemotePairingRequestService`), including revocation through the desktop's
         // runtime transaction.
-        let instance_id =
-            runtime.block_on(registry.snapshot()).map(|doc| doc.instance_id).unwrap_or_else(|_| names.endpoint.clone());
-        let remote_instance_id = instance_id.clone();
         // The pairing-request notifier needs the live service: fill this slot once both exist.
         let notifier_slot: Arc<Mutex<Option<Arc<PairingRequestNotifier>>>> = Arc::new(Mutex::new(None));
         let changed_slot = Arc::clone(&notifier_slot);
@@ -1019,9 +1013,8 @@ impl DesktopRemoteHost {
         });
         // Serve `/pairing/requests*`, the workspace CRUD/browser and the workspace read
         // projection (with cached Git summaries) from this desktop host.
-        let desktop_runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let remote_workspaces = desktop_runtime.as_ref().map(|runtime| {
-            runtime.remote_workspaces(remote_instance_id.clone(), Arc::clone(&registry), runtime_handle.clone())
+            runtime.remote_workspaces(instance_id.clone(), Arc::clone(&registry), runtime_handle.clone())
         });
         let mut extensions = RouterExtensions::default();
         if let Some(workspaces) = remote_workspaces {
@@ -1039,10 +1032,9 @@ impl DesktopRemoteHost {
             extensions.host_feed_live = Some(runtime.host_feed());
             // `GET /inbox/events`: what changed, for paired phones (contract revision 74).
             extensions.inbox_hints = Some(runtime.inbox_hints(runtime_handle.clone()));
-            // `/device/push*`: alerts while the phone app is closed (contract revision 76).
-            extensions.push = Some(runtime.push(registry.clone(), &remote_instance_id, runtime_handle.clone()));
+            extensions.push = push.map(|push| Arc::clone(&push.routes));
             extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
-            let progress = runtime.chat_progress_service(Arc::clone(&registry), remote_instance_id.clone());
+            let progress = runtime.chat_progress_service(Arc::clone(&registry), instance_id.clone());
             extensions.progress_port =
                 Some(Arc::new(aiden_remote_server::progress_events_sse::ServiceProgressPort { service: progress }));
             // `/memory/settings` and `POST /providers`, as the TS desktop host serves them.

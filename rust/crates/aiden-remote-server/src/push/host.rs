@@ -1,5 +1,6 @@
 //! What the desktop app and `aiden serve` tell their [`PushService`]: run changes, Bot messages
-//! and Bots waiting for the person. Nothing here runs while no relay is set up.
+//! and Bots waiting for the person. Nothing here runs while no relay is set up or Remote Access is
+//! off.
 
 use std::sync::Arc;
 
@@ -46,7 +47,8 @@ pub struct HostPush {
 }
 
 impl HostPush {
-    /// Alerts through `service` about the chats `chats` lists and the Bots `bot_name` knows.
+    /// Alerts through `service` about the chats `chats` lists and the Bots `bot_name` knows. It
+    /// sends nothing until its host serves: [`Self::while_served`], or the service's `resume`.
     pub fn new(
         service: PushService,
         chats: Arc<dyn InboxHintChatSource>,
@@ -54,6 +56,7 @@ impl HostPush {
         instance_id: &str,
         runtime: Handle,
     ) -> Self {
+        service.suspend();
         Self { service, chats: Arc::new(ListedChats(chats)), bot_name, instance_id: instance_id.into(), runtime }
     }
 
@@ -66,7 +69,7 @@ impl HostPush {
     pub fn follow_runs(&self, journal: &Arc<HostRunRegistry>) -> Box<dyn FnOnce() + Send> {
         let (push, runs) = (self.clone(), Arc::downgrade(journal));
         journal.on_change(Arc::new(move |summary, removed| {
-            let Some(runs) = runs.upgrade().filter(|_| push.service.is_configured()) else { return };
+            let Some(runs) = runs.upgrade().filter(|_| push.service.is_on()) else { return };
             let chats = Arc::clone(&push.chats);
             let change = push.service.note_run_change(summary, removed, chats, &|id| runs.pending_prompt(id));
             push.runtime.spawn(change);
@@ -110,7 +113,8 @@ impl HostPush {
     }
 
     fn notify(&self, bot_id: String, events: impl FnOnce(AlertBot<'_>) -> Vec<PushEvent> + Send + 'static) {
-        if !self.service.is_configured() {
+        // Read now: what happens while Remote Access is off is not told once it is on again.
+        if !self.service.is_on() {
             return;
         }
         let (push, names) = (self.clone(), Arc::clone(&self.bot_name));
