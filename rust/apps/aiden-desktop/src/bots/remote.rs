@@ -2492,7 +2492,7 @@ mod tests {
                         trigger: None,
                         reason: Some("Helpful weekly wrap-up.".to_owned()),
                         requested: true,
-                        host_follow_up: false,
+                        ..Default::default()
                     },
                 )
                 .expect("propose routine");

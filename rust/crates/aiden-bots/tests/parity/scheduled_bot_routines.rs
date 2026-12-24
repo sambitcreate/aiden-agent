@@ -33,6 +33,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+mod run_ledger;
+
 fn fp(text: &str) -> String {
     let mut h = Sha256::new();
     h.update(text.as_bytes());
@@ -3042,21 +3044,16 @@ fn a_routine_run_counts_once_by_what_started_it_including_a_failure_and_a_skippe
         detail: None,
     }));
     h.run(&task, None, Some(ScheduledRunTrigger::Automatic { fire_time: 1, routine_timing: None }));
-    assert_eq!(
-        *h.analytics.lock().unwrap(),
-        vec![
-            BotRoutineAnalyticsEvent {
-                event: "bot_routine_ran".into(),
-                trigger: "manual".into(),
-                result: "success".into(),
-            },
-            BotRoutineAnalyticsEvent {
-                event: "bot_routine_ran".into(),
-                trigger: "automatic".into(),
-                result: "failed".into(),
-            },
-        ]
-    );
+    // An event counts by what started it (analytics-ids.ts:121).
+    let (event_id, source, payload) = ("e1".into(), "webhook".into(), "{}".into());
+    h.run(&task, None, Some(ScheduledRunTrigger::Event { event_id, source, payload }));
+    let ran = |trigger: &str, result: &str| BotRoutineAnalyticsEvent {
+        event: "bot_routine_ran".into(),
+        trigger: trigger.into(),
+        result: result.into(),
+    };
+    let expected = [ran("manual", "success"), ran("automatic", "failed"), ran("webhook", "success")];
+    assert_eq!(*h.analytics.lock().unwrap(), expected);
 
     h.analytics.lock().unwrap().clear();
     h.session

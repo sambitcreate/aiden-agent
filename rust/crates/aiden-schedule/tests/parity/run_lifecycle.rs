@@ -175,6 +175,7 @@ async fn quitting_lets_a_run_record_its_end_and_starts_no_other() {
     assert!(!core.try_is_active());
     let refused = core.run_now(&another.id, ServiceMutationOptions::default()).await;
     assert_eq!(refused.unwrap_err(), "Aiden is quitting.");
+    assert_eq!(core.replay_claimed(&another.id, async {}).await, None, "a fire claimed before stays claimed");
     assert!(core.try_is_running(&task.id));
     assert_eq!(exec.gate.available_permits(), 0, "the run was not cancelled");
 

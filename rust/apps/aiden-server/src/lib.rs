@@ -7,6 +7,7 @@
 
 mod active_bot_turns;
 pub mod bot_routines_proactive;
+mod bot_sessions;
 pub mod catalog;
 pub mod cli;
 mod daemon_memory;

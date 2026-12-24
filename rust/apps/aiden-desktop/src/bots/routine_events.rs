@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use aiden_analytics::feature_reports::report_bot_routine_ran;
 use aiden_bot_handlers::bot_event_routines::BotEventRoutineHostPort;
 use aiden_bot_routine_events::after_run::{EventRoutineAfterRunPorts, event_routine_after_run};
 use aiden_bot_routine_events::composio_calendar_host::{ComposioCalendarHostPorts, create_composio_calendar_host};
@@ -99,10 +100,11 @@ use aiden_bots::routine_recovery::{
 use aiden_bots::runtime_authority::BotRuntimeAuthorityAdmission;
 use aiden_bots::scheduled_routines::{
     BotRoutineCatchUp, BotRoutineCatchUpTrigger, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput,
-    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSendError,
-    BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineService, BotRoutineServiceDeps,
-    BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState, PendingRoutineFire, ScheduleServiceCore,
-    ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
+    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineRunOptions,
+    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineService,
+    BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState, PendingFireReplays,
+    PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun,
+    ScheduledRunTrigger, ScheduledTask,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps, WakeUpToolOutput, execute_wake_up_tool};
 use aiden_chat_orchestration::mcp::controls::McpSecretStore;
@@ -1425,10 +1427,26 @@ pub struct DesktopRoutineEventsDeps {
     pub resolve_issue: ResolveIssueFn,
     pub deliver: Arc<dyn Fn(BotDeliveryInput) -> Result<BotDeliveryOutcome, String> + Send + Sync>,
     pub on_changed: Arc<dyn Fn(&str) + Send + Sync>,
+    /// The person's hooks, for `RoutineRun` and `RoutineFailed`.
+    pub hooks: Option<aiden_hooks::HookService>,
     pub secrets: Option<Arc<dyn McpSecretStore>>,
     pub approvals: Option<Arc<aiden_mcp::approvals::McpStdioApprovalStore>>,
     pub environment: EnvSnapshot,
     pub enabled: bool,
+}
+
+/// Runs a Bot's routine hooks; what they print goes to the log, never to the Bot
+/// (scheduled-bot-routines-main.ts:149-154).
+fn routine_hooks(
+    hooks: aiden_hooks::HookService,
+    handle: tokio::runtime::Handle,
+) -> Arc<dyn Fn(BotRoutineHookEvent) + Send + Sync> {
+    Arc::new(move |ran| {
+        let _on_runtime = handle.enter();
+        aiden_hooks::observe_bot_routine_hooks(&hooks, &ran.event, &ran.cwd, &ran.payload, |bot_id, lines| {
+            eprintln!("aiden: Bot {bot_id} routine hook messages: {}", lines.join("\n"));
+        });
+    })
 }
 
 fn recovery_run_of(run: ScheduledRun) -> RecoveryScheduledRun {
@@ -1659,7 +1677,7 @@ impl DesktopBotEventRoutinesHost {
             },
             pause_after_failed_run: {
                 let store = Arc::clone(&schedule_store);
-                Arc::new(move |task_id: &str, _run_id: &str| store.set_enabled(task_id, false))
+                Arc::new(move |task_id: &str, run_id: &str| store.pause_after_failed_run(task_id, run_id))
             },
             raise_issue: Arc::clone(&raise_issue),
             resolve_issue: Arc::clone(&resolve_issue),
@@ -1788,8 +1806,8 @@ impl DesktopBotEventRoutinesHost {
             ports: Arc::new(move || Ok(Arc::clone(&ports_for_executor) as Arc<dyn BotRoutineExecutorPorts>)),
             deliver: Some(deliver_for_executor),
             after_run: Some(after_run_executor),
-            hook_dispatch: None,
-            analytics: None,
+            hook_dispatch: deps.hooks.map(|hooks| routine_hooks(hooks, handle.clone())),
+            analytics: Some(Arc::new(|ran| report_bot_routine_ran(&ran.trigger, &ran.result))),
             broadcast: Some(broadcast_for_executor),
             now: Some(Arc::clone(&now_fn)),
         });
@@ -2940,6 +2958,7 @@ impl DesktopBotEventRoutinesHost {
             resolve_issue,
             deliver: deliver_closure,
             on_changed,
+            hooks: Some(app.hooks.clone()),
             secrets: Some(secrets),
             approvals: Some(approvals),
             environment,
@@ -3124,17 +3143,8 @@ impl DesktopBotEventRoutinesHost {
         self.connector_service.resume();
         self.rearm().await;
         // Accepted fires left over from a crash are replayed from their durable receipts.
-        {
-            let core = self.routine_core.clone();
-            let host_for_error = Arc::clone(&self);
-            drop(
-                tokio::task::spawn_blocking(move || {
-                    drop(core.retry_pending());
-                    let _ = &host_for_error;
-                })
-                .await,
-            );
-        }
+        let replays = Arc::new(Mutex::new(PendingFireReplays::default()));
+        self.replay_claimed_fires(&replays).await;
         let mut last_rearm = self.clock.now_ms();
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
@@ -3150,6 +3160,7 @@ impl DesktopBotEventRoutinesHost {
                 last_rearm = self.clock.now_ms();
             }
             self.fire_due_routines().await;
+            self.replay_claimed_fires(&replays).await;
             self.observe_session_states().await;
         }
     }
@@ -3160,7 +3171,6 @@ impl DesktopBotEventRoutinesHost {
         }
         let now = self.clock.now_ms();
         let tasks = self.schedule_store.list();
-        let mut pending_due = false;
         for task in tasks {
             if task.bot_id.is_none() {
                 continue;
@@ -3182,19 +3192,16 @@ impl DesktopBotEventRoutinesHost {
                     .await,
                 );
             }
-            if task.pending_routine_fires.iter().any(|pending| pending.retry && pending.fire_time <= now) {
-                pending_due = true;
-            }
         }
-        if pending_due {
-            let core = self.routine_core.clone();
-            drop(
-                tokio::task::spawn_blocking(move || {
-                    drop(core.retry_pending());
-                })
-                .await,
-            );
+    }
+
+    /// Queued retries that came due, and fires whose outcome is still unknown.
+    async fn replay_claimed_fires(&self, replays: &Arc<Mutex<PendingFireReplays>>) {
+        if !self.enabled {
+            return;
         }
+        let (core, replays) = (self.routine_core.clone(), Arc::clone(replays));
+        drop(tokio::task::spawn_blocking(move || drop(core.replay_due(&mut locked(&replays)))).await);
     }
 
     async fn observe_session_states(&self) {
@@ -3638,6 +3645,7 @@ mod tests {
             resolve_issue,
             deliver,
             on_changed: Arc::new(|_| {}),
+            hooks: None,
             secrets: None,
             approvals: None,
             environment: EnvSnapshot::empty(),

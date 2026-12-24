@@ -1,7 +1,9 @@
 //! Direct person-turn routine creation, enabling, updates, and approved-read scope helpers (`#1130` / B-20).
 
 use aiden_schedule::types::BotRoutineSchedule;
+use serde_json::Value;
 
+use super::read_scope::parse_bot_routine_approved_read_actions;
 use crate::scheduled_routines::{BotRoutine, BotRoutineService, ScheduledTaskSaveInput, project_bot_routine};
 
 /// Direct create input for `routines` tool `action: "create"` on person-started untainted turns.
@@ -19,6 +21,13 @@ pub struct BotRoutineDirectPatchInput {
     pub prompt: Option<String>,
     pub schedule: Option<BotRoutineSchedule>,
     pub enabled: Option<bool>,
+}
+
+/// The connector reads a person approves for a routine in its editor's request; `None` when the
+/// request doesn't change them.
+pub fn parse_approved_reads_field(request: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = request.get("approvedReadActions") else { return Ok(None) };
+    Ok(Some(parse_bot_routine_approved_read_actions(Some(value))?.unwrap_or_default()))
 }
 
 impl BotRoutineService {
@@ -119,37 +128,5 @@ impl BotRoutineService {
         (task.bot_id.as_deref() == Some(bot_id) && task.wake_up.is_none())
             .then_some(task.approved_read_actions)
             .flatten()
-    }
-
-    /// Update a routine's person-approved read-only connector action slugs.
-    pub fn set_approved_read_actions(
-        &self,
-        bot_id: &str,
-        id: &str,
-        actions: Vec<String>,
-    ) -> Result<BotRoutine, String> {
-        self.require_bot(bot_id)?;
-        let existing = self.owned(bot_id, id)?;
-        let task = self.deps.scheduler.save(
-            ScheduledTaskSaveInput {
-                id: Some(existing.id.clone()),
-                name: existing.name.clone(),
-                mode: "llm".into(),
-                cron: existing.cron.clone(),
-                timezone: Some(existing.timezone.clone()),
-                prompt: existing.prompt.clone(),
-                permission: Some("read-only".into()),
-                bot_id: existing.bot_id.clone(),
-                routine_schedule: existing.routine_schedule.clone(),
-                approved_read_actions: Some(actions),
-                enabled: Some(existing.enabled),
-                ..Default::default()
-            },
-            Some(existing.updated_at),
-        )?;
-        if let Some(ref cb) = self.deps.notify_changed {
-            cb(bot_id, &task.id, false);
-        }
-        Ok(project_bot_routine(&task, self.now()))
     }
 }

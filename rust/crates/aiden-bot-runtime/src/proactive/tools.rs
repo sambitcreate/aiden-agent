@@ -17,10 +17,11 @@ use aiden_bots::proactive::{
     BOT_AWAIT_EVENT_TOOL_NAME, BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_NO_UPDATE_CONSUMED_ENTRY_KIND,
     BOT_ROUTINE_NO_UPDATE_ENTRY_KIND, BOT_ROUTINE_NO_UPDATE_TOOL_NAME, BOT_WAIT_MAX_TTL_HOURS, BOT_WAIT_NOTE_MAX_CHARS,
     BotWaitStore, CreateBotWaitInput, RoutineApprovedReadContext, RoutineNoUpdateTracker,
-    routine_approved_read_call_allowed,
+    routine_approved_read_call_allowed, routines_answer_brings_outside_words,
 };
 use aiden_bots::routine_notes::BOT_ROUTINE_NOTES_HEADER;
 use aiden_bots::runtime_authority::BotRuntimeEffectiveAuthority;
+use aiden_bots::types::BOT_ROUTINES_TOOL_NAME;
 use aiden_json::Object;
 use serde_json::{Value, json};
 
@@ -87,11 +88,14 @@ pub fn extract_user_text(model: &[Value]) -> String {
 }
 
 /// `entryBringsOutsideContent`: a tainting tool result, or an input the person alone did not write.
-/// Unlike main, text a desktop chat sent the Bot counts too: that chat may have read a page.
+/// Unlike main, text a desktop chat sent the Bot counts too: that chat may have read a page. An answer
+/// of `routines` counts only when it can repeat a suggestion written after such a read.
 pub fn entry_brings_outside_content(entry: &EntryRecord) -> bool {
     for message in &entry.model {
         if message.get("role").and_then(Value::as_str) == Some("toolResult")
-            && message.get("toolName").and_then(Value::as_str).is_some_and(bot_history_tool_taints)
+            && let Some(name) = message.get("toolName").and_then(Value::as_str)
+            && (bot_history_tool_taints(name)
+                || (name == BOT_ROUTINES_TOOL_NAME && routines_answer_brings_outside_words(message)))
         {
             return true;
         }

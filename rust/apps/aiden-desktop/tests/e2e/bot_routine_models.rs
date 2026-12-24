@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
 
+mod hooks;
+mod reads;
 mod stalled;
 
 use std::collections::BTreeMap;

@@ -69,7 +69,6 @@ use aiden_bot_runtime::bot_extension::{
 use aiden_bot_runtime::bot_handoffs::{BotHandoffs, create_bot_handoffs};
 use aiden_bot_runtime::bot_linked_work::LinkedWorkEvidenceKind;
 use aiden_bot_runtime::bot_pause_steps::{BotPauseStep, LegacyChatWorkHost};
-use aiden_bot_runtime::bot_peers_source::resolve_bot_peer_source;
 use aiden_bot_runtime::bot_questions::{BotQuestions, create_bot_questions};
 use aiden_bot_runtime::bot_session_service::{
     BotDeleteEffect, BotProtectedRoots, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions,
@@ -87,7 +86,7 @@ use aiden_bot_runtime::live_projection::{
     SessionLiveProjectionDeps, create_bot_run_starts, create_bot_turn_intents, create_session_live_projection,
     wire_bot_live_turn_intents,
 };
-use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
+use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::application_service::{
     AppApprovedFoldersPort, AppBotStorePort, AppLifecycleJournalPort, BotApplicationDeps, BotApplicationError,
     BotApplicationService, BotCapabilityStoreAppPort,
@@ -99,7 +98,6 @@ use aiden_bots::avatar_store::{
 };
 use aiden_bots::bot_store::{BotStore, BotStoreOptions};
 use aiden_bots::browser::forget_bot_browser_workspace;
-use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::capability::store::{BotCapabilityStore, BotCapabilityStoreOptions, create_bot_capability_store};
 use aiden_bots::connection_dismissals::{BotConnectionDismissalStore, BotConnectionDismissalStoreOptions};
 use aiden_bots::delivery::BotDeliveryLog;
@@ -127,8 +125,6 @@ use aiden_bots::open_work::stop::{
 };
 use aiden_bots::open_work::store::{BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::pause_store::BotPauseStore;
-use aiden_bots::peers::authority::{BotPeerSourceAuthority, BotPeerSourceFacts, issue_bot_peer_source};
-use aiden_bots::peers::service::BotPeerMessage;
 use aiden_bots::plans::{
     BotPlans, BotPlansOptions, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState,
 };
@@ -153,7 +149,6 @@ use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
 use aiden_subagents::child_runtime::SubagentRuntimeRegistry;
 
-use super::agent_tools::{DesktopBotPeerHost, DesktopPeerAccepted, DesktopPeerSendRequest};
 use super::approved_folders::DesktopApprovedFolders;
 use super::authority::{
     DesktopBotCatalog, DesktopBotCatalogDeps, desktop_bot_authority, desktop_bot_capability_checkpoint,
@@ -794,121 +789,6 @@ impl DesktopBannerSink for DesktopBotBannerSink {
         let content = PairingRequestNotificationContent { title: banner.title, body: banner.body };
         let click = on_click.unwrap_or_else(|| Arc::new(|| {}));
         system.notify(&content, click).map_err(|()| "System notification could not be posted.".to_owned())
-    }
-}
-
-/// Real [`DesktopBotPeerHost`] backed by [`super::peers::DesktopBotPeersService`],
-/// [`resolve_bot_peer_source`], [`issue_bot_peer_source`], and `BotPeerService::catalog`/`accept`/`exchange`.
-struct DesktopBotPeerHostAdapter {
-    runtime: Weak<DesktopBotRuntime>,
-}
-
-#[async_trait::async_trait]
-impl DesktopBotPeerHost for DesktopBotPeerHostAdapter {
-    async fn discover(&self, bot_id: &str) -> Result<serde_json::Value, String> {
-        let runtime = self.runtime.upgrade().ok_or_else(|| "Bot runtime is no longer running.".to_owned())?;
-        let bot_id = bot_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let peers = super::peers::DesktopBotPeersService::shared(&runtime);
-            let catalog = peers.service().catalog(&bot_id)?;
-            serde_json::to_value(&catalog).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-
-    async fn accept(
-        &self,
-        bot_id: &str,
-        call: BotToolCall,
-        request: DesktopPeerSendRequest,
-    ) -> Result<DesktopPeerAccepted, String> {
-        let runtime = self.runtime.upgrade().ok_or_else(|| "Bot runtime is no longer running.".to_owned())?;
-        let active =
-            bot_execution_runtime().ok_or_else(|| "Messaging needs its actual calling Bot task.".to_owned())?;
-        let claim = active.claim().clone();
-        if claim.bot_id != bot_id {
-            return Err("This peer message belongs to another Bot.".to_owned());
-        }
-        let scope = bot_execution_scope(Some(bot_id));
-        let task_id = call
-            .task_id
-            .clone()
-            .or_else(|| scope.as_ref().map(|s| s.task_id.clone()))
-            .unwrap_or_else(|| claim.id.clone());
-        let scope_id = scope.as_ref().and_then(|s| s.scope_id.clone()).unwrap_or_else(|| claim.id.clone());
-        let run_request_ids = call.request_ids().map_err(|e| e.message().to_owned())?;
-        let conversation = runtime.sessions.conversation(bot_id).await?;
-        let submission = conversation.submission_by_request(&claim.request_id).map_err(|e| e.to_string())?;
-        let entries = conversation.all_entries().map_err(|e| e.to_string())?;
-        let routine_quiet = claim.delivery_quiet.unwrap_or(false);
-        let resolved = resolve_bot_peer_source(
-            bot_id,
-            &claim,
-            &task_id,
-            &scope_id,
-            &call.call_id,
-            &run_request_ids,
-            submission.as_ref(),
-            &entries,
-            routine_quiet,
-        )?;
-        let facts = BotPeerSourceFacts {
-            bot_id: resolved.bot_id,
-            bot_incarnation: resolved.bot_incarnation,
-            claim_id: resolved.claim_id,
-            request_id: resolved.request_id,
-            scope_id: resolved.scope_id,
-            task_id: resolved.task_id,
-            call_id: resolved.call_id,
-            submission_id: resolved.submission_id,
-            entry_id: resolved.entry_id,
-            quiet: resolved.quiet.then_some(true),
-            root: resolved.root,
-            peer: claim.peer.clone(),
-            watch: None,
-        };
-        let abort_signal = BotAbortSignal::new();
-        if call.signal.aborted() {
-            abort_signal.abort(call.signal.reason_or("This operation was aborted."));
-        }
-        let call_signal = call.signal.clone();
-        let token = issue_bot_peer_source(BotPeerSourceAuthority {
-            facts,
-            signal: abort_signal,
-            assert_current: Arc::new(move || {
-                if call_signal.aborted() { Err(call_signal.reason_or("This operation was aborted.")) } else { Ok(()) }
-            }),
-        });
-        let kind = request.kind.clone();
-        let message = BotPeerMessage {
-            peer_id: request.peer_id,
-            kind: request.kind,
-            title: request.title,
-            text: request.text,
-            exchange_id: request.exchange_id,
-        };
-        let owner = bot_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let peers = super::peers::DesktopBotPeersService::shared(&runtime);
-            let accepted = peers.accept(token, message)?;
-            let detail = peers.service().exchange(&owner, &accepted.exchange_id)?;
-            let (peer_bot_id, peer_name, at) = detail
-                .map(|d| (d.recipient.bot_id, d.recipient.name, d.created_at))
-                .unwrap_or_else(|| (String::new(), "Bot".to_owned(), runtime.tool_ctx.clock.now_ms()));
-            Ok(DesktopPeerAccepted {
-                exchange_id: accepted.exchange_id,
-                revision: accepted.revision,
-                state: accepted.state,
-                replayed: accepted.replayed,
-                peer_bot_id,
-                peer_name,
-                kind,
-                at,
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())?
     }
 }
 
@@ -1878,7 +1758,7 @@ impl DesktopBotRuntime {
         runtime.services.attach_runtime(&runtime);
         drop(execution_peers.set(Arc::downgrade(&runtime)));
         runtime.services.set_banner_sink(Some(Arc::new(DesktopBotBannerSink { env: env.clone() })));
-        runtime.services.set_peer_host(Some(Arc::new(DesktopBotPeerHostAdapter { runtime: Arc::downgrade(&runtime) })));
+        runtime.services.set_peer_host(Some(super::peer_tool_host::peer_tool_host(&runtime)));
         runtime
     }
 

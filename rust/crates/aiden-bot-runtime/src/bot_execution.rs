@@ -790,6 +790,17 @@ pub trait BotExecutionPort: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// The Bot gave an answer with no tool call: its last word unless the run goes on (`peerReply`).
+    fn replied(
+        &self,
+        _bot_id: String,
+        _claim: BotExecutionClaim,
+        _task_id: String,
+        _message: AssistantMessage,
+    ) -> BoxFuture<Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// The claim's interrupted work was dismissed or stopped.
     fn dismissed(&self, _bot_id: String, _claim: BotExecutionClaim) -> BoxFuture<Result<(), String>> {
         Box::pin(async { Ok(()) })
@@ -1436,6 +1447,16 @@ impl BotExecutionPort for ReleasingPort {
     fn settled(&self, bot_id: String, claim: BotExecutionClaim) -> BoxFuture<Result<(), String>> {
         self.clocks.release(&bot_id, &claim.id);
         self.port.settled(bot_id, claim)
+    }
+
+    fn replied(
+        &self,
+        bot_id: String,
+        claim: BotExecutionClaim,
+        task_id: String,
+        message: AssistantMessage,
+    ) -> BoxFuture<Result<(), String>> {
+        self.port.replied(bot_id, claim, task_id, message)
     }
 
     fn dismissed(&self, bot_id: String, claim: BotExecutionClaim) -> BoxFuture<Result<(), String>> {
@@ -3375,47 +3396,7 @@ impl ExecutionInner {
                         Ok(run) => run,
                         Err(OpError::Blocked(error)) => {
                             let _ = inner
-                                .block_and_wait(
-                                    &bot,
-                                    &conversation,
-                                    None,
-                                    &BotExecutionClaim {
-                                        version: 1,
-                                        id: String::new(),
-                                        bot_id: bot.clone(),
-                                        request_id: String::new(),
-                                        bot_incarnation: String::new(),
-                                        routine_id: None,
-                                        routine_incarnation: None,
-                                        config_revision: None,
-                                        primary: BotExecutionModelChoice {
-                                            binding: empty_binding(),
-                                            thinking_level: "off".to_owned(),
-                                        },
-                                        fallback: None,
-                                        vision: None,
-                                        actual: "primary".to_owned(),
-                                        fallback_reason: None,
-                                        admitted_at: 0,
-                                        started_at: None,
-                                        submission_id: None,
-                                        scheduled_for: None,
-                                        timezone: None,
-                                        trigger_kind: None,
-                                        connector_server_id: None,
-                                        connector_restriction: None,
-                                        root: aiden_bots::peers::authority::BotPeerRootBudget {
-                                            bot_id: bot.clone(),
-                                            request_id: String::new(),
-                                            routine_run_id: None,
-                                        },
-                                        peer: None,
-                                        peer_root: None,
-                                        delivery_quiet: None,
-                                    },
-                                    error,
-                                    &signal,
-                                )
+                                .block_and_wait(&bot, &conversation, None, &empty_claim(&bot), error, &signal)
                                 .await;
                             return Err("aborted".to_owned());
                         }
@@ -4020,11 +4001,27 @@ impl DurableModelProvider for ExecutionModelProvider {
         let inner = Arc::clone(&self.inner);
         let bot_id = self.bot_id.clone();
         let _base = Arc::clone(&self.base);
-        Box::pin(async move { inner.run_generation(&bot_id, request, signal, partial).await })
+        Box::pin(async move {
+            let message = inner.run_generation(&bot_id, request, signal, partial).await?;
+            inner.report_reply(&bot_id, &message).await;
+            Ok(message)
+        })
     }
 }
 
 impl ExecutionInner {
+    /// Before the answer is saved: whoever waits for it reads it as soon as the run is done.
+    async fn report_reply(&self, bot_id: &str, message: &AssistantMessage) {
+        let Some(run) = self.active_run(bot_id) else { return };
+        if message.content.iter().any(|part| matches!(part, Content::ToolCall(_))) {
+            return;
+        }
+        let replied = self.port.replied(bot_id.to_owned(), run.claim.clone(), run.task_id.clone(), message.clone());
+        if let Err(error) = replied.await {
+            eprintln!("aiden-bot-runtime: Bot {bot_id}'s answer was not passed on: {error}");
+        }
+    }
+
     async fn run_generation(
         self: &Arc<Self>,
         bot_id: &str,

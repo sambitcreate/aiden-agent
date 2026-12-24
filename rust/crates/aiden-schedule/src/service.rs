@@ -1,9 +1,8 @@
 //! Core scheduler service runtime (TS `main/services/schedule-service-core.ts`): one job per
 //! enabled timer task with an ownership token, `dispatch` (the running-slot reservation every run
 //! takes before its task lookup), the startup lifecycle (per-task read, read-failure quarantine,
-//! catch-up claim of exactly the missed fire), recording a failure outside the
-//! execution boundary, the global kill switch, per-task lifecycle serialization, workspace
-//! revocation/restoration and live-run cancellation settlement.
+//! catch-up claim of exactly the missed fire), recording a failure outside the execution boundary,
+//! the global kill switch, per-task lifecycle, workspace revocation and live-run cancellation.
 //!
 //! The owner drives the clock: its timer loop calls [`ScheduleServiceCore::process_due`] and
 //! [`ScheduleServiceCore::pump_catch_up`] (the catch-up queue's stagger timer).
@@ -20,8 +19,12 @@ use tokio::sync::{Mutex, watch};
 use crate::store::{ScheduleStore, scheduled_task_script_name};
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput};
 
+mod claimed_run;
 mod own_run;
 mod quitting;
+mod run_slot;
+
+use run_slot::{RunningTask, differs_only_by_its_run};
 
 #[derive(Debug, Clone, Default)]
 pub struct ServiceMutationOptions {
@@ -348,35 +351,6 @@ impl ScheduledJob {
 
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-    }
-}
-
-/// TS `RunningTask`: the run slot a dispatch reserves before its task lookup.
-struct RunningTask {
-    cancel_requested: AtomicBool,
-    automatic: bool,
-    execution_started: AtomicBool,
-    /// An automatic dispatch's owner (`options.isCurrent`).
-    owner: Option<IsCurrent>,
-    workspace_id: std::sync::Mutex<Option<String>>,
-    workspace_ready: watch::Sender<bool>,
-    done: watch::Sender<bool>,
-}
-
-impl RunningTask {
-    /// TS `state.isCurrent`: `!cancelRequested && (!automatic || options.isCurrent())`.
-    fn is_current(&self) -> bool {
-        !self.cancel_requested.load(Ordering::SeqCst) && self.owner.as_ref().is_none_or(|owner| owner())
-    }
-
-    async fn settled(&self) {
-        let mut done = self.done.subscribe();
-        drop(done.wait_for(|done| *done).await);
-    }
-
-    async fn workspace_resolved(&self) {
-        let mut ready = self.workspace_ready.subscribe();
-        drop(ready.wait_for(|ready| *ready).await);
     }
 }
 
@@ -1033,8 +1007,10 @@ impl ScheduleServiceCore {
     // ── Mutations ────────────────────────────────────────────────────────────────────────────
 
     /// TS `save(input, { expectedUpdatedAt, signal })`: an edit stops the task's job and settles
-    /// its live run first; a cancelled save rolls the stored task back (only while nothing newer
-    /// replaced it) and reschedules what was there.
+    /// its live run first. The expected revision is the one before that: recording the cut-off run
+    /// changes the task, and main then refuses the person's edit. A change by anyone else in the
+    /// meantime still refuses it. A cancelled save rolls the stored
+    /// task back (only while nothing newer replaced it) and reschedules what was there.
     pub async fn save(
         &self,
         input: ScheduledTaskInput,
@@ -1063,16 +1039,28 @@ impl ScheduleServiceCore {
             return Err(SAVE_CANCELLED.to_string());
         }
         let edited = input.id.clone();
+        let mut expected_updated_at = options.expected_updated_at;
         if let Some(id) = edited.as_deref() {
+            let seen = match expected_updated_at {
+                Some(expected) => self.store.get_checked(id).await?.filter(|task| task.updated_at == expected),
+                None => None,
+            };
             self.stop_job(id);
+            self.note_edit(id, &input);
             self.cancel_and_settle(Some(id)).await;
+            if let Some(seen) = seen
+                && let Some(settled) = self.store.get_checked(id).await?
+                && differs_only_by_its_run(&seen, &settled)
+            {
+                expected_updated_at = Some(settled.updated_at);
+            }
             if options.aborted() {
                 self.reschedule_edited(edited.as_deref()).await?;
                 return Err(SAVE_CANCELLED.to_string());
             }
         }
         let aborted = || options.aborted();
-        let saved = match self.store.save_with_rollback(&input, options.expected_updated_at, &|| !aborted()).await {
+        let saved = match self.store.save_with_rollback(&input, expected_updated_at, &|| !aborted()).await {
             Ok(saved) => saved,
             Err(error) => {
                 self.reschedule_edited(edited.as_deref()).await?;
@@ -1267,17 +1255,7 @@ impl ScheduleServiceCore {
             DispatchKind::Automatic { is_current, .. } => Some(Arc::clone(is_current)),
             _ => None,
         };
-        let (ready_tx, _) = watch::channel(false);
-        let (done_tx, _) = watch::channel(false);
-        let slot = Arc::new(RunningTask {
-            cancel_requested: AtomicBool::new(false),
-            automatic: automatic_owner.is_some(),
-            execution_started: AtomicBool::new(false),
-            owner: automatic_owner,
-            workspace_id: std::sync::Mutex::new(None),
-            workspace_ready: ready_tx,
-            done: done_tx,
-        });
+        let slot = Arc::new(RunningTask::new(automatic_owner));
         loop {
             let previous = self.st().running.get(task_id).cloned();
             if let Some(previous) = previous.as_ref() {

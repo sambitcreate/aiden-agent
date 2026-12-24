@@ -20,6 +20,7 @@ pub mod issues;
 mod learning;
 pub mod live;
 pub mod panel;
+mod peer_tool_host;
 pub mod peers;
 pub mod pending_changes;
 pub mod remote;
