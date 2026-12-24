@@ -559,6 +559,7 @@ place. Nothing is imported into a new database and nothing is deleted.
    | v0.3: `schedules.json` (`{version: 1, tasks}`, with its `.last-good`, `.v<N>` and `.invalid-…` copies) and `schedule-runs-v1.sqlite` (+ `-wal`, `-shm`; imports `schedule-runs.json` once and keeps it as `.migrated-v1-<time>`; damaged files kept as `.corrupt-…`) | yes | no | `schedule-store` versioned document and `schedule-run-ledger` loaders |
    | v0.3: `aiden-mcp-chat-provenance.json` (which app using Aiden started a chat); Apps using Aiden's server settings and app records live in `aiden-remote-v1.json` (row above) | yes | no | `parseAidenMcpProvenanceDocument` (`aiden-remote-service-main`, `MCP_PROVENANCE_FILE`) |
    | v0.3: `follow-through/**` (`state.json`: pull request follows, check-backs, goals), `chat-pull-requests/**`, `scheduled-task-check-state/**` (watch triggers), `hooks/**`, `dictation-history/**`, `voice-models/**` (explicit download only), `worktrees/**`, `worktree-snapshots/**`, `first-message-worktrees.json`, `generative-ui-artifacts-v2.json` + `generative-ui-artifacts-blobs/` (and the older `generative-ui-artifacts.json`), `generative-ui-artifact-heights.json`, `display-image-artifacts-v2.json` + `display-image-artifacts-blobs/` (and the older `display-image-artifacts.json`) | yes | no | `follow-through-main`, `chat-pull-request-service-main`, `scheduled-task-triggers-main`, hooks, `dictation-history`, `local-speech-models`, `storage-profile-inventory` layout, `generative-ui-artifact-store` and `display-image-artifact-store` loaders |
+   | `mcp-apps/<sha256(chatId)>.json` (connector apps shown in a chat or a Bot's conversation, `0600` in a `0700` folder; at most 64 apps and 16 MiB each) | yes | no | `mcp-apps-store` loader (v0.74) |
    | v0.3: `dictation-captures/**` (the recording being transcribed and the cue sounds; Rust-only, Electron records in the renderer) | yes | no | Rust-owned; Electron ignores it |
    | v0.4: `paired-hosts.json` (`{version:1,ciphertext}`, ≤600 KB, `0600`) and `peer-pending-requests.json` (`{ciphertext}`, ≤8 MiB, `0600`), encrypted through Electron-compatible Safe Storage (plaintext dev files `peer-hosts.json`/`peer-intents.json` imported once and removed) | yes | no | `peer-host-registry` and `peer-intent-store` loaders |
    | v0.4: `subagent-runs-v2/**`, `subagent-transcripts/**`, `subagent-agents/**`, `workspace-artifacts/**`, `browser-profile/**` (Keychain-backed cookie key on lasting profiles; mock key in tests), `acp-runtimes/**` (explicit install only) | yes | no | `subagent-run-store-v2`, `subagent-transcript-store`, `workspace-artifacts`, browser and ACP loaders |
@@ -971,6 +972,15 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   app (`_meta.ui.visibility` without `model`); Electron hides those from chats only. A quit gives
   local servers 2 seconds to close, then kills what is left; Electron only sends SIGTERM.
   (`IMPL-P1-MCP-CATALOG-OAUTH`)
+- **Connector apps and visuals:** in place in desktop chats and Bot conversations: apps are stored,
+  drawn, approved and told to the model as in main (v0.74), each in a browser engine tab of its own
+  with the same sandbox, page policy and allowed origins as main's frame, because Rune has no web
+  document to put a frame in. `render_ui`, `render_artifact` and `preview_visual` follow **Inline
+  visuals**, the per-chat limits, `/visualize` and design mode; visual heights are kept in
+  `generative-ui-artifact-heights.json`. Intended differences: an app that asks to go back inline is
+  told "inline" (Electron answers "fullscreen"), and `aiden serve` never offers a model the tools a
+  connector keeps for its own app (Electron's server does). Not in place: a chat does not load tools
+  on demand, so its visual tools are declared from the start. (`IMPL-P1-VISUALS-MCP-APPS`)
 - **Analytics:** no Rust analytics transport yet (PostHog in distribution builds is v0.3,
   section 10), so approval-card events (`approval_shown`, `approval_answered`,
   `approval_mode_changed`) are not sent; consent is stored with a Noop transport. (`R-D-approvals`)
