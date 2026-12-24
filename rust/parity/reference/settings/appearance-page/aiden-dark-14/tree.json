@@ -4,32 +4,6 @@
   "states": [],
   "children": [
     {
-      "role": "heading",
-      "name": "Appearance",
-      "states": [],
-      "children": [
-        {
-          "role": "StaticText",
-          "name": "Appearance",
-          "states": [],
-          "children": []
-        }
-      ]
-    },
-    {
-      "role": "paragraph",
-      "name": "",
-      "states": [],
-      "children": [
-        {
-          "role": "StaticText",
-          "name": "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
-          "states": [],
-          "children": []
-        }
-      ]
-    },
-    {
       "role": "region",
       "name": "Theme",
       "states": [],

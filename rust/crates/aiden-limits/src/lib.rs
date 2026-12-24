@@ -7,6 +7,7 @@
 //! as TS writes them.
 #![forbid(unsafe_code)]
 
+pub mod dates;
 pub mod dispatch_ledger;
 pub mod js_record;
 pub mod meter;

@@ -112,6 +112,10 @@ fn running_limit_shows_memory_cost_and_hint() {
 fn changing_setting_saves_only_that_choice_and_refused_save_keeps_old() {
     let mut h = mount_bc(true, Some(sample_status(BotComputerSetupState::NotSetUp)));
     h.click(MAX_RUNNING_SELECT_KEY);
+    h.click("bot-computers-max-running-menu-2");
+    assert!(h.state().bot_computers_settings_patches.is_empty(), "two is the choice already made");
+    assert!(h.by_key("bot-computers-max-running-menu").is_none(), "but it closes the list");
+    h.click(MAX_RUNNING_SELECT_KEY);
     h.click("bot-computers-max-running-menu-1");
     assert_eq!(
         h.state().bot_computers_settings_patches,

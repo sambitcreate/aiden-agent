@@ -12,6 +12,7 @@
 pub mod app_control;
 mod chat;
 pub mod computer_use;
+mod cues;
 mod media;
 pub mod transcription;
 
@@ -38,8 +39,8 @@ use aiden_feature_live::live_session::{
     assistant_live_mark_state, assistant_live_setup_dialog, live_dock_status_view, live_dock_surfaces,
 };
 use aiden_feature_live::settings::{
-    AidenLiveSettings, AidenLiveSettingsAction, AidenLiveSettingsPageState, LiveAudioDevices, LiveChatAccessSettings,
-    LiveVoiceApprovalSettings, aiden_live_settings_page as feature_live_settings_page,
+    AidenLiveSettings, AidenLiveSettingsAction, AidenLiveSettingsPageState, LiveAudioDevices,
+    aiden_live_settings_page as feature_live_settings_page,
 };
 use aiden_feature_settings::SettingsHost;
 use aiden_json::{Object, Value};
@@ -256,6 +257,7 @@ pub struct LiveDesktop {
     pub activity: Arc<Mutex<LiveActivityStore>>,
     /// The ribbon's activity changed since the last frame; it usually does off the UI thread.
     activity_changed: Arc<AtomicBool>,
+    speaker_test: cues::SpeakerTest,
     /// Open chat snapshot store.
     pub open_chat: Arc<Mutex<LiveOpenChatStore>>,
     /// Pending approvals store.
@@ -295,8 +297,6 @@ pub struct LiveDesktop {
     pending_dictation_handoffs: Arc<Mutex<Vec<tokio::sync::oneshot::Sender<()>>>>,
     /// One-use Computer Use tokens for Live sessions.
     pub computer_use: LiveComputerUse,
-    /// Whether the settings phrase list is open.
-    pub phrases_open: bool,
     /// Voice approvals controller.
     pub voice_approvals: LiveChatVoiceApprovals,
     /// App control controller.
@@ -324,12 +324,6 @@ pub struct LiveDesktop {
     live_keys: usize,
     /// The window port Aiden Live uses to look at and act in Aiden.
     pub app_control_port: Arc<dyn AidenAppControlPort>,
-    /// Settings → Aiden Live UI state for the chat access switch.
-    pub chat_access_ui: LiveChatAccessSettings,
-    /// Settings → Aiden Live UI state for the voice approval switch.
-    pub voice_approval_ui: LiveVoiceApprovalSettings,
-    /// "Let Live move through Aiden".
-    pub app_control_ui: bool,
     /// "Aiden Live" switch.
     pub enabled_ui: bool,
     /// "Show Live in the send button".
@@ -485,12 +479,15 @@ impl LiveDesktop {
         let preference_saver = LivePreferenceSaver::new(fields_from_preferences(&preferences));
         let mut settings_page = AidenLiveSettingsPageState::default();
         settings_page.audio.value = saved_audio_devices(&ui_state);
+        // The recorder uses the system's microphone and lists no other, as Chromium does before it may.
+        settings_page.audio.devices = Some(Vec::new());
         // Playback always goes to the system's speaker (`Playback::set_sink_id` has no device to pick).
         settings_page.audio.output_supported = false;
 
         let mut live = Self {
             activity,
             activity_changed,
+            speaker_test: cues::SpeakerTest::default(),
             open_chat,
             approvals,
             bus,
@@ -498,8 +495,6 @@ impl LiveDesktop {
                 chat_access: preferences.chat_access,
                 voice_approvals: preferences.voice_approvals,
                 app_control: preferences.app_control,
-                disabled: false,
-                phrases_open: false,
             },
             saved: Arc::clone(&saved),
             ribbon,
@@ -522,7 +517,6 @@ impl LiveDesktop {
             pending_dock_launch,
             pending_dictation_handoffs,
             computer_use,
-            phrases_open: false,
             voice_approvals,
             app_control,
             controller,
@@ -541,13 +535,6 @@ impl LiveDesktop {
             answering: false,
             live_keys: 0,
             app_control_port,
-            chat_access_ui: LiveChatAccessSettings { checked: preferences.chat_access, disabled: false },
-            voice_approval_ui: LiveVoiceApprovalSettings {
-                enabled: preferences.voice_approvals,
-                disabled: false,
-                phrases_open: false,
-            },
-            app_control_ui: preferences.app_control,
             enabled_ui: true,
             button_visible_ui: true,
             live_wanted: false,
@@ -617,18 +604,12 @@ impl LiveDesktop {
             self.preference_saver = LivePreferenceSaver::new(fields_from_preferences(&preferences));
         }
         self.voice_approvals.set_enabled(self.settings.voice_approvals);
-        self.chat_access_ui.checked = preferences.chat_access;
-        self.voice_approval_ui.enabled = preferences.voice_approvals;
-        self.voice_approval_ui.phrases_open = self.phrases_open;
-        self.app_control_ui = preferences.app_control;
         self.enabled_ui = raw.get("aidenLiveEnabled").and_then(Value::as_bool) != Some(false);
         self.button_visible_ui = raw.get("aidenLiveButtonVisible").and_then(Value::as_bool) != Some(false);
-        self.settings.disabled = false;
         self.settings_page.enabled = self.enabled_ui;
         self.settings_page.button_visible = self.button_visible_ui;
-        self.settings_page.chat_access.checked = preferences.chat_access;
-        self.settings_page.voice_approvals.enabled = preferences.voice_approvals;
-        self.settings_page.voice_approvals.phrases_open = self.phrases_open;
+        self.settings_page.chat_access = preferences.chat_access;
+        self.settings_page.voice_approvals = preferences.voice_approvals;
         self.settings_page.app_control = preferences.app_control;
         self.settings_page.voice_and_look.voice = preferences.voice;
         self.settings_page.voice_and_look.speed = preferences.speed;
@@ -1174,7 +1155,7 @@ fn production_seams(
         Some(Arc::new(move |cue: LiveConnectionCue| {
             let dir = cue_dir.clone();
             Box::pin(async move {
-                play_live_cue(&dir, cue);
+                drop(cues::play(&dir, cue, cues::player()));
                 Ok(())
             })
         }));
@@ -1264,46 +1245,6 @@ fn build_prepare_tools(
 // ---------------------------------------------------------------------------------------------
 // Connection cues, screen sources, Computer Use.
 
-#[allow(clippy::disallowed_methods, reason = "the system audio player is the desktop cue output")]
-fn play_live_cue(user_data: &std::path::Path, cue: LiveConnectionCue) {
-    let dir = user_data.join("live");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let name = match cue {
-        LiveConnectionCue::Connected => "connect.wav",
-        LiveConnectionCue::Disconnected => "disconnect.wav",
-    };
-    let path = dir.join(name);
-    if !path.exists() {
-        let frequency = match cue {
-            LiveConnectionCue::Connected => 660.0,
-            LiveConnectionCue::Disconnected => 392.0,
-        };
-        let rate = 44_100u32;
-        let samples: Vec<i16> = (0..rate / 8)
-            .map(|n| {
-                let value = (2.0 * std::f64::consts::PI * frequency * f64::from(n) / f64::from(rate)).sin() * 0.18;
-                (value * f64::from(i16::MAX)) as i16
-            })
-            .collect();
-        let wav = aiden_voice::wav_audio::encode_mono_int16_wav(&samples, rate);
-        if std::fs::write(&path, wav).is_err() {
-            return;
-        }
-    }
-    let Some(player) = crate::dictation_sounds::system_player() else { return };
-    if let Ok(mut child) = std::process::Command::new(player)
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        std::thread::spawn(move || drop(child.wait()));
-    }
-}
-
 /// What Live can share here: the main display on macOS. Nothing on this computer captures a single
 /// window or another platform's screen for Live yet, so elsewhere sharing is not offered rather
 /// than sharing something other than what was chosen.
@@ -1356,17 +1297,20 @@ impl ComputerUsePort for DesktopComputerUsePort {
 // ---------------------------------------------------------------------------------------------
 // Settings persistence and App poll.
 
-/// Persists one settings field through the profile store and refreshes the window and Live state.
+/// Persists one settings field and refreshes the window and Live state.
 pub fn persist_setting(app: &mut App, key: &str, value: Value) -> Result<(), String> {
+    use aiden_feature_settings::SettingsHost as _;
     let mut patch = Object::new();
     patch.insert(key, value);
-    let value = Value::Object(patch);
-    app.services.settings.set(&value).map_err(|error| error.to_string())?;
-    app.reload_settings();
-    app.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, &value);
-    app.services.remote.recheck_live_voice();
-    app.sync();
-    Ok(())
+    app.save_settings(&Value::Object(patch))
+}
+
+/// What a saved Live setting changes besides `settings.json`: a paired phone's Live voice asks
+/// again. `App::save_settings` calls this after every patch.
+pub fn settings_saved(app: &App, patch: &Value) {
+    if patch.as_object().is_some_and(|keys| keys.keys().any(|key| key.starts_with("aidenLive"))) {
+        app.services.remote.recheck_live_voice();
+    }
 }
 
 fn dock_input_for(app: &App, view: &AssistantLiveView) -> LiveDockInput {
@@ -1434,8 +1378,8 @@ fn apply_live_preferences_patch(app: &mut App, patch: LivePreferencesPatch) {
             let prefs = app.live.preferences();
             fields_from_preferences(&prefs)
         });
-        if let Err(ref error) = result {
-            app.toast_error_now(error, None);
+        if result.is_err() {
+            app.toast_error_now("Couldn’t save that Aiden Live choice.", None);
         }
         app.live.preference_saver.finish(pending.generation, result);
         apply_shown_preferences(app);
@@ -1508,6 +1452,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut changed = app_control::poll(app, tx);
     changed |= chat::poll(app);
     changed |= app.live.activity_changed.swap(false, Ordering::SeqCst);
+    if let Some(played) = app.live.speaker_test.finished() {
+        let audio = &mut app.live.settings_page.audio;
+        audio.testing = false;
+        audio.error = (!played).then(|| cues::TEST_SOUND_FAILED.to_owned());
+        changed = true;
+    }
     drain_dictation_handoffs(app);
 
     // Drain ribbon preference patches through the shared `LivePreferenceSaver`.
@@ -1667,10 +1617,10 @@ fn sync_settings_page_state(app: &mut App, view: &AssistantLiveView) {
     page.computer_use_detail = cu_status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
     page.scheduled_tasks_on = scheduled_tasks_on;
     page.shortcut_active = shortcut_active;
-    page.chat_access.checked = app.live.settings.chat_access;
-    page.voice_approvals.enabled = app.live.settings.voice_approvals;
-    page.voice_approvals.phrases_open = app.live.phrases_open;
+    page.chat_access = app.live.settings.chat_access;
+    page.voice_approvals = app.live.settings.voice_approvals;
     page.app_control = app.live.settings.app_control;
+    page.sync_folds();
 }
 
 /// Takes over what `settings.json` holds now; `App::reload_settings` calls it after every change.
@@ -2025,23 +1975,48 @@ pub fn aiden_live_settings_page(app: &App, look: &aiden_feature_settings::Look) 
         &app.live.settings_page,
         |app: &mut App| &mut app.live.settings_page,
         on_live_settings_action,
+        aiden_feature_settings::save_banner::save_banner_over(
+            app,
+            LIVE_SAVES,
+            vec![LIVE_SAVES, LIVE_PERMISSION_SAVES],
+            28.0,
+            |app: &mut App, scope| {
+                aiden_feature_settings::save_banner::retry_scope(app, scope);
+            },
+            look,
+        ),
         &look.m,
         &look.p,
         &look.t,
     )
 }
 
+/// The page's two save controllers, shown in one banner (`combineSettingsSaveControllers`).
+const LIVE_SAVES: &str = "aiden-live";
+const LIVE_PERMISSION_SAVES: &str = "aiden-live-permissions";
+
+/// Saves one switch; a failure stays in the page's banner and the switch keeps the saved value.
+fn save_live_switch(app: &mut App, scope: &str, key: &str, on: bool, failure: &str) {
+    use aiden_feature_settings::save_banner::{SaveOptions, save_patch};
+    let mut patch = Object::new();
+    patch.insert(key, Value::from(on));
+    let options = if scope == LIVE_SAVES { SaveOptions::default() } else { SaveOptions::non_optimistic() };
+    save_patch(app, scope, Value::Object(patch), failure, options);
+}
+
 fn on_live_settings_action(app: &mut App, action: AidenLiveSettingsAction) {
     match action {
         AidenLiveSettingsAction::SetEnabled(enabled) => {
-            if let Err(error) = persist_setting(app, "aidenLiveEnabled", Value::from(enabled)) {
-                app.toast_error_now(&error, None);
-            }
+            save_live_switch(app, LIVE_SAVES, "aidenLiveEnabled", enabled, "Couldn’t change whether Aiden Live is on.");
         }
         AidenLiveSettingsAction::SetButtonVisible(visible) => {
-            if let Err(error) = persist_setting(app, "aidenLiveButtonVisible", Value::from(visible)) {
-                app.toast_error_now(&error, None);
-            }
+            save_live_switch(
+                app,
+                LIVE_SAVES,
+                "aidenLiveButtonVisible",
+                visible,
+                "Couldn’t change whether the send button shows Live.",
+            );
         }
         AidenLiveSettingsAction::Navigate(section) => {
             let target = match section.as_str() {
@@ -2064,46 +2039,53 @@ fn on_live_settings_action(app: &mut App, action: AidenLiveSettingsAction) {
             apply_live_preferences_patch(app, patch);
         }
         AidenLiveSettingsAction::SetChatAccess(enabled) => {
-            if let Err(error) = persist_setting(app, "aidenLiveChatAccess", Value::from(enabled)) {
-                app.toast_error_now(&error, None);
-            }
+            save_live_switch(
+                app,
+                LIVE_PERMISSION_SAVES,
+                "aidenLiveChatAccess",
+                enabled,
+                "Couldn’t change whether Live can use the open chat.",
+            );
         }
         AidenLiveSettingsAction::SetVoiceApprovals(enabled) => {
-            if let Err(error) = persist_setting(app, "aidenLiveVoiceApprovals", Value::from(enabled)) {
-                app.toast_error_now(&error, None);
-            }
-        }
-        AidenLiveSettingsAction::TogglePhrases => {
-            app.live.phrases_open = !app.live.phrases_open;
-            app.live.voice_approval_ui.phrases_open = app.live.phrases_open;
-            app.live.settings_page.voice_approvals.phrases_open = app.live.phrases_open;
+            save_live_switch(
+                app,
+                LIVE_PERMISSION_SAVES,
+                "aidenLiveVoiceApprovals",
+                enabled,
+                "Couldn’t change whether Live can answer approvals by voice.",
+            );
         }
         AidenLiveSettingsAction::SetAppControl(enabled) => {
-            app.live.app_control_ui = enabled;
-            if let Err(error) = persist_setting(app, "aidenLiveAppControl", Value::from(enabled)) {
-                app.toast_error_now(&error, None);
-            }
+            save_live_switch(
+                app,
+                LIVE_PERMISSION_SAVES,
+                "aidenLiveAppControl",
+                enabled,
+                "Couldn’t change whether Live can move through Aiden.",
+            );
         }
         AidenLiveSettingsAction::RefreshAudio => {
             app.live.settings_page.audio.error = None;
             app.live.settings_page.audio.testing = false;
         }
         AidenLiveSettingsAction::TestSpeaker => {
-            let dir = app.paths.user_data.clone();
-            spawn_detached(async move {
-                play_live_cue(&dir, LiveConnectionCue::Connected);
-            });
-            app.live.settings_page.audio.error = None;
+            let (dir, wake) = (app.paths.user_data.clone(), app.services.wake.clone());
+            let audio = &mut app.live.settings_page.audio;
+            (audio.testing, audio.error) = (true, None);
+            app.live.speaker_test.start(&dir, cues::player(), wake);
         }
         AidenLiveSettingsAction::SetAudioDevices(devices) => {
             // `saveLiveAudioDevices`: a choice for this computer, kept beside the window's layout.
             let value = aiden_json::json!({ "input": devices.input.clone(), "output": devices.output.clone() });
-            crate::ui_state::persist(
-                app,
-                aiden_voice::sounds::LIVE_AUDIO_DEVICES_STORAGE_KEY,
-                &aiden_json::to_string(&value),
-            );
-            app.live.settings_page.audio.value = devices;
+            let key = aiden_voice::sounds::LIVE_AUDIO_DEVICES_STORAGE_KEY;
+            let saved = crate::ui_state::try_persist(app, key, &aiden_json::to_string(&value));
+            let audio = &mut app.live.settings_page.audio;
+            if saved {
+                (audio.value, audio.error) = (devices, None);
+            } else {
+                audio.error = Some("Could not save the audio device selection. Try again.".to_owned());
+            }
         }
     }
 }

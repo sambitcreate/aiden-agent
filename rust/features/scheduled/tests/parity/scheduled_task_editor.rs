@@ -155,14 +155,14 @@ fn scheduled_task_editor_offers_an_explicit_app_default_and_pins_provider_model_
     assert!(h.by_role("combobox", "Scheduled task model").is_none(), "no model while the app default runs it");
 
     click_named(&mut h, "combobox", "Scheduled task provider");
-    assert!(h.by_role("menuitemradio", "App default (follows your selection)").is_some());
-    click_named(&mut h, "menuitemradio", "OpenAI");
+    assert!(h.by_role("option", "App default (follows your selection)").is_some());
+    click_named(&mut h, "option", "OpenAI");
     let ed = h.state().state.editor.as_ref().unwrap().effective();
     assert_eq!((ed.provider_id.as_deref(), ed.model.as_deref()), (Some("openai"), Some("gpt-5.6")));
     assert_eq!(select_value(&h, "Scheduled task model"), "GPT 5.6");
 
     click_named(&mut h, "combobox", "Scheduled task provider");
-    click_named(&mut h, "menuitemradio", "App default (follows your selection)");
+    click_named(&mut h, "option", "App default (follows your selection)");
     let ed = h.state().state.editor.as_ref().unwrap().effective();
     assert_eq!((ed.provider_id, ed.model), (None, None));
 
@@ -242,14 +242,13 @@ fn the_model_select_stays_bound_to_the_helpers_pinned_model_and_never_re_filters
     // The Select value is the helper's pinned (possibly hidden) model, prepended to the options.
     assert_eq!(select_value(&h, "Scheduled task model"), "GPT 5.6");
     click_named(&mut h, "combobox", "Scheduled task model");
-    let labels: Vec<String> =
-        h.all_by_role("menuitemradio").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    let labels: Vec<String> = h.all_by_role("option").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
     assert_eq!(labels, ["GPT 5.6", "GPT 5.6 Mini"]);
     h.press("Escape");
     h.settle();
     // A stale pinned model from another provider never leaks into the new provider.
     click_named(&mut h, "combobox", "Scheduled task provider");
-    click_named(&mut h, "menuitemradio", "Anthropic");
+    click_named(&mut h, "option", "Anthropic");
     let ed = h.state().state.editor.as_ref().unwrap().effective();
     assert_eq!(ed.model.as_deref(), Some("claude"));
 }
@@ -364,7 +363,7 @@ fn link_filters_are_written_one_field_value_per_line_lines_without_a_field_are_i
 fn the_link_editor_fields_make_and_save_a_link_trigger() {
     let mut h = mount_editor(llm_task(), |_| {});
     click_named(&mut h, "combobox", "When the task runs");
-    click_named(&mut h, "menuitemradio", "When its link is called");
+    click_named(&mut h, "option", "When its link is called");
     for text in [
         "Link",
         "Made after saving",
@@ -377,7 +376,7 @@ fn the_link_editor_fields_make_and_save_a_link_trigger() {
         assert!(has_text_containing(&h, text) || has_text(&h, text), "missing link field: {text}");
     }
     click_named(&mut h, "combobox", "Shortest gap between runs");
-    click_named(&mut h, "menuitemradio", "10 min");
+    click_named(&mut h, "option", "10 min");
     h.focus("sched-editor-link-filters");
     h.type_text("action = opened");
     h.focus("sched-editor-link-fields");

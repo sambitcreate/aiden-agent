@@ -348,7 +348,7 @@ fn trash_page() {
 
     poll_until(&mut app, 15, "the file to go", |_| !about.exists());
     poll_until(&mut app, 15, "the frame to go", |a| app_frames(a, "/about").is_empty());
-    assert!(frame_group(&app, "/about").is_none());
+    app.wait_until("the frame off the canvas", |a| frame_group(a, "/about").is_none());
     app.wait_until("the canvas focused", |a| a.h.focused().as_deref() == Some(CANVAS_REGION_KEY));
     poll_until(&mut app, 15, "the Trash toast", |a| toast_with(a, "Moved src/routes/about.tsx to the Trash."));
     app.click_button("Undo");

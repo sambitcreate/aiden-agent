@@ -1356,7 +1356,7 @@ pub fn tick(s: &mut crate::app::App, tx: &mut rune::Tx, now: i64) -> bool {
         return changed;
     }
     let now_ms = u64::try_from(now).unwrap_or(0);
-    let (fetched, due) = aiden_feature_settings::remote_access::tick_live_poll(s, on_page, now_ms);
+    let (fetched, due) = aiden_feature_settings::remote_access::tick_live_poll(s, on_page, now_ms, tx);
     if let Some(due) = due {
         tx.wake_after(std::time::Duration::from_millis(due.saturating_sub(now_ms).clamp(1, 1_000)));
     }

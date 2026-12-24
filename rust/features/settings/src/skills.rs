@@ -8,14 +8,13 @@ use aiden_ui::components::controls;
 use aiden_ui::components::field::{Density, Focus, ListSearch, input, textarea};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
-    info_hint_content, info_hint_trigger,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge};
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::save_banner::{SaveOptions, save_banner, save_patch};
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 use crate::{Look, SettingsHost};
 
 const SAVE_SCOPE: &str = "skills";
@@ -114,8 +113,6 @@ impl Default for SkillEditorUi {
 pub struct SkillsUi {
     pub editing: Option<SkillEditorUi>,
     pub removing: Option<ConfiguredSkillView>,
-    /// The discovered skills InfoHint is open.
-    pub discovered_hint_open: bool,
     /// `discoveredQuery`.
     pub discovered_query: TextEdit,
     pub discovered_query_focused: bool,
@@ -234,8 +231,16 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         })
         .build(p, t);
 
-    let heading =
-        row().key("settings-skills-heading").w_full().items_center().justify_end().mb(16.0).child(heading_action);
+    let heading = row()
+        .key("settings-skills-heading")
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(16.0)
+        .px(4.0)
+        .mb(20.0)
+        .child(text("Skills").role("heading").level(2).label("Skills").font(t.heading2).color(p.text))
+        .child(heading_action);
 
     let mut global_switch = controls::switch(
         SKILLS_GLOBAL_SWITCH_KEY,
@@ -272,8 +277,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .key(SKILLS_PAGE_KEY)
         .w_full()
         .min_w(0.0)
-        .children(save_banner::<H>(host, SAVE_SCOPE, 16.0, look))
         .child(heading)
+        .children(save_banner::<H>(host, SAVE_SCOPE, 16.0, look))
         .child(global_group);
 
     if !globally_enabled {
@@ -432,23 +437,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         ),
                 );
             }
-            let mut hint = row().items_center().gap(6.0).child(
-                info_hint_trigger(SKILLS_DISCOVERED_HINT_KEY, "discovered skills", ui.discovered_hint_open, p)
-                    .on_press(|h: &mut H| {
-                        let ui = &mut h.settings_ui_mut().skills;
-                        ui.discovered_hint_open = !ui.discovered_hint_open;
-                    }),
-            );
-            if ui.discovered_hint_open {
-                hint = hint.child(info_hint_content(
-                    "settings-skills-discovered-hint-content",
-                    SKILLS_DISCOVERED_HINT_KEY,
-                    DISCOVERED_HINT,
-                    &look.m,
-                    p,
-                    t,
-                ));
-            }
+            let mut hint = row().items_center().gap(6.0).child(info_hint(
+                host,
+                SKILLS_DISCOVERED_HINT_KEY,
+                "discovered skills",
+                DISCOVERED_HINT,
+                look,
+            ));
             if show_search {
                 hint = hint.child(el().grow(1.0)).child(
                     ListSearch {

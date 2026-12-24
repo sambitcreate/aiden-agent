@@ -1,5 +1,5 @@
 {
-  "comment": "No Rust golden consumes this story yet: wave 2 adds `providers-advanced-catalogs` to rust/features/providers/tests/golden/main.rs (900x720; behaviour is covered by rust/features/providers/tests/parity/providers_settings.rs).",
+  "comment": "Consumed by rust/features/providers/tests/golden/main.rs (advanced_catalogs). The app shell draws the toast, not the page, so the capture waits for it to go.",
   "story": "providers-advanced-catalogs",
   "viewport": "900x720",
   "rune": {
@@ -15,6 +15,10 @@
     },
     {
       "click": "button:has-text('Update model catalogs')"
+    },
+    {
+      "waitFor": "[data-sonner-toast]",
+      "state": "detached"
     }
   ],
   "rects": {

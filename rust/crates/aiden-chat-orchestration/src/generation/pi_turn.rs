@@ -28,6 +28,8 @@ use aiden_json::{Object, Value};
 use aiden_pi_ai::Model;
 use aiden_protocol::ChatMessage;
 
+use crate::prompt::on_demand_turn::TurnOnDemandTools;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -218,11 +220,13 @@ pub(crate) struct PiTurnSlot {
     journal_healthy: Arc<AtomicBool>,
     /// The saved chat message this turn's input journals (`params.visible_message_id`).
     input_visible_id: Option<String>,
+    /// The turn's held-back tools: the list its run declared is journaled with the turn.
+    on_demand: Option<Arc<TurnOnDemandTools>>,
 }
 
 impl PiTurnSlot {
-    pub(crate) fn new(input_visible_id: Option<String>) -> Self {
-        Self { lease: Arc::default(), journal_healthy: Arc::new(AtomicBool::new(true)), input_visible_id }
+    pub(crate) fn new(input_visible_id: Option<String>, on_demand: Option<Arc<TurnOnDemandTools>>) -> Self {
+        Self { lease: Arc::default(), journal_healthy: Arc::new(AtomicBool::new(true)), input_visible_id, on_demand }
     }
 
     /// `onJournalError`: a durable batch that failed (or a Stop-interrupted write) leaves the
@@ -249,6 +253,7 @@ impl PiTurnSlot {
             settlement,
             healthy,
             prompt_offered_back: false,
+            on_demand: self.on_demand.clone(),
             record: TurnRecord {
                 harness: harness.clone(),
                 chat_id,
@@ -300,6 +305,7 @@ pub(crate) struct PendingPiTurn {
     healthy: bool,
     /// The run showed nothing and its Stop asked for the prompt back (`emptyOutput`).
     prompt_offered_back: bool,
+    on_demand: Option<Arc<TurnOnDemandTools>>,
     record: TurnRecord,
 }
 
@@ -402,9 +408,14 @@ pub(crate) fn commit_visible_turn(
     store: Option<Arc<ChatStore>>,
 ) -> bool {
     let result = block_on_journal(async move {
-        let PendingPiTurn { mut lease, settlement, healthy, record, .. } = pending;
+        let PendingPiTurn { mut lease, settlement, healthy, record, on_demand, .. } = pending;
         await_settlement(settlement).await;
         if healthy {
+            // The on-demand record stays inside this turn's envelope, so a later rollback never
+            // loses it and the next turn reads it at once.
+            if let Some(held) = &on_demand {
+                held.finish(lease.session()).await;
+            }
             if lease.commit(visible_message_id, marker_already_persisted).await.is_ok() {
                 return Ok(());
             }

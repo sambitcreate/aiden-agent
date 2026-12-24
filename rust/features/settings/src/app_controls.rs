@@ -36,7 +36,6 @@ pub struct AppControlSettingsUi {
     pub confirm_open: bool,
     pub confirm_dialog: DialogState,
     pub busy: bool,
-    pub error: Option<String>,
 }
 
 /// `resolveAppControlPolicy(settings)`: defaults to `"safe"` when unset or unknown.
@@ -70,13 +69,19 @@ fn current_remote(host: &dyn SettingsHost) -> bool {
 }
 
 fn save_patch(host: &mut dyn SettingsHost, patch: aiden_json::Value) {
+    let failure = if patch.get("appControlPolicy").is_some() {
+        "Couldn’t change the Agent app actions policy."
+    } else if patch.get("remoteAppControlsEnabled").and_then(aiden_json::Value::as_bool) == Some(true) {
+        "Couldn’t allow paired-device chat controls."
+    } else {
+        "Couldn’t turn off paired-device chat controls."
+    };
     host.settings_ui_mut().app_controls.busy = true;
-    host.settings_ui_mut().app_controls.error = None;
     let _ = crate::save_banner::save_patch(
         host,
         "app_controls",
         patch,
-        "App-control settings could not be saved.",
+        failure,
         crate::save_banner::SaveOptions::non_optimistic(),
     );
     host.settings_ui_mut().app_controls.busy = false;
@@ -144,7 +149,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .hover_fill(p.list_hover)
                 .on_press(move |s: &mut H| {
                     s.settings_ui_mut().app_controls.policy_open = false;
-                    save_patch(s, json!({ "appControlPolicy": value }));
+                    if !selected {
+                        save_patch(s, json!({ "appControlPolicy": value }));
+                    }
                 })
                 .child(text(label).font(t.small).color(p.text));
             if selected {

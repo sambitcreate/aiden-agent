@@ -116,6 +116,8 @@ pub enum BotAdvancedAction {
     OpenChatPlaces,
     DisableTool(String),
     EnableTool(String),
+    /// "Turn on Scheduled tasks": the switch every schedule on this computer needs.
+    EnableGlobalSchedules,
     EditName(String),
     EditSubtitle(String),
     OpenModelPicker,
@@ -154,6 +156,8 @@ pub struct BotAdvancedState {
     pub global_bot_messaging_enabled: bool,
     pub accepts_bot_messages: bool,
     pub messages_other_bots: bool,
+    /// Settings → Scheduled tasks is on; off, this Bot's routines can't run.
+    pub global_schedules_enabled: bool,
     /// Where it may start chats, in a few words.
     pub chat_places_summary: String,
     pub avatar: BotAvatarSpec,
@@ -500,6 +504,32 @@ fn bot_advanced_view_impl<S: 'static>(
                 .size(Size::Small)
                 .on_press(move |s: &mut S, _tx| cb_en(s, BotAdvancedAction::EnableTool(t_name.clone())))
                 .build(p, t),
+        );
+    }
+
+    if !state.global_schedules_enabled {
+        let cb_schedules = on_action.clone();
+        root = root.child(
+            col()
+                .key("ba-schedules-off")
+                .items_start()
+                .gap(6.0)
+                .child(text("Schedules").font(t.regular).color(p.text))
+                .child(
+                    text(
+                        "Scheduled tasks are turned off in Aiden Settings. \
+                         Turn them on so this Bot can run routines.",
+                    )
+                    .font(t.small)
+                    .color(p.text2)
+                    .wrap(),
+                )
+                .child(
+                    Button::new("ba-enable-schedules", "Turn on Scheduled tasks")
+                        .size(Size::Small)
+                        .on_press(move |s: &mut S, _tx| cb_schedules(s, BotAdvancedAction::EnableGlobalSchedules))
+                        .build(p, t),
+                ),
         );
     }
 

@@ -13,21 +13,20 @@ use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{radio_dot, switch};
-use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_trigger, menu};
-use aiden_ui::components::settings::{Chrome, FieldLayout, FieldSetHead, settings_disclosure};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+use aiden_ui::components::settings::{Chrome, FieldLayout, settings_disclosure};
 use aiden_ui::{FocusExt, Pal};
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
-use crate::widgets::SelectValue;
-use crate::widgets::{option_key, roving};
+use crate::widgets::{info_hint, on_change, option_key, roving};
 
 /// The page's copy, verbatim.
 pub mod copy {
     pub const WHAT_CHANGED: &str = "What changed";
     pub const GOT_IT: &str = "Got it";
-    pub const GOT_IT_FAILED: &str = "Couldn't save that.";
+    pub const GOT_IT_FAILED: &str = "Couldn’t dismiss the approval changes note.";
     pub const CHANGE_FAILED: &str = "Couldn't change approvals.";
     pub const WHEN_AIDEN_ASKS: &str = "When Aiden asks";
     pub const HINT_TOPIC: &str = "approval modes";
@@ -38,18 +37,23 @@ pub mod copy {
     pub const SECURITY_NOTE: &str = "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.";
     pub const ADVANCED: &str = "Advanced";
     pub const APPROVAL_MODEL: &str = "Approval model";
-    pub const APPROVAL_MODEL_DESCRIPTION: &str = "The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out.";
+    pub const APPROVAL_MODEL_HINT: &str = "The model Auto asks before an action runs. By default it uses the chat's or Bot's own model so nothing goes elsewhere.";
     pub const CHAT_MODEL_LABEL: &str = "The chat's model";
     pub const APPROVAL_MODEL_FAILED: &str = "Couldn't change the approval model.";
     pub const CHILD_CHATS: &str = "Chats can start other chats";
-    pub const CHILD_CHATS_DESCRIPTION: &str = "A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you.";
+    pub const CHILD_CHATS_DESCRIPTION: &str =
+        "A chat can start follow-up chats in its workspace; their approvals still come to you.";
+    pub const CHILD_CHATS_HINT: &str = "Started chats can't do more than the chat that started them.";
     pub const CHILD_CHATS_FAILED: &str = "Couldn't change whether chats can start other chats.";
     pub const BOT_MESSAGING: &str = "Bot messaging";
     pub const BOT_MESSAGING_DESCRIPTION: &str = "Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab.";
-    pub const BOT_MESSAGING_FAILED: &str = "Couldn't change Bot messaging.";
+    pub const BOT_MESSAGING_FAILED: &str = "Couldn’t change Bot messaging.";
     pub const LEGACY_ROUTINES_LABEL: &str = "Routines go ahead without asking";
     pub const LEGACY_ROUTINES_ARIA: &str = "Let routines go ahead without asking";
-    pub const LEGACY_ROUTINES_DESCRIPTION: &str = "An older setting you turned on: routines run Ask first steps and connected-app changes without your OK. Once off, it can't be turned back on; use Never ask instead.";
+    pub const LEGACY_ROUTINES_DESCRIPTION: &str =
+        "Routines run Ask first steps and connected-app changes without asking.";
+    pub const LEGACY_ROUTINES_HINT: &str =
+        "An older setting you turned on. Once off, it can't be turned back on; use Never ask instead.";
     pub const LEGACY_ROUTINES_FAILED: &str = "Couldn't change how routines handle these steps.";
     pub const WORKSPACE_APPROVALS: &str = "Approvals";
     pub const WORKSPACE_APPROVALS_LABEL: &str = "Approvals in this workspace";
@@ -141,13 +145,20 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     ));
     if shows_changes(host) {
-        let mut list = col().gap(4.0).pl(20.0);
+        // `list-disc pl-5`: the disc hangs in the 20 px indent, beside the first line.
+        let mut list = col().gap(4.0);
         for item in copy::changes(computer, current.label()) {
             list = list.child(
                 row()
-                    .gap(8.0)
                     .items_start()
-                    .child(text("•").font(t.small).color(p.text2))
+                    .child(
+                        row()
+                            .w(20.0)
+                            .h(t.small.line_height)
+                            .items_center()
+                            .pl(4.75)
+                            .child(el().size(4.5, 4.5).radius(99.0).fill(p.text2)),
+                    )
                     .child(text(item).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0)),
             );
         }
@@ -180,9 +191,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         notes = notes.child(text(copy::AUTO_NEEDS_MODEL).key(AUTO_NOTE_KEY).font(t.small).color(p.text2).wrap());
     }
     let rows = vec![col().w_full().child(mode_group(host, current, computer, look)).child(notes)];
-    let head =
-        FieldSetHead { hint: Some(info_hint_trigger("approvals-hint", copy::HINT_TOPIC, false, p)), action: None };
-    page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, head.hint, rows, look))
+    let hint = info_hint(host, "approvals-hint", copy::HINT_TOPIC, copy::HINT, look);
+    page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, Some(hint), rows, look))
         .child(crate::approval_rules::section_without_locked_note(host, look))
         .child(advanced_group(host, look))
         .child(crate::approval_rules::approval_locked_callout(look))
@@ -223,21 +233,21 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     let mut control = row().child(trigger);
     if open {
-        let mut entries = vec![MenuEntry::Radio {
+        let mut entries = vec![MenuEntry::Option {
             item: MenuItem::new("chat", copy::CHAT_MODEL_LABEL),
             checked: stored_model.is_none(),
         }];
         for (pid, label, m) in &choices {
             let id = format!("{pid}::{m}");
             let checked = stored_model.as_ref().is_some_and(|(sp, sm)| sp == pid && sm == m);
-            entries.push(MenuEntry::Radio { item: MenuItem::new(&id, &format!("{label} · {m}")), checked });
+            entries.push(MenuEntry::Option { item: MenuItem::new(&id, &format!("{label} · {m}")), checked });
         }
         // A stored model no provider lists any more stays selectable as `<model> (unavailable)`.
         if let Some((sp, sm)) = &stored_model
             && !choices.iter().any(|(pid, _, m)| pid == sp && m == sm)
         {
             let id = format!("{sp}::{sm}");
-            entries.push(MenuEntry::Radio { item: MenuItem::new(&id, &format!("{sm} (unavailable)")), checked: true });
+            entries.push(MenuEntry::Option { item: MenuItem::new(&id, &format!("{sm} (unavailable)")), checked: true });
         }
         let current_choice = stored_model.as_ref().map(|(sp, sm)| format!("{sp}::{sm}"));
         control = control.child(menu(
@@ -275,10 +285,11 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             t,
         ));
     }
-    let approval_model_row = crate::widgets::field(
+    let approval_model_row = crate::widgets::field_with_hint(
         "approvals-model-field",
         copy::APPROVAL_MODEL,
-        Some(copy::APPROVAL_MODEL_DESCRIPTION),
+        None,
+        Some(info_hint(host, "approvals-model-hint", "approval model", copy::APPROVAL_MODEL_HINT, look)),
         control,
         FieldLayout::Split,
         look,
@@ -293,10 +304,17 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         if loading {
             toggle = toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
         }
-        rows.push(crate::widgets::field(
+        rows.push(crate::widgets::field_with_hint(
             "approvals-child-chats-field",
             copy::CHILD_CHATS,
             Some(copy::CHILD_CHATS_DESCRIPTION),
+            Some(info_hint(
+                host,
+                "approvals-child-chats-hint",
+                "chats starting other chats",
+                copy::CHILD_CHATS_HINT,
+                look,
+            )),
             toggle,
             FieldLayout::Trailing,
             look,
@@ -304,12 +322,28 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     let legacy_routines = bot_routines_go_ahead(host);
     if legacy_routines {
-        let toggle =
-            switch(LEGACY_ROUTINES_KEY, copy::LEGACY_ROUTINES_ARIA, true, |s: &mut H| disable_legacy_routines(s), p);
-        rows.push(crate::widgets::field(
+        let toggle = switch(
+            LEGACY_ROUTINES_KEY,
+            copy::LEGACY_ROUTINES_ARIA,
+            true,
+            |s: &mut H| {
+                // Turning the switch off removes its row; the fold it opened stays open.
+                s.settings_ui_mut().approval_rules.advanced_fold.sync_default(true, false);
+                disable_legacy_routines(s);
+            },
+            p,
+        );
+        rows.push(crate::widgets::field_with_hint(
             "approvals-legacy-routines-field",
             copy::LEGACY_ROUTINES_LABEL,
             Some(copy::LEGACY_ROUTINES_DESCRIPTION),
+            Some(info_hint(
+                host,
+                "approvals-legacy-routines-hint",
+                "routines going ahead",
+                copy::LEGACY_ROUTINES_HINT,
+                look,
+            )),
             toggle,
             FieldLayout::Trailing,
             look,
@@ -326,7 +360,8 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     };
     let summary = if loading {
-        "Loading…".to_owned()
+        // `settings.isLoading ? "Loading…" : "Settings unavailable"`.
+        if host.limits_settings_error() { "Settings unavailable" } else { "Loading…" }.to_owned()
     } else {
         let mut parts = vec![model_summary];
         if host.platform() != Platform::Other {
@@ -462,17 +497,10 @@ pub fn workspace_approval_fields<H: WorkspaceApprovalHost + 'static>(host: &H, l
     }
 
     let values: Rc<[String]> = choices.iter().map(|(v, _, _)| v.clone()).collect();
-    let apply_choice = |s: &mut H, next: &str, current: &str| {
-        if next == current {
-            return;
-        }
+    let select = on_change(current_value, |s: &mut H, next: &str| {
         let mut o = Object::new();
         o.insert("approvalMode".to_owned(), if next == "global" { Value::Null } else { Value::from(next) });
         s.patch_workspace(Value::Object(o));
-    };
-    let current_owned = current_value.to_owned();
-    let select: SelectValue<H> = Rc::new(move |s: &mut H, v: &str, _tx: &mut Tx| {
-        apply_choice(s, v, &current_owned);
     });
 
     let mut group = col()
@@ -484,11 +512,10 @@ pub fn workspace_approval_fields<H: WorkspaceApprovalHost + 'static>(host: &H, l
         .focus_group();
     for (i, (val, title, desc)) in choices.iter().enumerate() {
         let checked = val == current_value;
-        let val_for_press = val.clone();
-        let current_for_press = current_value.to_owned();
+        let (pick, chosen) = (select.clone(), val.clone());
         group = group.child(
             choice_card(option_key(WORKSPACE_APPROVALS_KEY, val), title, desc, checked, p, look)
-                .on_press(move |s: &mut H| apply_choice(s, &val_for_press, &current_for_press))
+                .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &chosen, tx))
                 .on_key(roving(WORKSPACE_APPROVALS_KEY, values.clone(), i, select.clone())),
         );
     }
@@ -537,7 +564,7 @@ fn mode_group<H: SettingsHost + 'static>(host: &H, current: ApprovalMode, comput
     let p = &look.p;
     let offered = modes(host);
     let values: Rc<[String]> = offered.iter().map(|m| m.as_str().to_owned()).collect();
-    let select: SelectValue<H> = Rc::new(|s: &mut H, v: &str, _tx: &mut Tx| {
+    let select = on_change(current.as_str(), |s: &mut H, v: &str| {
         if let Some(m) = APPROVAL_MODES.into_iter().find(|m| m.as_str() == v) {
             choose(s, m);
         }
@@ -556,14 +583,48 @@ fn mode_group<H: SettingsHost + 'static>(host: &H, current: ApprovalMode, comput
     }
     for (i, m) in offered.iter().copied().enumerate() {
         let checked = m == current;
+        let pick = select.clone();
         let help = approval_mode_help(m, computer);
         group = group.child(
             choice_card(option_key(MODE_GROUP_KEY, m.as_str()), m.label(), &help, checked, p, look)
-                .on_press(move |s: &mut H| choose(s, m))
+                .on_press(move |s: &mut H, tx: &mut Tx| pick(s, m.as_str(), tx))
                 .on_key(roving(MODE_GROUP_KEY, values.clone(), i, select.clone())),
         );
     }
     group
+}
+
+/// What a workspace approval `patch` that did not save says (`WorkspaceApprovalFields`).
+pub fn workspace_save_failure(patch: &Value) -> &'static str {
+    if patch.get("revokeMacGrant").is_some() {
+        "Couldn't remove that permission."
+    } else {
+        "Couldn't change approvals for this workspace."
+    }
+}
+
+/// A `RadioGroup` of `RadioChoiceCard`s named by their titles: `group` is its key and name, `cards`
+/// each value, title and description. `choose` hears a value other than `current`.
+pub(crate) fn choice_cards<H: 'static>(
+    group: (&str, &str),
+    cards: &[(&str, &str, &str)],
+    current: &str,
+    choose: impl Fn(&mut H, &str) + 'static,
+    look: &Look,
+) -> El {
+    let (key, name) = group;
+    let select = on_change(current, choose);
+    let values: Rc<[String]> = cards.iter().map(|(value, ..)| (*value).to_owned()).collect();
+    let mut list = col().key(key.to_owned()).role("radiogroup").label(name.to_owned()).w_full().gap(4.0).focus_group();
+    for (i, (value, title, description)) in cards.iter().enumerate() {
+        let (pick, chosen) = (select.clone(), (*value).to_owned());
+        list = list.child(
+            choice_card(option_key(key, value), title, description, *value == current, &look.p, look)
+                .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &chosen, tx))
+                .on_key(roving(key, values.clone(), i, select.clone())),
+        );
+    }
+    list
 }
 
 /// `RadioChoiceCard`: radio dot, strong title, small secondary description.

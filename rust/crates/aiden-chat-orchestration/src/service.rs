@@ -70,6 +70,7 @@ use crate::turn_prompt_cache::{
 };
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
+mod codemode_host;
 mod run_input_store;
 mod settling;
 mod stop;
@@ -1649,7 +1650,7 @@ impl GenerationService {
         let codemode_lane = deps.tools.codemode_lane(&params.chat_id, &turn_tools);
         let deferred_mcp_tools = if codemode_lane || has_deferred_mcp {
             let inventory: Vec<Arc<dyn AgentTool>> = tools.clone();
-            let cm_host = Arc::new(TurnCodemodeHost {
+            let cm_host = Arc::new(codemode_host::TurnCodemodeHost {
                 tools: inventory,
                 harness: Arc::clone(&codemode_harness_slot),
                 late: mcp_turn.late.clone(),
@@ -1767,7 +1768,19 @@ impl GenerationService {
                 }
             }
         }
-        let context_tools: Vec<ContextTool> = all_turn_tools
+        // `assembleChatPrompt({ allowOnDemandTools })`: rarely used tools are declared only once the
+        // model loads them. Design mode (its everyday canvas tools are here) and /visualize declare
+        // the drawing tools from the start (`preloadedVisualToolNames`).
+        let on_demand = crate::prompt::on_demand_turn::TurnOnDemandTools::of_turn(
+            &all_turn_tools,
+            aiden_extensions::chat_turn_tool_policy::preloaded_visual_tool_names(
+                params.extra.get("visualize").and_then(Value::as_bool) == Some(true),
+                all_turn_tools.iter().any(|tool| tool.name() == "canvas_read"),
+                aiden_goals::core::is_acp_harness_provider(&params.provider_id),
+            ),
+        );
+        let first_tools = on_demand.as_ref().map_or_else(|| all_turn_tools.clone(), |held| held.first_tools());
+        let context_tools: Vec<ContextTool> = first_tools
             .iter()
             .map(|t| mcp_context_tool(ContextTool::from_agent_tool(t.as_ref()), &mcp_turn.metadata))
             .collect();
@@ -1822,6 +1835,7 @@ impl GenerationService {
             return Err(AgentCommandError::Failed(message));
         }
         let context_transform = create_generation_context_transform(context_options, None);
+        let measured_options = context_transform.options_handle();
         // `createPiTurnContextPreparation({ generationOptions, attended: params.mode === "assistant" })`:
         // publishes every between-steps context change into the options the transform measures,
         // and in the attended Aiden mode turns repeated tool failures into one text-only reply.
@@ -1839,8 +1853,10 @@ impl GenerationService {
                 move |tool: &dyn AgentTool| mcp_context_tool(ContextTool::from_agent_tool(tool), &metadata)
             })),
         });
-        let declared_tools: Vec<aiden_pi_ai::Tool> =
-            all_turn_tools.iter().map(|t| tool_declaration(t.as_ref())).collect();
+        // The head declares the chat's fixed tools; loaded tools are declared by the system
+        // messages the journal kept, or appended before this prompt.
+        let head_tools = on_demand.as_ref().map_or_else(|| all_turn_tools.clone(), |held| held.head_tools());
+        let declared_tools: Vec<aiden_pi_ai::Tool> = head_tools.iter().map(|t| tool_declaration(t.as_ref())).collect();
         let system = AgentMessage::System(SystemMessage {
             content: MessageContent::Text(system_prompt_text),
             sections: system_sections,
@@ -1879,7 +1895,7 @@ impl GenerationService {
                 String::new()
             } else {
                 let declared: std::collections::HashSet<String> =
-                    all_turn_tools.iter().map(|tool| tool.name().to_owned()).collect();
+                    first_tools.iter().map(|tool| tool.name().to_owned()).collect();
                 // `latePending`: servers still discovering when the turn starts are named as maybe
                 // still connecting; they join the section at the next turn, so this prefix holds.
                 let connecting = mcp_turn.late.as_ref().is_some_and(|late| late.pending() > 0);
@@ -1916,6 +1932,7 @@ impl GenerationService {
             context_transform: context_transform.clone(),
             agents_refresher: agents_refresher.map(|r| Arc::new(Mutex::new(r))),
             turn_prep,
+            on_demand: on_demand.clone(),
             tool_recovery_requested,
             run_approval: build_run_approval(
                 &self.0,
@@ -1944,7 +1961,7 @@ impl GenerationService {
                 model: params.model.clone(),
             }) as Arc<dyn BeforeQueuedUser>
         });
-        let pi_turn = PiTurnSlot::new(params.visible_message_id.clone());
+        let pi_turn = PiTurnSlot::new(params.visible_message_id.clone(), on_demand.clone());
         let extras = HarnessExtras {
             before_queued_user,
             input_visible_id: params.visible_message_id.clone(),
@@ -1958,12 +1975,16 @@ impl GenerationService {
             }),
             deferred_tools: deferred_mcp_tools,
             // Servers that finished discovery after the turn started stay behind codemode /
-            // tool_search too (`lateDeferredTools`).
-            late_deferred_tools: mcp_turn
-                .late
-                .clone()
-                .filter(|_| all_turn_tools.iter().any(|tool| tool.name() == "codemode"))
-                .map(|late| Arc::new(move || late.tools()) as aiden_agent_runtime::harness::LateDeferredToolsFn),
+            // tool_search too (`lateDeferredTools`), and a script can call a held-back tool.
+            late_deferred_tools: all_turn_tools.iter().any(|tool| tool.name() == "codemode").then(|| {
+                let late = mcp_turn.late.clone();
+                let callable = on_demand.as_ref().map(|held| held.callable()).unwrap_or_default();
+                Arc::new(move || {
+                    let mut tools = late.as_ref().map(|late| late.tools()).unwrap_or_default();
+                    tools.extend(callable.iter().cloned());
+                    tools
+                }) as aiden_agent_runtime::harness::LateDeferredToolsFn
+            }),
             retry_wait_on_clock: self.0.retry_wait_on_clock.load(std::sync::atomic::Ordering::SeqCst),
             ..HarnessExtras::default()
         };
@@ -2024,6 +2045,9 @@ impl GenerationService {
         // Also refreshes the harness's context projection so the preflight pressure check
         // measures the prompt with the patches folded in (TS `getCurrentSystemPrompt(initialMessages)`).
         harness.append_system_section_patches(section_patches);
+        if on_demand.is_some() {
+            harness.set_declared_tools(first_tools);
+        }
         *lock(&codemode_harness_slot) = Some(harness.clone());
         let accepts_images = model.accepts_images();
         let show_local =
@@ -2150,6 +2174,7 @@ impl GenerationService {
         let receipt_stream = stream_id.clone();
         let chat_for_lease = params.chat_id.clone();
         let stop_hooks = chat_hooks.clone();
+        let mcp_metadata = mcp_turn.metadata.clone();
         tokio::spawn(async move {
             // A settled turn whose host never committed (an event the window did not apply, a
             // host bug) must not leave an open envelope under this turn: TS quarantines, Rust
@@ -2263,6 +2288,16 @@ impl GenerationService {
                 // `mcp_servers` patches stay at the tail so a mid-chat `AGENTS.md` edit changes
                 // only the suffix of the cached prefix.
                 if let Ok(context) = journal.build_context().await {
+                    // Tools this chat already loaded, called or was given stay declared from the
+                    // start, in the place an earlier run declared them.
+                    if let Some(held) = &on_demand {
+                        let tools = held.start(journal.as_ref(), &context.messages).await;
+                        lock(&measured_options).tools = tools
+                            .iter()
+                            .map(|t| mcp_context_tool(ContextTool::from_agent_tool(t.as_ref()), &mcp_metadata))
+                            .collect();
+                        harness.set_declared_tools(tools);
+                    }
                     framed = Some(crate::generation::pi_turn::replayed_messages(
                         harness.agent().state().messages,
                         context.messages,
@@ -2625,6 +2660,8 @@ struct ServiceHooks {
     agents_refresher: Option<Arc<Mutex<crate::prompt::AgentsInstructionRefresher>>>,
     /// `createPiTurnContextPreparation`: publication plus the attended tool-loop guard.
     turn_prep: PiTurnContextPreparation,
+    /// The turn's held-back tools, declared as the model loads them.
+    on_demand: Option<Arc<crate::prompt::on_demand_turn::TurnOnDemandTools>>,
     /// Set once the guard asked for its text-only recovery turn (`attendedToolRecoveryRequested`).
     tool_recovery_requested: Arc<AtomicBool>,
     /// The run's Auto judge, taint and request (`runApprovalJudge`, `runTaint`, `approvalRequestText`).
@@ -2693,6 +2730,7 @@ impl AgentHooks for ServiceHooks {
         let refresher = self.agents_refresher.clone();
         let catalog = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools));
         let chat_id = self.chat_id.clone();
+        let on_demand = self.on_demand.clone();
         let next = self.turn_prep.prepare(turn, Some(signal), &mut |context, _| {
             let refreshed = match &refresher {
                 None => context.clone(),
@@ -2707,9 +2745,14 @@ impl AgentHooks for ServiceHooks {
                     }
                 }
             };
-            Ok(match &catalog {
+            let prepared = match &catalog {
                 Some(catalog) => catalog.prepare_turn_context(&chat_id, refreshed),
                 None => refreshed,
+            };
+            // `onDemandTools.prepare`: what the model loaded or called is declared from this step.
+            Ok(match &on_demand {
+                Some(held) => held.prepare(prepared),
+                None => prepared,
             })
         })?;
         Ok(next.map(|context| aiden_agent_core::TurnUpdate {
@@ -3474,83 +3517,6 @@ fn mcp_discoverable_tools(metadata: &[aiden_mcp::identity::McpAgentTool]) -> Vec
             is_mcp: tool.identity.is_some(),
         })
         .collect()
-}
-
-struct TurnCodemodeHost {
-    tools: Vec<Arc<dyn AgentTool>>,
-    harness: Arc<Mutex<Option<RuntimeHarness>>>,
-    /// `lateMcpDiscovery`: servers still discovering when the turn started.
-    late: Option<crate::mcp::McpLateTurnTools>,
-}
-
-impl TurnCodemodeHost {
-    /// `candidate?.getCallableTools()`: once the turn's harness exists, its live callable tools
-    /// (declared, deferred, and MCP tools admitted since the turn started); before that, the
-    /// inventory the turn was built with.
-    fn live_tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        match lock(&self.harness).as_ref() {
-            Some(harness) => harness.callable_tools(),
-            None => self.tools.clone(),
-        }
-    }
-}
-
-impl aiden_agent_runtime::tool_discovery::PiToolDiscoveryHost for TurnCodemodeHost {
-    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        self.live_tools()
-    }
-
-    fn is_callable(&self, tool: &dyn AgentTool) -> bool {
-        aiden_agent_runtime::codemode::is_pi_codemode_callable(tool)
-    }
-
-    /// `settled: (signal) => lateMcpDiscovery.settled(signal)`.
-    fn settled(
-        &self,
-        signal: aiden_agent_core::CancelSignal,
-    ) -> Option<aiden_agent_runtime::tool_discovery::DiscoverySettledFuture> {
-        self.late.as_ref().map(|late| late.settled(signal))
-    }
-}
-
-impl aiden_agent_runtime::codemode::PiCodemodeHost for TurnCodemodeHost {
-    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        self.live_tools()
-    }
-
-    fn execute_tool(
-        &self,
-        parent_tool_call_id: String,
-        name: String,
-        args: Value,
-        signal: aiden_agent_core::CancelSignal,
-    ) -> aiden_agent_runtime::codemode::CodemodeExecuteFuture {
-        let harness = lock(&self.harness).clone();
-        Box::pin(async move {
-            let Some(harness) = harness else {
-                return aiden_agent_runtime::codemode::CodemodeToolOutcome {
-                    result: aiden_agent_core::AgentToolResult::text("The runtime turn is no longer active."),
-                    is_error: true,
-                };
-            };
-            match harness.execute_nested_tool_call(&parent_tool_call_id, &name, args, signal).await {
-                Ok(outcome) => outcome,
-                Err(err) => aiden_agent_runtime::codemode::CodemodeToolOutcome {
-                    result: aiden_agent_core::AgentToolResult::text(err),
-                    is_error: true,
-                },
-            }
-        })
-    }
-
-    /// `settled: (signal) => lateMcpDiscovery.settled(signal)`: a script's inventory lookups wait
-    /// for servers still discovering.
-    fn settled(
-        &self,
-        signal: aiden_agent_core::CancelSignal,
-    ) -> Option<aiden_agent_runtime::tool_discovery::DiscoverySettledFuture> {
-        self.late.as_ref().map(|late| late.settled(signal))
-    }
 }
 
 /// A context-meter tool carrying its MCP discovery and identity, so connector tools and server

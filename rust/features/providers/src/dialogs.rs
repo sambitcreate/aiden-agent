@@ -860,7 +860,7 @@ fn key_dialog_view<H: ProvidersHost + 'static>(d: &KeyDialogUi, viewport: (f32, 
     let error = key_error(d);
     let key_input = input(
         KEY_INPUT,
-        "Paste your API key",
+        "API key",
         &d.key,
         |s: &mut H| &mut s.providers_ui_mut().key_dialog.get_or_insert_with(KeyDialogUi::default).key,
         "Paste your API key",
@@ -1032,7 +1032,7 @@ fn builtin_view<H: ProvidersHost + 'static>(
     if d.started && key_method {
         let key_input = input(
             BUILTIN_KEY_INPUT,
-            "Paste your API key",
+            "API key",
             &d.key,
             |s: &mut H| &mut s.providers_ui_mut().builtin.get_or_insert_with(BuiltinSetupUi::default).key,
             "Paste your API key",

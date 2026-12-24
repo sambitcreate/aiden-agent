@@ -35,7 +35,7 @@
       "states": [],
       "children": [
         {
-          "role": "generic",
+          "role": "LabelText",
           "name": "",
           "states": [],
           "children": [
@@ -54,7 +54,7 @@
           "children": [
             {
               "role": "textbox",
-              "name": "Paste your API key",
+              "name": "API key",
               "states": [
                 "focused"
               ],

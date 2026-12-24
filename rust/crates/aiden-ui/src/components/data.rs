@@ -114,7 +114,8 @@ pub fn disclosure<S: 'static>(
                 .a11y_hidden(),
         )
         .child(styled(title, Step::Strong, Ink::Primary, p, t))
-        .on_press(toggle);
+        .on_press(toggle)
+        .press_on_return();
     let mut c = col().items_start().gap(4.0).child(trigger);
     if open {
         c = c.child(body);

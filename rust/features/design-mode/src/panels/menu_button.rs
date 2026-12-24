@@ -71,6 +71,7 @@ fn entry_item(entry: &MenuEntry) -> Option<&MenuItem> {
         MenuEntry::Item(item)
         | MenuEntry::Checkbox { item, .. }
         | MenuEntry::Radio { item, .. }
+        | MenuEntry::Option { item, .. }
         | MenuEntry::Sub { item, .. } => Some(item),
         MenuEntry::Label(_) | MenuEntry::Separator => None,
     }
@@ -105,7 +106,7 @@ fn menu_key_down<S: 'static>(
         return true;
     }
     let ButtonMenus { nav, layers, .. } = state;
-    match nav.key(layers, &ev.key, &MenuNav::of(entries)) {
+    match nav.key(layers, &ev.key, &MenuNav::of(entries), tx.clock() * 1000.0) {
         MenuKey::Moved => {
             if let Some(key) = nav.highlighted.and_then(item_key) {
                 tx.focus(key, true);

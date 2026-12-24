@@ -2,15 +2,18 @@
 //! Workspace settings dialog fields (`renderer/components/workspace-settings-dialog.tsx`).
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
+use aiden_ui::components::field::{SelectSize, select_trigger};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge, callout, separator};
 use aiden_ui::focus::FocusExt;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::Look;
 use crate::widgets::{field, settings_group};
@@ -277,7 +280,7 @@ pub fn workspace_memory_field<H: WorkspaceMemoryHost>(host: &H, look: &Look) -> 
         sw = sw.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
     }
     let description = if global_on {
-        "Remember useful context across chats in this workspace."
+        "Remember useful facts from this workspace's chats."
     } else {
         "Memory is off in Settings. This choice applies when it's back on."
     };
@@ -310,6 +313,8 @@ pub struct WorkspaceSettingsUi {
     pub name_edit: TextEdit,
     pub name_focused: bool,
     pub access_open: bool,
+    /// The row the pointer or the keys are on in whichever menu is open.
+    pub menu_highlight: Option<usize>,
     pub skills_query: TextEdit,
     pub skills_more_open: bool,
     pub connectors_query: TextEdit,
@@ -323,6 +328,7 @@ impl WorkspaceSettingsUi {
         self.name_edit = TextEdit::new(workspace_name);
         self.name_focused = false;
         self.access_open = false;
+        self.menu_highlight = None;
         self.skills_query = TextEdit::default();
         self.skills_more_open = false;
         self.connectors_query = TextEdit::default();
@@ -335,6 +341,8 @@ impl WorkspaceSettingsUi {
 pub struct WorkspaceConnectorItem {
     pub id: String,
     pub name: String,
+    /// The catalog connector it was made from, whose icon its row shows.
+    pub preset_id: Option<String>,
     pub enabled: bool,
     pub exposure: Option<String>,
     /// Live status label (e.g. `"Connected"`, `"Needs sign-in"`, `"Couldn't connect"`).
@@ -562,66 +570,42 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
         ("Work in this folder", "Chats can read, change files and run commands here, as Approvals allow.")
     };
 
-    let access_trigger = Button::<H>::new(WORKSPACE_ACCESS_KEY, access_label)
-        .variant(Variant::Muted)
-        .size(Size::Small)
-        .aria_label("Folder access")
-        .on_press(|s: &mut H, _| {
-            s.ws_ui_mut().access_open = !s.ws_ui().access_open;
-        })
-        .build(p, t)
-        .role("combobox")
-        .expanded(ui.access_open);
-
-    let mut access_col = col().w_full().child(field(
-        "workspace-settings-access-row",
-        "Access",
-        Some(access_desc),
-        access_trigger,
-        FieldLayout::Trailing,
-        look,
+    let mut access = col().child(select_trigger(
+        WORKSPACE_ACCESS_KEY,
+        "Folder access",
+        access_label,
+        ui.access_open,
+        (SelectSize::Small, false),
+        |s: &mut H| {
+            let ui = s.ws_ui_mut();
+            ui.access_open = !ui.access_open;
+            ui.menu_highlight = None;
+        },
+        p,
+        t,
     ));
-
     if ui.access_open {
-        let mut opts = col()
-            .key("workspace-settings-access-listbox")
-            .role("listbox")
-            .label("Folder access")
-            .gap(2.0)
-            .padding(4.0)
-            .mx(16.0)
-            .mb(8.0)
-            .radius(RADII.menu)
-            .fill(p.popover);
-        for (value, label) in [("ask", "Work in this folder"), ("none", "Chat only")] {
-            let selected = (value == "none") == is_chat_only;
-            let mut opt = row()
-                .key(format!("ws-access-opt-{value}"))
-                .role("option")
-                .label(label)
-                .focus_selected(selected)
-                .focusable(true)
-                .focus_default(p)
-                .px(8.0)
-                .py(6.0)
-                .radius(RADII.control)
-                .hover_fill(p.list_hover)
-                .on_press(move |s: &mut H| {
-                    s.ws_ui_mut().access_open = false;
-                    let currently_none = s.ws_permission() == "none";
-                    if (value == "none") != currently_none {
-                        s.ws_set_permission(value);
-                    }
-                })
-                .child(text(label).font(t.small).color(p.text));
-            if selected {
-                opt = opt.fill(p.list_selection);
-            }
-            opts = opts.child(opt);
-        }
-        access_col = access_col.child(opts);
+        let entries = [("ask", "Work in this folder"), ("none", "Chat only")].map(|(value, label)| MenuEntry::Option {
+            item: MenuItem::new(value, label),
+            checked: (value == "none") == is_chat_only,
+        });
+        let handlers = MenuHandlers {
+            select: Rc::new(|s: &mut H, value: &str, _: &mut Tx| {
+                s.ws_ui_mut().access_open = false;
+                s.ws_set_permission(value);
+            }),
+            highlight: Rc::new(|s: &mut H, at| s.ws_ui_mut().menu_highlight = at),
+            dismiss: Box::new(|s: &mut H, _: &mut Tx| s.ws_ui_mut().access_open = false),
+        };
+        access = access.child(
+            // Lines up with the trigger's right edge: the dialog's scroll area clips what leaves it.
+            menu("ws-access-opt", WORKSPACE_ACCESS_KEY, &entries, ui.menu_highlight, handlers, &look.m, p, t)
+                .anchored(WORKSPACE_ACCESS_KEY, Side::Bottom, Align::End, 6.0)
+                .label("Folder access"),
+        );
     }
-    let mut permission_rows = vec![access_col];
+    let mut permission_rows =
+        vec![field("workspace-settings-access-row", "Access", Some(access_desc), access, FieldLayout::Trailing, look)];
     if !is_chat_only && let Some(approvals) = approval_fields {
         permission_rows.push(approvals);
     }
@@ -651,7 +635,7 @@ fn list_header<H: WorkspaceSettingsHost>(
     query_access: fn(&mut H) -> &mut TextEdit,
     show_search: bool,
     more_key: &'static str,
-    more_open: bool,
+    (more_open, highlight): (bool, Option<usize>),
     all_disabled: bool,
     noun: &'static str,
     toggle_more: fn(&mut H),
@@ -690,56 +674,26 @@ fn list_header<H: WorkspaceSettingsHost>(
         .disabled(all_disabled)
         .on_press(move |s: &mut H, _| toggle_more(s))
         .build(p, t);
-    top = top.child(more_btn);
-
-    let mut wrap = col().w_full().child(top);
+    let mut more = col().child(more_btn);
     if more_open && !all_disabled {
-        let menu = col()
-            .key(format!("{more_key}-menu"))
-            .role("menu")
-            .label(format!("More {noun} actions"))
-            .gap(2.0)
-            .padding(4.0)
-            .mb(8.0)
-            .radius(RADII.menu)
-            .fill(p.popover)
-            .child(
-                row()
-                    .key(format!("{more_key}-all-off"))
-                    .role("menuitem")
-                    .label("Turn all off here")
-                    .focusable(true)
-                    .focus_default(p)
-                    .px(10.0)
-                    .py(6.0)
-                    .radius(RADII.control)
-                    .hover_fill(p.list_hover)
-                    .on_press(move |s: &mut H| {
-                        toggle_more(s);
-                        on_all(s, true);
-                    })
-                    .child(text("Turn all off here").font(t.small).color(p.text)),
-            )
-            .child(
-                row()
-                    .key(format!("{more_key}-all-on"))
-                    .role("menuitem")
-                    .label("Turn all on here")
-                    .focusable(true)
-                    .focus_default(p)
-                    .px(10.0)
-                    .py(6.0)
-                    .radius(RADII.control)
-                    .hover_fill(p.list_hover)
-                    .on_press(move |s: &mut H| {
-                        toggle_more(s);
-                        on_all(s, false);
-                    })
-                    .child(text("Turn all on here").font(t.small).color(p.text)),
-            );
-        wrap = wrap.child(menu);
+        let entries = [("all-off", "Turn all off here"), ("all-on", "Turn all on here")]
+            .map(|(value, label)| MenuEntry::Item(MenuItem::new(value, label)));
+        let handlers = MenuHandlers {
+            select: Rc::new(move |s: &mut H, value: &str, _: &mut Tx| {
+                toggle_more(s);
+                on_all(s, value == "all-off");
+            }),
+            highlight: Rc::new(|s: &mut H, at| s.ws_ui_mut().menu_highlight = at),
+            dismiss: Box::new(move |s: &mut H, _: &mut Tx| toggle_more(s)),
+        };
+        more = more.child(
+            menu(&format!("{more_key}-menu"), more_key, &entries, highlight, handlers, &look.m, p, t)
+                .anchored(more_key, Side::Bottom, Align::End, 6.0)
+                .w(224.0)
+                .label(format!("More {noun} actions")),
+        );
     }
-    wrap
+    col().w_full().child(top.child(more))
 }
 
 fn next_message_note(look: &Look) -> El {
@@ -752,7 +706,9 @@ fn next_message_note(look: &Look) -> El {
 }
 
 fn toggle_skills_more(s: &mut dyn WorkspaceSettingsHost) {
-    s.ws_ui_mut().skills_more_open = !s.ws_ui().skills_more_open;
+    let ui = s.ws_ui_mut();
+    ui.skills_more_open = !ui.skills_more_open;
+    ui.menu_highlight = None;
 }
 
 fn set_all_skills(s: &mut dyn WorkspaceSettingsHost, turn_off: bool) {
@@ -809,7 +765,7 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             skills_query_access::<H>,
             all.len() > LIST_SEARCH_THRESHOLD,
             WORKSPACE_SKILLS_MORE_KEY,
-            host.ws_ui().skills_more_open,
+            (host.ws_ui().skills_more_open, host.ws_ui().menu_highlight),
             switchable.is_empty(),
             "skills",
             |host: &mut H| toggle_skills_more(host),
@@ -915,7 +871,9 @@ fn skills_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
 }
 
 fn toggle_connectors_more(s: &mut dyn WorkspaceSettingsHost) {
-    s.ws_ui_mut().connectors_more_open = !s.ws_ui().connectors_more_open;
+    let ui = s.ws_ui_mut();
+    ui.connectors_more_open = !ui.connectors_more_open;
+    ui.menu_highlight = None;
 }
 
 fn set_all_connectors(s: &mut dyn WorkspaceSettingsHost, turn_off: bool) {
@@ -966,7 +924,7 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
             connectors_query_access::<H>,
             rows_all.len() > LIST_SEARCH_THRESHOLD,
             WORKSPACE_CONNECTORS_MORE_KEY,
-            host.ws_ui().connectors_more_open,
+            (host.ws_ui().connectors_more_open, host.ws_ui().menu_highlight),
             switchable_count == 0,
             "connectors",
             |host: &mut H| toggle_connectors_more(host),
@@ -1080,7 +1038,10 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
                             .fill(p.control)
                             .items_center()
                             .justify_center()
-                            .child(icon(&lucide::PLUG, 16.0).color(p.text)),
+                            .child(server.preset_id.as_deref().map_or_else(
+                                || icon(&lucide::PLUG, 16.0).color(p.text),
+                                |preset| crate::mcp::mcp_preset_icon(preset, &name, 16.0, look),
+                            )),
                     )
                     .child(col().grow(1.0).min_w(0.0).gap(2.0).child(title_row).child(note_row))
                     .child(sw),

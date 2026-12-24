@@ -253,7 +253,7 @@ impl DesktopImages {
 const DOCUMENT_ID: u64 = 2;
 
 /// This computer's local time minus UTC at `utc_ms`.
-fn local_offset_ms(utc_ms: i64) -> i64 {
+pub(crate) fn local_offset_ms(utc_ms: i64) -> i64 {
     let zone = aiden_schedule::tz::system_timezone();
     aiden_schedule::tz::utc_offset_secs(&zone, utc_ms.div_euclid(1_000)).map_or(0, |secs| i64::from(secs) * 1_000)
 }

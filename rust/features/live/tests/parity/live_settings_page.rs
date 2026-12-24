@@ -1,5 +1,5 @@
-//! Rust-only: the whole Settings → Aiden Live page (`gemini-live-settings.tsx`), whose React
-//! version has no test of its own.
+//! Rust-only: what each control of Settings → Aiden Live (`gemini-live-settings.tsx`) reports. The
+//! React page's own cases are ported in `aiden-feature-settings`' `gemini_live_settings` module.
 
 use aiden_feature_live::live_guard::LiveGuard;
 use aiden_feature_live::live_preferences::LivePreferencesPatch;
@@ -21,7 +21,16 @@ fn view(s: &PageApp, _cx: &mut Cx<PageApp>) -> El {
     aiden_live_settings_page(
         &s.page,
         |s: &mut PageApp| &mut s.page,
-        |s: &mut PageApp, action| s.actions.push(action),
+        // The host shows what it saved.
+        |s: &mut PageApp, action| {
+            match action {
+                AidenLiveSettingsAction::SetEnabled(on) => s.page.enabled = on,
+                AidenLiveSettingsAction::SetAppControl(on) => s.page.app_control = on,
+                _ => {}
+            }
+            s.actions.push(action);
+        },
+        None,
         &aiden_ui::Motion::new(true),
         &p,
         &t,
@@ -55,7 +64,6 @@ fn each_switch_and_button_reports_its_own_action() {
         h.state().actions,
         [
             AidenLiveSettingsAction::SetChatAccess(false),
-            AidenLiveSettingsAction::TogglePhrases,
             AidenLiveSettingsAction::SetVoiceApprovals(false),
             AidenLiveSettingsAction::SetAppControl(false),
             AidenLiveSettingsAction::RefreshAudio,
@@ -86,12 +94,12 @@ fn turning_live_off_leaves_only_its_own_switch() {
 fn devices_without_a_name_are_numbered_and_a_missing_one_cannot_be_chosen_again() {
     let mut page = AidenLiveSettingsPageState::default();
     page.audio.value = LiveAudioDevices { input: "gone".to_owned(), ..page.audio.value };
-    page.audio.devices = vec![
+    page.audio.devices = Some(vec![
         device("audioinput", "default", "Default"),
         device("audioinput", "mic-a", ""),
         device("audioinput", "mic-b", "Desk microphone"),
         device("audiooutput", "out-a", ""),
-    ];
+    ]);
     let mut h = mount(page);
     let trigger = h.by_role("combobox", "Live input device").expect("the input select");
     assert_eq!(subtree_text(&h, &trigger), "Selected device unavailable");
@@ -118,7 +126,7 @@ fn choosing_a_voice_reports_only_the_voice() {
     let kore = h
         .elements()
         .into_iter()
-        .find(|e| e.role == "menuitemradio" && e.label.as_deref() == Some("Kore · Firm"))
+        .find(|e| e.role == "option" && e.label.as_deref() == Some("Kore · Firm"))
         .map(|info| aiden_rune_test::Node { info })
         .expect("the Kore option");
     h.click_node(&kore);

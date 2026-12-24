@@ -39,7 +39,6 @@ use aiden_pi_ai::ToolCall;
 use aiden_tools::seam::ReplayPolicy;
 
 use crate::codemode::{CodemodeToolOutcome, capture_mcp_script_result};
-
 use crate::cut_off::{CutOffReason, cut_off_continuation_message, kept_cut_off_reply};
 use crate::effects::{
     EffectOwner, EffectState, EffectStore, Lane, OperationState, PrepareEffect, Replay, StartOperation, terminal_digest,
@@ -60,6 +59,7 @@ use crate::ports::{
 use crate::retry::PI_RUNTIME_MAX_ATTEMPTS;
 use crate::session::{ProjectedSession, SessionPort};
 use crate::side_by_side::SideBySideTools;
+mod declared_tools;
 
 /// `MAX_ACCEPTED_QUEUE_MESSAGES`.
 pub const MAX_ACCEPTED_QUEUE_MESSAGES: usize = 32;

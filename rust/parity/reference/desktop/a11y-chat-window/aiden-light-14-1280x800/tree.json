@@ -376,6 +376,64 @@
                               "states": [],
                               "children": [
                                 {
+                                  "role": "region",
+                                  "name": "Get started",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Get started",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Open folder",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Open folder",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Try a Bot",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Try a Bot",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Explore capabilities",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Explore capabilities",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Dismiss get started",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
                                   "role": "generic",
                                   "name": "",
                                   "states": [],

@@ -6,13 +6,12 @@ use std::rc::Rc;
 
 use aiden_json::Value;
 use aiden_theme::generated::RADII;
-use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{radio_dot, switch};
+use aiden_ui::components::controls::switch;
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
-use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::settings::{Chrome, FieldLayout, SettingsDisclosureExtras, settings_disclosure_with};
 use aiden_ui::components::text::{BadgeColor, badge, callout, empty_state};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
@@ -20,11 +19,148 @@ use rune::{El, TextEdit, Tx, col, row, text, text_input};
 use crate::Look;
 use crate::host::SettingsHost;
 use crate::subagents::{
-    AgentApprovalStatus, ApproveWatchdogRequest, INHERIT, RevokeWatchdogRequest, code_well, commit_watchdog,
-    current_subagent_watchdog, effort_options, error_message, host_viewport, mid_run_interval_access, model_options,
-    parse_leading_int, saved_mid_run_interval, subagent_select,
+    AgentApprovalStatus, ApproveWatchdogRequest, INHERIT, RevokeWatchdogRequest, WatchdogGuidanceItem, code_well,
+    commit_watchdog, current_subagent_watchdog, effort_options, error_message, host_viewport, mid_run_interval_access,
+    model_options, parse_leading_int, saved_mid_run_interval, subagent_select,
 };
-use crate::widgets::{field, settings_group_described};
+use crate::widgets::{disclosure_description, field, field_with_hint, info_hint, settings_group};
+
+/// The workspace guidance fold (`SettingsDisclosure title="Workspace WATCHDOG.md guidance"`).
+pub const GUIDANCE_KEY: &str = "watchdog-guidance";
+
+/// `guidanceCounts`: how many files are approved, waiting, changed on disk and invalid.
+#[derive(Clone, Copy, Default)]
+struct GuidanceCounts {
+    approved: usize,
+    waiting: usize,
+    changed: usize,
+    invalid: usize,
+}
+
+impl GuidanceCounts {
+    fn of(items: &[WatchdogGuidanceItem]) -> Self {
+        let mut counts = Self::default();
+        for item in items {
+            match item.status {
+                AgentApprovalStatus::Approved => counts.approved += 1,
+                AgentApprovalStatus::WaitingForApproval => counts.waiting += 1,
+                AgentApprovalStatus::Changed => counts.changed += 1,
+                AgentApprovalStatus::Invalid => counts.invalid += 1,
+            }
+        }
+        counts
+    }
+
+    fn attention(self) -> usize {
+        self.waiting + self.changed + self.invalid
+    }
+
+    /// `guidanceSummary`.
+    fn summary(self) -> String {
+        if self.approved + self.attention() == 0 {
+            return "No workspace files found".to_owned();
+        }
+        let mut parts = Vec::new();
+        if self.approved > 0 {
+            parts.push(format!("{} approved", self.approved));
+        }
+        match self.waiting {
+            0 => {}
+            1 => parts.push("1 needs approval".to_owned()),
+            n => parts.push(format!("{n} need approval")),
+        }
+        if self.changed > 0 {
+            parts.push(format!("{} changed on disk", self.changed));
+        }
+        if self.invalid > 0 {
+            parts.push(format!("{} invalid", self.invalid));
+        }
+        parts.join(" · ")
+    }
+
+    /// `guidanceBadge`: named after the one file that needs attention, else their count.
+    fn badge(self) -> Option<(String, BadgeColor)> {
+        let color = if self.invalid > 0 { BadgeColor::Red } else { BadgeColor::Warning };
+        let label = match self.attention() {
+            0 => return None,
+            1 if self.changed == 1 => "Changed on disk".to_owned(),
+            1 if self.invalid == 1 => "Invalid".to_owned(),
+            1 => "Needs approval".to_owned(),
+            n => format!("{n} need review"),
+        };
+        Some((label, color))
+    }
+}
+
+/// `WatchdogGuidanceRow`.
+fn guidance_row<H: SettingsHost + 'static>(item: &WatchdogGuidanceItem, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let (b_color, b_label) = match item.status {
+        AgentApprovalStatus::Approved => (BadgeColor::Green, "Approved"),
+        AgentApprovalStatus::WaitingForApproval => (BadgeColor::Warning, "Needs approval"),
+        AgentApprovalStatus::Changed => (BadgeColor::Warning, "Changed on disk"),
+        AgentApprovalStatus::Invalid => (BadgeColor::Red, "Invalid"),
+    };
+    let mut controls = row().items_center().gap(8.0).child(badge(b_label, b_color, false, p, t));
+    if item.status == AgentApprovalStatus::Approved {
+        let req = RevokeWatchdogRequest {
+            workspace_id: item.workspace_id.clone(),
+            relative_path: item.relative_path.clone(),
+            digest: item.digest.clone(),
+        };
+        let ws_name = item.workspace_name.clone();
+        let rel = item.relative_path.clone();
+        controls = controls.child(
+            Button::new(format!("watchdog-revoke-{}", item.id), "Revoke")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .on_press(move |h: &mut H, _tx: &mut Tx| match h.subagent_watchdog_revoke(req.clone()) {
+                    Ok(()) => h.toast_success(&format!("Revoked {rel} for {ws_name}."), None),
+                    Err(err) => h.toast_error(&error_message(&err, "Could not revoke WATCHDOG.md."), None),
+                })
+                .build(p, t),
+        );
+    } else if item.status != AgentApprovalStatus::Invalid && item.digest.is_some() {
+        let review_id = item.id.clone();
+        let btn_label = if item.status == AgentApprovalStatus::Changed { "Review update" } else { "Inspect & approve" };
+        controls = controls.child(
+            Button::new(format!("watchdog-inspect-{}", item.id), btn_label)
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .on_press(move |h: &mut H, _tx: &mut Tx| {
+                    h.settings_ui_mut().subagents.reviewing_watchdog_id = Some(review_id.clone());
+                })
+                .build(p, t),
+        );
+    }
+    field(
+        &format!("watchdog-guidance-{}", item.id),
+        &format!("{} · {}", item.workspace_name, item.relative_path),
+        Some(item.error.as_deref().unwrap_or(match item.status {
+            AgentApprovalStatus::Approved => "Digest verified. Injected into watchdog reviews for this workspace.",
+            AgentApprovalStatus::Changed => {
+                "File changed since approval. Ignored until you approve the updated digest."
+            }
+            AgentApprovalStatus::Invalid => "Invalid WATCHDOG.md. Ignored by watchdog runs until the file is fixed.",
+            AgentApprovalStatus::WaitingForApproval => {
+                "Ignored by watchdog runs until you inspect and approve its exact SHA-256 digest."
+            }
+        })),
+        controls,
+        FieldLayout::Trailing,
+        look,
+    )
+}
+
+/// The guidance group opens by itself while the watchdog is on or a file needs a look.
+fn opens_guidance(watchdog_enabled: bool, counts: GuidanceCounts) -> bool {
+    watchdog_enabled || counts.attention() > 0
+}
+
+pub(crate) fn guidance_opens(host: &dyn SettingsHost) -> bool {
+    let enabled = current_subagent_watchdog(host).get("enabled").and_then(Value::as_bool) == Some(true);
+    opens_guidance(enabled, GuidanceCounts::of(&host.subagent_watchdog_guidance_list().items))
+}
 
 /// Tab 3: Settings → Subagents → Watchdog & Verification.
 pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
@@ -39,9 +175,9 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         if current.get("cadence").and_then(Value::as_str) == Some("mid_run") { "mid_run" } else { "boundary" };
     let fail_closed = current.get("failClosedOnError").and_then(Value::as_bool) == Some(true);
 
-    let mut page = col().key("subagent-watchdog-page").w_full().gap(24.0);
+    let mut page = col().key("subagent-watchdog-page").w_full();
     if let Some(err) = &ui.watchdog_error {
-        page = page.child(callout(err, None, Some(Tone::Red), p, t));
+        page = page.child(callout(err, None, Some(Tone::Red), p, t).mb(28.0));
     }
     if !guidance.enabled {
         page = page.child(callout(
@@ -50,7 +186,8 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             Some(Tone::Warning),
             p,
             t,
-        ));
+        )
+        .mb(28.0));
     }
     if let Some(err) = &guidance.trust_store_error {
         page = page.child(callout(
@@ -59,18 +196,26 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             Some(Tone::Red),
             p,
             t,
-        ));
+        )
+        .mb(28.0));
     }
 
     // 1. Deterministic verification
-    page = page.child(settings_group_described(
+    let deterministic_hint = info_hint(
+        host,
+        "watchdog-deterministic-hint",
+        "deterministic verification",
+        "Runs locally with zero model calls before subagent acceptance.",
+        look,
+    );
+    page = page.child(settings_group(
         "watchdog-deterministic",
         "Deterministic verification",
-        "Runs locally with zero model calls before subagent acceptance.",
+        Some(deterministic_hint),
         vec![field(
             "watchdog-lsp-prepass",
             "Workspace LSP pre-pass",
-            Some("In Full-permission chats, check TypeScript and JavaScript edits by implementers with the local language server and block newly introduced errors (baseline errors are ignored)."),
+            Some("Checks TypeScript and JavaScript edits with the local language server in Full-permission chats, blocking new errors."),
             switch(
                 "watchdog-lsp-switch",
                 "Workspace LSP pre-pass",
@@ -98,7 +243,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "watchdog-enable",
         "Enable second-model watchdog",
         Some(
-            "Off by default. When enabled, runs a bounded tool-free JSON review in an isolated process (30\u{a0}s cap, up to 4 reviews per run).",
+            "Off by default. Runs a bounded tool-free review of subagent edits in an isolated process (30 s cap, up to 4 reviews per run), for workspace subagents only. It never approves or bypasses human tool approvals.",
         ),
         switch(
             "watchdog-enable-switch",
@@ -133,7 +278,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         wd_rows.push(field(
             "watchdog-model",
             "Watchdog model",
-            Some("Connected non-ACP model used for watchdog reviews. Uses only your locally configured providers."),
+            Some("Local connected non-ACP model used for watchdog reviews."),
             subagent_select(
                 host,
                 "watchdog-model-select",
@@ -181,71 +326,40 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             look,
         ));
 
-        let cadence_card = |value: &'static str, title: &'static str, desc: &'static str, selected: bool| {
-            row()
-                .key(format!("watchdog-cadence-{value}"))
-                .role("radio")
-                .label(title)
-                .checked(selected)
-                .focusable(true)
-                .focus_default(p)
-                .w_full()
-                .items_start()
-                .gap(12.0)
-                .px(12.0)
-                .py(10.0)
-                .radius(RADII.control)
-                .fill(if selected { p.control } else { p.well })
-                .hover_fill(p.control)
-                .on_press(move |h: &mut H| {
-                    let mut next = current_subagent_watchdog(h);
-                    next.insert("cadence", Value::from(value));
-                    commit_watchdog(
-                        h,
-                        next,
-                        if value == "mid_run" {
-                            "Watchdog cadence set to mid-run and completion."
-                        } else {
-                            "Watchdog cadence set to completion boundary only."
-                        },
-                    );
-                })
-                .child(radio_dot(selected, p))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(text(title).font(t.small_strong).color(p.text))
-                        .child(text(desc).font(t.mini).color(p.text2).wrap()),
-                )
-        };
         wd_rows.push(
             col()
-                .role("radiogroup")
-                .label("Review cadence")
                 .w_full()
                 .px(16.0)
                 .py(12.0)
                 .gap(8.0)
                 .child(text("Review cadence").font(t.small_strong).color(p.text))
-                .child(
-                    text("Choose whether the watchdog reviews only when a subagent finishes or also checks periodically during long runs.")
-                        .font(t.small)
-                        .color(p.text2)
-                        .wrap(),
-                )
-                .child(cadence_card(
-                    "boundary",
-                    "Completion boundary only",
-                    "Reviews once after a subagent completes when repository changes occurred.",
-                    cadence != "mid_run",
-                ))
-                .child(cadence_card(
-                    "mid_run",
-                    "Mid-run and completion",
-                    "Checks periodically after committed file edits or shell commands and steers if blockers appear (halts after 2 consecutive blockers).",
-                    cadence == "mid_run",
+                .child(text("Choose when the watchdog reviews subagent work.").font(t.small).color(p.text2).wrap())
+                .child(crate::approvals::choice_cards(
+                    ("watchdog-cadence", "Review cadence"),
+                    &[
+                        (
+                            "boundary",
+                            "Completion boundary only",
+                            "Reviews once after a subagent finishes with repository changes.",
+                        ),
+                        (
+                            "mid_run",
+                            "Mid-run and completion",
+                            "Checks periodically after committed edits or shell calls and halts after 2 consecutive blockers.",
+                        ),
+                    ],
+                    if cadence == "mid_run" { "mid_run" } else { "boundary" },
+                    |h: &mut H, value: &str| {
+                        let mut next = current_subagent_watchdog(h);
+                        next.insert("cadence", Value::from(value));
+                        let summary = if value == "mid_run" {
+                            "Watchdog cadence set to mid-run and completion."
+                        } else {
+                            "Watchdog cadence set to completion boundary only."
+                        };
+                        commit_watchdog(h, next, summary);
+                    },
+                    look,
                 )),
         );
 
@@ -286,7 +400,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             wd_rows.push(field(
                 "watchdog-mid-run-interval",
                 "Mid-run interval (committed tool calls)",
-                Some("Run a mid-run check after every N committed file writes or shell calls (1–64, default 8)."),
+                Some("Check after every N committed file writes or shell calls (1–64, default 8)."),
                 text_input(&interval_draft, t.small)
                     .on_edit(mid_run_interval_access::<H>)
                     .key("watchdog-mid-run-interval-input")
@@ -311,10 +425,18 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             ));
         }
 
-        wd_rows.push(field(
+        let fail_closed_hint = info_hint(
+            host,
+            "watchdog-fail-closed-hint",
+            "fail-closed behavior",
+            "Blocks subagent acceptance when the watchdog provider times out or fails; deterministic LSP and acceptance checks still run.",
+            look,
+        );
+        wd_rows.push(field_with_hint(
             "watchdog-fail-closed",
             "Fail closed if watchdog is unavailable",
-            Some("Off by default: a provider timeout or outage falls back to deterministic LSP and acceptance checks with an unavailable badge. Turn on to reject acceptance instead."),
+            Some("Off by default. When off, provider outages fall back to deterministic LSP and acceptance checks with an unavailable badge. Turn on to reject subagent acceptance until the watchdog responds."),
+            Some(fail_closed_hint),
             switch(
                 "watchdog-fail-closed-switch",
                 "Fail closed if watchdog is unavailable",
@@ -340,95 +462,84 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         ));
     }
 
-    page = page.child(settings_group_described(
+    let second_model_hint = info_hint(
+        host,
+        "watchdog-second-model-hint",
+        "second-model watchdog",
+        "Runs a tool-free review for workspace subagents only, never Bots or nested subagents. It never approves or bypasses human tool approvals.",
+        look,
+    );
+    page = page.child(settings_group(
         "watchdog-second-model",
         "Second-model subagent watchdog",
-        "Optional, tool-free review of subagent edits against their task. Runs for workspace subagents only (never Bots or nested depth-2 children) and never approves or bypasses human tool approvals.",
+        Some(second_model_hint),
         wd_rows,
         look,
     ));
 
-    // 3. Trusted workspace WATCHDOG.md guidance
-    let guidance_rows = if guidance.items.is_empty() {
-        vec![empty_state(
+    // 3. Workspace WATCHDOG.md guidance: files needing review in the fold, approved ones below it.
+    let counts = GuidanceCounts::of(&guidance.items);
+    let (approved, review): (Vec<_>, Vec<_>) =
+        guidance.items.iter().partition(|item| item.status == AgentApprovalStatus::Approved);
+    let guidance_body = if guidance.items.is_empty() {
+        col().w_full().child(empty_state(
             "No workspace WATCHDOG.md files found",
             Some("Add .aiden/WATCHDOG.md in a workspace to define project-specific watchdog rules. Every file requires digest-pinned approval before injection.".to_owned()),
             None,
-            true,
+            false,
             p,
             t,
-        )]
+        ))
+    } else if review.is_empty() {
+        col()
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .child(text("All workspace WATCHDOG.md files are approved.").font(t.small).color(p.text2).wrap())
     } else {
-        guidance
-            .items
-            .iter()
-            .map(|item| {
-                let (b_color, b_label) = match item.status {
-                    AgentApprovalStatus::Approved => (BadgeColor::Green, "Approved"),
-                    AgentApprovalStatus::WaitingForApproval => (BadgeColor::Warning, "Needs approval"),
-                    AgentApprovalStatus::Changed => (BadgeColor::Warning, "Changed on disk"),
-                    AgentApprovalStatus::Invalid => (BadgeColor::Red, "Invalid"),
-                };
-                let mut controls = row().items_center().gap(8.0).child(badge(b_label, b_color, false, p, t));
-                if item.status == AgentApprovalStatus::Approved {
-                    let req = RevokeWatchdogRequest {
-                        workspace_id: item.workspace_id.clone(),
-                        relative_path: item.relative_path.clone(),
-                        digest: item.digest.clone(),
-                    };
-                    let ws_name = item.workspace_name.clone();
-                    let rel = item.relative_path.clone();
-                    controls = controls.child(
-                        Button::new(format!("watchdog-revoke-{}", item.id), "Revoke")
-                            .variant(Variant::Transparent)
-                            .size(Size::Small)
-                            .on_press(move |h: &mut H, _tx: &mut Tx| match h.subagent_watchdog_revoke(req.clone()) {
-                                Ok(()) => h.toast_success(&format!("Revoked {rel} for {ws_name}."), None),
-                                Err(err) => h.toast_error(&error_message(&err, "Could not revoke WATCHDOG.md."), None),
-                            })
-                            .build(p, t),
-                    );
-                } else if item.status != AgentApprovalStatus::Invalid && item.digest.is_some() {
-                    let review_id = item.id.clone();
-                    let btn_label =
-                        if item.status == AgentApprovalStatus::Changed { "Review update" } else { "Inspect & approve" };
-                    controls = controls.child(
-                        Button::new(format!("watchdog-inspect-{}", item.id), btn_label)
-                            .variant(Variant::Filled)
-                            .size(Size::Small)
-                            .on_press(move |h: &mut H, _tx: &mut Tx| {
-                                h.settings_ui_mut().subagents.reviewing_watchdog_id = Some(review_id.clone());
-                            })
-                            .build(p, t),
-                    );
-                }
-                field(
-                    &format!("watchdog-guidance-{}", item.id),
-                    &format!("{} · {}", item.workspace_name, item.relative_path),
-                    Some(item.error.as_deref().unwrap_or(match item.status {
-                        AgentApprovalStatus::Approved => {
-                            "Digest verified. Injected into watchdog reviews for this workspace."
-                        }
-                        AgentApprovalStatus::Changed => {
-                            "File changed since approval. Ignored until you approve the updated digest."
-                        }
-                        _ => "Ignored by watchdog runs until you inspect and approve its exact SHA-256 digest.",
-                    })),
-                    controls,
-                    FieldLayout::Trailing,
-                    look,
-                )
-            })
-            .collect()
+        col().w_full().children(review.into_iter().map(|item| guidance_row::<H>(item, look)))
     };
-
-    page = page.child(settings_group_described(
-        "watchdog-guidance",
-        "Trusted workspace WATCHDOG.md guidance",
-        "Optional repository checklist (.aiden/WATCHDOG.md or WATCHDOG.md, up to 16 KiB). Ignored until you inspect and approve its exact SHA-256 digest.",
-        guidance_rows,
+    let digest_hint = info_hint(
+        host,
+        "watchdog-digest-hint",
+        "WATCHDOG.md digest approval",
+        "Approval pins this exact SHA-256 digest in your profile trust store; any edit on disk invalidates it until you review it again.",
         look,
+    );
+    let guidance_summary = counts.summary();
+    let guidance_badge = counts.badge();
+    let default_open = opens_guidance(watchdog_enabled, counts);
+    page = page.child(settings_disclosure_with(
+        GUIDANCE_KEY,
+        "Workspace WATCHDOG.md guidance",
+        Some(&guidance_summary),
+        guidance_badge.as_ref().map(|(label, color)| (label.as_str(), *color)),
+        SettingsDisclosureExtras {
+            description: Some(disclosure_description(
+                "Optional repository checklist per workspace (.aiden/WATCHDOG.md or WATCHDOG.md, up to 16 KiB). Files stay ignored until you inspect and approve their exact SHA-256 digest.",
+                Some(digest_hint),
+                look,
+            )),
+            ..SettingsDisclosureExtras::default()
+        },
+        ui.guidance_fold.is_open(default_open, false),
+        guidance_body,
+        move |h: &mut H| {
+            h.settings_ui_mut().subagents.guidance_fold.toggle(default_open, false);
+        },
+        Chrome::Settings,
+        p,
+        t,
     ));
+    if !approved.is_empty() {
+        page = page.child(settings_group(
+            "watchdog-approved-guidance",
+            "Approved WATCHDOG.md guidance",
+            None,
+            approved.into_iter().map(|item| guidance_row::<H>(item, look)).collect(),
+            look,
+        ));
+    }
 
     if let Some(review_id) = &ui.reviewing_watchdog_id
         && let Some(item) = guidance.items.iter().find(|i| &i.id == review_id)
@@ -463,12 +574,15 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| {
                     h.settings_ui_mut().subagents.reviewing_watchdog_id = None;
                 }),
-                on_confirm: Box::new(move |h: &mut H, _tx: &mut Tx| match h.subagent_watchdog_approve(req.clone()) {
-                    Ok(()) => {
-                        h.settings_ui_mut().subagents.reviewing_watchdog_id = None;
-                        h.toast_success(&format!("Approved {rel} for {ws_name}."), None);
+                on_confirm: Box::new(move |h: &mut H, _tx: &mut Tx| {
+                    crate::subagents::folds::keep_open(h);
+                    match h.subagent_watchdog_approve(req.clone()) {
+                        Ok(()) => {
+                            h.settings_ui_mut().subagents.reviewing_watchdog_id = None;
+                            h.toast_success(&format!("Approved {rel} for {ws_name}."), None);
+                        }
+                        Err(err) => h.toast_error(&error_message(&err, "Could not approve WATCHDOG.md."), None),
                     }
-                    Err(err) => h.toast_error(&error_message(&err, "Could not approve WATCHDOG.md."), None),
                 }),
             },
             &wd_state,

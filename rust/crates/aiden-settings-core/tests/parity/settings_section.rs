@@ -69,7 +69,7 @@ fn bot_computers_only_on_apple_silicon() {
     assert!(!ids(&caps(true, true, false, true, true)).contains(&S::BotComputers));
     assert!(ids(&caps(true, true, true, true, true)).contains(&S::BotComputers));
     let d = destination(S::BotComputers);
-    for term in ["virtual machine", "vm", "lume", "macos", "bot computer"] {
+    for term in ["virtual machine", "vm", "lume", "linux", "debian", "bot computer"] {
         assert!(destination_matches(d, term, ""), "{term}");
     }
     assert_eq!(parse_settings_section("botComputers"), Some(S::BotComputers));
@@ -471,4 +471,80 @@ fn experiments_section_and_palette_title() {
     assert_eq!(page_for(S::Experiments).id, SettingsPageId::Experiments);
     assert_eq!(settings_palette_title(S::Bots), "Bot messaging");
     assert_eq!(settings_tab_label(S::Bots), "Bots");
+}
+
+/// rust-only: settings search keeps the load, chats and reads terms from the shared descriptions
+#[test]
+fn settings_search_keeps_the_load_chats_and_reads_terms() {
+    assert!(search_ids("load").contains(&S::Skills));
+    assert!(search_ids("chats").contains(&S::Skills));
+    assert!(search_ids("reads").contains(&S::Websearch));
+}
+
+/// rust-only: SETTINGS_PAGES consolidates all 32 sections into 12 pages across 4 groups
+#[test]
+fn settings_pages_consolidate_32_sections_into_12_pages_across_4_groups() {
+    assert_eq!(
+        SETTINGS_GROUPS.map(SettingsGroup::title),
+        ["Models & AI", "Tools & Extensions", "Automation & Devices", "App"]
+    );
+    assert_eq!(SETTINGS_PAGES.len(), 12);
+    assert_eq!(SETTINGS_SECTIONS.len(), 32);
+    for group in SETTINGS_GROUPS {
+        assert!(SETTINGS_PAGES.iter().any(|page| page.group == group), "{}", group.title());
+    }
+}
+
+/// rust-only: Bots lives under Automation & Devices, collapses to Bots on Linux, and hides when Bots are off
+#[test]
+fn bots_words_find_bots_and_none_of_it_shows_when_bots_are_off() {
+    for term in ["experimental", "turn cards"] {
+        assert_eq!(search_sidebar(term, &LINUX), [(SettingsPageId::Experiments, S::Experiments)], "{term}");
+    }
+    assert!(search_sidebar("chat bubbles", &LINUX).contains(&(SettingsPageId::Experiments, S::Experiments)));
+    assert_eq!(search_sidebar("bot messaging", &APPLE_SILICON), [(SettingsPageId::DevicesBots, S::Bots)]);
+    assert_eq!(search_sidebar("bot bubbles", &APPLE_SILICON), [(SettingsPageId::DevicesBots, S::BotBubbles)]);
+    assert!(search_sidebar("bot computers", &APPLE_SILICON).contains(&(SettingsPageId::DevicesBots, S::BotComputers)));
+
+    let no_bots = SettingsCapabilities { bots: Some(false), ..LINUX };
+    let apple_no_bots = SettingsCapabilities { bots: Some(false), ..APPLE_SILICON };
+    for id in [S::Bots, S::BotBubbles, S::BotComputers] {
+        assert!(!ids(&no_bots).contains(&id), "{id:?}");
+        assert_eq!(resolve_settings_section(Some(id), &no_bots), S::Providers, "{id:?}");
+        assert_eq!(resolve_settings_section(Some(id), &apple_no_bots), S::ComputerUse, "{id:?}");
+    }
+    assert!(!joined(&assistant_settings_pages(&no_bots)).contains("Bot"));
+}
+
+/// rust-only: matchingSettingsSections returns all matching tabs and anchors in priority order
+#[test]
+fn matching_settings_sections_returns_every_match_in_priority_order() {
+    let matching = |caps: &SettingsCapabilities, id: SettingsPageId, query: &str| {
+        matching_settings_sections(&page_of(caps, id).unwrap(), query, &no_description)
+    };
+    use SettingsPageId as P;
+    for (id, query, expected) in [
+        (P::Connections, "connect", vec![S::RemoteAccess, S::OtherApps, S::PeerHosts]),
+        (P::Connections, "other devices", vec![S::PeerHosts]),
+        (P::Connections, "", vec![S::RemoteAccess]),
+        (P::Approvals, "controls", vec![S::AppControls]),
+        (page_for(S::Providers).id, "providers", vec![S::Providers, S::AgentSlider, S::Limits]),
+        (P::DevicesBots, "bot", vec![S::Bots, S::BotComputers, S::BotBubbles, S::ComputerUse, S::Simulator]),
+        (P::DevicesBots, "computers", vec![S::BotComputers]),
+        (page_for(S::Mcp).id, "connect", vec![S::Mcp, S::Skills, S::Hooks]),
+        (P::Preferences, "open links", vec![S::Links]),
+    ] {
+        assert_eq!(matching(&APPLE_SILICON, id, query), expected, "{id:?} ({query})");
+    }
+    assert!(matching(&INTEL_MAC, P::DevicesBots, "lume").is_empty(), "a hidden tab never matches");
+    for query in ["", "bot", "connect", "open links", "chat controls", "voice & speech"] {
+        for page in available_settings_pages(&APPLE_SILICON) {
+            assert_eq!(
+                first_matching_settings_section(&page, query, &no_description),
+                matching_settings_sections(&page, query, &no_description).first().copied(),
+                "{:?} ({query})",
+                page.id
+            );
+        }
+    }
 }

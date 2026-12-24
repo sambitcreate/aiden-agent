@@ -46,7 +46,7 @@ Neighbouring specs and where the line falls:
 | Approval rules | `approval-rules/*`, `tool-approval-rules.ts` | Always-allow / ask / block rules |
 | Auto judge | `approval-judge/judge.ts`, `model-complete.ts` | Only steps 6 and 8 |
 | Tool assembly | `tools.ts`, `agent-tool-assembly.ts`, `chat-turn-tool-policy.ts` | Mode allowlists |
-| On-demand tools | `on-demand-tools.ts` (`load_tools`, `ON_DEMAND_TOOL_NAMES` :26-), `docs/tool-loading.md` | |
+| On-demand tools | `on-demand-tools.ts` (`load_tools`, `ON_DEMAND_TOOL_NAMES` :26-), `docs/tool-loading.md` | `aiden-chat-orchestration` `prompt/on_demand.rs` (list, `load_tools`) and `prompt/on_demand_turn.rs` (what each step declares, the saved record); Bot turns declare every tool |
 | Built-in coding tools | `coding-tools.ts` (2,206): `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `run_command`; limits :43-68; `APPROVAL_TOOL_NAMES` :72; `summarizeToolCall` :670; `RUN_COMMAND_DESCRIPTION_GUIDANCE` :2022 | `coding-tool-matcher.ts`, `coding-tool-glob-worker.ts`, `bounded-shell-command.ts`, `model-file-policy.ts` |
 | Web tools | `web-fetch*.ts`, `public-only-fetch.ts`, `web-extract-core.ts`, `web-page-text.ts`; `web-search*.ts` (20+ adapters) | |
 | Everyday extensions | `ask-user-question-*`, `rpiv-todo/`, `rpiv-btw/`, `advisor-*`, `display-image-extension.ts`, `context-pressure-tools.ts` | |
