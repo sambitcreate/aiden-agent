@@ -386,6 +386,13 @@ impl TriageTimer for SystemTriageTimer {
     }
 }
 
+impl Drop for SystemTriageTimer {
+    /// Nothing can clear or want these timers any more: their threads end without firing.
+    fn drop(&mut self) {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+}
+
 /// `ChatTriageStoreOptions`.
 #[derive(Default, Clone)]
 pub struct ChatTriageStoreOptions {
@@ -888,6 +895,9 @@ mod tests {
         drop(fired);
         assert_eq!(fires.recv_timeout(Duration::from_secs(10)), Ok("quick"));
         // Neither the long timer nor the cleared one fires early.
-        assert!(fires.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(fires.recv_timeout(Duration::from_millis(300)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        // Its thread ends with the timer, well before the minute is up, and without firing.
+        drop(timer);
+        assert_eq!(fires.recv_timeout(Duration::from_secs(10)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
     }
 }

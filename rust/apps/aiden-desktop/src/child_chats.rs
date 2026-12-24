@@ -677,6 +677,13 @@ impl DesktopChildChats {
         *self.deletions.lock().unwrap_or_else(PoisonError::into_inner) = Some(subscription);
     }
 
+    /// Lets go of the runtime [`Self::attach_runtime`] was given, and of the chat store's listener
+    /// (`crate::quit`).
+    pub fn detach(&self) {
+        drop(self.deletions.lock().unwrap_or_else(PoisonError::into_inner).take());
+        drop(self.rt_handle.lock().unwrap_or_else(PoisonError::into_inner).take());
+    }
+
     /// `deleteChatLinks(chatId)` for every linked chat that is no longer in the chat store.
     async fn forget_deleted_chats(&self) {
         let mut gone: Vec<String> = Vec::new();

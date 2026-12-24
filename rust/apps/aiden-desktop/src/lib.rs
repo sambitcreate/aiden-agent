@@ -85,6 +85,7 @@ pub mod remote_chat;
 pub use providers::onboarding;
 pub mod quick_chat;
 pub mod quick_view;
+pub mod quit;
 pub mod read_marks;
 pub mod remote_access;
 pub mod remote_api;

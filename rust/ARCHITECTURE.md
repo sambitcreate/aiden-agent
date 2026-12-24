@@ -91,6 +91,42 @@ goes through `KernelHost`, which copies the handler out before calling it.
 - Every feature is an explicit machine (`enum State`, `enum Event`, `step`); no hidden state in
   view closures. Time and ids come from `aiden-core` seams (`Clock`, `IdSource`, `EnvSnapshot`).
 
+### Quitting
+
+`Drop for App` runs main's quit steps in order (`kernel_features/teardown.rs`), then
+`apps/aiden-desktop/src/quit/mod.rs` takes the services apart, last of all: it ends the background
+runtime, unties the parts that hold each other, closes the SQLite stores and stops the worker
+threads. Rules that keep a closed app from leaving anything open:
+
+- A service that is given a part built after it, which reaches back to it, holds that part in a
+  `quit::LateSlot` or a `Weak`, never in a `OnceLock`, and the slot is cleared in `quit::release`.
+- A finished turn keeps nothing alive: a tool that needs its own turn's harness holds a
+  `WeakRuntimeHarness`, and a helper's tools and listener reach its session through a slot that its
+  run empties when it ends.
+- A Bot's tool registry owns the extension installed in it, so the extension and the execution
+  service hold the registry and the conversation weakly.
+- Dropping an unsubscribe closure does not unsubscribe; whoever keeps one calls it.
+- A listener that uses the service it listens to holds it weakly, and a process-wide table holds
+  parts of an app weakly: neither may be the last thing that keeps a closed app's services.
+- A card waiting for an answer and the window that shows it hold each other, so closing the app
+  invalidates its window owner.
+- `quit::release` also runs after a crash in tests, where no service was shut down first, so it may
+  not rely on the quit steps before it or on an entered tokio runtime.
+- A socket's handlers hold the socket weakly, and closing it drops its stream: `shutdown()` alone
+  keeps the descriptor.
+- What a helper reports is queued for the run store when it is published, not when the window
+  handles the event, because a closing app handles no more events.
+- Every wait in the quit has main's budget (`main/shutdown-budgets.ts`). Work that can hang in a file
+  or a lock runs on its own thread, which is left behind when the budget is spent. The last subagent
+  flush and the store's close share one 3 s budget. The hard ceiling adds up every step, the release
+  (8 s) and 5 s of slack, so a new wait belongs in a step's budget or in `quit::RELEASE_BUDGET`.
+- A kept `tokio::runtime::Handle` keeps that runtime's kqueue and socket descriptors open after the
+  runtime itself is dropped.
+
+macOS cannot start a process once a descriptor number passes `OPEN_MAX` (10,240), whatever
+`ulimit -n` says, so a leak shows up as "Bad file descriptor" in an unrelated place. The `open_files`
+end-to-end tests count descriptors and threads over many launches.
+
 ### One rustls provider: ring
 
 `rustls`, `tokio-rustls` and `rcgen` are declared with `default-features = false` plus their

@@ -5181,9 +5181,9 @@ impl SessionBotLiveProjection {
                     }
                 }
                 let maybe_feed = core_unsub.feeds.lock().unwrap_or_else(|e| e.into_inner()).get(&bot_id_owned).cloned();
-                if let Some(live) = maybe_feed {
+                if let (Some(live), Ok(runtime)) = (maybe_feed, tokio::runtime::Handle::try_current()) {
                     let core = Arc::clone(&core_unsub);
-                    tokio::spawn(async move {
+                    runtime.spawn(async move {
                         core.close_if_unwatched(&live).await;
                     });
                 }
@@ -5465,6 +5465,14 @@ impl SessionBotLiveProjection {
         })
     }
 
+    /// Lets go of every feed without waiting for its session, as a crash would.
+    pub fn abandon(&self) {
+        for (_, feed) in std::mem::take(&mut *self.core.feeds.lock().unwrap_or_else(|e| e.into_inner())) {
+            feed.inner.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+            feed.classifier.close();
+        }
+    }
+
     /// Close one Bot's feed (or all feeds when `bot_id` is `None`).
     pub async fn close(&self, bot_id: Option<&str>) {
         let targets: Vec<Arc<Feed>> = {
@@ -5490,16 +5498,8 @@ impl SessionBotLiveProjection {
                 last_seq.remove(&key);
             }
         }
-        {
-            let mut obs = self.core.run_observers.lock().unwrap_or_else(|e| e.into_inner());
-            let keys: Vec<String> = obs.keys().cloned().collect();
-            for key in keys {
-                if bot_id.is_some_and(|id| id != key) {
-                    continue;
-                }
-                obs.remove(&key);
-            }
-        }
+        let closing = |key: &String| bot_id.is_none_or(|id| id == key);
+        self.core.run_observers.lock().unwrap_or_else(|e| e.into_inner()).retain(|key, _| !closing(key));
         for feed in targets {
             self.core.stop_feed(&feed).await;
         }

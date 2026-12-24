@@ -297,6 +297,17 @@ impl std::fmt::Debug for UsageLimitGate {
     }
 }
 
+/// A [`UsageLimitGate`] that does not keep it alive, for what the gate itself holds.
+#[derive(Clone)]
+pub struct WeakUsageLimitGate(Weak<Inner>);
+
+impl WeakUsageLimitGate {
+    /// The gate, while something still holds it.
+    pub fn upgrade(&self) -> Option<UsageLimitGate> {
+        self.0.upgrade().map(UsageLimitGate)
+    }
+}
+
 /// Removes an `on_change` listener when called.
 pub struct Unsubscribe(Weak<Inner>, u64);
 
@@ -573,6 +584,12 @@ impl UsageLimitGate {
     /// The limit held on `key`.
     pub fn entry(&self, key: &str) -> Option<UsageLimitEntry> {
         lock(&self.0.state).entries.get(key).cloned()
+    }
+
+    /// This gate for a listener of its own: a listener that held the gate would keep both, and the
+    /// timer thread behind them, until the process ends.
+    pub fn downgrade(&self) -> WeakUsageLimitGate {
+        WeakUsageLimitGate(Arc::downgrade(&self.0))
     }
 
     /// Calls `listener` after each change.

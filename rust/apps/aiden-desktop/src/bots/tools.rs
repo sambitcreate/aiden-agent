@@ -234,7 +234,10 @@ use super::issues::desktop_issue_service;
 use super::learning::BotLearning;
 use super::routine_events::host_for_profile;
 use crate::bot_computers::DesktopBotComputers;
+use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
+
+mod closing;
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -560,7 +563,9 @@ impl BackgroundTimerRegistry {
         }
     }
 
+    /// Stops every timer and lets go of the runtime they ran on.
     fn clear(&self) {
+        drop(locked(&self.handle).take());
         locked(&self.intervals).clear();
         for (_, abort) in locked(&self.interval_aborts).drain() {
             abort.abort();
@@ -1447,6 +1452,8 @@ pub struct DesktopBotServices {
     pub plan_lifecycle: Arc<BotPlanLifecycle>,
     pub execution_issues: Arc<BotExecutionIssues>,
     pub run_watchdog: Arc<BotRunWatchdog>,
+    /// The issue service's way to the watchdog, which reports to it. Emptied on quit.
+    watchdog_slot: Arc<LateSlot<Arc<BotRunWatchdog>>>,
     pub message_ledger: Arc<dyn BotMessageLedger>,
     pub message_lifecycle: Arc<BotMessageLifecycle>,
     pub settings_changes: Arc<BotSettingsChangeService>,
@@ -1505,8 +1512,8 @@ pub struct DesktopBotServices {
     workspace_chat_cards: Arc<Mutex<HashMap<String, Arc<BotChatStartCards>>>>,
     watched_skill_files: Mutex<Vec<PathBuf>>,
     attention_stop: Mutex<Option<BotAttentionStop>>,
-    _handoff_unsub: Mutex<Option<aiden_bot_runtime::bot_handoffs::HandoffUnsubscribe>>,
-    _access_unsub: Mutex<Option<aiden_bot_runtime::bot_access_requests::AccessUnsubscribe>>,
+    handoff_unsub: Mutex<Option<aiden_bot_runtime::bot_handoffs::HandoffUnsubscribe>>,
+    access_unsub: Mutex<Option<aiden_bot_runtime::bot_access_requests::AccessUnsubscribe>>,
 }
 
 /// The "Still working?" card's key.
@@ -2080,7 +2087,7 @@ impl DesktopBotServices {
                 Ok(front_focused.load(Ordering::SeqCst) && locked(&front_chat).as_deref() == Some(bot_id))
             })),
         }));
-        let watchdog_slot: Arc<OnceLock<Arc<BotRunWatchdog>>> = Arc::default();
+        let watchdog_slot: Arc<LateSlot<Arc<BotRunWatchdog>>> = Arc::default();
         let watchdog_for_snooze = Arc::clone(&watchdog_slot);
         let issues = desktop_issue_service(
             ctx,
@@ -2313,7 +2320,7 @@ impl DesktopBotServices {
             })),
         });
 
-        drop(watchdog_slot.set(Arc::clone(&run_watchdog)));
+        watchdog_slot.set(Arc::clone(&run_watchdog));
 
         let profile_for_ledger = ctx.profile_dir.clone();
         let clock_for_ledger = Arc::clone(&ctx.clock);
@@ -2762,6 +2769,7 @@ impl DesktopBotServices {
             plan_lifecycle,
             execution_issues,
             run_watchdog,
+            watchdog_slot,
             message_ledger,
             message_lifecycle,
             settings_changes,
@@ -2818,8 +2826,8 @@ impl DesktopBotServices {
             workspace_chat_cards,
             watched_skill_files: Mutex::new(watched_skill_files),
             attention_stop: Mutex::new(Some(attention_stop)),
-            _handoff_unsub: Mutex::new(Some(handoff_unsub)),
-            _access_unsub: Mutex::new(Some(access_unsub)),
+            handoff_unsub: Mutex::new(Some(handoff_unsub)),
+            access_unsub: Mutex::new(Some(access_unsub)),
         })
     }
 
@@ -3175,20 +3183,6 @@ impl DesktopBotServices {
     /// Adapt a tool candidate via `adapt_aiden_tool` (`tool_adapter.rs`).
     pub fn adapt_tool(tool: AdaptedAgentTool, opts: AdaptOptions) -> DurableTool {
         adapt_aiden_tool(tool, opts)
-    }
-
-    /// Stop background watchers cleanly on shutdown.
-    pub fn shutdown(&self) {
-        self.message_lifecycle.dispose();
-        self.timers.clear();
-        self.routine_preflight.dispose();
-        self.run_watchdog.dispose();
-        self.memory_review.shutdown();
-        if let Some(stop) = locked(&self.attention_stop).take() {
-            stop.stop();
-        }
-        let _ = locked(&self._handoff_unsub).take();
-        let _ = locked(&self._access_unsub).take();
     }
 }
 
