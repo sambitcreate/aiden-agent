@@ -42,6 +42,7 @@ mod context {
 mod generation_emergency_outcome;
 mod generation_initialization_terminal;
 mod generation_messages_provenance;
+mod mcp_apps_core;
 mod mcp_exposure_codemode;
 mod mcp_server_instructions;
 mod mcp_tool_result;

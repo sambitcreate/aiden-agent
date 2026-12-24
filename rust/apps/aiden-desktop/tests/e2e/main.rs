@@ -320,6 +320,7 @@ mod environment_overview;
 mod focus_regions;
 #[cfg(target_os = "macos")]
 mod html_guest_expand;
+mod connector_apps;
 mod html_guest_worker;
 mod idle_wakes;
 mod interrupted_question_resume;

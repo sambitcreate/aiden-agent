@@ -403,7 +403,10 @@ pub fn sync(host: &mut dyn TranscriptHost) -> Option<f64> {
     if mounted.is_empty() {
         return None;
     }
-    let auto_open = host.mcp_app_environment().auto_open;
+    // Asked only for an app that was not on screen before: the answer reads the settings.
+    let frames = &host.transcript_ui().mcp_apps.frames;
+    let auto_open =
+        mounted.iter().any(|(_, entry)| !frames.contains_key(&entry.id)) && host.mcp_app_environment().auto_open;
     let mut open = Vec::new();
     let frames = &mut host.transcript_ui_mut().mcp_apps;
     for (chat_id, entry) in mounted {

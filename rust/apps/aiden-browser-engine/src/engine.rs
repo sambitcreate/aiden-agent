@@ -822,9 +822,15 @@ impl EngineManager {
         let display = TabDisplayHandler::new(tab_id.clone(), Arc::clone(&meta), self.sink.clone());
         let load = TabLoadHandler::new(tab_id.clone(), Arc::clone(&meta), self.sink.clone());
         let workspace_id = params.get("workspaceId").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let allowed_origins: Arc<[String]> = params
+            .get("allowedOrigins")
+            .and_then(Value::as_array)
+            .map(|origins| origins.iter().filter_map(|origin| origin.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         let request = TabRequestHandler::new(
             tab_id.clone(),
             offline_only,
+            allowed_origins,
             Arc::clone(&meta),
             self.sink.clone(),
             workspace_id,

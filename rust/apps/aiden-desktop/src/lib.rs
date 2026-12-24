@@ -66,6 +66,7 @@ pub mod limits_settings;
 pub mod links;
 // NOTE H1-live: Live voice desktop wiring (plan §10 v0.5).
 pub mod live;
+pub mod mcp_apps;
 pub mod memory_reclaim;
 pub mod menu;
 pub mod navigation_queue;
@@ -153,6 +154,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if tx.focused().is_none() {
         crate::live::user_key(s, ev, false);
     }
+    html_guests::note_keydown(s, &ev.key);
     if matches!(ev.key, rune::Key::Modifier { .. }) {
         aiden_shell::sidebar::modifiers_changed(s, ev.mods, tx);
         return false;

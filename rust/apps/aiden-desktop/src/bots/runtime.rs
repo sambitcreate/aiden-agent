@@ -501,6 +501,10 @@ fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
                 if let Some(chats) = services.child_chats() {
                     chats.stop_deleted_bot_chats(&bot_id).await?;
                 }
+                // The apps its conversation showed, and what they told it.
+                if let Some(apps) = services.mcp_apps() {
+                    apps.delete_bot(&bot_id)?;
+                }
             }
             // Photo, managed home, access, chat rows, then the Bot record last.
             deps.app_service.delete_bot(&bot_id).map_err(|e| e.to_string())?;
@@ -2077,6 +2081,22 @@ fn offer_memory_and_recall(config: &mut BotExtensionRuntimeConfig, ctx: &Desktop
     }
 }
 
+/// Settings → Approvals' rules that answer for this Bot: the ones for everything on this computer
+/// and its own.
+fn bot_page_rules(
+    stores: &PortableConfigStores,
+    bot_id: &str,
+) -> Result<Vec<aiden_approvals::approval_rules::ApprovalRule>, String> {
+    use aiden_approvals::approval_rules::ApprovalRuleOwner;
+    let mut rules = crate::turns::page_rule::approval_rules(stores)?;
+    rules.retain(|rule| match &rule.owner {
+        ApprovalRuleOwner::Mac => true,
+        ApprovalRuleOwner::Bot { bot_id: own } => own == bot_id,
+        ApprovalRuleOwner::Workspace { .. } => false,
+    });
+    Ok(rules)
+}
+
 async fn prepare_bot_turn_runtime_inner(
     ctx: &DesktopBotToolContext,
     services: &Arc<DesktopBotServices>,
@@ -2092,6 +2112,7 @@ async fn prepare_bot_turn_runtime_inner(
     let auth_for_admit = Arc::clone(&ctx.authority);
     let rules_store = Arc::clone(&ctx.rule_store);
     let clock_for_assembly = Arc::clone(&ctx.clock);
+    let page_stores = Arc::clone(&ctx.stores);
     let assembly = create_bot_tool_assembly(BotToolAssemblyPorts {
         allow_list: Some(Arc::clone(&ctx.allow_list) as _),
         admit: Arc::new(move |bot_id: String| {
@@ -2110,7 +2131,7 @@ async fn prepare_bot_turn_runtime_inner(
         routines_go_ahead: None,
         approval_mode: None,
         plans: Some(Arc::clone(&ctx.plans) as _),
-        page_rules: None,
+        page_rules: Some(Arc::new(move |bot_id: &str| bot_page_rules(&page_stores, bot_id))),
         judge: Some(services.approval_judge.clone()),
         now: Some(Arc::new(move || clock_for_assembly.now_ms())),
     });
@@ -2144,13 +2165,27 @@ async fn prepare_bot_turn_runtime_inner(
         }));
     }
     offer_memory_and_recall(&mut config, ctx, bot_id);
+    let apps = services.mcp_apps();
+    config.tool_finished = apps.as_ref().map(crate::mcp_apps::ConnectorApps::bot_tool_finished);
     config.prompt_tail = Some({
         let (open_work, memory, bot_id) = (Arc::clone(&ctx.open_work), Arc::clone(&ctx.memory), bot_id.to_owned());
         Arc::new(move |tool_names: &[String]| {
             // Open work and the person's memory edits change between turns, so they follow the input.
             let tail = bot_open_work_prompt_tail(tool_names, || open_work.tool_snapshot(&bot_id));
             let text = with_bot_memory_edits(&tail, &memory.take_edits(&bot_id));
-            Box::pin(async move { Ok(text) })
+            let (apps, bot_id) = (apps.clone(), bot_id.clone());
+            Box::pin(async move {
+                // What the apps in its conversation told the model since its last turn.
+                let note = match apps {
+                    Some(apps) => apps.bot_turn_note(&bot_id).await,
+                    None => None,
+                };
+                Ok([text, note.unwrap_or_default()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"))
+            })
         })
     });
     let handle = install_bot_extension_runtime(registry, config).await?;

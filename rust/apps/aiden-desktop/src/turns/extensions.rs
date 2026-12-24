@@ -18,10 +18,10 @@ use aiden_chat_orchestration::ModelCatalog as _;
 use aiden_chat_orchestration::interrupted_wait::{InterruptedWait, interrupted_wait_settled};
 use aiden_chat_orchestration::prompt::AgentsInstructionRefresher;
 use aiden_chat_orchestration::service::TurnToolRefusalFn;
-use aiden_chats::chat_artifacts::ChatImageArtifact;
+use aiden_chats::chat_artifacts::{ChatImageArtifact, displayed_assistant_html_usage, displayed_assistant_ui_count};
 use aiden_chats::display_image_store::{DisplayImageArtifactStore, DisplayImageAvailability};
 use aiden_chats::generative_ui_store::{
-    ChatHtmlArtifact, GenerativeUiArtifactStore, GenerativeUiArtifactStoreOptions, StageHtmlInput,
+    ChatHtmlArtifact, GenerativeUiArtifactStore, GenerativeUiArtifactStoreOptions, RecoveryChat, StageHtmlInput,
 };
 use aiden_chats::store::ChatStore;
 use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuestionResponse};
@@ -55,7 +55,8 @@ use aiden_extensions::display_image::{
 };
 use aiden_extensions::generative_ui::{
     GenerativeUiExtensionOptions, GenerativeUiExtensionScope, GenerativeUiInlineVisuals, GenerativeUiPreviewOptions,
-    create_generative_ui_extension_runtime_with_preview, should_enable_generative_ui_extension,
+    PreparedTurnStore, create_generative_ui_extension_runtime_with_preview, prepare_generative_ui_turn_store,
+    should_enable_generative_ui_extension,
 };
 use aiden_extensions::model_image_references::ModelImageReferences;
 use aiden_extensions::model_tools::ModelOperationsExtension;
@@ -82,6 +83,11 @@ use crate::turns::model_operations::{self, ImageServices, TurnChat, TurnReferenc
 use aiden_extensions::advisor::{ADVISOR_TOOL_NAME, snapshot_advisor_runtime_messages};
 use aiden_extensions::rpiv_todo::replay_todo_state_entries;
 use aiden_shared::attachment_contract::{MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE};
+
+/// Whether `name` is a tool that puts an image in the reply (`modelOperationsPlan.imageTools`).
+fn offers_images(name: &str) -> bool {
+    matches!(name, "display_image" | "generate_image")
+}
 
 /// Owner document id for the local desktop window (`ask_user_question`).
 pub const DESKTOP_OWNER_DOCUMENT_ID: &str = "desktop";
@@ -508,6 +514,8 @@ pub struct DesktopExtensions {
     usage: Arc<UsageStore>,
     /// Image generation, once the app has started it.
     images: std::sync::OnceLock<ImageServices>,
+    /// The apps connectors show, once the app has opened them.
+    mcp_apps: std::sync::OnceLock<Arc<crate::mcp_apps::ConnectorApps>>,
     /// What running turns may send to an image model.
     image_references: TurnReferences,
     /// Asks the user's own llama-server, for the providers opted in to classification.
@@ -708,6 +716,7 @@ impl DesktopExtensions {
                 remote: std::sync::OnceLock::new(),
                 usage: usage_for_images,
                 images: std::sync::OnceLock::new(),
+                mcp_apps: std::sync::OnceLock::new(),
                 image_references: TurnReferences::default(),
                 classifier: Arc::new(aiden_providers::local_classifier::LlamaCppClassifier::new(Arc::new(
                     aiden_providers::http::UreqFetch,
@@ -729,6 +738,11 @@ impl DesktopExtensions {
     /// Attaches image generation once the app has started it.
     pub fn set_images(&self, images: ImageServices) {
         self.images.set(images).ok();
+    }
+
+    /// Attaches the apps connectors show in chats.
+    pub fn set_mcp_apps(&self, apps: Arc<crate::mcp_apps::ConnectorApps>) {
+        self.mcp_apps.set(apps).ok();
     }
 
     /// A `generate_image` approval names every image the call sends.
@@ -1138,11 +1152,12 @@ impl DesktopExtensions {
         // 2. display_image and the chat's own image operations. Image generation also runs
         // without a folder, where it is the only one of them.
         let is_bot = self.chats.get_meta(chat_id).ok().flatten().is_some_and(|meta| meta.contains_key("botId"));
+        let assistant_chat = workspace_id.as_deref() == Some("assistant");
         let image_scope = DisplayImageExtensionScope {
             usage_source: Some(usage_source.to_owned()),
             workspace_root: folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
             permission: permission.clone(),
-            assistant_mode: assistant_mode || workspace_id.as_deref() == Some("assistant"),
+            assistant_mode: assistant_mode || assistant_chat,
             excluded: is_bot,
             ..DisplayImageExtensionScope::default()
         };
@@ -1160,74 +1175,14 @@ impl DesktopExtensions {
         out.extend(self.image_extensions(&image_scope, &image_chat, &stream_id, &model_id));
 
         // 2b. generative UI (`render_artifact`, `render_ui`, `visualize_guide`, `preview_visual`)
-        let inline_visuals_mode = crate::turns::visual_snapshots::inline_visuals_mode(&self.stores);
-        let genui_scope = GenerativeUiExtensionScope {
-            usage_source: Some(usage_source.to_owned()),
-            interaction_surface: Some(if remote.is_some() { "remote" } else { "desktop" }.to_owned()),
-            assistant_mode,
-            workspace_root: folder.clone(),
-            permission: permission.clone(),
-            excluded: false,
-            inline_visuals: inline_visuals_mode,
-        };
-        if should_enable_generative_ui_extension(&genui_scope) {
-            let pending_ui = Arc::clone(&self.pending_ui_visuals);
-            let pending_html = Arc::clone(&self.pending_html_visuals);
-            let genui_store = Arc::clone(&self.generative_ui_artifacts);
-            let chat_for_ui = chat_id.to_owned();
-            let chat_for_html = chat_id.to_owned();
-            let gen_id = stream_id.clone();
-            let on_request = inline_visuals_mode == Some(GenerativeUiInlineVisuals::OnRequest);
-            let preview_capture = crate::turns::visual_snapshots::preview_capture_fn(
-                Arc::clone(&self.visual_snapshots),
-                chat_id.to_owned(),
-            );
-            let runtime = create_generative_ui_extension_runtime_with_preview(
-                GenerativeUiExtensionOptions {
-                    workspace_root: folder.clone(),
-                    artifact_namespace: format!("{chat_id}:{stream_id}"),
-                    existing_chat_html_bytes: 0,
-                    existing_chat_html_count: 0,
-                    existing_chat_ui_count: 0,
-                    on_request,
-                    prefer_artifact_this_turn: !on_request,
-                    remote_audience: remote.is_some(),
-                    workspace_artifacts: folder.is_some(),
-                    design_canvas: DesignCanvasState::Off,
-                    images: folder.is_some(),
-                    on_artifact: Arc::new(move |artifact, html, tool_call_id, layout| {
-                        genui_store
-                            .stage(StageHtmlInput {
-                                chat_id: &chat_for_html,
-                                generation_id: &gen_id,
-                                model: None,
-                                artifact: artifact.clone(),
-                                html: &html,
-                            })
-                            .map_err(|error| error.to_string())?;
-                        let layout_name = match layout {
-                            aiden_genui_core::placements::HtmlArtifactLayout::Wide => "wide",
-                            aiden_genui_core::placements::HtmlArtifactLayout::Column => "column",
-                        };
-                        lock(&pending_html).entry(chat_for_html.clone()).or_default().push(PendingHtmlVisual {
-                            artifact,
-                            html,
-                            tool_call_id,
-                            layout: layout_name.to_owned(),
-                        });
-                        Ok(true)
-                    }),
-                    on_ui_visual: Some(Arc::new(move |visual, tool_call_id| {
-                        lock(&pending_ui)
-                            .entry(chat_for_ui.clone())
-                            .or_default()
-                            .push(PendingUiVisual { visual, tool_call_id });
-                        Ok(true)
-                    })),
-                },
-                GenerativeUiPreviewOptions { capture: Some(preview_capture), supports_images: true },
-            );
-            out.push(runtime.extension);
+        let images = out.iter().any(|extension| extension.tools().iter().any(|tool| offers_images(tool.name())));
+        out.extend(self.visuals_extension(chat_id, &stream_id, &model_id, turn, images));
+
+        // MCP apps render below the MCP tool call that declared one, in this computer's own chats
+        // only. The extension adds no tool or prompt, so the cached prefix holds.
+        let in_window = !is_bot && !assistant_mode && !assistant_chat && remote.is_none() && usage_source == "chat";
+        if in_window && let Some(apps) = self.mcp_apps.get() {
+            out.push(apps.turn_extension(chat_id, &stream_id, Arc::clone(turn.public_tool_call_id)));
         }
 
         // 3. rpiv-todo
@@ -1439,6 +1394,148 @@ impl DesktopExtensions {
             )));
         }
         out
+    }
+
+    /// What decides whether this chat's turn may offer visuals (`generativeUiEligible`).
+    fn visuals_scope(&self, chat_id: &str) -> GenerativeUiExtensionScope {
+        let (workspace_id, folder, permission) = self.workspace_context(chat_id);
+        let scheduled = crate::schedule_runtime::turn_policy(chat_id);
+        let assistant_run = scheduled.as_ref().is_some_and(|policy| policy.mode.is_some());
+        GenerativeUiExtensionScope {
+            usage_source: Some(if scheduled.is_some() { "scheduled" } else { "chat" }.to_owned()),
+            interaction_surface: Some(
+                if self.remote_turn(chat_id).is_some() { "remote" } else { "desktop" }.to_owned(),
+            ),
+            assistant_mode: assistant_run || workspace_id.as_deref() == Some("assistant"),
+            workspace_root: folder.filter(|_| permission != "none"),
+            permission,
+            excluded: self.chats.get_meta(chat_id).ok().flatten().is_some_and(|meta| meta.contains_key("botId")),
+            inline_visuals: crate::turns::visual_snapshots::inline_visuals_mode(&self.stores),
+        }
+    }
+
+    fn stored_messages(&self, chat_id: &str) -> Vec<Value> {
+        let chat = self.chats.get(chat_id).ok().flatten();
+        chat.and_then(|chat| chat.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default()
+    }
+
+    /// `prepareGenerativeUiTurnStore` for this chat, before a reply that may draw a visual.
+    fn prepare_visuals(
+        &self,
+        chat_id: &str,
+        messages: &[Value],
+        on_request: bool,
+        visualize: bool,
+    ) -> Result<PreparedTurnStore, String> {
+        let chat = RecoveryChat::of(chat_id, messages);
+        prepare_generative_ui_turn_store(self.generative_ui_artifacts.as_ref(), &chat, on_request, visualize)
+    }
+
+    /// Why a turn that may draw a visual cannot start: its staging is broken or still holds a
+    /// visual that could not be recovered. A plain turn while visuals are "On request" starts.
+    pub fn visuals_start_refusal(&self, chat_id: &str, visualize: bool) -> Option<String> {
+        let scope = self.visuals_scope(chat_id);
+        if !should_enable_generative_ui_extension(&scope) {
+            return None;
+        }
+        let on_request = scope.inline_visuals == Some(GenerativeUiInlineVisuals::OnRequest);
+        self.prepare_visuals(chat_id, &self.stored_messages(chat_id), on_request, visualize).err()
+    }
+
+    /// The visuals extension (`createGenerativeUiExtensionRuntime`) with this chat's own limits and
+    /// the places this turn has tools for.
+    fn visuals_extension(
+        &self,
+        chat_id: &str,
+        stream_id: &str,
+        model_id: &str,
+        turn: &aiden_chat_orchestration::service::TurnExtensionContext<'_>,
+        images: bool,
+    ) -> Option<Arc<dyn RuntimeExtension>> {
+        let scope = self.visuals_scope(chat_id);
+        if !should_enable_generative_ui_extension(&scope) {
+            return None;
+        }
+        let on_request = scope.inline_visuals == Some(GenerativeUiInlineVisuals::OnRequest);
+        let messages = self.stored_messages(chat_id);
+        let prepared = match self.prepare_visuals(chat_id, &messages, on_request, turn.visualize) {
+            Ok(prepared) => prepared,
+            // The turn was already checked before it started, so the staging broke since.
+            Err(reason) => {
+                eprintln!("aiden: visuals are off for this reply because their staging broke: {reason}");
+                return None;
+            }
+        };
+        if let Some(reason) = &prepared.unavailable_reason {
+            let cause = prepared.reconcile_error.as_deref().unwrap_or_default();
+            eprintln!(
+                "aiden: inline visual staging needs repair; this reply answers without drawing. {reason} {cause}"
+            );
+        }
+        let (stored_bytes, stored_count) = displayed_assistant_html_usage(&messages);
+        let offered = |name: &str| turn.tools.iter().any(|tool| tool.name() == name);
+        let design_canvas = if offered("canvas_place_frame") {
+            DesignCanvasState::On
+        } else if offered(aiden_design_canvas::canvas_tools::design_mode_tool::DESIGN_MODE_TOOL_NAME) {
+            DesignCanvasState::Offered
+        } else {
+            DesignCanvasState::Off
+        };
+        let (pending_ui, pending_html) = (Arc::clone(&self.pending_ui_visuals), Arc::clone(&self.pending_html_visuals));
+        let store = Arc::clone(&self.generative_ui_artifacts);
+        let (chat_for_ui, chat_for_html, generation) = (chat_id.to_owned(), chat_id.to_owned(), stream_id.to_owned());
+        let model = (!model_id.is_empty()).then(|| model_id.to_owned());
+        let capture =
+            crate::turns::visual_snapshots::preview_capture_fn(Arc::clone(&self.visual_snapshots), chat_id.to_owned());
+        let options = GenerativeUiExtensionOptions {
+            workspace_root: scope.workspace_root,
+            artifact_namespace: format!("{stream_id}:html"),
+            existing_chat_html_bytes: stored_bytes + prepared.pending_bytes,
+            existing_chat_html_count: stored_count + prepared.pending_count,
+            existing_chat_ui_count: displayed_assistant_ui_count(&messages),
+            on_request,
+            prefer_artifact_this_turn: turn.visualize,
+            remote_audience: self.remote_turn(chat_id).is_some(),
+            workspace_artifacts: offered("workspace_artifact"),
+            design_canvas,
+            images,
+            on_artifact: Arc::new(move |artifact, html, tool_call_id, layout| {
+                store
+                    .stage(StageHtmlInput {
+                        chat_id: &chat_for_html,
+                        generation_id: &generation,
+                        model: model.as_deref(),
+                        artifact: artifact.clone(),
+                        html: &html,
+                    })
+                    .map_err(|error| error.to_string())?;
+                let layout = match layout {
+                    aiden_genui_core::placements::HtmlArtifactLayout::Wide => "wide",
+                    aiden_genui_core::placements::HtmlArtifactLayout::Column => "column",
+                };
+                let shown = PendingHtmlVisual { artifact, html, tool_call_id, layout: layout.to_owned() };
+                let mut pending = lock(&pending_html);
+                let shown_before = pending.entry(chat_for_html.clone()).or_default();
+                // Drawing the same visual again replaces it.
+                match shown_before.iter_mut().find(|item| item.artifact.media_id == shown.artifact.media_id) {
+                    Some(earlier) => *earlier = shown,
+                    None => shown_before.push(shown),
+                }
+                Ok(true)
+            }),
+            on_ui_visual: Some(Arc::new(move |visual, tool_call_id| {
+                let shown = PendingUiVisual { visual, tool_call_id };
+                let mut pending = lock(&pending_ui);
+                let shown_before = pending.entry(chat_for_ui.clone()).or_default();
+                match shown_before.iter_mut().find(|item| item.visual.id == shown.visual.id) {
+                    Some(earlier) => *earlier = shown,
+                    None => shown_before.push(shown),
+                }
+                Ok(true)
+            })),
+        };
+        let preview = GenerativeUiPreviewOptions { capture: Some(capture), supports_images: turn.supports_images };
+        Some(create_generative_ui_extension_runtime_with_preview(options, preview).extension)
     }
 
     /// `createDisplayImageExtensionRuntime` with the response's own limits (`onArtifact`): one

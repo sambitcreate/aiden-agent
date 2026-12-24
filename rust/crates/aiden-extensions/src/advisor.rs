@@ -1438,7 +1438,7 @@ fn questionnaire_selection(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChooserMode {
     Always,
     ByTurn,
@@ -1897,6 +1897,8 @@ impl AdvisorTool {
 
 struct AdvisorExtension {
     system_prompt: String,
+    /// `advisorTurnNote`: this turn cannot show the chooser.
+    turn_note: Option<&'static str>,
     tool: Arc<dyn AgentTool>,
 }
 
@@ -1907,6 +1909,9 @@ impl RuntimeExtension for AdvisorExtension {
     }
     fn system_prompt(&self) -> Option<String> {
         Some(self.system_prompt.clone())
+    }
+    async fn turn_note(&self) -> Option<String> {
+        self.turn_note.map(str::to_owned)
     }
     fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
         vec![self.tool.clone()]
@@ -1970,6 +1975,8 @@ impl AdvisorRuntime {
             ChooserMode::Never
         };
         let prompt = executor_prompt(&candidates, chooser_mode);
+        let turn_note = (chooser_mode == ChooserMode::ByTurn && input.request_questionnaire.is_none())
+            .then_some(ADVISOR_NO_CHOOSER_TURN_NOTE);
         let parameters = json!({
             "type": "object",
             "properties": {
@@ -1986,7 +1993,7 @@ impl AdvisorRuntime {
             used: AtomicBool::new(false),
             parameters,
         });
-        Some(Arc::new(AdvisorExtension { system_prompt: prompt, tool }))
+        Some(Arc::new(AdvisorExtension { system_prompt: prompt, turn_note, tool }))
     }
 }
 

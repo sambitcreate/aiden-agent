@@ -20,7 +20,7 @@ pub mod interrupted;
 pub mod limits;
 pub mod model_load;
 pub mod model_operations;
-mod page_rule;
+pub(crate) mod page_rule;
 pub mod post_turn;
 pub mod queue;
 pub mod recovery;
@@ -274,6 +274,9 @@ pub struct TurnsState {
     /// Optional `inputSource` (e.g. `"voice"` for Aiden Live) for the next person send/steer;
     /// taken once by `start_turn_inner`, `run_input`, or `queue_draft`.
     pub next_input_source: Option<String>,
+    /// The next person turn was sent with `/visualize` (`visualizeTurnRef`); taken once by
+    /// `start_turn_inner`, `queue_draft` or a New worktree draft's first send.
+    pub next_visualize: bool,
     /// The replies streaming now, by chat: each chat generates on its own, as in Electron.
     pub live: BTreeMap<String, LiveTurn>,
     /// Renderer-side `LiveReplyStream` folds keyed by `stream_id`.
@@ -989,6 +992,7 @@ impl App {
         // NOTE O-browser5a: only a person's own send carries grabbed browser elements.
         let grabbed_elements = std::mem::take(&mut self.turns.next_grabbed_elements);
         let grabbed_elements = if notice.is_none() && !from_lead_chat { grabbed_elements } else { Vec::new() };
+        let visualize = std::mem::take(&mut self.turns.next_visualize) && notice.is_none() && !from_lead_chat;
         let alone = attachments.is_empty() && grabbed_elements.is_empty() && selected_skill.is_none();
         let input_source = std::mem::take(&mut self.turns.next_input_source)
             .or_else(|| self.restored_input_source(chat_id, text, alone))
@@ -1305,6 +1309,9 @@ impl App {
                 }
                 if scheduled {
                     extra.insert("scheduledRun", Value::Bool(true));
+                }
+                if visualize {
+                    extra.insert("visualize", Value::Bool(true));
                 }
                 extra
             },

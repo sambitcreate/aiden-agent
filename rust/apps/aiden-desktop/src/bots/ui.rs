@@ -99,8 +99,11 @@ use aiden_feature_bots_pages::routines::{
     BotRoutinesAction, BotScheduledRoutine, RoutineEditorChange, RoutineEditorDraft, RoutineEditorEdits,
     bot_routines_view_with_edits,
 };
+use aiden_feature_bots_pages::transcript_rows::BotTranscriptRow;
 use aiden_feature_bots_pages::wake_ups::{BotWakeUpRoutine, bot_routines_with_wake_ups_list, bot_self_wake_ups_switch};
 use aiden_feature_browser::{BrowserPanelVariant as FeatureBrowserVariant, browser_hold_notice};
+use aiden_feature_transcript::mcp_app_frame::McpAppCalls;
+use aiden_feature_transcript::mcp_app_view;
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_shell_core::route::Route;
 use aiden_ui::ShapeExt as _;
@@ -1203,9 +1206,26 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
     body
 }
 
+/// `McpBotAppSlot`: the apps of each turn in the open Bot's chat, by transcript row.
+fn connector_apps(s: &App) -> HashMap<String, Vec<El>> {
+    let Some(bot_id) = super::chat_sync::open_chat(s) else { return HashMap::new() };
+    let chat_id = aiden_shared::mcp_apps::mcp_app_bot_chat_id(&bot_id);
+    if !s.transcript_ui.mcp_apps.has_apps(&chat_id) {
+        return HashMap::new();
+    }
+    let theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
+    let rows = s.bots_ui.chat_pane.transcript_rows().into_iter().filter_map(|row| match row {
+        BotTranscriptRow::McpApps { id, calls } => {
+            Some((id, mcp_app_view::slot(s, &chat_id, &McpAppCalls::Bot(calls), &theme)))
+        }
+        _ => None,
+    });
+    rows.collect()
+}
+
 fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
     let (p, t, _) = kit(s);
-    let hooks = BotChatPaneViewHooks::<App>::default();
+    let hooks = BotChatPaneViewHooks::<App> { connector_apps: connector_apps(s), ..Default::default() };
     let slash_options = bot_slash_options(&s.bots_ui.chat_pane.draft);
     let slash_open = !slash_options.is_empty()
         && s.bots_ui.composer_slash_dismissed.as_deref() != Some(s.bots_ui.chat_pane.draft.as_str());
@@ -4318,7 +4338,7 @@ fn respond_plan(app: &App, bot_id: &str, plan_id: &str, decision: &str) -> Resul
 }
 
 /// Carries out what the chat asked for. Anything this build has no service for says so.
-pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
+pub(crate) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
     // One card can answer several identical waits; the chat hears about them together.
     let (mut answered_waits, mut answers) = (Vec::new(), Vec::new());
     for effect in effects {
@@ -4857,6 +4877,12 @@ fn confirm_delete_bot(app: &mut App) {
 /// Window-level Bot overlays (create dialog, delete confirmation dialog, and floating bubble heads).
 pub fn overlays(s: &App, cx: &Cx<App>) -> Vec<El> {
     let mut out = Vec::new();
+    // The workspace transcript draws these for its own chat; it is not on screen under a Bot's.
+    if super::chat_sync::open_chat(s).is_some() {
+        let theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
+        out.extend(mcp_app_view::expanded_overlay(s, &theme, s.viewport()));
+        out.extend(aiden_feature_transcript::link_open::link_open_overlay(s, &theme, s.viewport()));
+    }
     let look = host_look(s, cx.system_dark());
     // `/bots/new` shows its own dialogs.
     let create_page = s.route().path() == "/bots/new";

@@ -4,11 +4,12 @@
 //! 1. Reads one `HtmlSnapshotRequest` JSON line from stdin.
 //! 2. Boots CEF in an ephemeral throwaway profile with strict offline request blocking
 //!    (only `data:`, `about:`, and `blob:` loads are allowed; every network request is canceled).
-//! 3. Loads the host page hosting `<iframe sandbox="allow-scripts" srcdoc="...">` on `#f6f7f9`
+//! 3. Loads the host page hosting `<iframe sandbox="allow-scripts">` on `#f6f7f9`
 //!    with `padding` around `columnWidth`, listening for the guest bridge's `aiden:generative-ui:resize` messages.
 //! 4. Waits for the guest height to settle (400 ms quiet window, matching `SETTLE_MS`), resizes
 //!    the offscreen viewport to `(columnWidth + 2*padding, height + 2*padding)`, waits for two
-//!    animation frames + fresh CEF `on_paint`, encodes PNG, and prints `{"pngBase64", "width", "height"}`.
+//!    animation frames + fresh CEF `on_paint`, encodes PNG, and prints
+//!    `{"pngBase64", "width", "height", "errors"}`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -40,23 +41,23 @@ const MAX_INLINE_VISUAL_HEIGHT: u32 = 1600;
 /// `GENERATIVE_UI_RESIZE_MESSAGE`: what the guest bridge posts with its body height.
 const RESIZE_MESSAGE: &str = "aiden:generative-ui:resize";
 const SETTLE_MS: u64 = 400;
+/// A preview reports at most this many distinct errors, each cut to 300 characters.
+const MAX_PREVIEW_ERRORS: usize = 8;
+const MAX_PREVIEW_ERROR_CHARS: usize = 300;
 /// `HOST_PAGE_CSP`: `GENERATIVE_UI_GUEST_CSP` (`renderer/shared/generative-ui.ts`) with
 /// `frame-src 'none'` swapped for the one srcdoc frame, since a srcdoc document inherits this
 /// page's policy on top of its own.
 const HOST_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' aiden-genui://chart.js aiden-genui://plotly.js aiden-genui://katex.js; style-src 'unsafe-inline' aiden-genui://katex.css aiden-genui://aiden-ui.css; img-src data: blob:; font-src data:; connect-src 'none'; frame-src about:srcdoc; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; media-src data:; webrtc 'block'";
 
-fn escape_attr(value: &str) -> String {
-    value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-fn build_host_page(guest_html: &str, width: u32, padding: u32) -> String {
-    let escaped = escape_attr(guest_html);
+/// The page around the guest. The guest's document is set once this has loaded: Chromium opens no
+/// address longer than 2 MB, and a visual with its chart library inlined is longer.
+fn build_host_page(width: u32, padding: u32) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{HOST_PAGE_CSP}"><style>
 html,body{{margin:0;background:{CANVAS};}}
 body{{padding:{padding}px;}}
 iframe{{border:0;display:block;width:{width}px;height:{MIN_INLINE_VISUAL_HEIGHT}px;}}
-</style></head><body><iframe sandbox="allow-scripts" srcdoc="{escaped}"></iframe><script>
+</style></head><body><iframe sandbox="allow-scripts"></iframe><script>
 window.__snap = {{ height: 0, changedAt: 0 }};
 addEventListener("message", (event) => {{
   const data = event.data;
@@ -128,10 +129,11 @@ pub fn run_html_snapshot() -> i32 {
     drop(_cef);
 
     let out = match result {
-        Ok((png, width, height)) => json!({
+        Ok(Snapshot { png, width, height, errors }) => json!({
             "pngBase64": base64::engine::general_purpose::STANDARD.encode(png),
             "width": width,
             "height": height,
+            "errors": errors,
         }),
         Err(err) => json!({ "error": err }),
     };
@@ -141,7 +143,32 @@ pub fn run_html_snapshot() -> i32 {
     0
 }
 
-fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) -> Result<(Vec<u8>, u32, u32), String> {
+/// One drawn visual and what its own page reported while it drew.
+struct Snapshot {
+    png: Vec<u8>,
+    width: u32,
+    height: u32,
+    errors: Vec<String>,
+}
+
+/// The distinct errors the sandboxed guest logged, oldest first: a preview tells the model what its
+/// own page reported, never what this module's host page did (it is the only `data:` document).
+fn guest_errors(console: &[Value]) -> Vec<String> {
+    let text = |entry: &Value, key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut errors: Vec<String> = Vec::new();
+    for entry in console {
+        if !text(entry, "level").contains("LOGSEVERITY_ERROR") || text(entry, "source").starts_with("data:") {
+            continue;
+        }
+        let message: String = text(entry, "message").chars().take(MAX_PREVIEW_ERROR_CHARS).collect();
+        if errors.len() < MAX_PREVIEW_ERRORS && !errors.contains(&message) {
+            errors.push(message);
+        }
+    }
+    errors
+}
+
+fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) -> Result<Snapshot, String> {
     let deadline = Instant::now() + Duration::from_millis(req.timeout_ms.max(500));
     let full_width = req.column_width + req.padding * 2;
     let view_state = Arc::new(Mutex::new(ViewRectState { width_pt: full_width as f32, height_pt: 400.0, scale: 1.0 }));
@@ -164,6 +191,7 @@ fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) ->
     let request = TabRequestHandler::new(
         "html-snapshot".to_owned(),
         true,
+        Arc::default(),
         Arc::clone(&meta),
         sink.clone(),
         String::new(),
@@ -185,7 +213,7 @@ fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) ->
     let mut client =
         SidecarTabClient::new(render, display, load, request, permission, jsdialog, life_span, download, find, None);
 
-    let host_html = build_host_page(&req.guest_html, req.column_width, req.padding);
+    let host_html = build_host_page(req.column_width, req.padding);
     let data_url =
         format!("data:text/html;charset=utf-8;base64,{}", base64::engine::general_purpose::STANDARD.encode(host_html));
 
@@ -239,6 +267,18 @@ fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) ->
         }
         None
     };
+
+    let open = format!(
+        "window.__snap ? (document.querySelector('iframe').srcdoc = {}, true) : false",
+        Value::from(req.guest_html.as_str())
+    );
+    let step = |ms: u64| deadline.min(Instant::now() + Duration::from_millis(ms));
+    let mut opened = false;
+    while !opened && Instant::now() < deadline {
+        pump_once();
+        opened = eval("Boolean(window.__snap)", false, step(250)) == Some(Value::Bool(true))
+            && eval(&open, false, step(5_000)) == Some(Value::Bool(true));
+    }
 
     // Wait for guest iframe to report its height via `aiden:visual:resize` and settle for SETTLE_MS.
     let mut settled_height: Option<u32> = None;
@@ -302,5 +342,29 @@ fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) ->
 
     let frame = captured.ok_or_else(|| "CEF did not produce a painted snapshot frame".to_owned())?;
     let png = bgra_to_png(frame.width, frame.height, &frame.bgra)?;
-    Ok((png, frame.width, frame.height))
+    let errors = guest_errors(&meta.lock().unwrap_or_else(|e| e.into_inner()).console.entries());
+    Ok(Snapshot { png, width: frame.width, height: frame.height, errors })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(level: &str, source: &str, message: &str) -> Value {
+        json!({ "level": format!("LogSeverity({level})"), "source": source, "message": message, "line": 1 })
+    }
+
+    #[test]
+    fn a_preview_reports_only_the_guests_own_errors_once_each() {
+        let mut console = vec![
+            entry("LOGSEVERITY_ERROR", "data:text/html;base64,AA", "the host page"),
+            entry("LOGSEVERITY_INFO", "about:srcdoc", "a note"),
+            entry("LOGSEVERITY_ERROR", "about:srcdoc", "Uncaught ReferenceError: x is not defined"),
+            entry("LOGSEVERITY_ERROR", "about:srcdoc", "Uncaught ReferenceError: x is not defined"),
+            entry("LOGSEVERITY_ERROR", "about:srcdoc", &"y".repeat(400)),
+        ];
+        assert_eq!(guest_errors(&console), ["Uncaught ReferenceError: x is not defined".to_owned(), "y".repeat(300)]);
+        console.extend((0..20).map(|n| entry("LOGSEVERITY_ERROR", "about:srcdoc", &format!("error {n}"))));
+        assert_eq!(guest_errors(&console).len(), MAX_PREVIEW_ERRORS);
+    }
 }

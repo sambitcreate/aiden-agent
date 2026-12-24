@@ -15,6 +15,7 @@ use aiden_chats::empty_chat_migration::{
     EmptyChatMigrationDeps, EmptyChatMigrationError, is_empty_chat_migration_state, is_legacy_empty_workspace_chat,
     migrate_empty_workspace_chats,
 };
+use aiden_chats::generative_ui_store::StoreAvailability;
 use aiden_chats::staged_recovery::{
     RecoveredArtifact, StagedArtifactRecoveryStore, StagedArtifactStartupRecovery, recover_staged_artifacts_at_startup,
 };
@@ -129,6 +130,7 @@ pub fn recover_and_migrate_at_launch(app: &mut App) {
             on_error: &mut on_error,
         });
     }
+    recover_staged_visuals(app);
     migrate_empty_chats(app, &display_store, display_available);
     // `toolOutputStore.pruneExpired()` at launch (expired rows are also dropped on every `put`).
     if let Err(error) = app.services.tool_outputs.prune_expired() {
@@ -136,8 +138,43 @@ pub fn recover_and_migrate_at_launch(app: &mut App) {
     }
 }
 
-/// The chat-scoped store only the Electron app reads today (`generativeUiArtifactStore.hasPending`).
-/// Both apps share the profile, so a chat with pending generative-UI records (matched by chat id) is
+/// Puts back the HTML visuals of a reply that was cut off before it was saved
+/// (`payloadKey: "htmlArtifacts"`), so its chat can draw again.
+fn recover_staged_visuals(app: &App) {
+    let store = Arc::clone(app.services.extensions.generative_ui_artifacts());
+    let available = match store.availability() {
+        Ok(StoreAvailability::Available) => true,
+        Ok(StoreAvailability::Unavailable { reason }) => {
+            eprintln!("aiden: visual staging is unavailable: {reason}");
+            false
+        }
+        Err(error) => {
+            eprintln!("aiden: visual staging could not be checked: {error}");
+            false
+        }
+    };
+    let chats = app.services.chats.clone();
+    let load_chat =
+        move |chat_id: &str| chats.get(chat_id).map(|chat| chat.map(Value::Object)).map_err(|error| error.to_string());
+    let chats = app.services.chats.clone();
+    let mut append_message = move |chat_id: &str, message: Value| {
+        chats.append_message(chat_id, &message, AppendMeta::default()).map(|_| ()).map_err(|error| error.to_string())
+    };
+    let mut on_error = |error: String| {
+        eprintln!("aiden: could not recover staged visuals; affected chats remain blocked: {error}");
+    };
+    recover_staged_artifacts_at_startup(&mut StagedArtifactStartupRecovery {
+        available,
+        store: store.as_ref(),
+        payload_key: "htmlArtifacts",
+        load_chat: &load_chat,
+        append_message: &mut append_message,
+        on_error: &mut on_error,
+    });
+}
+
+/// A chat's staged visuals (`generativeUiArtifactStore.hasPending`), read from the files both apps
+/// share. A chat with pending generative-UI records (matched by chat id) is
 /// never treated as empty; an unreadable store preserves the candidate, as TS does. Subagent runs
 /// (`subagentRunStore.listByChat`) and Pi journal history are read through their own stores.
 fn electron_chat_state_present(user_data: &std::path::Path, chat_id: &str) -> Result<bool, EmptyChatMigrationError> {

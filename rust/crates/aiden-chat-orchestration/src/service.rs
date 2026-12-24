@@ -266,6 +266,12 @@ pub trait PromptSource: Send + Sync {
         None
     }
 
+    /// Why this turn may not start at all, asked once before anything of it exists (a turn that may
+    /// draw a visual is refused while the staging it would draw into is broken).
+    fn turn_start_refusal(&self, _chat_id: &str, _visualize: bool) -> Option<String> {
+        None
+    }
+
     /// Runtime extensions admitted for this turn (e.g. `ask_user_question`, `todo`, `display_image`,
     /// `advisor` from `aiden-extensions`).
     fn turn_extensions(&self, _chat_id: &str) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
@@ -313,7 +319,17 @@ pub struct TurnExtensionContext<'a> {
     pub tools: &'a [Arc<dyn AgentTool>],
     /// The turn's thinking level (`"off"` when none).
     pub thinking_level: &'a str,
+    /// The person asked for a visual with this message (`/visualize`).
+    pub visualize: bool,
+    /// The turn's model reads images.
+    pub supports_images: bool,
+    /// The transcript's id of one of the model's tool calls (`timeline.publicToolCallId`), known
+    /// once the call is in the timeline.
+    pub public_tool_call_id: &'a PublicToolCallIdFn,
 }
+
+/// The transcript's id of one of the model's raw tool-call ids.
+pub type PublicToolCallIdFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Callback returning a refusal reason when a tool is unavailable for the turn's audience.
 pub type TurnToolRefusalFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -1510,6 +1526,10 @@ impl GenerationService {
         let Some((model, deployment)) = deps.models.resolve(&params.provider_id, &params.model) else {
             return Err(AgentCommandError::Failed(START_FAILED.to_owned()));
         };
+        let visualize = params.extra.get("visualize").and_then(Value::as_bool) == Some(true);
+        if let Some(reason) = deps.prompts.turn_start_refusal(&params.chat_id, visualize) {
+            return Err(AgentCommandError::Failed(reason));
+        }
         // `syncChatMessagesToPiSession(promptJournal, priorVisibleMessages, …)`: the saved chat is
         // the authority, so the journal is re-healed from it before every prompt (the current
         // prompt is journaled by the harness append, with its own visible marker).
@@ -1725,10 +1745,23 @@ impl GenerationService {
             }
             None => session.clone(),
         };
+        let timeline_projector = Arc::clone(&compaction_projector);
+        let public_tool_call_id: PublicToolCallIdFn = Arc::new(move |raw: &str| {
+            let projector = lock(&timeline_projector).as_ref().and_then(Weak::upgrade)?;
+            let id = lock(&projector.timeline).public_tool_call_id(raw);
+            id
+        });
         let mut turn_extensions = deps.prompts.turn_extensions_for(
             &params.chat_id,
-            &TurnExtensionContext { tools: &tools, thinking_level: &thinking_level },
+            &TurnExtensionContext {
+                tools: &tools,
+                thinking_level: &thinking_level,
+                visualize,
+                supports_images: model.accepts_images(),
+                public_tool_call_id: &public_tool_call_id,
+            },
         );
+        let noted_extensions = turn_extensions.clone();
         // The person's hooks: PostToolUse feedback on tool results, a `stopTurn` ending the run,
         // and mid-flight input's UserPromptSubmit context on that input's message only. A turn
         // with a prompt journals its own hook context right after it (`turnFollowingMessages`).
@@ -2175,10 +2208,20 @@ impl GenerationService {
                 turn_following.push(aiden_hooks::hook_context_message(context, now));
             }
             turn_following.extend(following);
-            if let Some(note) = crate::prompt::turn_note_message(
-                &[goal_kickoff_note.as_deref().unwrap_or_default(), connectors_withheld_note],
-                now,
-            ) {
+            let (mut extension_notes, mut apps_note) = (Vec::new(), String::new());
+            for extension in &noted_extensions {
+                let Some(note) = extension.turn_note().await else { continue };
+                // Context MCP apps set comes last, after the connectors' own note.
+                if extension.id() == aiden_mcp::apps::MCP_APPS_EXTENSION_ID {
+                    apps_note = note;
+                } else {
+                    extension_notes.push(note);
+                }
+            }
+            let mut notes = vec![goal_kickoff_note.as_deref().unwrap_or_default()];
+            notes.extend(extension_notes.iter().map(String::as_str));
+            notes.extend([connectors_withheld_note, apps_note.as_str()]);
+            if let Some(note) = crate::prompt::turn_note_message(&notes, now) {
                 turn_following.push(note);
             }
             let following = turn_following;

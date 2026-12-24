@@ -887,9 +887,35 @@ wrap_load_handler! {
     }
 }
 
+/// Whether a page that may load only from `origins` (`https://host[:port]`, where the host may
+/// start with `*.`) may load `url`.
+pub fn origin_admits(origins: &[String], url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    // An address with a name or password in it is never what an app declared.
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let split = |text: &str| match text.split_once(':') {
+        Some((host, port)) => (host.to_owned(), port.to_owned()),
+        None => (text.to_owned(), "443".to_owned()),
+    };
+    let (host, port) = split(&authority);
+    origins.iter().any(|origin| {
+        let Some((allowed_scheme, allowed)) = origin.split_once("://") else { return false };
+        let (allowed_host, allowed_port) = split(&allowed.to_ascii_lowercase());
+        let same_host = match allowed_host.strip_prefix("*.") {
+            Some(parent) => host.strip_suffix(parent).is_some_and(|sub| sub.len() > 1 && sub.ends_with('.')),
+            None => host == allowed_host,
+        };
+        scheme.eq_ignore_ascii_case(allowed_scheme) && same_host && port == allowed_port
+    })
+}
+
 wrap_resource_request_handler! {
     pub struct TabResourceRequestHandler {
         offline_only: bool,
+        allowed_origins: Arc<[String]>,
         workspace_id: String,
         grants: PreviewGrants,
         meta: Arc<Mutex<TabMeta>>,
@@ -973,7 +999,8 @@ wrap_resource_request_handler! {
             if self.offline_only {
                 let allowed = lower.starts_with("data:")
                     || lower.starts_with("about:")
-                    || lower.starts_with("blob:");
+                    || lower.starts_with("blob:")
+                    || origin_admits(&self.allowed_origins, url.trim());
                 return if allowed { ReturnValue::CONTINUE } else { ReturnValue::CANCEL };
             }
             // Never allow direct `file://` access from web pages.
@@ -994,6 +1021,8 @@ wrap_request_handler! {
     pub struct TabRequestHandler {
         tab_id: String,
         offline_only: bool,
+        // What an offline page may still load from: the origins a connector's app declared.
+        allowed_origins: Arc<[String]>,
         meta: Arc<Mutex<TabMeta>>,
         sink: EventSink,
         workspace_id: String,
@@ -1017,6 +1046,7 @@ wrap_request_handler! {
                 && request.as_deref().is_some_and(|r| r.resource_type() == cef::ResourceType::MAIN_FRAME);
             Some(TabResourceRequestHandler::new(
                 self.offline_only,
+                Arc::clone(&self.allowed_origins),
                 self.workspace_id.clone(),
                 Arc::clone(&self.grants),
                 Arc::clone(&self.meta),
@@ -1737,5 +1767,34 @@ cef::wrap_download_image_callback! {
             let result = png.ok_or_else(|| format!("The favicon did not load (HTTP {http_status_code})."));
             *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_page_loads_only_from_the_origins_it_declared() {
+        let origins = ["https://api.example.org".to_owned(), "https://*.example.net:8443".to_owned()];
+        for admitted in
+            ["https://api.example.org/v1?q=1", "HTTPS://API.example.org:443", "https://a.b.example.net:8443/x"]
+        {
+            assert!(origin_admits(&origins, admitted), "{admitted}");
+        }
+        for refused in [
+            "http://api.example.org/",
+            "https://api.example.org:444/",
+            "https://api.example.org.evil.test/",
+            "https://evil.test\\.api.example.org/",
+            "https://api.example.org@evil.test/",
+            "https://example.net:8443/",
+            "https://badexample.net:8443/",
+            "https://a.example.net/",
+            "file:///etc/passwd",
+        ] {
+            assert!(!origin_admits(&origins, refused), "{refused}");
+        }
+        assert!(!origin_admits(&[], "https://api.example.org/"));
     }
 }

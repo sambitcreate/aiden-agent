@@ -160,6 +160,9 @@ pub struct HtmlSnapshotOutput {
     pub width: u32,
     /// Image height in pixels.
     pub height: u32,
+    /// Script errors the guest's own page reported while it drew, oldest first; never the host
+    /// page's.
+    pub errors: Vec<String>,
 }
 
 /// Latest rendered software BGRA frame delivered by the CEF sidecar for a browser tab.
@@ -610,8 +613,8 @@ pub trait BrowserEngine: Send + Sync {
     }
 
     /// Open `tab_id` as an offline page at `url` (`width`x`height` CSS px): every navigation
-    /// other than `data:`/`about:` is cancelled and no network request leaves the tab. Used for
-    /// live inline HTML visual guests ([`crate::guest_page`]); starts the engine.
+    /// other than `data:`/`about:` is cancelled and no network request leaves the tab. Starts the
+    /// engine.
     fn create_offline_page(
         &self,
         _tab_id: &str,
@@ -619,6 +622,13 @@ pub trait BrowserEngine: Send + Sync {
         _width: f32,
         _height: f32,
     ) -> Result<(), BrowserEngineError> {
+        Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot draw guest pages.".to_owned()))
+    }
+
+    /// Open the page of an inline visual or a connector's app; starts the engine. Like
+    /// [`BrowserEngine::create_offline_page`], except that the page may load from its own
+    /// `allowed_origins`. Returns once the guest's document has been handed to its frame.
+    fn create_guest_page(&self, _page: &crate::guest_page::GuestPage) -> Result<(), BrowserEngineError> {
         Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot draw guest pages.".to_owned()))
     }
 
@@ -1547,7 +1557,9 @@ impl BrowserEngine for SidecarBrowserEngine {
                     .map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
                 let width = val.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                 let height = val.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                Ok(HtmlSnapshotOutput { png, width, height })
+                let errors = val.get("errors").and_then(|v| v.as_array()).into_iter().flatten();
+                let errors = errors.filter_map(|v| v.as_str()).map(str::to_owned).collect();
+                Ok(HtmlSnapshotOutput { png, width, height, errors })
             }
             Ok(Ok(_)) => {
                 drop(child.kill());
@@ -1859,6 +1871,25 @@ impl BrowserEngine for SidecarBrowserEngine {
                 "height": height,
             }),
         )?;
+        Ok(())
+    }
+
+    fn create_guest_page(&self, page: &crate::guest_page::GuestPage) -> Result<(), BrowserEngineError> {
+        self.guest_events.lock().unwrap_or_else(|e| e.into_inner()).remove(&page.tab_id);
+        let _ = self.rpc(
+            "create_page",
+            serde_json::json!({
+                "workspaceId": "",
+                "tabId": page.tab_id,
+                "profileId": crate::guest_page::GUEST_PAGE_PROFILE,
+                "url": page.url,
+                "offlineOnly": true,
+                "allowedOrigins": page.allowed_origins,
+                "width": page.width,
+                "height": page.height,
+            }),
+        )?;
+        self.interact(&page.tab_id, "evaluate", serde_json::json!({ "expression": page.open_expression() }))?;
         Ok(())
     }
 

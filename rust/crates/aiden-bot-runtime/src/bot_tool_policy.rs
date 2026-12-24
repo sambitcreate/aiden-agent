@@ -295,6 +295,14 @@ pub fn bot_turn_attended<S: AsRef<str>>(request_ids: &[Option<S>]) -> bool {
     ingress_bot_turn_attended(request_ids)
 }
 
+/// `botTurnFromDesktop`: every input of the run is a message the person sent from this desktop (the
+/// Bot's chat pane or its bubble, which use bare request UUIDs). A connector app from such a run may
+/// mount on its own.
+pub fn bot_turn_from_desktop<S: AsRef<str>>(request_ids: &[Option<S>]) -> bool {
+    let bare_uuid = |id: &str| id.len() == 36 && uuid::Uuid::try_parse(id).is_ok();
+    bot_turn_attended(request_ids) && request_ids.iter().all(|id| id.as_ref().is_some_and(|id| bare_uuid(id.as_ref())))
+}
+
 /// `botIngressAllowsTool` with explicit ambient peer ingress.
 pub fn bot_ingress_allows_tool_with_peer(name: &str, request_ids: &[Option<&str>], peer_ingress: bool) -> bool {
     bot_ingress_allows_tool_with_peer_impl(name, request_ids, peer_ingress)

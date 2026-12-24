@@ -90,6 +90,8 @@ pub struct ActiveSend {
     pub skill: Option<aiden_slash::core::SelectedSkillInvocation>,
     /// NOTE O-browser5a: its grabbed browser elements (`grabbedElements`).
     pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
+    /// The turn was sent with `/visualize`.
+    pub visualize: bool,
     /// The request being made (a Use <branch> answer rewrites its settings).
     pub request: FirstMessageWorktreeRequest,
     /// What the view shows.
@@ -584,6 +586,7 @@ pub fn begin(s: &mut App, draft: &SubmittedDraft) -> Result<bool, String> {
             attachments: draft.attachments.clone(),
             skill: draft.skill.clone(),
             grabbed_elements: draft.grabbed_elements.clone(),
+            visualize: std::mem::take(&mut s.turns.next_visualize),
             request,
             view,
             rx: None,
@@ -742,7 +745,7 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
             s.shell.expanded.remove(&group);
         }
     }
-    let ActiveSend { text, attachments, skill, grabbed_elements, .. } = send;
+    let ActiveSend { text, attachments, skill, grabbed_elements, visualize, .. } = send;
     if let Err(error) = s.set_draft_git_mode(ChatDraftGitMode::Checkout) {
         // Still in New worktree mode, the send would start another worktree: the text returns to
         // the composer instead.
@@ -753,7 +756,9 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
         s.sync();
         return;
     }
+    s.turns.next_visualize = visualize;
     if let Err(error) = s.send_message_with_grabbed(&text, attachments.clone(), skill, &grabbed_elements) {
+        s.turns.next_visualize = false;
         // The send failed after the worktree was made: the text returns to the composer.
         s.composer.edit = TextEdit::new(&text);
         s.composer.attachments = attachments;

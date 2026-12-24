@@ -125,6 +125,8 @@ pub enum AppEvent {
     ProfileSnapshotDrawn { result: Result<Vec<u8>, String> },
     /// A connector's live status changed (`mcp:statusChanged`, pushed by the status registry).
     McpStatusChanged { status: aiden_mcp::status_events::McpLiveStatus },
+    /// Connector apps in chats and Bots (`crate::mcp_apps`).
+    McpApps(crate::mcp_apps::McpAppsEvent),
     /// A Settings → Connectors browser sign-in (`mcp:authorize`) finished on its worker thread.
     McpAuthorizeFinished { server_id: String, result: Result<aiden_feature_settings::mcp::McpAuthorizeResult, String> },
     /// A Settings → Connectors check finished on its worker thread.
@@ -655,6 +657,8 @@ pub struct App {
     pub goals: crate::turns::goals::GoalsState,
     /// NOTE G-hooksgoals: Owner-approved shell hooks service (`<userData>/hooks`).
     pub hooks: aiden_hooks::HookService,
+    /// The apps connectors show in chats and in Bots' conversations.
+    pub mcp_apps: Arc<crate::mcp_apps::ConnectorApps>,
     /// Tests only: suppress graceful shutdown hooks on drop to simulate a crash (`SIGKILL`).
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// Post-exit update handoff slot executed in `main.rs` after `ProfileLease` is released.
@@ -1046,18 +1050,21 @@ impl Services {
             crate::turns::btw::DesktopBtwService::new(Arc::clone(&chats), provider_book.clone(), None, ui.clone());
         let mcp = {
             let mcp_stores = Arc::clone(&stores);
-            Arc::new(aiden_chat_orchestration::mcp::McpManager::new(
-                Arc::new(move || {
-                    mcp_stores
-                        .portable
-                        .load()
-                        .map(|doc| aiden_chat_orchestration::mcp::load_mcp_servers_from_value(&doc))
-                        .unwrap_or_default()
-                }),
-                paths.user_data.join("mcp-stdio-approvals.json"),
-                env.env_snapshot.clone(),
-                env.clock.clone(),
-            ))
+            Arc::new(
+                aiden_chat_orchestration::mcp::McpManager::new(
+                    Arc::new(move || {
+                        mcp_stores
+                            .portable
+                            .load()
+                            .map(|doc| aiden_chat_orchestration::mcp::load_mcp_servers_from_value(&doc))
+                            .unwrap_or_default()
+                    }),
+                    paths.user_data.join("mcp-stdio-approvals.json"),
+                    env.env_snapshot.clone(),
+                    env.clock.clone(),
+                )
+                .with_connector_apps(),
+            )
         };
         // `emitNotification("mcp:statusChanged")`: every pushed live status reaches Settings →
         // Connectors (a background connect after a save lands without another interaction). The
@@ -1350,6 +1357,15 @@ impl App {
         crate::step_recaps::install();
         let services = Services::new(&paths, &env);
         services.bots.runtime.attach_child_chats(&services.child_chats);
+        let hooks = {
+            let hooks_root = paths.user_data.join("hooks");
+            aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
+            // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
+            let mut deps = aiden_hooks::HookServiceDeps::new(hooks_root, paths.home.clone());
+            deps.env = env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+            aiden_hooks::HookService::new(deps)
+        };
+        let mcp_apps = crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &hooks);
         // NOTE Fix-H1-live: the phone relay reads saved settings and the Google credential.
         {
             let stores = Arc::clone(&services.stores);
@@ -1644,14 +1660,8 @@ impl App {
             image_actions: std::cell::OnceCell::new(),
             goals,
             workspace_changes,
-            hooks: {
-                let hooks_root = paths.user_data.join("hooks");
-                aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
-                // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
-                let mut deps = aiden_hooks::HookServiceDeps::new(hooks_root, paths.home.clone());
-                deps.env = env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-                aiden_hooks::HookService::new(deps)
-            },
+            hooks,
+            mcp_apps,
             suppress_graceful_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             post_exit_update: crate::hosts::settings::desktop_updater::PostExitUpdateSlot::new(),
             update_quit_requested: false,
@@ -3830,6 +3840,7 @@ impl App {
                 AppEvent::McpStatusChanged { status } => {
                     self.settings_ui.mcp.apply_live_status(status);
                 }
+                AppEvent::McpApps(event) => crate::mcp_apps::apply_event(self, event, tx),
                 AppEvent::PendingAttentionChanged => {
                     self.sync();
                 }
@@ -4138,6 +4149,7 @@ impl App {
                 &self.workspace_changes.mutations,
             )),
             hooks: self.hooks.clone(),
+            mcp_apps: Arc::clone(&self.mcp_apps),
             acp_scratch: Arc::clone(&self.services.provider_services.acp_scratch),
             hook_runtime: self.services.background.as_ref().map(|background| background.runtime.handle().clone()),
             ambient_profiles: Arc::clone(&self.ambient_profiles),
@@ -4191,6 +4203,10 @@ impl App {
         crate::chat_hooks::end_chat_session(self, id);
         self.goals.engine.proposals.dismiss(id);
         self.goals.engine.goal_loop.delete_chat(id);
+        // `deleteChatMcpApps(chatId)`: also for a chat deleted from a paired phone.
+        if let Err(error) = self.mcp_apps.delete_chat(id) {
+            eprintln!("aiden: {error}");
+        }
         // `interruptedWaits.forgetChat(chatId)`: a deleted chat's saved cards go with it.
         self.services.interrupted_waits.forget_chat(id);
         self.services.github.delete_chat(id);
@@ -4949,6 +4965,10 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
         chat_id: &str,
     ) -> Option<aiden_chat_orchestration::prompt::AgentsInstructionRefresher> {
         self.inner.agents_instruction_refresher(chat_id)
+    }
+
+    fn turn_start_refusal(&self, chat_id: &str, visualize: bool) -> Option<String> {
+        self.inner.turn_start_refusal(chat_id, visualize)
     }
 
     fn turn_extensions(&self, chat_id: &str) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {

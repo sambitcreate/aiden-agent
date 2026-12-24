@@ -253,7 +253,10 @@ impl McpAppApprovalQueue {
     ) -> Result<McpAppToolApproval, String> {
         let reviewed = mcp_app_review_json(&Value::Object(args.clone()));
         if reviewed.encode_utf16().count() > limits::APPROVAL_ARGUMENT_CHARS {
-            return Err("This tool call's arguments are too large to review safely.".to_owned());
+            return Err(format!(
+                "The tool call's arguments are too long to review (over {} characters).",
+                limits::APPROVAL_ARGUMENT_CHARS
+            ));
         }
         self.prune(now_ms);
         let mut mine: Vec<String> =

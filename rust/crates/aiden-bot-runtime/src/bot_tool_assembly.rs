@@ -682,13 +682,32 @@ pub fn filter_skill_snapshot(
 }
 
 /// The rules classifier's facts adapter over the policy facts.
-struct RulesFactsAdapter {
+pub(crate) struct McpRuleFacts {
     connections: Vec<RulesConnection>,
     grants: BTreeMap<String, RulesMcpGrant>,
     descriptor: Option<RulesRemoteTool>,
 }
 
-impl RulesBotToolFacts for RulesFactsAdapter {
+impl McpRuleFacts {
+    pub(crate) fn new(
+        authority: &BotRuntimeEffectiveAuthority,
+        tools: &BTreeMap<String, BotRuntimeMcpToolAuthority>,
+        descriptor: Option<&BotMcpRemoteTool>,
+    ) -> Self {
+        let connections = authority
+            .connections
+            .iter()
+            .map(|connection| RulesConnection {
+                source_id: connection.source_id.clone(),
+                tools: connection.tools.iter().map(rules_mcp_grant).collect(),
+            })
+            .collect();
+        let grants = tools.iter().map(|(name, grant)| (name.clone(), rules_mcp_grant(grant))).collect();
+        Self { connections, grants, descriptor: descriptor.map(rules_remote_tool) }
+    }
+}
+
+impl RulesBotToolFacts for McpRuleFacts {
     fn connections(&self) -> &[RulesConnection] {
         &self.connections
     }
@@ -740,16 +759,7 @@ async fn describe_policy_action(
         Some(read) => read(tool_name).map_err(|error| error.message().to_owned())?,
         None => None,
     };
-    let connections = authority
-        .connections
-        .iter()
-        .map(|connection| RulesConnection {
-            source_id: connection.source_id.clone(),
-            tools: connection.tools.iter().map(rules_mcp_grant).collect(),
-        })
-        .collect();
-    let grants = tools.iter().map(|(name, grant)| (name.clone(), rules_mcp_grant(grant))).collect();
-    let adapter = RulesFactsAdapter { connections, grants, descriptor: descriptor.as_ref().map(rules_remote_tool) };
+    let adapter = McpRuleFacts::new(authority, &tools, descriptor.as_ref());
     Ok(describe_mcp_action_rules(tool_name, args, &adapter))
 }
 
@@ -1601,7 +1611,8 @@ struct PolicyDescription {
     rules_current: Arc<dyn Fn() -> BoxFuture<bool> + Send + Sync>,
 }
 
-fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
+/// A rules-page rule in words as the Bot rule the classifier reads (`pageTextBotRule`).
+pub(crate) fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
     BotRule {
         id: format!("custom.{}", rule.id),
         action_class: None,

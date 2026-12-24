@@ -374,6 +374,17 @@ pub fn mcp_app_content_security_policy(csp: &McpAppCsp) -> String {
     .join("; ")
 }
 
+/// Every origin the app's policy names, connections first, each once.
+pub fn mcp_app_allowed_origins(csp: &McpAppCsp) -> Vec<String> {
+    let mut origins: Vec<String> = Vec::new();
+    for domain in csp.connect_domains.iter().chain(&csp.resource_domains) {
+        if let Some(origin) = parse_single_domain(domain).filter(|origin| !origins.contains(origin)) {
+            origins.push(origin);
+        }
+    }
+    origins
+}
+
 /// Build `aiden-genui://mcp-app/<token>` (`mcpAppDocumentUrl`).
 pub fn mcp_app_document_url(token: &str) -> String {
     format!("{MCP_APP_DOCUMENT_SCHEME}://{MCP_APP_DOCUMENT_HOST}/{token}")

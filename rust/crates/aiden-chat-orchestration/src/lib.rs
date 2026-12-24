@@ -50,6 +50,7 @@ pub mod host_runs;
 pub mod interrupted_wait;
 pub mod listening_ports;
 pub mod mcp;
+pub mod mcp_apps;
 pub mod model_catalog;
 pub mod notice_delivery;
 pub mod owed_turn_approvals;

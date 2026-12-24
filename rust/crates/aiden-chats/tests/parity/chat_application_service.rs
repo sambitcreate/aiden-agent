@@ -374,6 +374,9 @@ impl ChatAttachmentFence for AttachmentFence {
     fn revoke_chat(&self, _chat_id: &str) {}
 }
 
+/// Deletes the chat's connector apps.
+type McpAppsHook = Box<dyn Fn(&str) -> AppResult<()> + Send + Sync>;
+
 /// `fixture(overrides)`.
 struct Fixture {
     store: Box<dyn ChatApplicationStore>,
@@ -387,6 +390,7 @@ struct Fixture {
     effects: Hook<(), AppResult<()>>,
     compaction: Hook<(), AppResult<()>>,
     tool_outputs: Option<Hook<(), AppResult<()>>>,
+    mcp_apps: Option<McpAppsHook>,
     forget_deleted_chat: Option<Hook<&'static str, ()>>,
     visual_snapshots: Option<Hook<&'static str, ()>>,
     follow_through: Option<FollowThrough>,
@@ -429,6 +433,7 @@ impl Fixture {
             effects: Box::new(|()| Ok(())),
             compaction: Box::new(|()| Ok(())),
             tool_outputs: None,
+            mcp_apps: None,
             forget_deleted_chat: None,
             visual_snapshots: None,
             follow_through: None,
@@ -505,6 +510,9 @@ impl ChatApplicationDeps for Fixture {
     }
     fn delete_tool_outputs(&self, _chat_id: &str) -> AppResult<()> {
         self.tool_outputs.as_ref().map_or(Ok(()), |hook| hook(()))
+    }
+    fn delete_mcp_apps(&self, chat_id: &str) -> AppResult<()> {
+        self.mcp_apps.as_ref().map_or(Ok(()), |hook| hook(chat_id))
     }
     fn follow_through(&self) -> Option<&dyn ChatFollowThrough> {
         self.follow_through.as_ref().map(|f| f as &dyn ChatFollowThrough)
@@ -810,6 +818,12 @@ fn shared_chat_deletion_removes_staged_artifacts_after_the_durable_tombstone() {
     fixture.subagents.complete = e("complete");
     fixture.display_images.delete = e("artifacts");
     fixture.html.delete = e("html-artifacts");
+    // MCP Apps the chat showed, and the context they gave the model, go with it.
+    let apps = Arc::clone(&events);
+    fixture.mcp_apps = Some(Box::new(move |chat_id| {
+        push(&apps, format!("mcp-apps:{chat_id}"));
+        Ok(())
+    }));
     fixture.effects = e("effects");
     fixture.compaction = e("compaction");
     let removed = Arc::clone(&events);
@@ -829,6 +843,7 @@ fn shared_chat_deletion_removes_staged_artifacts_after_the_durable_tombstone() {
             "spills",
             "artifacts",
             "html-artifacts",
+            "mcp-apps:chat-1",
             "effects",
             "compaction",
             "chat",

@@ -1477,6 +1477,7 @@ pub struct DesktopBotServices {
     pub no_update_tracker: RoutineNoUpdateTracker,
     clock: Arc<dyn Clock>,
     mcp_manager: Mutex<Arc<McpManager>>,
+    mcp_apps: std::sync::OnceLock<Arc<crate::mcp_apps::ConnectorApps>>,
     mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>>,
     banner_hub: Arc<BannerHub>,
     window_focused: Arc<AtomicBool>,
@@ -2801,6 +2802,7 @@ impl DesktopBotServices {
             no_update_tracker: RoutineNoUpdateTracker::new(),
             clock: Arc::clone(&ctx.clock),
             mcp_manager,
+            mcp_apps: std::sync::OnceLock::new(),
             mcp_metadata,
             banner_hub,
             window_focused,
@@ -3102,6 +3104,16 @@ impl DesktopBotServices {
     /// The MCP manager the Bot tool sources read.
     pub fn mcp_manager(&self) -> Arc<McpManager> {
         locked(&self.mcp_manager).clone()
+    }
+
+    /// Install the apps connectors show in Bots' conversations.
+    pub fn set_mcp_apps(&self, apps: Arc<crate::mcp_apps::ConnectorApps>) {
+        self.mcp_apps.set(apps).ok();
+    }
+
+    /// The apps connectors show, once attached.
+    pub fn mcp_apps(&self) -> Option<Arc<crate::mcp_apps::ConnectorApps>> {
+        self.mcp_apps.get().cloned()
     }
 
     /// The app's started chats. `false` when they were already attached.

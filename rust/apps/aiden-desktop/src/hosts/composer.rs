@@ -153,6 +153,13 @@ impl ComposerHost for App {
             }
         }
     }
+    /// `/visualize` (`options.visualize`): the turn, or the queued row, asks for a visual.
+    fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
+        self.turns.next_visualize = visualize;
+        let sent = self.send(draft, mode);
+        self.turns.next_visualize = false;
+        sent
+    }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
         if crate::peers::active_peer_route(self).is_some() {
             return Some(self.send(draft, mode));
@@ -1187,12 +1194,10 @@ fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
         .then(|| draft.grabbed_elements.iter().map(|e| e.to_aiden_value()).collect());
     let alone = draft.attachments.is_empty() && draft.grabbed_elements.is_empty() && draft.skill.is_none();
     let restored_source = app.take_restored_input_source(&chat_id, &draft.text, alone);
-    let options = app.turns.next_input_source.take().or(restored_source).map(|input_source| {
-        aiden_composer_core::queue::QueuedMessageOptions {
-            input_source: Some(input_source),
-            ..aiden_composer_core::queue::QueuedMessageOptions::default()
-        }
-    });
+    let input_source = app.turns.next_input_source.take().or(restored_source);
+    let visualize = std::mem::take(&mut app.turns.next_visualize).then_some(true);
+    let options = (input_source.is_some() || visualize.is_some())
+        .then_some(aiden_composer_core::queue::QueuedMessageOptions { visualize, input_source });
     let row = QueuedChatMessage {
         attachments: draft.attachments,
         grabbed_elements,

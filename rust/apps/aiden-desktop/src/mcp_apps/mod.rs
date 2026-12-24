@@ -1,489 +1,254 @@
-//! Desktop MCP Apps host service (`main/services/mcp-apps-main.ts` + `main/handlers/mcp-apps.ts`).
+//! Desktop host of the MCP Apps connectors show (`main/services/mcp-apps-main.ts` and
+//! `main/handlers/mcp-apps.ts`): the store in the profile, the chat's notification, the app's own
+//! requests to its server, Aiden's approval policy for its tool calls, the note its model context
+//! adds to the next turn, and the developer log.
 //!
-//! Coordinates:
-//! - Per-chat durable storage (`aiden_mcp::apps::store::McpAppStore` under `<userData>/mcp-apps/`)
-//! - One-time app document registration (`aiden_mcp::apps::document`)
-//! - Approval policy (`aiden_extensions::mcp_apps_policy::mcp_app_tool_verdict` + `McpAppApprovalQueue`)
-//! - `<mcp_app_context>` turn-note collection for both regular chats and Bot conversations (`bot:<botId>`)
-//! - Download writing + macOS `com.apple.quarantine` tagging (`aiden_mcp::download_quarantine`)
-//! - Chat deletion cleanup and startup orphan sweep.
+//! App content is untrusted. An app's frame reaches Aiden only through the transcript's host bridge,
+//! and every request it makes is checked again here.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use aiden_extensions::mcp_apps_policy::{
-    McpAppApprovalQueue, McpAppToolCallOutcome, McpAppToolFacts, McpAppToolVerdict, McpAppToolVerdictInput,
-    TurnNoteAppContext, mcp_app_tool_verdict, mcp_apps_turn_note,
-};
-use aiden_mcp::apps::document::register_mcp_app_document;
-use aiden_mcp::apps::ledger::{McpAppCallCapture, mcp_app_capture_token, take_mcp_app_call};
-use aiden_mcp::apps::store::{McpAppAddInput, McpAppStore, ResolvedMcpAppDocument};
-use aiden_mcp::download_quarantine::quarantine_downloaded_file;
-use aiden_shared::mcp_apps::{
-    McpAppCsp, McpAppDownloadFile, McpAppIndexEntryV1, McpAppToolInfo, McpAppViewV1, ModelContextUpdate,
-    fits_mcp_app_data, limits, mcp_app_bot_chat_id, mcp_app_bot_generation_id, mcp_app_tool_callable_by_app,
-    normalize_mcp_app_model_context, normalize_mcp_app_tool_result, parse_mcp_app_resource,
-};
-use serde_json::{Map, Value};
+use aiden_bot_runtime::bot_extension::BotRuntimeToolFinishedFn;
+use aiden_bot_runtime::bot_tool_policy::bot_turn_from_desktop;
+use aiden_bot_runtime::mcp_apps::McpAppBotPolicy;
+use aiden_bots::bot_store::BotStore;
+use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
+use aiden_chat_orchestration::mcp::McpManager;
+use aiden_chat_orchestration::mcp_apps::{McpAppRequests, McpAppsLog, McpAppsPresenter, McpAppsTurn, mcp_apps_note};
+use aiden_chat_orchestration::service::PublicToolCallIdFn;
+use aiden_chats::store::ChatStore;
+use aiden_config::PortableConfigStores;
+use aiden_core::Clock;
+use aiden_feature_transcript::mcp_app_frame::{self, McpAppReply};
+use aiden_mcp::apps::store::McpAppStore;
+use aiden_shared::mcp_apps::{McpAppIndexEntryV1, mcp_app_bot_chat_id, mcp_app_bot_id_of};
+use serde_json::json;
 
-/// Opened app payload handed to the transcript frame (`mcpApps:open`).
-#[derive(Debug, Clone)]
-pub struct OpenedMcpApp {
-    /// One-time `aiden-genui://mcp-app/<token>` URL.
-    pub src: String,
-    /// Full app view (`tool`, `toolInput`, `toolResult`, `csp`, etc.).
-    pub view: McpAppViewV1,
-    /// Raw HTML document for the isolated guest (`mcp_app_host_page_url`).
-    pub html: String,
+use crate::app::{App, AppEvent, UiEvent, UiSender};
+
+mod access;
+mod bot;
+mod requests;
+
+pub use bot::BotAppPorts;
+pub use requests::{Saving, request};
+
+/// Work of an app that needs the window.
+#[derive(Debug)]
+pub enum McpAppsEvent {
+    /// `mcp:apps:changed`: the chat's list of apps changed.
+    Changed { chat_id: String },
+    /// The answer to a frame's request in `chat_id`.
+    Reply { chat_id: String, reply: Box<McpAppReply> },
+    /// Files an app offered, to save through the system save panel.
+    Download { save: Saving, params: serde_json::Map<String, serde_json::Value> },
 }
 
-/// Live server tool descriptor checked before executing an app's `tools/call`.
-#[derive(Debug, Clone)]
-pub struct LiveAppServerTool {
-    /// Remote tool name.
-    pub name: String,
-    /// Optional human title.
-    pub title: Option<String>,
-    /// Optional description.
-    pub description: Option<String>,
-    /// Optional JSON Schema.
-    pub input_schema: Option<Map<String, Value>>,
-    /// Tool annotations JSON (`readOnlyHint`, etc.).
-    pub annotations: Option<aiden_json::Value>,
-    /// Tool `_meta` JSON (`ui.visibility`, etc.).
-    pub meta: Option<Value>,
-    /// Model-facing tool name (`<server>__<tool>`).
-    pub agent_tool_name: String,
-    /// True if hidden by user configuration (`server.hiddenTools`).
-    pub hidden: bool,
+/// What the app's chats, connectors and approval policy are read from.
+pub struct McpAppsDeps {
+    /// `<userData>`: apps live in `<userData>/mcp-apps`.
+    pub user_data: PathBuf,
+    /// The person's home folder, where a folderless chat's hooks run.
+    pub home: PathBuf,
+    pub stores: Arc<PortableConfigStores>,
+    pub chats: Arc<ChatStore>,
+    pub mcp: Arc<McpManager>,
+    pub links: Arc<ChatLinkStore>,
+    pub hooks: aiden_hooks::HookService,
+    pub bots: Arc<BotStore>,
+    /// What a Bot's app policy reads.
+    pub bot_ports: BotAppPorts,
+    pub clock: Arc<dyn Clock>,
+    pub ui: UiSender,
 }
 
-impl LiveAppServerTool {
-    /// Project to [`McpAppToolInfo`].
-    pub fn info(&self) -> McpAppToolInfo {
-        McpAppToolInfo {
-            name: self.name.clone(),
-            title: self.title.clone(),
-            description: self.description.clone(),
-            input_schema: self.input_schema.clone(),
-        }
-    }
+/// The app's MCP Apps: their store, their requests and their notes to the model.
+pub struct ConnectorApps {
+    presenter: McpAppsPresenter,
+    access: Arc<access::ChatAccess>,
+    requests: McpAppRequests,
+    chats: Arc<ChatStore>,
+    bots: Arc<BotStore>,
+    swept: AtomicBool,
 }
 
-/// Desktop MCP Apps service owned by `AppServices`.
-pub struct McpAppsService {
-    store: Arc<McpAppStore>,
-    approvals: Mutex<McpAppApprovalQueue>,
-    bot_capture_seq: std::sync::atomic::AtomicU64,
-    clock: Arc<dyn aiden_core::Clock>,
-}
-
-impl McpAppsService {
-    /// Create a service rooted at `<user_data>/mcp-apps`.
-    pub fn at(user_data: impl Into<PathBuf>, clock: Arc<dyn aiden_core::Clock>) -> Self {
-        Self {
-            store: Arc::new(McpAppStore::with_clock(user_data, Arc::clone(&clock))),
-            approvals: Mutex::new(McpAppApprovalQueue::new()),
-            bot_capture_seq: std::sync::atomic::AtomicU64::new(0),
-            clock,
-        }
-    }
-
-    /// Underlying durable per-chat store.
-    pub fn store(&self) -> &Arc<McpAppStore> {
-        &self.store
-    }
-
-    /// Lightweight index of apps stored for `chat_id`.
-    pub fn index(&self, chat_id: &str) -> Result<Vec<McpAppIndexEntryV1>, String> {
-        self.store.index(chat_id)
-    }
-
-    /// Present a captured MCP App from a finished chat tool call (`details["mcpAppCapture"]`).
-    pub async fn present_from_details(
-        &self,
-        chat_id: &str,
-        generation_id: &str,
-        tool_call_id: &str,
-        details: Option<&Value>,
-        unattended: bool,
-    ) -> Option<McpAppViewV1> {
-        let token = mcp_app_capture_token(details)?;
-        let capture = take_mcp_app_call(&token)?;
-        self.present_capture(chat_id, generation_id, tool_call_id, capture, unattended).await
-    }
-
-    /// Present a captured MCP App for a Bot conversation (`bot:<botId>`).
-    pub async fn present_for_bot(
-        &self,
-        bot_id: &str,
-        tool_call_id: &str,
-        details: Option<&Value>,
-        attended: bool,
-    ) -> Option<McpAppViewV1> {
-        if tool_call_id.is_empty() {
-            return None;
-        }
-        let token = mcp_app_capture_token(details)?;
-        let capture = take_mcp_app_call(&token)?;
-        let seq = self.bot_capture_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let now_ms = self.clock.now_ms().max(0) as u64;
-        self.present_capture(
-            &mcp_app_bot_chat_id(bot_id),
-            &mcp_app_bot_generation_id(now_ms, seq),
-            tool_call_id,
-            capture,
-            !attended,
-        )
-        .await
-    }
-
-    /// Read (when attended), validate, and persist one captured app. Never panics.
-    pub async fn present_capture(
-        &self,
-        chat_id: &str,
-        generation_id: &str,
-        tool_call_id: &str,
-        capture: McpAppCallCapture,
-        unattended: bool,
-    ) -> Option<McpAppViewV1> {
-        let (tool_input, tool_result) = bounded_tool_data(&capture);
-        if unattended {
-            return self
-                .store
-                .add(
-                    chat_id,
-                    McpAppAddInput {
-                        generation_id: generation_id.to_owned(),
-                        tool_call_id: tool_call_id.to_owned(),
-                        server_id: capture.server_id,
-                        server_name: capture.server_name,
-                        resource_uri: capture.resource_uri,
-                        tool: capture.tool,
-                        tool_input,
-                        tool_result,
-                        csp: McpAppCsp::default(),
-                        prefers_border: None,
-                        html: None,
-                        unattended: true,
-                    },
-                )
-                .ok();
-        }
-        let raw_resource = (capture.read_resource)().await.ok()?;
-        let parsed = parse_mcp_app_resource(&raw_resource, &capture.resource_uri).ok()?;
-        self.store
-            .add(
-                chat_id,
-                McpAppAddInput {
-                    generation_id: generation_id.to_owned(),
-                    tool_call_id: tool_call_id.to_owned(),
-                    server_id: capture.server_id,
-                    server_name: capture.server_name,
-                    resource_uri: capture.resource_uri,
-                    tool: capture.tool,
-                    tool_input,
-                    tool_result,
-                    csp: parsed.csp,
-                    prefers_border: parsed.prefers_border,
-                    html: Some(parsed.html),
-                    unattended: false,
-                },
-            )
-            .ok()
-    }
-
-    /// Open a stored app (`mcpApps:open`), fetching and resolving its document via `fetch_resource`
-    /// if it was deferred during an unattended turn.
-    pub async fn open_app<F, Fut>(&self, chat_id: &str, app_id: &str, fetch_resource: F) -> Result<OpenedMcpApp, String>
-    where
-        F: FnOnce(&str, &str) -> Fut,
-        Fut: std::future::Future<Output = Result<Value, String>>,
-    {
-        let stored = self.store.get(chat_id, app_id)?;
-        let (record, html) = match stored.html {
-            Some(html) => (stored.record, html),
-            None => {
-                let raw = fetch_resource(&stored.record.server_id, &stored.record.resource_uri).await?;
-                let parsed = parse_mcp_app_resource(&raw, &stored.record.resource_uri)?;
-                let resolved = self.store.resolve_document(
-                    chat_id,
-                    app_id,
-                    ResolvedMcpAppDocument {
-                        html: parsed.html,
-                        csp: parsed.csp,
-                        prefers_border: parsed.prefers_border,
-                    },
-                )?;
-                let html = resolved.html.ok_or_else(|| "The app's document could not be loaded.".to_owned())?;
-                (resolved.record, html)
-            }
+impl ConnectorApps {
+    /// The MCP Apps host over the app's stores.
+    pub fn new(deps: McpAppsDeps) -> Arc<Self> {
+        let log: McpAppsLog = Arc::new(|event, detail| eprintln!("aiden: mcp-apps {event} {detail}"));
+        let store = {
+            let log = Arc::clone(&log);
+            // A Bot's conversation keeps its newest apps; say what went.
+            let evicted = move |chat_id: &str, count: usize| {
+                log("evicted", json!({ "botConversation": mcp_app_bot_id_of(chat_id).is_some(), "count": count }));
+            };
+            Arc::new(McpAppStore::with_clock(&deps.user_data, Arc::clone(&deps.clock)).on_evict(Box::new(evicted)))
         };
-        let src = register_mcp_app_document(html.clone(), record.csp.clone());
-        Ok(OpenedMcpApp { src, view: record.to_view(), html })
-    }
-
-    /// Evaluate policy and either run, ask via approval card, or refuse an app's `tools/call`.
-    pub async fn evaluate_and_run_tool<F, Fut>(
-        &self,
-        chat_id: &str,
-        app_id: &str,
-        server_name: &str,
-        tool: &LiveAppServerTool,
-        arguments: Map<String, Value>,
-        facts: &McpAppToolFacts,
-        confirmed: bool,
-        execute: F,
-    ) -> Result<McpAppToolCallOutcome, String>
-    where
-        F: FnOnce(Map<String, Value>) -> Fut,
-        Fut: std::future::Future<Output = Result<Map<String, Value>, String>>,
-    {
-        if !mcp_app_tool_callable_by_app(tool.meta.as_ref()) {
-            return Err("That tool is not available to apps.".to_owned());
-        }
-        if tool.hidden {
-            return Err("That tool is turned off in Aiden.".to_owned());
-        }
-        if !fits_mcp_app_data(&Value::Object(arguments.clone()), limits::TOOL_DATA_BYTES) {
-            return Err("The tool call's arguments are too large.".to_owned());
-        }
-        let aiden_args = serde_json::to_string(&Value::Object(arguments.clone()))
-            .ok()
-            .and_then(|s| aiden_json::parse(&s).ok())
-            .unwrap_or_else(|| aiden_json::Value::Object(aiden_json::Object::new()));
-        let verdict = mcp_app_tool_verdict(&McpAppToolVerdictInput {
-            agent_tool_name: &tool.agent_tool_name,
-            remote_name: &tool.name,
-            annotations: tool.annotations.as_ref(),
-            args: &aiden_args,
-            facts,
+        let ui = deps.ui;
+        let presenter = McpAppsPresenter {
+            store: Arc::clone(&store),
+            notify_changed: Arc::new(move |chat_id| {
+                ui.send(UiEvent::App(AppEvent::McpApps(McpAppsEvent::Changed { chat_id: chat_id.to_owned() })));
+            }),
+            log: Arc::clone(&log),
+            clock: Arc::clone(&deps.clock),
+        };
+        let access = Arc::new(access::ChatAccess {
+            stores: deps.stores,
+            chats: Arc::clone(&deps.chats),
+            mcp: deps.mcp,
+            links: deps.links,
+            hooks: deps.hooks,
+            home: deps.home,
+            bots: McpAppBotPolicy::new(Arc::new(deps.bot_ports)),
         });
-        match verdict {
-            McpAppToolVerdict::Block { reason } => Ok(McpAppToolCallOutcome::Refused { notice: reason }),
-            McpAppToolVerdict::Ask if !confirmed => {
-                let now_ms = self.clock.now_ms().max(0) as u64;
-                let approval = self.approvals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stage(
-                    chat_id,
-                    app_id,
-                    server_name,
-                    tool.info(),
-                    arguments,
-                    now_ms,
-                )?;
-                Ok(McpAppToolCallOutcome::Approval { approval })
-            }
-            McpAppToolVerdict::Run | McpAppToolVerdict::Ask => {
-                let result = execute(arguments).await?;
-                if !fits_mcp_app_data(&Value::Object(result.clone()), 1024 * 1024) {
-                    return Err("The server's answer is too large to hand to the app.".to_owned());
-                }
-                Ok(McpAppToolCallOutcome::Result { result })
-            }
-        }
-    }
-
-    /// Claim a waiting approval when the user presses Run; caller then re-fetches live facts and
-    /// calls [`Self::evaluate_and_run_tool`] with `confirmed = true` so a newly added Block rule
-    /// still refuses the call.
-    pub fn take_approval(
-        &self,
-        chat_id: &str,
-        app_id: &str,
-        approval_id: &str,
-    ) -> Result<aiden_extensions::mcp_apps_policy::WaitingMcpAppCall, String> {
-        let now_ms = self.clock.now_ms().max(0) as u64;
-        self.approvals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(
-            chat_id,
-            app_id,
-            approval_id,
-            now_ms,
-        )
-    }
-
-    /// Forget a pending approval when the user presses Deny or the frame unmounts.
-    pub fn dismiss_approval(&self, chat_id: &str, app_id: &str, approval_id: &str) {
-        self.approvals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).dismiss(chat_id, app_id, approval_id);
-    }
-
-    /// Persist a normalized `ui/update-model-context` update for `(chat_id, app_id)`.
-    pub fn update_model_context(&self, chat_id: &str, app_id: &str, params: &Map<String, Value>) -> Result<(), String> {
-        let update = normalize_mcp_app_model_context(params).ok_or_else(|| {
-            format!(
-                "Model context must be text or structured content within {} KiB.",
-                limits::MODEL_CONTEXT_BYTES / 1024
-            )
-        })?;
-        match update {
-            ModelContextUpdate::Set(text) => self.store.set_model_context(chat_id, app_id, Some(&text)),
-            ModelContextUpdate::Clear => self.store.set_model_context(chat_id, app_id, None),
-        }
-    }
-
-    /// Build the `<mcp_app_context>` turn note for the next turn of `chat_id` (only from servers
-    /// still admitted for this chat).
-    pub fn take_turn_note<F>(&self, chat_id: &str, admitted: F) -> Option<String>
-    where
-        F: Fn(&str) -> bool,
-    {
-        let updates: Vec<TurnNoteAppContext> = self
-            .store
-            .take_model_context_updates(chat_id, admitted)
-            .into_iter()
-            .map(|u| TurnNoteAppContext { server_name: u.server_name, title: u.title, text: u.text })
-            .collect();
-        mcp_apps_turn_note(&updates)
-    }
-
-    /// Save validated download files into `dest_dir` and mark each saved file with macOS
-    /// `com.apple.quarantine`.
-    pub fn save_download_files(dest_dir: &Path, files: &[McpAppDownloadFile]) -> Result<Vec<PathBuf>, String> {
-        std::fs::create_dir_all(dest_dir).map_err(|e| format!("Could not prepare download folder: {e}"))?;
-        let mut written = Vec::with_capacity(files.len());
-        for file in files {
-            let target = unique_dest_path(dest_dir, &file.name);
-            std::fs::write(&target, &file.bytes).map_err(|e| format!("Could not save {}: {e}", file.name))?;
-            let _ = quarantine_downloaded_file(&target);
-            written.push(target);
-        }
-        Ok(written)
-    }
-
-    /// Delete `chat_id`'s stored apps and refuse late writes for it.
-    pub fn delete_chat(&self, chat_id: &str) {
-        self.store.delete_chat(chat_id);
-    }
-
-    /// Startup sweep removing app files whose chats/Bots no longer exist.
-    pub fn sweep_orphans<F>(&self, chat_exists: F) -> usize
-    where
-        F: Fn(&str) -> bool,
-    {
-        self.store.sweep(chat_exists)
-    }
-
-    /// Create the per-turn `aiden.mcp-apps` runtime extension (`main/services/mcp-apps-core.ts`)
-    /// that injects pending `<mcp_app_context>` notes and captures finished MCP App tool calls in
-    /// the background (15s read deadline, never blocking the reply).
-    pub fn create_turn_extension(
-        self: &Arc<Self>,
-        chat_id: impl Into<String>,
-        generation_id: impl Into<String>,
-        admitted_servers: std::collections::HashSet<String>,
-        unattended: bool,
-        on_presented: Arc<dyn Fn() + Send + Sync>,
-    ) -> Arc<dyn aiden_agent_runtime::RuntimeExtension> {
-        let chat_id = chat_id.into();
-        let turn_note = self.take_turn_note(&chat_id, |srv| admitted_servers.contains(srv));
-        Arc::new(McpAppsTurnExtension {
-            service: Arc::clone(self),
-            chat_id,
-            generation_id: generation_id.into(),
-            turn_note,
-            unattended,
-            on_presented,
+        let host = Arc::clone(&access) as Arc<dyn aiden_chat_orchestration::mcp_apps::McpAppRequestHost>;
+        let requests = McpAppRequests::new(store, host, log, deps.clock);
+        Arc::new(Self {
+            presenter,
+            access,
+            requests,
+            chats: deps.chats,
+            bots: deps.bots,
+            swept: AtomicBool::new(false),
         })
     }
-}
 
-/// Per-turn `aiden.mcp-apps` [`aiden_agent_runtime::RuntimeExtension`].
-struct McpAppsTurnExtension {
-    service: Arc<McpAppsService>,
-    chat_id: String,
-    generation_id: String,
-    turn_note: Option<String>,
-    unattended: bool,
-    on_presented: Arc<dyn Fn() + Send + Sync>,
-}
-
-#[async_trait::async_trait]
-impl aiden_agent_runtime::RuntimeExtension for McpAppsTurnExtension {
-    fn id(&self) -> &str {
-        "aiden.mcp-apps"
-    }
-
-    fn volatile_system_prompt(&self) -> Option<String> {
-        self.turn_note.clone()
-    }
-
-    async fn after_tool_call(
-        &self,
-        call: aiden_agent_core::AfterToolCallContext<'_>,
-    ) -> Result<Option<aiden_agent_core::AfterToolCallResult>, aiden_agent_core::AgentError> {
-        if call.is_error {
-            return Ok(None);
+    /// The store. Its first reader also removes the apps of chats and Bots whose delete could not
+    /// finish.
+    pub fn store(&self) -> Arc<McpAppStore> {
+        let store = Arc::clone(&self.presenter.store);
+        if !self.swept.swap(true, Ordering::Relaxed) && store.dir().exists() {
+            let (sweep, chats, bots) = (Arc::clone(&store), Arc::clone(&self.chats), Arc::clone(&self.bots));
+            // A chat or Bot that can't be read now keeps its apps.
+            let exists = move |chat_id: &str| match mcp_app_bot_id_of(chat_id) {
+                Some(bot_id) => !matches!(bots.get(bot_id), Ok(None)),
+                None => !matches!(chats.get_meta(chat_id), Ok(None)),
+            };
+            let run = move || {
+                sweep.sweep(exists);
+            };
+            drop(std::thread::Builder::new().name("aiden-mcp-apps-sweep".to_owned()).spawn(run));
         }
-        let Some(token) = call
-            .result
-            .details
-            .as_ref()
-            .and_then(|d| d.get("mcpAppCapture"))
-            .and_then(aiden_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-        else {
-            return Ok(None);
-        };
-        let Some(capture) = take_mcp_app_call(&token) else {
-            return Ok(None);
-        };
-        let service = Arc::clone(&self.service);
-        let chat_id = self.chat_id.clone();
-        let generation_id = self.generation_id.clone();
-        let tool_call_id = call.tool_call.id.clone();
-        let unattended = self.unattended;
-        let on_presented = Arc::clone(&self.on_presented);
-        tokio::spawn(async move {
-            let fut = service.present_capture(&chat_id, &generation_id, &tool_call_id, capture, unattended);
-            if let Ok(Some(_)) = tokio::time::timeout(std::time::Duration::from_secs(15), fut).await {
-                (on_presented)();
-            }
-        });
-        Ok(None)
+        store
+    }
+
+    /// `mcp:apps:list`: the chat's apps; none while its file can't be read.
+    pub fn list(&self, chat_id: &str) -> Vec<McpAppIndexEntryV1> {
+        self.store().index(chat_id).unwrap_or_default()
+    }
+
+    /// The app's own requests.
+    pub fn requests(&self) -> &McpAppRequests {
+        &self.requests
+    }
+
+    /// `createChatMcpAppsExtension`: one attended desktop turn's extension.
+    pub fn turn_extension(
+        self: &Arc<Self>,
+        chat_id: &str,
+        generation_id: &str,
+        public_tool_call_id: PublicToolCallIdFn,
+    ) -> Arc<dyn aiden_agent_runtime::RuntimeExtension> {
+        self.store();
+        let (apps, noted) = (Arc::downgrade(self), chat_id.to_owned());
+        self.presenter.turn_extension(McpAppsTurn {
+            chat_id: chat_id.to_owned(),
+            generation_id: generation_id.to_owned(),
+            public_tool_call_id,
+            turn_note: Arc::new(move || {
+                let (apps, chat_id) = (apps.upgrade(), noted.clone());
+                Box::pin(async move { apps?.turn_note(&chat_id).await })
+            }),
+        })
+    }
+
+    /// `mcpAppsTurnNoteForChat`: what the chat's apps tell the model with the person's next message.
+    pub async fn turn_note(&self, chat_id: &str) -> Option<String> {
+        let store = self.store();
+        // Most chats have no apps: skip reading the policy for them.
+        if store.index(chat_id).ok()?.is_empty() {
+            return None;
+        }
+        let admitted: HashSet<String> = self.access.admitted_servers(chat_id).await.ok()?;
+        if admitted.is_empty() {
+            return None;
+        }
+        mcp_apps_note(&store, chat_id, |server_id| admitted.contains(server_id))
+    }
+
+    /// `mcpAppsTurnNoteForBot`.
+    pub async fn bot_turn_note(&self, bot_id: &str) -> Option<String> {
+        self.turn_note(&mcp_app_bot_chat_id(bot_id)).await
+    }
+
+    /// `mcpAppBotToolFinished` over `takeBotMcpApp`: a Bot's call finished, and the app its result
+    /// names goes in the Bot's conversation. Only a run the person started at this desk shows its
+    /// app at once; any other app waits, unread, for Open app.
+    pub fn bot_tool_finished(self: &Arc<Self>) -> BotRuntimeToolFinishedFn {
+        let apps = Arc::downgrade(self);
+        Arc::new(move |bot_id, call_id, details, request_ids| {
+            let Some(apps) = apps.upgrade() else { return };
+            apps.store();
+            let (bot_id, call_id, details) = (bot_id.to_owned(), call_id.to_owned(), details.clone());
+            let attended = bot_turn_from_desktop(request_ids);
+            tokio::spawn(async move {
+                apps.presenter.present_for_bot(&bot_id, &call_id, Some(&details), attended).await;
+            });
+        })
+    }
+
+    /// `deleteChatMcpApps`: a deleted chat's apps and their stored context go with it.
+    pub fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
+        self.presenter.store.delete_chat(chat_id)
+    }
+
+    /// `deleteBotMcpApps`: the apps of a deleted Bot's conversation go with it.
+    pub fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
+        self.delete_chat(&mcp_app_bot_chat_id(bot_id))
     }
 }
 
-fn bounded_tool_data(capture: &McpAppCallCapture) -> (Map<String, Value>, Map<String, Value>) {
-    let input = if fits_mcp_app_data(&Value::Object(capture.args.clone()), limits::TOOL_DATA_BYTES) {
-        capture.args.clone()
-    } else {
-        Map::new()
-    };
-    let normalized = normalize_mcp_app_tool_result(&capture.result);
-    let result = if fits_mcp_app_data(&Value::Object(normalized.clone()), limits::TOOL_DATA_BYTES) {
-        normalized
-    } else {
-        let mut fallback = Map::new();
-        fallback.insert(
-            "content".to_owned(),
-            serde_json::json!([{ "type": "text", "text": "The tool's result was too large to hand to this app." }]),
-        );
-        if normalized.get("isError").and_then(Value::as_bool) == Some(true) {
-            fallback.insert("isError".to_owned(), Value::Bool(true));
-        }
-        fallback
-    };
-    (input, result)
+/// The MCP Apps host over `services`, attached to the turns and Bots that show apps.
+pub fn attach(
+    services: &crate::app::Services,
+    paths: &crate::app::AppPaths,
+    clock: Arc<dyn Clock>,
+    hooks: &aiden_hooks::HookService,
+) -> Arc<ConnectorApps> {
+    let bots = &services.bots.runtime;
+    let apps = ConnectorApps::new(McpAppsDeps {
+        user_data: paths.user_data.clone(),
+        home: paths.home.clone(),
+        stores: Arc::clone(&services.stores),
+        chats: Arc::clone(&services.chats),
+        mcp: Arc::clone(&services.mcp),
+        links: Arc::clone(&services.child_chats.links),
+        hooks: hooks.clone(),
+        bots: Arc::clone(&bots.bot_store),
+        bot_ports: BotAppPorts {
+            app_service: bots.app_service.clone(),
+            authority: Arc::clone(&bots.authority),
+            rules: Arc::clone(&bots.rule_store),
+            stores: Arc::clone(&services.stores),
+            hooks: hooks.clone(),
+        },
+        clock,
+        ui: services.ui.clone(),
+    });
+    services.extensions.set_mcp_apps(Arc::clone(&apps));
+    bots.services.set_mcp_apps(Arc::clone(&apps));
+    apps
 }
 
-fn unique_dest_path(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if !candidate.exists() {
-        return candidate;
+/// Applies one [`McpAppsEvent`].
+pub fn apply_event(app: &mut App, event: McpAppsEvent, tx: &mut rune::Tx) {
+    match event {
+        McpAppsEvent::Changed { chat_id } => mcp_app_frame::index_changed(app, &chat_id),
+        McpAppsEvent::Reply { chat_id, reply } => mcp_app_frame::deliver(app, &chat_id, *reply),
+        McpAppsEvent::Download { save, params } => requests::download(app, save, &params, tx),
     }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, Some(e)),
-        _ => (name, None),
-    };
-    for n in 1..=999 {
-        let next_name = match ext {
-            Some(e) => format!("{stem}-{n}.{e}"),
-            None => format!("{stem}-{n}"),
-        };
-        let next = dir.join(next_name);
-        if !next.exists() {
-            return next;
-        }
-    }
-    dir.join(format!("{name}-{}", uuid::Uuid::new_v4()))
 }

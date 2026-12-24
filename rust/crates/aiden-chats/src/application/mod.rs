@@ -469,6 +469,11 @@ pub trait ChatApplicationDeps: Send + Sync {
         let _ = chat_id;
         Ok(())
     }
+    /// `mcpApps.deleteChat(chatId)`: the connector apps the chat showed, and what they told the model.
+    fn delete_mcp_apps(&self, chat_id: &str) -> AppResult<()> {
+        let _ = chat_id;
+        Ok(())
+    }
     /// `chatPullRequestStore.deleteChat(chatId)`.
     fn delete_chat_pull_requests(&self, chat_id: &str) -> AppResult<()> {
         let _ = chat_id;
@@ -1535,6 +1540,12 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
             "pi",
             "Could not delete staged HTML artifacts.",
             "Aiden could not delete this chat's staged HTML artifacts.",
+        )?;
+        step(
+            deps.delete_mcp_apps(chat_id),
+            "mcp",
+            "Could not delete the chat's MCP apps.",
+            "Aiden could not delete this chat's MCP apps.",
         )?;
         step(
             deps.delete_pi_runtime_effects(chat_id),
