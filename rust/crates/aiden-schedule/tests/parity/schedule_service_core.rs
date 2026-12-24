@@ -1,9 +1,7 @@
 //! port-of: main/services/schedule-service-core.test.ts
 //!
-//! One Rust test per TS case, against the real `ScheduleServiceCore` and `ScheduleStore`. A TS
-//! `scheduledJobs.find(name === "scheduled:<id>")` is [`ScheduleServiceCore::job`], `job.trigger()`
-//! is [`ScheduleServiceCore::trigger`] and `job.options.catch(error, job)` is
-//! [`ScheduleServiceCore::catch_job_error`]. The TS suite's patched `store.get` / `store.list` /
+//! One Rust test per TS case, against the real `ScheduleServiceCore` and `ScheduleStore`. TS
+//! `advanceToDueAndReconcile` is [`Harness::fire_when_due`]. The TS suite's patched `store.get` / `store.list` /
 //! `store.updateRuntime` and its `MemoryPersistence.beforeCommit` holds are a
 //! [`ScheduleStoreGate`] ([`TestGate`]).
 
@@ -77,7 +75,7 @@ struct FakeExec {
     /// The execution records the runs it finishes (TS `lateHarness`, and the TS tests that wrap
     /// `execution.run` with `store.recordRun`).
     records: AtomicBool,
-    pending: Mutex<HashMap<String, oneshot::Sender<ScheduledRun>>>,
+    pending: Mutex<HashMap<String, oneshot::Sender<Result<ScheduledRun, String>>>>,
     hold_cancellations: AtomicBool,
     deferred: Mutex<HashSet<String>>,
     cancel_all_calls: AtomicUsize,
@@ -92,6 +90,13 @@ impl FakeExec {
         self.pending.lock().unwrap().contains_key(task_id)
     }
 
+    /// The pending run throws (TS `failRun.reject(..)`).
+    fn fail_pending(&self, task_id: &str, message: &str) {
+        if let Some(tx) = self.pending.lock().unwrap().remove(task_id) {
+            drop(tx.send(Err(message.to_string())));
+        }
+    }
+
     fn has_deferred_cancellation(&self, task_id: &str) -> bool {
         self.deferred.lock().unwrap().contains(task_id)
     }
@@ -102,7 +107,7 @@ impl FakeExec {
 
     fn release_cancellation(&self, task_id: &str) {
         if let Some(tx) = self.pending.lock().unwrap().remove(task_id) {
-            drop(tx.send(cancelled_run(task_id)));
+            drop(tx.send(Ok(cancelled_run(task_id))));
         }
         self.deferred.lock().unwrap().remove(task_id);
         self.hold_cancellations.store(false, Ordering::SeqCst);
@@ -137,7 +142,7 @@ impl ScheduleExecutionPort for FakeExec {
             Mode::Pending => {
                 let (tx, rx) = oneshot::channel();
                 self.pending.lock().unwrap().insert(task.id.clone(), tx);
-                rx.await.unwrap_or_else(|_| cancelled_run(&task.id))
+                rx.await.unwrap_or_else(|_| Ok(cancelled_run(&task.id)))?
             }
             Mode::Planned => {
                 let planned = {
@@ -179,7 +184,7 @@ impl ScheduleExecutionPort for FakeExec {
         }
         match pending.remove(task_id) {
             Some(tx) => {
-                drop(tx.send(cancelled_run(task_id)));
+                drop(tx.send(Ok(cancelled_run(task_id))));
                 true
             }
             None => false,
@@ -200,7 +205,7 @@ impl ScheduleExecutionPort for FakeExec {
                 continue;
             }
             if let Some(tx) = pending.remove(&task_id) {
-                drop(tx.send(cancelled_run(&task_id)));
+                drop(tx.send(Ok(cancelled_run(&task_id))));
             }
         }
     }
@@ -361,30 +366,33 @@ impl Harness {
         tokio::spawn(async move { core.start().await })
     }
 
-    /// TS `scheduledJobs.find(name === "scheduled:<id>")`.
+    /// The task's live job.
     fn job(&self, task_id: &str) -> Arc<ScheduledJob> {
-        let job = self.core.job(task_id).expect("the task has a live Cron job");
-        assert_eq!(job.name(), format!("scheduled:{task_id}"));
-        job
+        self.core.job(task_id).expect("the task has a live job")
     }
 
-    /// TS `fireWhenDue(t, job)`: move the clock to the job's next fire, then fire it.
+    /// TS `advanceToDueAndReconcile`: move the clock to the job's next fire, then let the timer
+    /// scan. The run it starts goes on by itself.
     fn fire_when_due(&self, job: &Arc<ScheduledJob>) -> tokio::task::JoinHandle<()> {
         if let Some(due) = job.next_run()
             && due > self.now()
         {
             self.set_time(due);
         }
-        let (core, job) = (self.core.clone(), job.clone());
-        tokio::spawn(async move { core.trigger(&job).await })
+        self.spawn_timer()
     }
 
-    /// TS `fireNext` in the late harness: the task's next time arrives and its current job fires.
+    /// The timer's scan at the current time.
+    fn spawn_timer(&self) -> tokio::task::JoinHandle<()> {
+        let core = self.core.clone();
+        tokio::spawn(async move { drop(core.process_due(false).await) })
+    }
+
+    /// TS `fireNext` in the late harness: the task's next time arrives and the timer fires it.
     async fn fire_next(&self, task_id: &str) {
         let due = self.store.get(task_id).await.unwrap().next_run_at.unwrap();
         self.set_time(due);
-        let job = self.job(task_id);
-        self.core.trigger(&job).await;
+        self.spawn_timer().await.unwrap();
         settle().await;
     }
 
@@ -863,9 +871,9 @@ async fn a_current_startup_settings_failure_still_rejects_and_permits_retry() {
     h.core.stop().await;
 }
 
-/// ts: a current Cron trigger still claims and executes the scheduled task
+/// ts: a current wall-clock trigger still claims and executes the scheduled task
 #[tokio::test]
-async fn a_current_cron_trigger_still_claims_and_executes_the_scheduled_task() {
+async fn a_current_wall_clock_trigger_still_claims_and_executes_the_scheduled_task() {
     let h = harness();
     let task = add_task(&h).await;
     h.start().await;
@@ -934,7 +942,7 @@ async fn automatic_runs_skip_overlap_with_an_active_manual_run_without_a_synthet
         let broadcasts = h.broadcasts().len();
 
         if automatic_source == "Cron" {
-            h.core.trigger(&h.job(&task.id)).await;
+            h.fire_when_due(&h.job(&task.id)).await.unwrap();
         } else {
             h.start().await;
         }
@@ -1057,9 +1065,9 @@ fn catch_up_waits_while_deferred_and_resumes_when_reevaluated() {
     queue.clear();
 }
 
-/// ts: a deferred startup catch-up does not re-run a fire the Cron already claimed
+/// ts: lock-screen deferral holds overdue catch-up until unlock and never double-fires
 #[tokio::test]
-async fn a_deferred_startup_catch_up_does_not_rerun_a_fire_the_cron_already_claimed() {
+async fn lock_screen_deferral_holds_overdue_catch_up_until_unlock_and_never_double_fires() {
     // Yesterday's 09:00 fire was missed while the app was closed; it restarts at 08:59:59.
     // This test's execution does not record its runs (TS: a plain `run` returning the run).
     let h = harness_at(JAN_5_9AM - 1_000, Mode::Planned);
@@ -1071,23 +1079,29 @@ async fn a_deferred_startup_catch_up_does_not_rerun_a_fire_the_cron_already_clai
     set_next_run_at(&h, &task.id, missed_at).await;
     h.start().await;
 
-    // The screen is locked, so the catch-up waits while today's 09:00 fire lands.
+    // While the screen is locked, even across the next day's 09:00 boundary, nothing dispatches.
     h.set_time(JAN_5_9AM);
+    h.spawn_timer().await.unwrap();
     h.core.pump_catch_up(h.now());
-    assert_eq!(h.core.fire_due_jobs(h.now()), 1);
     settle().await;
-    assert_eq!(h.exec.ran.lock().unwrap().len(), 1, "the Cron fire runs the task and claims the missed fire");
+    assert!(h.exec.ran.lock().unwrap().is_empty(), "overdue catch-up stays deferred while the screen is locked");
+
+    // Unlocking reconciles and runs once, moving the task on to tomorrow 09:00.
+    locked.store(false, Ordering::SeqCst);
+    h.core.resume_scheduler().await.unwrap();
+    settle().await;
     let next = h.store.get(&task.id).await.unwrap().next_run_at.unwrap();
     assert_eq!(next, JAN_5_9AM + 24 * HOUR);
 
-    locked.store(false, Ordering::SeqCst);
+    // A redundant resume must not fire again or claim tomorrow's fire early.
     h.core.reevaluate_catch_up();
+    h.core.resume_scheduler().await.unwrap();
     settle().await;
 
     assert_eq!(
         *h.exec.ran.lock().unwrap(),
         vec![ScheduledRunTrigger::Automatic { fire_time: missed_at }],
-        "the superseded catch-up must not run again or claim tomorrow's fire"
+        "unlock must run the missed fire once and never claim tomorrow's fire early"
     );
     assert!(h.exec.automatic_fires().iter().all(|fire| *fire <= JAN_5_9AM));
     assert_eq!(h.store.get(&task.id).await.unwrap().next_run_at, Some(next));
@@ -1144,7 +1158,7 @@ async fn a_chat_task_more_than_12_hours_late_at_startup_records_a_skip() {
 
     // Its next time runs as usual.
     h.set_time(JAN_5_9AM + 24 * HOUR);
-    h.core.trigger(&h.job(&task.id)).await;
+    h.spawn_timer().await.unwrap();
     settle().await;
     assert_eq!(*h.exec.ran.lock().unwrap(), vec![ScheduledRunTrigger::Automatic { fire_time: JAN_5_9AM + 24 * HOUR }]);
     h.core.stop().await;
@@ -1162,7 +1176,7 @@ async fn a_chat_tasks_timer_waking_after_its_time_runs_or_records_a_skip() {
 
         // The computer slept through 09:00; the timer fires when it wakes.
         h.set_time(JAN_5_9AM + hours_asleep * HOUR);
-        h.core.trigger(&h.job(&task.id)).await;
+        h.spawn_timer().await.unwrap();
         settle().await;
 
         let expected = if runs { vec![ScheduledRunTrigger::Automatic { fire_time: JAN_5_9AM }] } else { vec![] };
@@ -1555,22 +1569,18 @@ async fn resuming_a_script_task_fails_closed_when_no_script_check_is_wired() {
 
 // ── Async store holds, Cron ownership and the startup lifecycle ─────────────────────────────
 
-/// Holds the next `store.get` (after it read) until `release`, once; counts every read.
+/// Holds the next `store.get` (after it read) until `release`, once.
 struct GetHold {
     entered: Latch,
     release: Latch,
-    armed: Arc<AtomicBool>,
-    reads: Arc<AtomicUsize>,
 }
 
 fn hold_next_get(h: &Harness) -> GetHold {
     let (entered, release) = (Latch::new(), Latch::new());
     let armed = Arc::new(AtomicBool::new(true));
-    let reads = Arc::new(AtomicUsize::new(0));
-    let (e, r, a, n) = (entered.clone(), release.clone(), armed.clone(), reads.clone());
+    let (e, r, a) = (entered.clone(), release.clone(), armed);
     *h.gate.after_get.lock().unwrap() = hook(move |(_, task): (String, Option<ScheduledTask>)| {
         let (e, r, a) = (e.clone(), r.clone(), a.clone());
-        n.fetch_add(1, Ordering::SeqCst);
         async move {
             if a.swap(false, Ordering::SeqCst) {
                 e.open();
@@ -1579,7 +1589,7 @@ fn hold_next_get(h: &Harness) -> GetHold {
             Ok(task)
         }
     });
-    GetHold { entered, release, armed, reads }
+    GetHold { entered, release }
 }
 
 /// ts: resumeWorkspace clears admission after cancelWorkspace enumeration fails
@@ -1840,26 +1850,16 @@ async fn stopping_while_startup_stages_a_missed_run_claim_preserves_its_due_time
     assert!(!h.exec.has_pending(&task.id));
 }
 
-/// ts: obsolete Cron errors cannot publish after restart during ${boundary}
+/// ts: obsolete automatic execution errors cannot publish after restart during ${boundary}
 #[tokio::test]
-async fn obsolete_cron_errors_cannot_publish_after_restart_during_a_boundary() {
-    for boundary in ["lookup", "run publication", "runtime publication"] {
+async fn obsolete_automatic_execution_errors_cannot_publish_after_restart_during_a_boundary() {
+    for boundary in ["run publication", "runtime publication"] {
         let h = harness();
         let task = add_task(&h).await;
+        *h.exec.mode.lock().unwrap() = Mode::Fails("obsolete scheduler failure");
         h.start().await;
-        let job = h.job(&task.id);
         let (entered, release) = (Latch::new(), Latch::new());
         match boundary {
-            "lookup" => {
-                let hold = hold_next_get(&h);
-                let (e, r) = (entered.clone(), release.clone());
-                tokio::spawn(async move {
-                    hold.entered.wait().await;
-                    e.open();
-                    r.wait().await;
-                    hold.release.open();
-                });
-            }
             "run publication" => {
                 let (e, r) = (entered.clone(), release.clone());
                 *h.gate.before_runs_commit.lock().unwrap() = hook(move |_draft: Vec<ScheduledRun>| {
@@ -1875,7 +1875,7 @@ async fn obsolete_cron_errors_cannot_publish_after_restart_during_a_boundary() {
                 let (e, r) = (entered.clone(), release.clone());
                 *h.gate.before_tasks_commit.lock().unwrap() = hook(move |draft: Vec<ScheduledTask>| {
                     let (e, r) = (e.clone(), r.clone());
-                    let failure = draft[0].last_error.as_deref() == Some("obsolete cron failure");
+                    let failure = draft[0].last_error.as_deref() == Some("obsolete scheduler failure");
                     async move {
                         if failure {
                             e.open();
@@ -1886,10 +1886,7 @@ async fn obsolete_cron_errors_cannot_publish_after_restart_during_a_boundary() {
                 });
             }
         }
-        let recording = {
-            let (core, job) = (h.core.clone(), job.clone());
-            tokio::spawn(async move { core.catch_job_error(&job, "obsolete cron failure").await })
-        };
+        h.fire_when_due(&h.job(&task.id)).await.unwrap();
         entered.wait().await;
         h.core.stop().await;
         h.start().await;
@@ -1900,7 +1897,7 @@ async fn obsolete_cron_errors_cannot_publish_after_restart_during_a_boundary() {
                 aiden_schedule::store::RuntimePatch {
                     last_result: Some(ScheduledRunResult::Success),
                     last_run_at: Some(Some(h.now())),
-                    chat_id: Some(Some("newer-cron-chat".into())),
+                    chat_id: Some(Some("newer-scheduler-chat".into())),
                     ..Default::default()
                 },
             )
@@ -1908,7 +1905,6 @@ async fn obsolete_cron_errors_cannot_publish_after_restart_during_a_boundary() {
             .unwrap();
         let broadcasts = h.broadcasts().len();
         release.open();
-        recording.await.unwrap();
         settle().await;
 
         assert_eq!(h.store.get(&task.id).await.unwrap(), newer, "{boundary}");
@@ -1921,33 +1917,39 @@ async fn obsolete_cron_errors_cannot_publish_after_restart_during_a_boundary() {
     }
 }
 
-/// ts: a current Cron error still records and broadcasts the failure
+/// ts: a current automatic execution error still records and broadcasts the failure
 #[tokio::test]
-async fn a_current_cron_error_still_records_and_broadcasts_the_failure() {
+async fn a_current_automatic_execution_error_still_records_and_broadcasts_the_failure() {
     let h = harness();
+    *h.exec.mode.lock().unwrap() = Mode::Fails("current scheduler failure");
     let task = add_task(&h).await;
     h.start().await;
-    let job = h.job(&task.id);
-    h.core.catch_job_error(&job, "current cron failure").await;
+    h.fire_when_due(&h.job(&task.id)).await.unwrap();
     settle().await;
-    assert_eq!(h.store.get(&task.id).await.unwrap().last_error.as_deref(), Some("current cron failure"));
+    assert_eq!(h.store.get(&task.id).await.unwrap().last_error.as_deref(), Some("current scheduler failure"));
     assert_eq!(h.store.runs(&task.id, 50).await.len(), 1);
     assert_eq!(h.broadcasts().last().unwrap(), &json!({ "taskId": task.id }));
     h.core.stop().await;
 }
 
-/// ts: an error from a replaced Cron job cannot update the current task
+/// ts: an error from a replaced schedule cannot update the current task
 #[tokio::test]
-async fn an_error_from_a_replaced_cron_job_cannot_update_the_current_task() {
+async fn an_error_from_a_replaced_schedule_cannot_update_the_current_task() {
     let h = harness();
     let task = add_task(&h).await;
     h.start().await;
-    let old_job = h.job(&task.id);
-    h.core.pause(&task.id, ServiceMutationOptions::default()).await.unwrap();
+    h.fire_when_due(&h.job(&task.id)).await.unwrap();
+    h.wait_pending(&task.id).await;
+    assert!(h.core.is_running(&task.id).await);
+
+    let pausing = {
+        let (core, id) = (h.core.clone(), task.id.clone());
+        tokio::spawn(async move { core.pause(&id, ServiceMutationOptions::default()).await })
+    };
+    h.exec.fail_pending(&task.id, "replaced schedule failure");
+    pausing.await.unwrap().unwrap();
     let resumed = h.core.resume(&task.id, ServiceMutationOptions::default()).await.unwrap();
     let broadcasts = h.broadcasts().len();
-
-    h.core.catch_job_error(&old_job, "replaced cron failure").await;
     settle().await;
 
     assert_eq!(h.store.get(&task.id).await.unwrap(), resumed);
@@ -2049,49 +2051,30 @@ async fn cancelling_a_catch_up_claim_leaves_the_durable_missed_run_timestamp_unc
     assert!(h.errors().is_empty());
 }
 
-/// ts: replacement Cron can run when predecessor ${staleOnArrival ? "arrives stale" : "loses ownership during lookup"}
+/// ts: replacement schedule can run when predecessor loses ownership during lookup
 #[tokio::test]
-async fn replacement_cron_can_run_when_its_predecessor_is_stale_or_loses_ownership() {
-    for stale_on_arrival in [true, false] {
-        let h = harness();
-        let task = add_task(&h).await;
-        h.start().await;
-        let old_job = h.job(&task.id);
-        let hold = hold_next_get(&h);
-        hold.armed.store(false, Ordering::SeqCst);
-        if stale_on_arrival {
-            h.core.resume(&task.id, ServiceMutationOptions::default()).await.unwrap();
-        }
-        let reads_before = hold.reads.load(Ordering::SeqCst);
-        // TS `invokingOld`: only the old job's own lookup is held.
-        hold.armed.store(!stale_on_arrival, Ordering::SeqCst);
-        let mut obsolete = Some(h.fire_when_due(&old_job));
-        if stale_on_arrival {
-            obsolete.take().unwrap().await.unwrap();
-            assert_eq!(hold.reads.load(Ordering::SeqCst), reads_before, "a stale job never looks its task up");
-        } else {
-            hold.entered.wait().await;
-            let err = h.core.run_now(&task.id, ServiceMutationOptions::default()).await.unwrap_err();
-            assert!(err.contains("already running"), "{err}");
-            h.core.resume(&task.id, ServiceMutationOptions::default()).await.unwrap();
-        }
-        let current = h.fire_when_due(&h.job(&task.id));
-        settle().await;
+async fn a_replacement_schedule_can_run_when_its_predecessor_loses_ownership_during_lookup() {
+    let h = harness();
+    let task = add_task(&h).await;
+    h.start().await;
+    let hold = hold_next_get(&h);
+    h.fire_when_due(&h.job(&task.id)).await.unwrap();
+    hold.entered.wait().await;
+    let err = h.core.run_now(&task.id, ServiceMutationOptions::default()).await.unwrap_err();
+    assert!(err.contains("already running"), "{err}");
+    h.core.resume(&task.id, ServiceMutationOptions::default()).await.unwrap();
+    h.fire_when_due(&h.job(&task.id)).await.unwrap();
+    settle().await;
 
-        assert!(h.exec.has_pending(&task.id), "obsolete lookup must not block replacement execution");
-        hold.release.open();
-        if let Some(obsolete) = obsolete {
-            obsolete.await.unwrap();
-        }
-        settle().await;
-        assert!(h.core.is_running(&task.id).await, "obsolete cleanup must preserve the replacement slot");
-        let err = h.core.run_now(&task.id, ServiceMutationOptions::default()).await.unwrap_err();
-        assert!(err.contains("already running"), "{err}");
-        assert!(h.errors().is_empty());
-        assert!(h.store.runs(&task.id, 50).await.is_empty());
-        h.core.stop().await;
-        current.await.unwrap();
-    }
+    assert!(h.exec.has_pending(&task.id), "obsolete lookup must not block replacement execution");
+    hold.release.open();
+    settle().await;
+    assert!(h.core.is_running(&task.id).await, "obsolete cleanup must preserve the replacement slot");
+    let err = h.core.run_now(&task.id, ServiceMutationOptions::default()).await.unwrap_err();
+    assert!(err.contains("already running"), "{err}");
+    assert!(h.errors().is_empty());
+    assert!(h.store.runs(&task.id, 50).await.is_empty());
+    h.core.stop().await;
 }
 
 /// ts: delayed workspace cancellation cannot cancel a replacement run through the old slot

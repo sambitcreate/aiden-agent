@@ -8,9 +8,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use crate::service::{DispatchError, DispatchKind, DispatchOptions, Dispatched, MissedFire, ScheduleServiceCore};
+use crate::service::{
+    DispatchError, DispatchKind, DispatchOptions, Dispatched, IsCurrent, MissedFire, ScheduleServiceCore,
+};
 use crate::store::RuntimePatch;
 use crate::store_validation::compute_next_run;
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
@@ -65,6 +66,11 @@ impl WallClockTimerState {
 
     pub fn disarm(&mut self) {
         self.target_at = None;
+    }
+
+    /// TS `stop()`: nothing armed, and a suspension doesn't outlive the scheduler.
+    pub fn stop(&mut self) {
+        *self = Self::default();
     }
 
     /// Pause timer arming across OS sleep.
@@ -363,7 +369,7 @@ impl ScheduleServiceCore {
         Ok(summary)
     }
 
-    /// Unified coalesced wall-clock scan (`processDue` in PR #1154):
+    /// Unified coalesced wall-clock scan (`processDue`):
     /// expires tasks past `expiresAt`, dispatches on-time fires directly, enqueues overdue fires
     /// through bounded catch-up with dedupe, backs off on store errors (`5s`..`60s`), and arms
     /// the next unified wake target.
@@ -466,21 +472,20 @@ impl ScheduleServiceCore {
             if task.bot_id.is_some() && !self.execution_runs_bot_routines() {
                 continue;
             }
+            let Some(owner) = self.fire_owner(&task.id, &is_current) else { continue };
             let Some(token) = self.wall_clock_lock().due_queued.try_enqueue(&task.id) else {
                 continue;
             };
-            let owner = Arc::clone(&is_current);
             let options = DispatchOptions {
                 run_id: None,
                 expected_updated_at: None,
-                kind: DispatchKind::Automatic { is_current: owner, missed_at: Some(due) },
+                kind: DispatchKind::Automatic { is_current: Arc::clone(&owner), missed_at: due },
             };
             match self.dispatch_wall_clock(&task.id, options) {
                 Ok(Dispatched::Started(handle)) => {
                     direct_dispatched += 1;
                     let core = Arc::clone(self);
                     let task_clone = task.clone();
-                    let owner = Arc::clone(&is_current);
                     drop(tokio::spawn(async move {
                         let res = handle.await;
                         core.wall_clock_lock().due_queued.release(&task_clone.id, token);
@@ -514,13 +519,13 @@ impl ScheduleServiceCore {
             if task.bot_id.is_some() && !self.execution_runs_bot_routines() {
                 continue;
             }
+            let Some(owner) = self.fire_owner(&task.id, &is_current) else { continue };
             let Some(token) = self.wall_clock_lock().due_queued.try_enqueue(&task.id) else {
                 continue;
             };
-            let owner = Arc::clone(&is_current);
             let entry_current = Arc::clone(&owner);
             self.enqueue_missed_fire(
-                MissedFire { task, missed_at: due, is_current: owner, due_token: Some(token) },
+                MissedFire { task, missed_at: due, is_current: owner, due_token: token },
                 move || entry_current(),
             );
             catch_up_enqueued += 1;
@@ -549,6 +554,50 @@ impl ScheduleServiceCore {
         })
     }
 
+    /// TS `ownsFire`: the scan is current and the task keeps the job it was scheduled with. A task
+    /// with no job (being edited, paused or blocked) is left for the scan its scheduling requests.
+    fn fire_owner(&self, task_id: &str, is_current: &IsCurrent) -> Option<IsCurrent> {
+        self.job(task_id).map(|job| self.catch_up_owner(Arc::clone(is_current), &job))
+    }
+
+    /// What turns a task off for good.
+    pub(crate) fn finished_patch(at: i64) -> RuntimePatch {
+        RuntimePatch {
+            enabled: Some(false),
+            completed_at: Some(Some(at)),
+            next_run_at: Some(None),
+            ..Default::default()
+        }
+    }
+
+    /// TS `completeTask(taskId, reason, expectedUpdatedAt)`: a check that returned `done` (or
+    /// reached its expiry) turns its own task off, unless the task was edited meanwhile.
+    pub async fn complete_task(
+        &self,
+        task_id: &str,
+        reason: Option<&str>,
+        expected_updated_at: Option<i64>,
+    ) -> Result<(), String> {
+        let lock = self.task_lock(task_id).await;
+        let _guard = lock.lock().await;
+        let Some(current) = self.store_ref().get_checked(task_id).await? else { return Ok(()) };
+        if expected_updated_at.is_some_and(|expected| expected != current.updated_at) {
+            return Ok(());
+        }
+        self.stop_job_by_id(task_id);
+        if !current.enabled && current.completed_at.is_some() {
+            return Ok(());
+        }
+        let now = self.store_ref().now_ms();
+        self.store_ref().update_runtime_if(task_id, Self::finished_patch(now), &|| true).await?;
+        let mut payload = serde_json::json!({ "taskId": task_id, "completed": true });
+        if let Some(reason) = reason {
+            payload["reason"] = reason.into();
+        }
+        self.events_ref().broadcast(payload);
+        Ok(())
+    }
+
     /// Record a too-late skip after claiming the fire (logging and continuing on `record_run_if` error).
     pub(crate) async fn finish_late_chat_fire(
         &self,
@@ -560,13 +609,7 @@ impl ScheduleServiceCore {
         let at = self.store_ref().now_ms();
         let finished = task.run_at.is_some() || (task.expires_at.is_some() && claimed.next_run_at.is_none());
         if claimed.enabled && finished {
-            let patch = RuntimePatch {
-                enabled: Some(false),
-                completed_at: Some(Some(at)),
-                next_run_at: Some(None),
-                ..Default::default()
-            };
-            self.store_ref().update_runtime_if(&task.id, patch, is_current).await?;
+            self.store_ref().update_runtime_if(&task.id, Self::finished_patch(at), is_current).await?;
             if !is_current() {
                 return Err("This scheduled task was cancelled.".to_owned());
             }
@@ -618,13 +661,10 @@ impl ScheduleServiceCore {
         now_ms: i64,
         is_current: &(dyn Fn() -> bool + Sync),
     ) -> Result<ScheduledRun, String> {
-        let patch = RuntimePatch {
-            enabled: Some(false),
-            completed_at: Some(Some(now_ms)),
-            next_run_at: Some(None),
-            ..Default::default()
-        };
-        self.store_ref().update_runtime_if(&task.id, patch, is_current).await?;
+        self.store_ref().update_runtime_if(&task.id, Self::finished_patch(now_ms), is_current).await?;
+        if !is_current() {
+            return Err("This scheduled task was cancelled.".to_owned());
+        }
         let skipped = ScheduledRun {
             id: format!("expired:{}:{now_ms}", task.id),
             task_id: task.id.clone(),
@@ -652,35 +692,17 @@ impl ScheduleServiceCore {
         Ok(recorded)
     }
 
-    async fn expire_task(&self, task: &ScheduledTask, now_ms: i64, is_current: &crate::service::IsCurrent) -> bool {
-        let patch = RuntimePatch {
-            enabled: Some(false),
-            completed_at: Some(Some(now_ms)),
-            next_run_at: Some(None),
-            ..Default::default()
-        };
+    async fn expire_task(&self, task: &ScheduledTask, now_ms: i64, is_current: &IsCurrent) -> bool {
         let owner = Arc::clone(is_current);
-        if self.store_ref().update_runtime_if(&task.id, patch, &move || owner()).await.is_err() {
-            return false;
+        match self.expire_during_dispatch(task, now_ms, &move || owner()).await {
+            Ok(_) => true,
+            Err(error) => {
+                if is_current() {
+                    self.events_ref().error_with(&format!("Could not turn off expired task {}.", task.id), &error);
+                }
+                false
+            }
         }
-        let skipped = ScheduledRun {
-            id: format!("expired:{}:{now_ms}", task.id),
-            task_id: task.id.clone(),
-            started_at: now_ms,
-            finished_at: now_ms,
-            result: ScheduledRunResult::Skipped,
-            output: EXPIRED_OUTPUT.to_owned(),
-            error: None,
-            chat_id: task.chat_id.clone(),
-            cancelled: None,
-            skip_reason: Some("expired".to_owned()),
-            by_hand: None,
-        };
-        let owner = Arc::clone(is_current);
-        drop(self.store_ref().record_run_if(skipped, &move || owner()).await);
-        self.stop_job_by_id(&task.id);
-        self.events_ref().broadcast(serde_json::json!({ "taskId": task.id }));
-        true
     }
 
     /// Complete a one-shot `runAt` task or a cron task whose next occurrence exceeds `expiresAt`.
@@ -689,26 +711,19 @@ impl ScheduleServiceCore {
         task: &ScheduledTask,
         claimed: &ScheduledTask,
         is_current: &(dyn Fn() -> bool + Sync),
-    ) {
+    ) -> Result<(), String> {
         if task.trigger.is_some() || !is_current() {
-            return;
+            return Ok(());
         }
         let now = self.store_ref().now_ms();
         let exhausted = task.run_at.is_some()
             || (task.expires_at.is_some() && compute_next_run(claimed, now).ok().flatten().is_none());
-        if !exhausted {
-            return;
-        }
-        let patch = RuntimePatch {
-            enabled: Some(false),
-            completed_at: Some(Some(now)),
-            next_run_at: Some(None),
-            ..Default::default()
-        };
-        if self.store_ref().update_runtime_if(&task.id, patch, is_current).await.is_ok() {
+        if exhausted {
+            self.store_ref().update_runtime_if(&task.id, Self::finished_patch(now), is_current).await?;
             self.stop_job_by_id(&task.id);
             self.events_ref().broadcast(serde_json::json!({ "taskId": task.id }));
         }
+        Ok(())
     }
 
     /// Record a pre-claim failure backoff (`60s` -> `15m`) for `task_id`.
@@ -730,11 +745,11 @@ impl ScheduleServiceCore {
     }
 
     /// Compute the next occurrence after `after_ms` honoring `runAt` and `expiresAt`.
-    pub(crate) fn next_occurrence_for_advance(task: &ScheduledTask, after_ms: i64) -> Option<i64> {
+    pub(crate) fn next_occurrence_for_advance(task: &ScheduledTask, after_ms: i64) -> Result<Option<i64>, String> {
         if task.run_at.is_some() || !task.enabled {
-            return None;
+            return Ok(None);
         }
-        compute_next_run(task, after_ms).ok().flatten()
+        compute_next_run(task, after_ms)
     }
 
     /// Sync the wall-clock target from currently armed jobs (used after save/resume/pause).
@@ -749,9 +764,4 @@ impl ScheduleServiceCore {
         };
         wc.timer.arm(target);
     }
-}
-
-/// Whether a job is eligible to fire now under the wall-clock suspension gate.
-pub(crate) fn job_can_fire(paused: &std::sync::atomic::AtomicBool, stopped: bool, suspended: bool) -> bool {
-    !paused.load(Ordering::SeqCst) && !stopped && !suspended
 }
