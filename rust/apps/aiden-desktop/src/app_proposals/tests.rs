@@ -147,6 +147,9 @@ fn each_turn_gets_the_tools_it_may_use() {
     let s = test_app(&temp);
     let folder = temp.path().join("project");
     std::fs::create_dir_all(&folder).unwrap();
+    let stores = &s.app_proposals_service().host.stores;
+    stores.add_folder_workspace("project", &folder, None, "ask").unwrap();
+    let turn = |chat: &str, folder| AppToolsTurn { workspace_id: Some("project".to_owned()), ..turn(chat, folder) };
 
     let here = names(&s, turn("chat", Some(&folder)));
     assert!(DESKTOP_ONLY_TOOL_NAMES.iter().all(|name| here.iter().any(|tool| tool == name)), "{here:?}");
@@ -166,10 +169,12 @@ fn each_turn_gets_the_tools_it_may_use() {
 
     // A terminal needs a folder it may change.
     let offers = |turn: AppToolsTurn| names(&s, turn).contains(&"terminal_panel".to_owned());
-    assert!(!offers(turn("chat", None)));
+    assert!(offers(turn("chat", Some(&folder))) && !offers(turn("chat", None)));
+    let scratch = AppToolsTurn { workspace_id: Some("default".to_owned()), ..turn("chat", Some(&folder)) };
+    assert!(!offers(scratch), "No workspace has no terminals");
     for permission in ["none", "read-only"] {
-        let turn = AppToolsTurn { permission: Some(permission.to_owned()), ..turn("chat", Some(&folder)) };
-        assert!(!offers(turn), "{permission}");
+        let limited = AppToolsTurn { permission: Some(permission.to_owned()), ..turn("chat", Some(&folder)) };
+        assert!(!offers(limited), "{permission}");
     }
 
     // No Access keeps the folder's tools away, an excluded tool is not declared, and a Bot gets none.
