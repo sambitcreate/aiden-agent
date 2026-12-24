@@ -9,7 +9,7 @@ use aiden_hooks::{HookOrigin, HookProposalInput, HookScope, HookService, HookSer
 use aiden_schedule::types::ScheduledRunResult;
 use serde_json::{Value, json};
 
-use crate::serve_parity::bot_routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
 use crate::serve_parity::support::temp_dir;
 
 /// Saves an owner's hook that writes what it is told to `<event>.json` in the folder it runs in.

@@ -70,7 +70,7 @@ impl BotInput {
         }
     }
 
-    pub(crate) fn from_person(&self) -> bool {
+    pub(crate) fn by_person(&self) -> bool {
         self.kind == BOT_PERSON_INPUT_KIND
     }
 

@@ -243,11 +243,11 @@ use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
 use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
 
-mod bot_routine_host;
 mod bot_turn_run;
 mod bot_turns;
+mod routine_host;
 
-use bot_routine_host::{BotTurnRoutineTools, CliRoutineHost};
+use routine_host::{BotTurnRoutineTools, CliRoutineHost};
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
 pub const SERVE_USAGE: &str =

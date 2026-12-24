@@ -8,7 +8,7 @@ pub mod no_update;
 pub mod read_scope;
 pub mod waits;
 
-pub use direct_routines::{BotRoutineDirectCreateInput, BotRoutineDirectPatchInput};
+pub use direct_routines::{BotRoutineDirectCreateInput, BotRoutineDirectPatchInput, parse_approved_reads_field};
 
 pub use no_update::{
     BOT_ROUTINE_NO_UPDATE_CONSUMED_ENTRY_KIND, BOT_ROUTINE_NO_UPDATE_ENTRY_KIND, BOT_ROUTINE_NO_UPDATE_TOOL_NAME,

@@ -1,7 +1,9 @@
 //! Direct person-turn routine creation, enabling, updates, and approved-read scope helpers (`#1130` / B-20).
 
 use aiden_schedule::types::BotRoutineSchedule;
+use serde_json::Value;
 
+use super::read_scope::parse_bot_routine_approved_read_actions;
 use crate::scheduled_routines::{BotRoutine, BotRoutineService, ScheduledTaskSaveInput, project_bot_routine};
 
 /// Direct create input for `routines` tool `action: "create"` on person-started untainted turns.
@@ -19,6 +21,13 @@ pub struct BotRoutineDirectPatchInput {
     pub prompt: Option<String>,
     pub schedule: Option<BotRoutineSchedule>,
     pub enabled: Option<bool>,
+}
+
+/// The connector reads a person approves for a routine in its editor's request; `None` when the
+/// request doesn't change them.
+pub fn parse_approved_reads_field(request: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = request.get("approvedReadActions") else { return Ok(None) };
+    Ok(Some(parse_bot_routine_approved_read_actions(Some(value))?.unwrap_or_default()))
 }
 
 impl BotRoutineService {

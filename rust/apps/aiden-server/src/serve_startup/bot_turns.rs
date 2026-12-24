@@ -171,7 +171,7 @@ impl CliBots {
             }
             if session.interrupted().is_some() {
                 // The person's next message drops the turn that waits (bot-session-service.ts:1452).
-                if !input.from_person() {
+                if !input.by_person() {
                     return Err(BotSendError { reason: Some("bot_paused"), message: WAITS_FOR_RESUME.to_owned() });
                 }
                 let _ = session.dismiss(now);

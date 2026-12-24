@@ -16,15 +16,14 @@ use aiden_bots::proactive::{
     BOT_AWAIT_EVENT_TOOL_NAME, BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_APPROVED_READ_ACTIONS_MAX,
     BOT_ROUTINE_NO_UPDATE_TOOL_NAME, BOT_WAIT_NOTE_MAX_CHARS, BOT_WAITS_MAX_PER_BOT, BotRoutineDirectCreateInput,
     BotRoutineDirectPatchInput, BotWaitStore, BotWaitStoreOptions, CreateBotWaitInput, RoutineApprovedReadContext,
-    RoutineNoUpdateTracker, is_safe_read_only_action_slug, parse_bot_routine_approved_read_actions,
-    render_active_bot_waits, routine_approved_read_call_allowed,
+    RoutineNoUpdateTracker, is_safe_read_only_action_slug, parse_approved_reads_field,
+    parse_bot_routine_approved_read_actions, render_active_bot_waits, routine_approved_read_call_allowed,
 };
 use aiden_bots::scheduled_routines::{
     BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSchedule,
     BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineService, BotRoutineServiceDeps,
     BotRoutineSubmissionOutcome, BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps,
-    ScheduleStore, bot_routine_prompt_of, parse_approved_reads_field, parse_bot_routine_create,
-    parse_bot_routine_update,
+    ScheduleStore, bot_routine_prompt_of, parse_bot_routine_create, parse_bot_routine_update,
 };
 use aiden_schedule::settings::scheduled_settings_patch;
 use serde_json::json;
@@ -424,7 +423,8 @@ fn ingress_and_keep_awake_settings_enforce_b20_rules() {
     assert_eq!(off_patch.keep_awake_for_bot_routines, Some(None));
 }
 
-/// ts: person-configured approvedReadActions round-trips through parse and service create/update while rejecting unsafe slugs
+/// rust-only: approved reads go through the editor's request, create and update, and unsafe slugs are
+/// refused (v0.74 scheduled-bot-routines.test.ts:2391)
 #[test]
 fn person_configured_approved_read_actions_round_trip_through_parse_and_service() {
     let new_routine = |name: &str, prompt: &str, reads: &[&str]| {

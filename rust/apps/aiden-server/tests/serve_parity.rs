@@ -9,11 +9,13 @@
 )]
 
 mod serve_parity {
-    pub mod bot_planning;
-    pub mod bot_queue;
-    pub mod bot_routine_hooks;
-    pub mod bot_routine_turns;
-    pub mod bot_routines;
+    pub mod bot {
+        pub mod planning;
+        pub mod queue;
+        pub mod routine_hooks;
+        pub mod routine_turns;
+        pub mod routines;
+    }
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;
     pub mod daemon_hooks_and_remote;

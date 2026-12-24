@@ -10,7 +10,7 @@ use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::{ServeOptions, start_serve};
 use serde_json::{Value, json};
 
-use crate::serve_parity::bot_routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
 use crate::serve_parity::support::temp_dir;
 
 const FIRE: &str = "routine:r-turn:1700000000000";

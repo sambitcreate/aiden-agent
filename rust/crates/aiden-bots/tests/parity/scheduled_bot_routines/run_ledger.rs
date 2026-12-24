@@ -1,4 +1,4 @@
-//! A routine whose run cannot be written down (`main/services/scheduled-bot-routines.test.ts:2348`).
+//! A routine whose run cannot be written down (`main/services/scheduled-bot-routines.test.ts:2349`).
 
 use aiden_schedule::store::ScheduleStoreGate;
 
@@ -13,7 +13,8 @@ impl ScheduleStoreGate for BrokenLedger {
     }
 }
 
-/// ts: Bot routine executor decouples recordRun failures from delivery, settleRoutineFire, and broadcast
+/// rust-only: a run the ledger refuses is still delivered and announced (v0.74
+/// scheduled-bot-routines.test.ts:2349)
 #[test]
 fn a_run_that_cannot_be_recorded_still_reaches_the_person() {
     let h = Harness::new(None, true, false);

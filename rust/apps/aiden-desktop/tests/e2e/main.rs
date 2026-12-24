@@ -28,7 +28,6 @@ mod bot_open_work;
 mod bot_peers;
 mod bot_plans;
 mod bot_routine_models;
-mod bot_routine_reads;
 mod bot_sign_in;
 mod bots_persistence;
 mod bots_platform_contract;

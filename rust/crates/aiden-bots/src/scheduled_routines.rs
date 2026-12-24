@@ -1851,13 +1851,12 @@ impl BotRoutineExecutor {
             }
         };
 
-        let asked_run_id = options.run_id;
         let run_id = if outcome.reason.as_deref() == Some("duplicate") || outcome.uncertain {
             String::new()
         } else if durable_fire(&trigger) || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }) {
             request_id.clone()
         } else {
-            asked_run_id.clone().unwrap_or_default()
+            options.run_id.clone().unwrap_or_default()
         };
 
         let mut run = ScheduledRun {
@@ -1881,7 +1880,7 @@ impl BotRoutineExecutor {
                 // The person still hears about a run that could not be written down.
                 eprintln!("aiden: could not record a run of the routine {}: {error}", task.id);
                 if run.id.is_empty() {
-                    run.id = asked_run_id.unwrap_or_else(|| request_id.clone());
+                    run.id = options.run_id.unwrap_or_else(|| request_id.clone());
                 }
             }
         }
@@ -2539,15 +2538,8 @@ fn parse_non_neg_int(value: &Value, label: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("Invalid {label}."))
 }
 
-/// The connector reads a person approves for a routine in its editor's request; `None` when the
-/// request doesn't change them.
-pub fn parse_approved_reads_field(request: &Value) -> Result<Option<Vec<String>>, String> {
-    let Some(value) = request.get("approvedReadActions") else { return Ok(None) };
-    Ok(Some(crate::proactive::parse_bot_routine_approved_read_actions(Some(value))?.unwrap_or_default()))
-}
-
 /// Strictly parse routine create IPC payload (`parseBotRoutineCreate`), less its approved reads
-/// ([`parse_approved_reads_field`]).
+/// ([`crate::proactive::parse_approved_reads_field`]).
 pub fn parse_bot_routine_create(value: &Value) -> Result<BotRoutineCreateInput, String> {
     let obj = value.as_object().ok_or("Invalid routine.")?;
     check_allowed_keys(obj, &["botId", "name", "schedule", "prompt"], &["timezone", "approvedReadActions"], "routine")?;
@@ -2568,7 +2560,7 @@ pub fn parse_bot_routine_create(value: &Value) -> Result<BotRoutineCreateInput, 
 }
 
 /// Strictly parse routine update IPC payload (`parseBotRoutineUpdate`), less its approved reads
-/// ([`parse_approved_reads_field`]).
+/// ([`crate::proactive::parse_approved_reads_field`]).
 pub fn parse_bot_routine_update(value: &Value) -> Result<BotRoutineUpdateInput, String> {
     let obj = value.as_object().ok_or("Invalid routine update.")?;
     check_allowed_keys(
@@ -2788,7 +2780,6 @@ impl BotRoutineService {
                 model_authored_prompt: prompt_edited.then_some(false),
                 approved_read_actions,
                 enabled: input.enabled,
-                ..Default::default()
             },
             Some(existing.updated_at),
         )?;
