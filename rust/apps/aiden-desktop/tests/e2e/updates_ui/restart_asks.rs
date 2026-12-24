@@ -11,7 +11,7 @@ use super::*;
 const CLOSE_DIALOG: &str = "images-close-dialog";
 
 /// The app with a downloaded update and its toast open. The feed is on the loopback.
-fn with_an_update_ready() -> (AppHarness, tempfile::TempDir) {
+pub(super) fn with_an_update_ready() -> (AppHarness, tempfile::TempDir) {
     let mut app = launched();
     let fixture = tempfile::tempdir().expect("tempdir");
     let mut archive = vec![0x42u8; 4 * 1024];

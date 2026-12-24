@@ -1,4 +1,4 @@
-//! port-of: main/services/terminal.test.ts
+//! rust-only: main #1159 (main/services/terminal.test.ts), which this branch does not have yet.
 //!
 //! The service cases about shells that outlive their pane: another workspace on screen, an
 //! update's restart, a quit, and a build whose helper does not run. Real shells in the real
@@ -13,8 +13,10 @@ use std::time::Duration;
 use aiden_core::{Clock, Platform, SystemClock};
 use aiden_terminal::helper::{Config, Trust};
 use aiden_terminal::pty::{DetachedPty, Hosting};
-use aiden_terminal::sessions::{WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
+use aiden_terminal::sessions::{MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{LocalPty, PtySpec, TerminalPhase};
+
+use crate::Must;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_aiden-pty");
 
@@ -30,7 +32,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 /// Whether the shell still runs, or on Linux anything in the session it led.
 fn session_has_members(shell: u32) -> bool {
     let column = if cfg!(target_os = "macos") { "pgid=" } else { "sid=" };
-    let output = Command::new("/bin/ps").args(["-A", "-o", column, "-o", "stat="]).output().unwrap();
+    let output = Command::new("/bin/ps").args(["-A", "-o", column, "-o", "stat="]).output().must();
     String::from_utf8_lossy(&output.stdout).lines().any(|line| {
         let mut columns = line.split_whitespace();
         columns.next() == Some(shell.to_string().as_str()) && columns.next().is_some_and(|stat| !stat.starts_with('Z'))
@@ -67,7 +69,7 @@ impl App {
         open: impl FnOnce(PtySpec<'_>, Arc<dyn Clock>, Arc<dyn Fn() + Send + Sync>) -> LocalPty,
     ) -> LocalPty {
         let startup = self.user_data.join("startup.sh");
-        fs::write(&startup, "PS1='ready> '\n").unwrap();
+        fs::write(&startup, "PS1='ready> '\n").must();
         let env = [
             ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
             ("SHELL".to_owned(), "/bin/sh".to_owned()),
@@ -86,7 +88,7 @@ impl App {
         };
         let mut pane = open(spec, Arc::new(SystemClock::new()), Arc::new(|| {}));
         pane.track_in(self.sessions.clone());
-        pane.use_helper(Arc::clone(self.hosting.helper().unwrap()));
+        pane.use_helper(Arc::clone(self.hosting.helper().must()));
         pane.ensure_started();
         pane
     }
@@ -99,18 +101,28 @@ impl App {
     }
 
     fn resume(&self, shell: DetachedPty) -> LocalPty {
-        self.pane(&self.user_data, |spec, clock, on_wake| LocalPty::resume_deferred(spec, shell, clock, on_wake))
+        let sessions = self.sessions.clone();
+        let mut pane =
+            self.pane(&self.user_data, |spec, clock, on_wake| LocalPty::resume(spec, shell, sessions, clock, on_wake));
+        pane.resize(80, 24);
+        // Until the helper answers, the screen shows the saved history.
+        eventually("the helper's screen", || pane.shell_pid().is_some());
+        pane
+    }
+
+    fn take(&mut self, workspace: &str) -> Vec<DetachedPty> {
+        self.hosting.take(workspace, MAX_TERMINAL_SESSIONS, &self.sessions)
     }
 
     fn resume_only(&mut self) -> LocalPty {
-        let mut shells = self.hosting.take("ws");
+        let mut shells = self.take("ws");
         assert_eq!(shells.len(), 1, "{shells:?}");
         self.resume(shells.remove(0))
     }
 
     /// Quits, and waits for all of it.
     fn quit(mut self, panes: Vec<LocalPty>, restarting: bool) {
-        self.hosting.shut_down(panes, restarting).expect("the helper has to be told")();
+        self.hosting.shut_down(panes, restarting, &self.sessions)();
     }
 }
 
@@ -121,7 +133,7 @@ fn wait_for(pane: &LocalPty, text: &str) {
     });
 }
 
-/// ts: renderer reload or crash detaches daemon PTY without killing it, and reattaches with VT checkpoint
+/// rust-only: main #1159 "renderer reload or crash detaches daemon PTY without killing it, and reattaches with VT checkpoint"
 #[test]
 fn a_shell_keeps_running_while_another_workspace_is_on_screen() {
     let temp = tempfile::tempdir().unwrap();
@@ -132,7 +144,7 @@ fn a_shell_keeps_running_while_another_workspace_is_on_screen() {
     let shell = pane.shell_pid();
     app.hosting.detach([pane]);
     assert_eq!(app.hosting.workspaces().collect::<Vec<_>>(), ["ws"]);
-    assert!(app.hosting.take("another").is_empty());
+    assert!(app.take("another").is_empty());
 
     let mut pane = app.resume_only();
     wait_for(&pane, "42-before");
@@ -145,14 +157,14 @@ fn a_shell_keeps_running_while_another_workspace_is_on_screen() {
     app.quit(vec![pane], false);
 }
 
-/// ts: reattach merges persisted scrollback ahead of checkpoint without duplicating overlap or wiping scrollback
+/// rust-only: main #1159 "reattach merges persisted scrollback ahead of checkpoint without duplicating overlap or wiping scrollback"
 #[test]
 fn terminals_come_back_after_an_update_restarts_the_app() {
     let temp = tempfile::tempdir().unwrap();
     let app = App::launch(temp.path());
     let mut pane = app.open();
     let go = temp.path().join("go");
-    pane.write_input(b"while [ ! -e go ]; do sleep 0.05; done; echo $((50 + 1))-between\r");
+    pane.write_input(b"while [ ! -e go ]; do sleep 1; done; echo $((50 + 1))-between\r");
     eventually("the job", || pane.foreground_command().as_deref() == Some("sleep"));
     let shell = pane.shell_pid().unwrap();
     app.quit(vec![pane], true);
@@ -206,10 +218,10 @@ fn a_quit_ends_the_shells_it_does_not_hand_over() {
     eventually("the shells to end", || !shells.into_iter().any(session_has_members));
     let mut next = App::launch(temp.path());
     assert!(!next.hosting.take_adopted());
-    assert!(next.hosting.take("ws").is_empty());
+    assert!(next.take("ws").is_empty());
 }
 
-/// ts: closeForWorkspaceAndWait terminates detached daemon PTYs, while prepareRestartHandoff preserves them and shutdown stops daemon
+/// rust-only: main #1159 "closeForWorkspaceAndWait terminates detached daemon PTYs, while prepareRestartHandoff preserves them and shutdown stops daemon"
 #[test]
 fn a_removed_workspace_ends_its_hidden_shells() {
     let temp = tempfile::tempdir().unwrap();
@@ -225,15 +237,47 @@ fn a_removed_workspace_ends_its_hidden_shells() {
     app.quit(Vec::new(), false);
 }
 
-/// rust-only: a restored pane that is closed before it is laid out still ends its shell.
+/// rust-only: as `listForWorkspace` lists running shells only.
 #[test]
-fn a_shell_whose_pane_closes_before_it_is_shown_ends() {
+fn a_shell_that_ended_out_of_sight_does_not_come_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::launch(temp.path());
+    let mut pane = app.open();
+    let shell = pane.shell_pid().unwrap();
+    pane.write_input(b"while [ ! -e go ]; do sleep 0.05; done; exit\r");
+    wait_for(&pane, "-e go");
+    app.hosting.detach([pane]);
+    assert_eq!(app.hosting.workspaces().count(), 1);
+    fs::write(temp.path().join("go"), "").unwrap();
+    eventually("the shell to end", || !session_has_members(shell));
+    eventually("nothing to show", || app.hosting.workspaces().count() == 0);
+    assert!(app.take("ws").is_empty());
+    app.quit(Vec::new(), false);
+}
+
+/// rust-only: shells past what a window may show wait for the next look.
+#[test]
+fn shells_past_the_window_limit_stay_running_out_of_sight() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::launch(temp.path());
+    let (first, second) = (app.open(), app.open());
+    app.hosting.detach([first, second]);
+    let shown = app.hosting.take("ws", 1, &app.sessions);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(app.hosting.workspaces().count(), 1);
+    assert_eq!(app.take("ws").len(), 1);
+    app.quit(Vec::new(), false);
+}
+
+/// rust-only: a pane closed while its shell is still being restored ends the shell.
+#[test]
+fn a_shell_whose_pane_closes_as_it_comes_back_ends() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = App::launch(temp.path());
     let pane = app.open();
     let shell = pane.shell_pid().unwrap();
     app.hosting.detach([pane]);
-    let shells = app.hosting.take("ws");
+    let shells = app.take("ws");
     let spec = PtySpec {
         id: 1,
         workspace_id: "ws".to_owned(),
@@ -246,16 +290,70 @@ fn a_shell_whose_pane_closes_before_it_is_shown_ends() {
         history_path: app.history(),
     };
     for detached in shells {
-        let mut pane = LocalPty::resume_deferred(spec.clone(), detached, Arc::new(SystemClock::new()), Arc::new(|| {}));
-        pane.track_in(app.sessions.clone());
-        drop(pane);
+        let (sessions, clock) = (app.sessions.clone(), Arc::new(SystemClock::new()));
+        drop(LocalPty::resume(spec.clone(), detached, sessions, clock, Arc::new(|| {})));
     }
     assert_eq!(app.sessions.wait_for_workspace("ws", WORKSPACE_EXIT_TIMEOUT), Ok(()));
     assert!(!session_has_members(shell));
     app.quit(Vec::new(), false);
 }
 
-/// ts: daemon startup or protocol failure falls back cleanly to in-process node-pty with diagnostics
+/// rust-only: main #1159 "daemon session IDs include daemon instance_id so a restarted daemon never collides with stale IDs"
+#[test]
+fn a_shell_lost_with_its_helper_never_comes_back_as_the_next_helper_s() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::launch(temp.path());
+    let pane = app.open();
+    let lost = pane.shell_pid().unwrap();
+    app.hosting.detach([pane]);
+    let registration = fs::read_dir(temp.path().join("pty-helper")).unwrap().find_map(|entry| {
+        let text = fs::read_to_string(entry.unwrap().path().join("service.json")).ok()?;
+        serde_json::from_str::<serde_json::Value>(&text).ok()
+    });
+    let helper = registration.unwrap()["pid"].as_u64().unwrap().to_string();
+    assert!(Command::new("/bin/kill").args(["-KILL", &helper]).status().unwrap().success());
+    eventually("the shell to end with it", || !session_has_members(lost));
+
+    // The new helper's first shell, as the lost one was the old helper's.
+    let pane = app.open();
+    let shell = pane.shell_pid();
+    assert_ne!(shell, Some(lost));
+    assert!(app.take("ws").is_empty(), "nothing of the old helper's comes back");
+    app.hosting.detach([pane]);
+    let pane = app.resume_only();
+    assert_eq!(pane.shell_pid(), shell);
+    app.quit(vec![pane], false);
+}
+
+/// rust-only: main attaches every shell that comes back, not only the one in front
+/// (workspace-terminal-provider.tsx:118), and sizes each when it is shown.
+#[test]
+fn a_shell_in_a_tab_nobody_has_opened_yet_is_live_at_its_own_size() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::launch(temp.path());
+    let mut pane = app.open();
+    pane.resize(100, 30);
+    pane.write_input(b"echo first-$(stty size)\r");
+    wait_for(&pane, "first-30 100");
+    app.hosting.detach([pane]);
+    let shell = app.take("ws").remove(0);
+    let sessions = app.sessions.clone();
+    let mut pane =
+        app.pane(&app.user_data, |spec, clock, on_wake| LocalPty::resume(spec, shell, sessions, clock, on_wake));
+    eventually("the helper's screen", || pane.shell_pid().is_some());
+    pane.write_input(b"echo hidden-$(stty size); sleep 60\r");
+    wait_for(&pane, "hidden-30 100");
+    eventually("its program", || pane.foreground_command().as_deref() == Some("sleep"));
+    pane.write_input(b"\x03");
+    eventually("the prompt", || pane.foreground_command().is_none());
+    // The size it is shown at is the one it was opened with, so nothing seems to change.
+    pane.resize(80, 24);
+    pane.write_input(b"echo shown-$(stty size)\r");
+    wait_for(&pane, "shown-24 80");
+    app.quit(vec![pane], false);
+}
+
+/// rust-only: main #1159 "daemon startup or protocol failure falls back cleanly to in-process node-pty with diagnostics"
 #[test]
 fn a_terminal_works_without_a_helper() {
     let temp = tempfile::tempdir().unwrap();
@@ -267,7 +365,7 @@ fn a_terminal_works_without_a_helper() {
     assert!(!pane.take_opened(), "it opened once");
 }
 
-/// ts: detach closes node-pty fallback sessions and detaches daemon sessions without exhausting the 8-session cap across workspaces
+/// rust-only: main #1159 "detach closes node-pty fallback sessions and detaches daemon sessions without exhausting the 8-session cap across workspaces"
 #[test]
 fn a_shell_started_without_the_helper_ends_with_its_pane() {
     let temp = tempfile::tempdir().unwrap();
@@ -276,7 +374,7 @@ fn a_shell_started_without_the_helper_ends_with_its_pane() {
     eventually("the shell's pid", || pane.shell_pid().is_some());
     let shell = pane.shell_pid().unwrap();
     app.hosting.detach([pane]);
-    assert!(app.hosting.take("ws").is_empty(), "it cannot run without its pane");
+    assert!(app.take("ws").is_empty(), "it cannot run without its pane");
     assert_eq!(app.sessions.wait_for_workspace("ws", WORKSPACE_EXIT_TIMEOUT), Ok(()));
     assert!(!session_has_members(shell));
 }
@@ -293,19 +391,19 @@ fn a_shell_that_cannot_start_says_why() {
     app.quit(vec![pane], false);
 }
 
-/// ts: daemon helpers behave cleanly without a daemon and when reattaching or closing a workspace
+/// rust-only: main #1159 "daemon helpers behave cleanly without a daemon and when reattaching or closing a workspace"
 #[test]
 fn an_app_without_a_helper_has_nothing_to_hand_over() {
     let mut hosting = Hosting::default();
     let sessions = WorkspaceSessions::new(Arc::new(|_| Ok(false)));
     assert!(!hosting.take_adopted());
-    assert!(hosting.take("ws").is_empty());
+    assert!(hosting.take("ws", MAX_TERMINAL_SESSIONS, &sessions).is_empty());
     hosting.close("ws", &sessions);
     assert_eq!(sessions.wait_for_workspace("ws", WORKSPACE_EXIT_TIMEOUT), Ok(()));
-    assert!(hosting.shut_down(Vec::new(), true).is_none());
+    hosting.shut_down(Vec::new(), true, &sessions)();
 }
 
-/// ts: createDaemonSession forwards non-empty pre-subscribe replay before live output
+/// rust-only: main #1159 "createDaemonSession forwards non-empty pre-subscribe replay before live output"
 #[test]
 fn what_a_shell_prints_as_it_starts_is_shown_and_saved_once() {
     let temp = tempfile::tempdir().unwrap();
@@ -318,7 +416,7 @@ fn what_a_shell_prints_as_it_starts_is_shown_and_saved_once() {
     app.quit(vec![pane], false);
 }
 
-/// ts: daemon-backed terminal creates, streams output, handles foreground events, resizes, and closes cleanly
+/// rust-only: main #1159 "daemon-backed terminal creates, streams output, handles foreground events, resizes, and closes cleanly"
 #[test]
 fn a_hosted_terminal_runs_sizes_and_closes_like_any_other() {
     let temp = tempfile::tempdir().unwrap();

@@ -146,11 +146,11 @@ impl std::fmt::Debug for HelperSession {
 
 impl HelperSession {
     /// Starts or attaches in the background; `sink` hears how it went. `size` is the size the
-    /// window shows.
+    /// window shows. Without one a running shell keeps its own until [`Self::resize`].
     pub fn open(
         helper: Arc<PtyHelper>,
         start: Start,
-        size: (u16, u16),
+        size: Option<(u16, u16)>,
         mut sink: Box<dyn Sink>,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
@@ -232,11 +232,15 @@ impl Typist {
     }
 }
 
+fn pty_size(process: &ProcessInfo) -> (u16, u16) {
+    process.pty.as_ref().map_or((80, 24), |pty| (pty.cols, pty.rows))
+}
+
 impl Shared {
     fn run(
         self: &Arc<Self>,
         start: Start,
-        size: (u16, u16),
+        size: Option<(u16, u16)>,
         inputs: Receiver<Typed>,
         sink: &mut dyn Sink,
     ) -> Result<(), HelperError> {
@@ -260,10 +264,11 @@ impl Shared {
             }
         };
         let id = attachment.process.id;
+        let own_size = pty_size(&attachment.process);
         let typist = Arc::clone(self);
         let typing = std::thread::Builder::new().name("aiden-terminal-input".to_owned());
         typing
-            .spawn(move || typist.type_inputs(id, size, &inputs))
+            .spawn(move || typist.type_inputs(id, size, own_size, &inputs))
             .map_err(|error| HelperError::Spawn(error.to_string()))?;
         loop {
             if self.follow(attachment, sink) {
@@ -297,7 +302,7 @@ impl Shared {
             let missed = usize::try_from(missed).unwrap_or(usize::MAX).min(attachment.replay.len());
             let (missed, new) = attachment.replay.split_at(missed);
             sink.started(&attachment.process);
-            let (cols, rows) = snapshot.process.pty.as_ref().map_or((80, 24), |pty| (pty.cols, pty.rows));
+            let (cols, rows) = pty_size(&snapshot.process);
             sink.restore(&snapshot.checkpoint, cols, rows);
             sink.missed(missed);
             sink.output(new, false);
@@ -332,9 +337,12 @@ impl Shared {
         false
     }
 
-    fn type_inputs(&self, id: u64, mut size: (u16, u16), inputs: &Receiver<Typed>) {
-        // The window may have been resized while the shell started.
-        drop(self.helper.resize(id, &self.attachment_id, size));
+    fn type_inputs(&self, id: u64, shown: Option<(u16, u16)>, own: (u16, u16), inputs: &Receiver<Typed>) {
+        if let Some(size) = shown {
+            // The window may have been resized while the shell started.
+            drop(self.helper.resize(id, &self.attachment_id, size));
+        }
+        let mut size = shown.unwrap_or(own);
         for typed in inputs {
             // A refusal means the shell is gone or going, which the output side reports.
             drop(match typed {

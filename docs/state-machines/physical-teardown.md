@@ -42,6 +42,24 @@ Everything else stayed as it was. `CuaDriverHost.shutdown()`, `CuaDriverSession`
 | `backend:M089`, `M090` | `acp/` | Shutdown waits for launches and one exit rejects pending calls. On leader exit the group gets SIGKILL and its ledger entry is released without waiting, so a descendant stuck past SIGKILL would be forgotten. Not reproduced and left as is. |
 | `backend:M102`, `M103` | `subagents/child-agent-runtime.ts`, `subagent-inference-process-core.ts` | Shutdown returns false and keeps its children when isolation or settlement is not clean. |
 
+## Rust desktop terminals
+
+The Rust app's shells run in `aiden-pty` (`rust/crates/aiden-terminal/src/helper`), a small program of its own that takes the place of the `opencode-pty` daemon Electron bundles. It speaks the same protocol 9 and also names itself (`aiden-pty`) and its revision. The app attaches only when all three match, and it checks the file before starting it: a regular executable that only root or the user can change, and in a packaged Mac app one signed by Aiden's team under that name. It never contacts, stops or signals a program that is something else. Its files are in `<userData>/pty-helper` (`0700`, files `0600`), apart from Electron's `<userData>/pty`.
+
+| Event | What happens to the shells |
+|---|---|
+| The window shows another workspace | The drawer closes and they keep running in the helper, without a pane. Coming back opens the drawer again with each screen restored from the helper's checkpoint. The window shows at most 8; the rest wait out of sight and Aiden says so. |
+| The app restarts for an update | The app writes a one-use ticket that lasts 120 seconds, and the next app claims it. Output from the time between is shown and saved to history once. |
+| Nobody claims the ticket | The helper hangs the shells up and exits. |
+| The update's installer does not start | The app claims its own ticket back and ends that helper before it exits. |
+| The app quits, or crashes | The helper sees its owner's connection close without a ticket, hangs the shells up, kills what is left and exits. A normal quit asks it to and waits, up to 5 seconds. |
+| The helper crashes | Its terminals say so and end. The next one starts a new helper, whose shells have other ids. |
+| A pane, or its workspace, closes | SIGHUP to the shell's group, then SIGKILL after 2 seconds. Removing a worktree waits for the helper to say the shell is gone, then audits its POSIX session. |
+
+A launch that finds files from an earlier helper takes over a valid ticket and otherwise ends that helper, but only if it answers as Aiden's. A ticket that could not be claimed because the connection failed is kept until it expires.
+
+If the helper is missing, not trusted or cannot start, the shell runs under `script(1)` as the app's own child. Those shells end with their pane and with the app.
+
 ## Quit and update install
 
 `createLifecycleCheck` in `main/application-lifecycle-core.ts` serializes close, reload, quit and onboarding reset. `shutdownAndQuit` joins a shutdown already running, and `cleanupApplication` runs once. `createUpdateInstallIntent` owns an accepted update install. It waits for the check to be free, because whoever holds it owns the outcome. A quit that completes installs the update. A quit cancelled for good withdraws the install before it releases the check, and the update stays ready, so a later ordinary quit cannot install it unasked. A renderer veto retries the quit, and the install rides on that retry. A failed shutdown also withdraws it.

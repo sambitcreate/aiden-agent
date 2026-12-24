@@ -8,6 +8,7 @@ pub mod cell;
 pub mod context;
 pub mod find;
 pub mod foreground;
+pub mod helper;
 pub mod history;
 pub mod keys;
 pub mod links;

@@ -2,6 +2,7 @@
 //! (or `--profile-dir` for tests and offscreen renders), the lease, and the Rune app.
 
 fn main() {
+    let open_files = aiden_core::raise_open_file_limit();
     // W4-4: cap glibc arenas (`mallopt(M_ARENA_MAX, 4)`) before worker threads spawn on Linux.
     // macOS strictly keeps `std::alloc::System` (`libmalloc`/`xzone_malloc`).
     #[cfg(target_os = "linux")]
@@ -34,6 +35,7 @@ fn main() {
         match aiden_desktop::launch::run_unwind_check() {
             Ok(report) => {
                 println!("unwind-check ok: {} frames, {} drops", report.frames, report.dropped);
+                println!("open files: {}", open_files.map_or("unlimited".to_owned(), |limit| limit.to_string()));
                 return;
             }
             Err(message) => {
@@ -76,12 +78,19 @@ fn main() {
     });
     let quit_ceiling_for_app = quit_ceiling.clone();
     let launch_argv = argv;
+    // Read now: an update may replace the file before the app is done with it.
+    let exe = std::env::current_exe();
+    let exe_for_app = exe.as_ref().map(Clone::clone).map_err(|_| ());
+    let user_data = paths.user_data.clone();
     // Tell Rune that only `aiden://` launch arguments are deep links (never `--flag http://...`).
     rune::url_schemes([aiden_shared::deep_link::AIDEN_PROTOCOL_SCHEME]);
     let app = aiden_desktop::rune_app(
         move || {
             let mut app = aiden_desktop::App::new(paths, launch);
             app.attach_post_exit_update(post_exit_for_app);
+            if let Ok(exe) = &exe_for_app {
+                aiden_desktop::terminal::start_hosting(&mut app, exe);
+            }
             if let Some(ceiling) = app.kernel.slots.get_mut(&aiden_desktop::kernel_features::QUIT_CEILING) {
                 *ceiling = Some(quit_ceiling_for_app);
             }
@@ -103,7 +112,10 @@ fn main() {
     quit_ceiling.disarm();
     match run_result {
         Ok(()) => {
-            post_exit_update.run_after_lease_release();
+            let restarting = post_exit_update.run_after_lease_release();
+            if let (false, Ok(exe)) = (restarting, &exe) {
+                aiden_desktop::terminal::end_handed_over(&user_data, exe);
+            }
         }
         Err(message) => {
             eprintln!("aiden: {message}");

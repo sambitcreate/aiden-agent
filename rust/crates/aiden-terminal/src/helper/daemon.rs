@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -122,10 +122,11 @@ pub fn run(options: &Options) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid terminal helper name"));
     }
     // Leave the app's session, so nothing that ends the app's process group ends the shells.
-    drop(rustix::process::setsid());
+    rustix::process::setsid().ok();
     ensure_private_directory(&options.root)?;
     let directory = options.root.join(&options.name);
-    fs::create_dir(&directory)?;
+    // Private from the first moment: the app may look at it before anything else happens here.
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
     ensure_private_directory(&directory)?;
     let socket = socket_path(&directory, &options.name)?;
     let served = serve(options, &directory, &socket);
@@ -216,7 +217,7 @@ impl Daemon {
 
     fn accept(self: &Arc<Self>, listener: &UnixListener) {
         loop {
-            drop(poll(&mut [PollFd::new(listener, PollFlags::IN)], None));
+            poll(&mut [PollFd::new(listener, PollFlags::IN)], None).ok();
             // macOS sets close-on-exec after accepting, so no shell may start in between.
             let accepted = aiden_core::spawn_lock::with_spawn_lock(|| listener.accept());
             let Ok((stream, _)) = accepted else { continue };

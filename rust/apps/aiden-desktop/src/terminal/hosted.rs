@@ -4,12 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aiden_core::Clock;
+use aiden_core::{Clock, SystemClock};
 use aiden_kernel::TeardownWork;
-use aiden_terminal::helper::{Config, HELPER_BINARY, Trust};
+use aiden_terminal::admit_terminal_session;
+use aiden_terminal::helper::{Config, HELPER_BINARY, PtyHelper, Trust};
 use aiden_terminal::pty::PtySpec;
+use aiden_terminal::sessions::MAX_TERMINAL_SESSIONS;
+use rune::Tx;
 
-use super::{LocalPty, SpawnCtx, SplitDirection, TerminalState, history_file_path};
+use super::{DrawerPhase, LocalPty, SpawnCtx, SplitDirection, TerminalState, history_file_path};
 use crate::app::App;
 
 /// The helper that came with the app at `exe`, or `None` in a build without one.
@@ -30,19 +33,30 @@ impl TerminalState {
         self.panes.iter().map(|pane| pane.workspace_id.as_str()).chain(self.hosting.workspaces())
     }
 
-    /// Opens a pane for each shell the workspace left running.
-    pub(super) fn resume_detached(&mut self, ctx: &SpawnCtx) {
-        for shell in self.hosting.take(&ctx.workspace_id) {
-            let id = self.add_pane(ctx, |spec, clock, on_wake| LocalPty::resume_deferred(spec, shell, clock, on_wake));
-            if self.active_pane_id.is_none() {
-                self.active_pane_id = Some(id);
-                self.layout_ids = vec![id];
-                self.split_direction = SplitDirection::Single;
-            }
+    /// Opens a pane for each shell the workspace left running, ahead of any already there. Returns
+    /// how many, and why some stay out of sight.
+    fn resume_detached(&mut self, ctx: &SpawnCtx) -> (usize, Result<(), String>) {
+        let open = self.open_sessions();
+        let room = MAX_TERMINAL_SESSIONS.saturating_sub(open);
+        let shells = self.hosting.take(&ctx.workspace_id, room, &self.sessions);
+        let resumed = shells.len();
+        for shell in shells {
+            let sessions = self.sessions.clone();
+            self.add_pane(ctx, |spec, clock, on_wake| LocalPty::resume(spec, shell, sessions, clock, on_wake));
         }
+        self.panes.rotate_right(resumed);
+        if self.active_pane_id.is_none()
+            && let Some(first) = self.panes.first()
+        {
+            self.active_pane_id = Some(first.id);
+            self.layout_ids = vec![first.id];
+            self.split_direction = SplitDirection::Single;
+        }
+        let left_out = self.hosting.workspaces().any(|workspace| workspace == ctx.workspace_id);
+        (resumed, if left_out { admit_terminal_session(open + resumed) } else { Ok(()) })
     }
 
-    /// Adds a pane whose shell starts at its first layout, at the size it is shown at.
+    /// Adds the pane `open` makes, whose new shells run in the helper.
     pub(super) fn add_pane(
         &mut self,
         ctx: &SpawnCtx,
@@ -82,11 +96,61 @@ pub fn start_hosting(s: &mut App, exe: &Path) {
     terminal.hosting.start(config, clock, terminal.sessions.clone(), move || wake.wake());
 }
 
-/// The quit step: ends the terminals, or keeps their shells for the app an update restarts into.
+/// The quit step (`flushHistory()`, then `shutdown()` or `prepareRestartHandoff()`): every shell is
+/// hung up as closing its window does, or kept for the app an update restarts into.
 pub fn shutdown(s: &mut App) -> Option<TeardownWork> {
     let restarting = s.update_quit_requested && s.post_exit_update.is_armed();
     let panes = std::mem::take(&mut s.terminal.panes);
-    s.terminal.hosting.shut_down(panes, restarting)
+    Some(s.terminal.hosting.shut_down(panes, restarting, &s.terminal.sessions))
+}
+
+/// Ends the shells kept for a restart that did not happen: the update's installer never started,
+/// and no app is left to do it (`runShutdownAndQuit` after a failed `installDownloadedUpdateAndRestart`).
+pub fn end_handed_over(user_data: &Path, exe: &Path) {
+    if let Some((binary, trust)) = installed_helper(exe) {
+        PtyHelper::new(Config::new(user_data, binary, trust), Arc::new(SystemClock::new())).end_handoff();
+    }
+}
+
+/// The drawer belongs to the active workspace (`WorkspaceTerminalProvider`): leaving one takes its
+/// terminals off screen, and coming back to one whose shells still run shows them again. Returns
+/// whether anything changed.
+pub(super) fn follow_workspace(s: &mut App, tx: &mut Tx) -> bool {
+    let adopted = s.terminal.hosting.take_adopted();
+    let active = crate::hosts::active_workspace(s).map(|workspace| workspace.id.as_str());
+    if active == s.terminal.followed.as_deref() && !adopted {
+        return false;
+    }
+    let active = active.map(str::to_owned);
+    s.terminal.followed.clone_from(&active);
+    let mut changed = false;
+    if s.terminal.workspace_id.is_some() && s.terminal.workspace_id != active {
+        if s.terminal.pending_close.is_some() {
+            s.terminal.close_dialog_state.close(&mut s.shell.layers);
+        }
+        s.terminal.find.close();
+        s.terminal.hovered_link = None;
+        s.terminal.leave_workspace();
+        s.terminal.phase = DrawerPhase::Closed;
+        changed = true;
+    }
+    let waiting = |s: &App, id: &str| s.terminal.hosting.workspaces().any(|workspace| workspace == id);
+    let Some(ctx) = active.filter(|id| waiting(s, id) && s.workspace_permission_for(id) != "none").and_then(|id| {
+        // A chat whose workspace is gone keeps the last one active but has no folder.
+        super::spawn_ctx(s).filter(|ctx| ctx.workspace_id == id)
+    }) else {
+        return changed;
+    };
+    s.terminal.workspace_id = Some(ctx.workspace_id.clone());
+    let (resumed, refused) = s.terminal.resume_detached(&ctx);
+    if let Err(message) = refused {
+        s.toast_error_now(&message, None);
+    }
+    if resumed > 0 {
+        s.terminal.phase = DrawerPhase::Open;
+        tx.focus(super::TERMINAL_INPUT_KEY, false);
+    }
+    true
 }
 
 #[cfg(test)]

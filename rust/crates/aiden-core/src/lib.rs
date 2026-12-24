@@ -9,6 +9,7 @@
 //! - [`EnvSnapshot`]: the immutable environment values Aiden reads, built only by apps.
 //! - [`loopback_ports`]: the ports Aiden's own services listen on.
 //! - [`QuitFence`]: set once a quit is final, so no service starts new work during teardown.
+//! - [`raise_open_file_limit`]: room for the files a long session has open, for every `main`.
 //! - [`Opener`]: every external open (URL, reveal) goes through it, so tests record instead.
 
 #![forbid(unsafe_code)]
@@ -19,6 +20,7 @@ mod clock;
 mod env;
 mod ids;
 pub mod loopback_ports;
+mod open_files;
 mod opener;
 mod platform;
 mod quit_fence;
@@ -35,6 +37,7 @@ pub use capabilities::{HostCapabilities, HostIntegrations};
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use env::EnvSnapshot;
 pub use ids::{IdSource, RandomIds, SequentialIds};
+pub use open_files::raise_open_file_limit;
 pub use opener::{OpenRequest, Opener, RecordingOpener};
 pub use platform::Platform;
 pub use quit_fence::QuitFence;

@@ -22,10 +22,11 @@ use aiden_feature_terminal::{
     TerminalSelectDrag, context_menu_entries, retained::PaneDrawing,
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
+use aiden_terminal::pty::Hosting;
 use aiden_terminal::sessions::{WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{
-    CURSOR_BLINK_MS, KeyPress, LocalPty, PtySpec, SelectionDrag, TerminalFindState, TerminalLinkWithRange,
-    TerminalPhase, admit_terminal_session, is_terminal_copy_shortcut, is_terminal_host_reserved_shortcut,
+    CURSOR_BLINK_MS, KeyPress, LocalPty, SelectionDrag, TerminalFindState, TerminalLinkWithRange, TerminalPhase,
+    admit_terminal_session, is_terminal_copy_shortcut, is_terminal_host_reserved_shortcut,
     is_terminal_link_pointer_gesture, is_terminal_paste_shortcut, is_terminal_url, should_blink_terminal_cursor,
     terminal_context_filename, terminal_context_text, terminal_link_at_viewport_position,
 };
@@ -37,8 +38,10 @@ use crate::app::{App, WakeSlot};
 use crate::hosts::kit;
 use crate::quick_view::active_workspace_info;
 
+mod hosted;
 mod panes;
 
+pub use hosted::{end_handed_over, shutdown, start_hosting};
 pub use panes::on_ime;
 
 /// The top bar's terminal toggle (`data-terminal-toggle`).
@@ -69,6 +72,10 @@ pub struct TerminalState {
     pub panes: Vec<LocalPty>,
     /// The shells every workspace has run, for the audit before its worktree goes.
     sessions: WorkspaceSessions,
+    /// Shells that run without a pane.
+    hosting: Hosting,
+    /// The active workspace the drawer was last fitted to.
+    followed: Option<String>,
     pub layout_ids: Vec<usize>,
     pub split_direction: SplitDirection,
     pub active_pane_id: Option<usize>,
@@ -184,6 +191,8 @@ impl Default for TerminalState {
                 aiden_worktrees::managed_worktree_session_has_members(i64::from(shell_pid))
                     .map_err(|error| error.to_string())
             })),
+            hosting: Hosting::default(),
+            followed: None,
             layout_ids: Vec::new(),
             split_direction: SplitDirection::Single,
             active_pane_id: None,
@@ -210,19 +219,6 @@ impl Default for TerminalState {
             drawn: panes::DrawnPanes::default(),
         }
     }
-}
-
-/// The quit step (`terminalService.shutdown()`): every shell is hung up as closing its window does,
-/// and one that ignores that is killed before the app goes.
-pub(crate) fn shutdown(s: &mut App) -> Option<aiden_kernel::TeardownWork> {
-    let panes = std::mem::take(&mut s.terminal.panes);
-    let sessions = s.terminal.sessions.clone();
-    Some(Box::new(move || {
-        drop(panes);
-        if !sessions.wait_for_exits(WORKSPACE_EXIT_TIMEOUT) {
-            eprintln!("aiden: a terminal did not close before Aiden quit");
-        }
-    }))
 }
 
 impl TerminalState {
@@ -265,9 +261,9 @@ impl TerminalState {
     /// `closeWorkspaceTerminals(id)`: a deleted workspace's shells end with it.
     pub fn close_workspace(&mut self, workspace_id: &str) {
         if self.workspace_id.as_deref() == Some(workspace_id) {
-            self.reset_if_workspace_changed("");
-            self.workspace_id = None;
+            self.leave_workspace();
         }
+        self.hosting.close(workspace_id, &self.sessions);
     }
 
     /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
@@ -277,57 +273,47 @@ impl TerminalState {
         self.sessions.wait_for_workspace(workspace_id, WORKSPACE_EXIT_TIMEOUT)
     }
 
-    /// Whether one more shell may start beside the ones still running.
-    fn admit_session(&self) -> Result<(), String> {
-        admit_terminal_session(self.panes.iter().filter(|pane| pane.phase() != TerminalPhase::Exited).count())
+    /// The terminals on screen that still run. Hidden ones do not count (`MAX_TERMINAL_SESSIONS`).
+    fn open_sessions(&self) -> usize {
+        self.panes.iter().filter(|pane| pane.phase() != TerminalPhase::Exited).count()
     }
 
-    fn reset_if_workspace_changed(&mut self, workspace_id: &str) {
-        if self.workspace_id.as_deref() != Some(workspace_id) {
-            self.panes.clear();
-            self.row_caches.take();
-            self.drawn = panes::DrawnPanes::default();
-            self.layout_ids.clear();
-            self.split_direction = SplitDirection::Single;
-            self.active_pane_id = None;
-            self.context_menu = None;
-            self.pending_close = None;
-            self.next_id = 1;
-            self.workspace_id = Some(workspace_id.to_owned());
+    /// Whether one more shell may start beside the ones still running.
+    fn admit_session(&self) -> Result<(), String> {
+        admit_terminal_session(self.open_sessions())
+    }
+
+    /// Takes the workspace's panes down. Its shells keep running if they can (as in TS, where they
+    /// belong to the main process).
+    fn leave_workspace(&mut self) {
+        self.hosting.detach(self.panes.drain(..));
+        self.row_caches.take();
+        self.drawn = panes::DrawnPanes::default();
+        self.layout_ids.clear();
+        self.split_direction = SplitDirection::Single;
+        self.active_pane_id = None;
+        self.context_menu = None;
+        self.pending_close = None;
+        self.next_id = 1;
+        self.workspace_id = None;
+    }
+
+    /// The panes shown next belong to `ctx`'s workspace.
+    fn enter_workspace(&mut self, ctx: &SpawnCtx) {
+        if self.workspace_id.as_deref() != Some(ctx.workspace_id.as_str()) {
+            self.leave_workspace();
+            self.workspace_id = Some(ctx.workspace_id.clone());
         }
     }
 
     fn spawn_pane(&mut self, ctx: &SpawnCtx) -> usize {
-        let id = self.next_id;
-        self.next_id += 1;
-        let history = history_file_path(&ctx.user_data, &ctx.workspace_id);
-        let clock: Arc<dyn Clock> = Arc::clone(&self.clock) as Arc<dyn Clock>;
-        let wake = ctx.wake.clone();
-        let on_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake.wake());
-        // The shell starts at the pane's first layout, at the size it is shown at.
-        let mut pty = LocalPty::spawn_deferred(
-            PtySpec {
-                id,
-                workspace_id: ctx.workspace_id.clone(),
-                cwd: &ctx.cwd,
-                platform: ctx.platform,
-                shell_env: ctx.shell_env.as_deref(),
-                env: Some(&ctx.env),
-                cols: INITIAL_COLS,
-                rows: INITIAL_ROWS,
-                history_path: history,
-            },
-            clock,
-            on_wake,
-        );
-        pty.track_in(self.sessions.clone());
-        self.panes.push(pty);
+        let id = self.add_pane(ctx, LocalPty::spawn_deferred);
         self.active_pane_id = Some(id);
         id
     }
 
     fn ensure_pane(&mut self, ctx: &SpawnCtx) {
-        self.reset_if_workspace_changed(&ctx.workspace_id);
+        self.enter_workspace(ctx);
         if self.panes.is_empty() {
             let id = self.spawn_pane(ctx);
             self.layout_ids = vec![id];
@@ -343,14 +329,14 @@ impl TerminalState {
     }
 
     fn new_tab_pane(&mut self, ctx: &SpawnCtx) {
-        self.reset_if_workspace_changed(&ctx.workspace_id);
+        self.enter_workspace(ctx);
         let id = self.spawn_pane(ctx);
         self.layout_ids = vec![id];
         self.split_direction = SplitDirection::Single;
     }
 
     fn split_pane(&mut self, direction: SplitDirection, ctx: &SpawnCtx) {
-        self.reset_if_workspace_changed(&ctx.workspace_id);
+        self.enter_workspace(ctx);
         let base: Vec<usize> = if let Some(active) = self.active_pane_id {
             if self.layout_ids.contains(&active) {
                 self.layout_ids.iter().copied().filter(|id| self.panes.iter().any(|p| p.id == *id)).collect()
@@ -634,6 +620,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    changed |= hosted::follow_workspace(s, tx);
     let mut fallback_shells = Vec::new();
     for pane in &mut s.terminal.panes {
         if pane.take_opened() {

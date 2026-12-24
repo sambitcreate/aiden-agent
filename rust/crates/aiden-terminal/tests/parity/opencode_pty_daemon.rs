@@ -1,4 +1,4 @@
-//! port-of: main/services/opencode-pty-daemon.test.ts
+//! rust-only: main #1159 (main/services/opencode-pty-daemon.test.ts), which this branch does not have yet.
 //!
 //! Main bundles a third-party daemon and tests against a fake one. Aiden's helper is part of this
 //! crate, so these run the real `aiden-pty` with real shells, over sockets in private folders.
@@ -20,6 +20,8 @@ use aiden_terminal::helper::{
     Adoption, Config, DetachedSession, HandedSession, HelperError, HelperSession, PtyHelper, Sink, Start, Trust,
     verify_binary,
 };
+
+use crate::Must;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_aiden-pty");
 
@@ -66,7 +68,7 @@ impl Window {
 
     fn pid(&self) -> u32 {
         eventually("the shell to start", || self.seen().pid.is_some());
-        self.seen().pid.unwrap()
+        self.seen().pid.must()
     }
 }
 
@@ -74,7 +76,7 @@ impl Sink for Window {
     fn started(&mut self, process: &ProcessInfo) {
         let mut seen = self.seen();
         seen.pid = process.pid;
-        let pty = process.pty.as_ref().unwrap();
+        let pty = process.pty.as_ref().must();
         seen.screen.get_or_insert_with(|| VtScreen::new(pty.cols, pty.rows));
     }
 
@@ -91,7 +93,7 @@ impl Sink for Window {
     }
 
     fn output(&mut self, bytes: &[u8], _answer: bool) {
-        self.seen().screen.as_mut().unwrap().write_bytes(bytes, 0);
+        self.seen().screen.as_mut().must().write_bytes(bytes, 0);
     }
 
     fn exited(&mut self) {
@@ -111,13 +113,13 @@ struct Profile {
 impl Profile {
     /// In the system's temporary folder, whose path is too long for a socket on macOS.
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().must();
         Self { user_data: temp.path().to_owned(), _temp: temp }
     }
 
     /// Short enough that the socket sits beside the registration.
     fn short() -> Self {
-        let temp = tempfile::Builder::new().prefix("apt").tempdir_in("/tmp").unwrap();
+        let temp = tempfile::Builder::new().prefix("apt").tempdir_in("/tmp").must();
         Self { user_data: temp.path().to_owned(), _temp: temp }
     }
 
@@ -144,22 +146,18 @@ impl Profile {
 
     /// The one running helper's folder.
     fn helper_folder(&self) -> PathBuf {
-        let folders: Vec<PathBuf> = fs::read_dir(self.root())
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect();
+        let folders: Vec<PathBuf> =
+            fs::read_dir(self.root()).must().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
         assert_eq!(folders.len(), 1, "one helper: {folders:?}");
         folders[0].clone()
     }
 
     fn registration(&self) -> serde_json::Value {
-        serde_json::from_slice(&fs::read(self.helper_folder().join("service.json")).unwrap()).unwrap()
+        serde_json::from_slice(&fs::read(self.helper_folder().join("service.json")).must()).must()
     }
 
     fn helper_pid(&self) -> u32 {
-        u32::try_from(self.registration()["pid"].as_u64().unwrap()).unwrap()
+        u32::try_from(self.registration()["pid"].as_u64().must()).must()
     }
 
     fn is_empty(&self) -> bool {
@@ -169,7 +167,7 @@ impl Profile {
 
 fn shell_in(folder: &Path, workspace: &str) -> CreatePty {
     let startup = folder.join("startup.sh");
-    fs::write(&startup, "PS1='ready> '\n").unwrap();
+    fs::write(&startup, "PS1='ready> '\n").must();
     CreatePty {
         program: "/bin/sh".to_owned(),
         args: vec!["-i".to_owned()],
@@ -189,7 +187,7 @@ fn shell_in(folder: &Path, workspace: &str) -> CreatePty {
 
 fn open(helper: &Arc<PtyHelper>, start: Start) -> (HelperSession, Window) {
     let window = Window::default();
-    let session = HelperSession::open(Arc::clone(helper), start, (80, 24), Box::new(window.clone())).unwrap();
+    let session = HelperSession::open(Arc::clone(helper), start, Some((80, 24)), Box::new(window.clone())).must();
     (session, window)
 }
 
@@ -204,19 +202,19 @@ fn attach(helper: &Arc<PtyHelper>, handed: &HandedSession) -> (HelperSession, Wi
 }
 
 fn is_running(pid: u32) -> bool {
-    let output = Command::new("/bin/ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+    let output = Command::new("/bin/ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().must();
     let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     !state.is_empty() && !state.starts_with('Z')
 }
 
 fn send_signal(signal: &str, pid: u32) {
-    assert!(Command::new("/bin/kill").args([signal, &pid.to_string()]).status().unwrap().success());
+    assert!(Command::new("/bin/kill").args([signal, &pid.to_string()]).status().must().success());
 }
 
 /// Quits for an update: the shells are handed over, and the app's connections close.
 fn restart(helper: &Arc<PtyHelper>, session: HelperSession) -> HandedSession {
-    let handed = session.detach(true).settle().unwrap();
-    assert!(helper.prepare_handoff(vec![handed.clone()]).unwrap());
+    let handed = session.detach(true).settle().must();
+    assert!(helper.prepare_handoff(vec![handed.clone()]).must());
     helper.release();
     handed
 }
@@ -230,7 +228,7 @@ fn adopted(helper: &PtyHelper) -> Vec<HandedSession> {
 
 // --- Restart ---------------------------------------------------------------------------------
 
-/// ts: protocol-faithful daemon keeps a live HTTP server alive across restart handoff and streams replay + live frames (runs in CI without vendored binary)
+/// rust-only: main #1159 "protocol-faithful daemon keeps a live HTTP server alive across restart handoff and streams replay + live frames (runs in CI without vendored binary)"
 #[test]
 fn a_shell_and_its_job_live_through_an_app_restart() {
     let profile = Profile::new();
@@ -258,7 +256,7 @@ fn a_shell_and_its_job_live_through_an_app_restart() {
 
     let second = profile.app();
     let sessions = adopted(&second);
-    assert_eq!(sessions, [handed.clone()]);
+    assert_eq!(sessions, std::slice::from_ref(&handed));
     assert!(!profile.handoff().exists(), "a handoff is used once");
     let (session, window) = attach(&second, &sessions[0]);
     window.wait_for("between-42");
@@ -278,7 +276,7 @@ fn a_shell_and_its_job_live_through_an_app_restart() {
     assert!(profile.is_empty(), "nothing is left behind");
 }
 
-/// ts: expired and malformed handoff descriptors are deleted immediately and ignored
+/// rust-only: main #1159 "expired and malformed handoff descriptors are deleted immediately and ignored"
 #[test]
 fn a_handoff_that_expired_or_is_not_whole_is_dropped_with_its_shells() {
     type Spoil = fn(&mut serde_json::Value, &Path);
@@ -315,7 +313,7 @@ fn a_handoff_that_expired_or_is_not_whole_is_dropped_with_its_shells() {
     assert!(profile.is_empty());
 }
 
-/// ts: transient handoff adoption failure preserves descriptor and daemon so retry succeeds, while expired handoff and stale dirs are reaped
+/// rust-only: main #1159 "transient handoff adoption failure preserves descriptor and daemon so retry succeeds, while expired handoff and stale dirs are reaped"
 #[test]
 fn an_adoption_that_could_not_connect_can_be_tried_again() {
     let profile = Profile::short();
@@ -354,6 +352,33 @@ fn a_helper_nobody_comes_back_for_ends_when_its_ticket_does() {
     assert!(!is_running(shell));
 }
 
+/// As `runShutdownAndQuit` shuts the daemon down when the update's installer did not start.
+#[test]
+fn shells_handed_to_an_update_that_never_started_are_ended() {
+    let profile = Profile::new();
+    let first = profile.app();
+    first.end_handoff();
+    let (session, window) = open_shell(&profile, &first);
+    let (shell, helper) = (window.pid(), profile.helper_pid());
+    first.end_handoff();
+    assert!(is_running(shell), "nothing was handed over");
+    restart(&first, session);
+
+    // Another app that came for them keeps them, whatever the last one does afterwards.
+    let descriptor = fs::read(profile.handoff()).unwrap();
+    let second = profile.app();
+    let handed = adopted(&second);
+    fs::write(profile.handoff(), descriptor).unwrap();
+    fs::set_permissions(profile.handoff(), fs::Permissions::from_mode(0o600)).unwrap();
+    first.end_handoff();
+    assert!(is_running(shell), "they belong to the next app now");
+
+    restart(&second, attach(&second, &handed[0]).0);
+    second.end_handoff();
+    assert!(!is_running(helper) && !is_running(shell));
+    assert!(profile.is_empty());
+}
+
 // --- Quit, crash and leftovers ---------------------------------------------------------------
 
 #[test]
@@ -369,7 +394,7 @@ fn an_app_that_dies_without_a_handoff_takes_its_shells_with_it() {
     assert!(profile.is_empty());
 }
 
-/// ts: shutdown stops daemon even after owner socket drops and escalates to SIGKILL when daemon ignores shutdown
+/// rust-only: main #1159 "shutdown stops daemon even after owner socket drops and escalates to SIGKILL when daemon ignores shutdown"
 #[test]
 fn a_helper_that_ignores_shutdown_is_killed() {
     let profile = Profile::new();
@@ -386,7 +411,7 @@ fn a_helper_that_ignores_shutdown_is_killed() {
     assert_eq!(refused, HelperError::Closed, "nothing starts after a quit");
 }
 
-/// ts: startup adoption reaps orphaned daemon and stale runtime directory left behind after SIGKILL without handoff.json
+/// rust-only: main #1159 "startup adoption reaps orphaned daemon and stale runtime directory left behind after SIGKILL without handoff.json"
 #[test]
 fn a_launch_cleans_up_after_a_helper_that_was_killed_or_forgotten() {
     // Killed: only its folder is left.
@@ -411,7 +436,7 @@ fn a_launch_cleans_up_after_a_helper_that_was_killed_or_forgotten() {
     assert!(profile.is_empty());
 }
 
-/// ts: daemon session IDs include daemon instance_id so a restarted daemon never collides with stale IDs
+/// rust-only: at the helper; hosted_terminals.rs has main's case.
 #[test]
 fn a_new_helper_takes_over_when_the_last_one_crashed() {
     let profile = Profile::new();
@@ -427,7 +452,7 @@ fn a_new_helper_takes_over_when_the_last_one_crashed() {
 
 // --- Trust -----------------------------------------------------------------------------------
 
-/// ts: verifyOpencodePtyBinary rejects missing, tampered, non-executable, and wrong-arch binaries
+/// rust-only: main #1159 "verifyOpencodePtyBinary rejects missing, tampered, non-executable, and wrong-arch binaries"
 #[test]
 fn only_a_helper_nobody_else_could_change_is_started() {
     let temp = tempfile::tempdir().unwrap();
@@ -454,7 +479,7 @@ fn only_a_helper_nobody_else_could_change_is_started() {
     assert!(matches!(error, HelperError::Binary(_)) && error.allows_fallback());
 }
 
-/// ts: discover refuses insecurely permissioned service.json before trusting or connecting
+/// rust-only: main #1159 "discover refuses insecurely permissioned service.json before trusting or connecting"
 #[test]
 fn a_registration_others_can_read_is_refused() {
     let profile = Profile::new();
@@ -547,12 +572,12 @@ fn a_detached_shell_keeps_running_and_comes_back_as_it_was_left() {
     let go = profile.user_data.join("go");
     // Asks the terminal for its cursor while no window is there to answer.
     let program = format!(
-        "clear; while [ ! -e '{}' ]; do sleep 0.05; done; stty raw -echo; printf '\\033[6n'; r=$(dd bs=1 count=6 2>/dev/null | tr '\\033' E); stty sane; echo; echo \"answer=$r\"; printf '\\033[?1049hfull\\033[5;9H'; touch '{}'; sleep 60\r",
+        "clear; echo wait''ing; while [ ! -e '{}' ]; do sleep 0.05; done; stty raw -echo; printf '\\033[6n'; r=$(dd bs=1 count=6 2>/dev/null | tr '\\033' E); stty sane; echo; echo \"answer=$r\"; printf '\\033[?1049hfull\\033[5;9H'; touch '{}'; sleep 60\r",
         go.display(),
         profile.user_data.join("asked").display()
     );
     session.write(program.as_bytes());
-    window.wait_for("asked");
+    window.wait_for("waiting");
     let detached = session.detach(true);
     assert_eq!(app.list(Some("ws")).unwrap().len(), 1);
     assert_eq!(app.list(Some("other")).unwrap(), []);

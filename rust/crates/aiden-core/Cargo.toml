@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Seams every crate shares: Clock, ids, Platform, host capabilities, UTF-16 offsets, the environment snapshot and the Opener."
 
 [dependencies]
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

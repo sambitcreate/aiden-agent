@@ -217,7 +217,7 @@ pub struct Snapshot {
     pub checkpoint: Vec<u8>,
 }
 
-fn pause(duration: Duration) {
+pub(crate) fn pause(duration: Duration) {
     let clock = aiden_core::SystemClock::new();
     let until = clock.monotonic() + duration;
     while let Some(left) = until.checked_sub(clock.monotonic()).filter(|left| !left.is_zero()) {
@@ -320,14 +320,15 @@ fn pid_of(pid: u32) -> Option<Pid> {
     i32::try_from(pid).ok().filter(|pid| *pid > 1).and_then(Pid::from_raw)
 }
 
-fn is_alive(pid: u32) -> bool {
+/// Whether a process has this number. The helper collects its shells, so an ended one has none.
+pub(crate) fn is_alive(pid: u32) -> bool {
     pid_of(pid)
         .is_some_and(|pid| matches!(rustix::process::test_kill_process(pid), Ok(()) | Err(rustix::io::Errno::PERM)))
 }
 
 fn signal(pid: u32, signal: Signal) {
     if let Some(pid) = pid_of(pid) {
-        drop(rustix::process::kill_process(pid, signal));
+        rustix::process::kill_process(pid, signal).ok();
     }
 }
 
@@ -459,6 +460,24 @@ impl PtyHelper {
             && descriptor.expires_at > self.clock.now_ms()
             && is_contained_directory(&self.config.root, &descriptor.directory);
         if valid { Ok(descriptor) } else { Err(()) }
+    }
+
+    /// Ends the shells this app handed over when no other app will come for them: the update that
+    /// was to restart it did not start. A no-op without a handoff, or once another app has them.
+    pub fn end_handoff(&self) {
+        let Ok(descriptor) = self.read_descriptor() else { return };
+        let Descriptor { directory, instance_id, ticket, .. } = descriptor;
+        let claimed = discover(&directory)
+            .and_then(|registration| claim(&directory, Registration { instance_id, ..registration }, Some(ticket)));
+        if let Ok(live) = claimed {
+            self.forget_handoff();
+            self.stop(Target {
+                directory: &directory,
+                registration: Some(live.registration.clone()),
+                pid: None,
+                trusted: true,
+            });
+        }
     }
 
     fn forget_handoff(&self) {

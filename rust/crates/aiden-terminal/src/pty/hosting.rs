@@ -3,12 +3,18 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
-use aiden_core::Clock;
+use aiden_core::{Clock, SystemClock};
 
 use super::{DetachedPty, LocalPty};
+use crate::helper::client::pause;
 use crate::helper::{Adoption, Config, PtyHelper};
-use crate::sessions::WorkspaceSessions;
+use crate::sessions::{WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
+
+/// A helper too busy to answer keeps the shells until its ticket expires, so it is asked again.
+const ADOPTION_ROUNDS: u32 = 5;
+const ADOPTION_PAUSE: Duration = Duration::from_secs(1);
 
 /// The part of a quit that waits, for a thread of its own.
 pub type EndTerminals = Box<dyn FnOnce() + Send>;
@@ -53,7 +59,7 @@ impl Hosting {
 
     /// The workspaces with a running shell no pane shows.
     pub fn workspaces(&self) -> impl Iterator<Item = &str> {
-        self.detached.iter().map(|shell| shell.workspace_id.as_str())
+        self.detached.iter().filter(|shell| shell.is_running()).map(|shell| shell.workspace_id.as_str())
     }
 
     /// Picks up the earlier app's shells. Returns whether there are new ones.
@@ -69,49 +75,79 @@ impl Hosting {
         self.detached.extend(panes.into_iter().filter_map(LocalPty::detach));
     }
 
-    /// The workspace's shells, for panes to show again.
-    pub fn take(&mut self, workspace_id: &str) -> Vec<DetachedPty> {
+    /// At most `limit` of the workspace's shells, for panes to show again. Those that exited
+    /// meanwhile are forgotten (`listForWorkspace` lists only running ones).
+    pub fn take(&mut self, workspace_id: &str, limit: usize, sessions: &WorkspaceSessions) -> Vec<DetachedPty> {
+        let (mut running, exited): (Vec<_>, Vec<_>) =
+            self.of_workspace(workspace_id).into_iter().partition(DetachedPty::is_running);
+        exited.into_iter().for_each(|shell| shell.close(sessions));
+        let rest = running.split_off(limit.min(running.len()));
+        self.detached.extend(rest);
+        running
+    }
+
+    fn of_workspace(&mut self, workspace_id: &str) -> Vec<DetachedPty> {
         self.detached.extract_if(.., |shell| shell.workspace_id == workspace_id).collect()
     }
 
     /// Ends the workspace's shells that no pane shows.
     pub fn close(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) {
-        for shell in self.take(workspace_id) {
+        for shell in self.of_workspace(workspace_id) {
             shell.close(sessions);
         }
     }
 
-    /// Ends every shell, or with `restarting` leaves the helper's to the next app. Returns what is
-    /// left to wait for.
-    pub fn shut_down(&mut self, panes: Vec<LocalPty>, restarting: bool) -> Option<EndTerminals> {
-        if restarting {
-            self.detach(panes);
-        } else {
-            drop(panes);
-        }
-        let Self { helper, detached, adopting } = std::mem::take(self);
-        let helper = helper?;
-        if !restarting {
-            return Some(Box::new(move || helper.shutdown()));
-        }
-        Some(Box::new(move || {
-            // The earlier app's shells, if this one never got to them.
-            let adopted = adopting.and_then(|adopting| adopting.recv().ok()).unwrap_or_default();
-            let handed = detached.into_iter().chain(adopted).filter_map(DetachedPty::settle).collect();
-            match helper.prepare_handoff(handed) {
-                Ok(_) => helper.release(),
-                Err(error) => {
-                    eprintln!("aiden: terminals could not be kept for the restart: {error}");
+    /// Ends every shell, or with `restarting` leaves the helper's to the next app. All of it waits,
+    /// so it is left to the caller's thread for that.
+    pub fn shut_down(&mut self, panes: Vec<LocalPty>, restarting: bool, sessions: &WorkspaceSessions) -> EndTerminals {
+        let mut hosting = std::mem::take(self);
+        let sessions = sessions.clone();
+        Box::new(move || {
+            let clock = SystemClock::new();
+            let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
+            if restarting {
+                hosting.detach(panes);
+                hosting.hand_over();
+            } else {
+                drop(panes);
+                if let Some(helper) = &hosting.helper {
                     helper.shutdown();
                 }
             }
-        }))
+            // What the helper did not run was hung up with its pane.
+            if !sessions.wait_for_exits(deadline.saturating_sub(clock.monotonic())) {
+                eprintln!("aiden: a terminal did not close before Aiden quit");
+            }
+        })
+    }
+
+    fn hand_over(self) {
+        let Self { helper: Some(helper), detached, adopting } = self else { return };
+        // The earlier app's shells, if this one never got to them.
+        let adopted = adopting.and_then(|adopting| adopting.recv().ok()).unwrap_or_default();
+        let handed = detached.into_iter().chain(adopted).filter_map(DetachedPty::settle).collect();
+        match helper.prepare_handoff(handed) {
+            Ok(_) => helper.release(),
+            Err(error) => {
+                eprintln!("aiden: terminals could not be kept for the restart: {error}");
+                helper.shutdown();
+            }
+        }
     }
 }
 
 /// Takes over what the last app handed on, or ends what it left behind.
 fn adopt(helper: &Arc<PtyHelper>, sessions: &WorkspaceSessions) -> Vec<DetachedPty> {
-    let Adoption::Adopted(handed) = helper.adopt() else { return Vec::new() };
+    let handed = 'adopted: {
+        for _ in 0..ADOPTION_ROUNDS {
+            match helper.adopt() {
+                Adoption::Adopted(handed) => break 'adopted handed,
+                Adoption::Nothing => break,
+                Adoption::NotYet => pause(ADOPTION_PAUSE),
+            }
+        }
+        return Vec::new();
+    };
     let processes = helper.list(None).unwrap_or_default();
     let mut adopted = Vec::new();
     for session in handed {

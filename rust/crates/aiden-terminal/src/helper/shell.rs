@@ -325,12 +325,8 @@ impl Shell {
 
     fn wait(&self, mut child: Child) {
         // Learn of the exit before the pid is given back, so no signal can reach a stranger.
-        loop {
-            match rustix::process::waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT) {
-                Err(Errno::INTR) => {}
-                _ => break,
-            }
-        }
+        let exited = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        while let Err(Errno::INTR) = rustix::process::waitid(WaitId::Pid(self.pid), exited) {}
         self.state().signalable = false;
         let status = child.wait();
         let mut state = self.state();
@@ -376,7 +372,7 @@ impl Shell {
     pub fn signal(&self, signal: Signal) {
         // Until `launcher exec` has made its session there is no group, only the process.
         if self.state().signalable && rustix::process::kill_process_group(self.pid, signal).is_err() {
-            drop(rustix::process::kill_process(self.pid, signal));
+            rustix::process::kill_process(self.pid, signal).ok();
         }
     }
 
