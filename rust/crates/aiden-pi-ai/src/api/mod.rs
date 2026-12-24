@@ -2,6 +2,7 @@
 //! [`ProtocolStream`] trait lets [`crate::transport`] and the goldens drive any of them.
 
 use aiden_json::{Object, Value};
+use aiden_shared::redaction::redact_registered_secrets;
 
 use crate::error::RequestFailure;
 use crate::event::AssistantMessageEvent;
@@ -160,7 +161,8 @@ pub fn error_event(stream: &mut dyn ProtocolStream, message: String, aborted: bo
     stream.before_error();
     let output = stream.output_mut();
     output.stop_reason = if aborted { StopReason::Aborted } else { StopReason::Error };
-    output.error_message = Some(message);
+    // Provider text may repeat the key that was sent; `transport` masks an error page before it is cut.
+    output.error_message = Some(redact_registered_secrets(&message, "[redacted]"));
     AssistantMessageEvent::Error { reason: output.stop_reason, error: output.clone() }
 }
 

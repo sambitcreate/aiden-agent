@@ -82,59 +82,33 @@ async fn mcp_validates_transports_and_redacts_configured_secrets_from_listing() 
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
 
-    // All 11 `validateMcpServer` rejection cases from TS parity.test.mjs:598-605:
-    let err_https = validate_mcp_server(&json!({
-        "id": "remote", "name": "Remote", "transport": "http", "url": "http://example.com", "enabled": true
-    }))
-    .unwrap_err();
-    assert!(err_https.contains("HTTPS"), "{err_https}");
-
-    let err_path = validate_mcp_server(&json!({
-        "id": "../remote", "name": "Remote", "transport": "stdio", "command": "node", "enabled": true
-    }))
-    .unwrap_err();
-    assert!(err_path.contains("server id must"), "{err_path}");
-
-    for bad_id in [None, Some(json!(123)), Some(Value::Null)] {
-        let mut obj = json!({ "name": "Remote", "transport": "stdio", "command": "node", "enabled": true });
-        if let Some(v) = bad_id {
-            obj["id"] = v;
-        }
-        let err = validate_mcp_server(&obj).unwrap_err();
-        assert!(err.contains("string id"), "{err}");
+    // The `validateMcpServer` rejections of parity.test.mjs:598-605, and the rest of its rules.
+    let base = json!({ "id": "remote", "name": "Remote", "transport": "stdio", "command": "node", "enabled": true });
+    let http = |url: Value| json!({ "transport": "http", "url": url });
+    for (change, refusal) in [
+        (http(json!("http://example.com")), "needs HTTPS"),
+        (http(json!("https://me:pass@example.com")), "needs HTTPS"),
+        (http(json!("https://example.com/#part")), "needs HTTPS"),
+        (http(Value::Null), "needs a url"),
+        (http(json!("not a url")), "not a valid URL"),
+        (json!({ "transport": "sse", "url": "https://example.com/sse" }), "Unknown MCP transport"),
+        (json!({ "id": "../remote" }), "server id must"),
+        (json!({ "id": 123 }), "string id"),
+        (json!({ "id": null }), "string id"),
+        (json!({ "id": "+remote" }), "id cannot begin with"),
+        (json!({ "id": "-remote" }), "id cannot begin with"),
+        (json!({ "name": "-Remote" }), "name cannot begin with"),
+        (json!({ "enabled": null }), "boolean enabled flag"),
+        (json!({ "args": ["ok", 1] }), "command or arguments"),
+        (json!({ "env": { "PORT": 80 } }), "string maps"),
+        (json!({ "authProvider": "openai" }), "do not apply to the CLI"),
+        (json!({ "presetId": "github" }), "invalid identity"),
+    ] {
+        let mut server = base.clone();
+        server.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let error = validate_mcp_server(&server).unwrap_err();
+        assert!(error.contains(refusal), "{server}: {error}");
     }
-
-    for bad_id in ["+remote", "-remote"] {
-        let err = validate_mcp_server(&json!({
-            "id": bad_id, "name": "Remote", "transport": "stdio", "command": "node", "enabled": true
-        }))
-        .unwrap_err();
-        assert!(err.contains("cannot begin with"), "{err}");
-    }
-
-    let err_name = validate_mcp_server(&json!({
-        "id": "remote", "name": "-Remote", "transport": "stdio", "command": "node", "enabled": true
-    }))
-    .unwrap_err();
-    assert!(err_name.contains("name cannot begin with"), "{err_name}");
-
-    let err_no_url = validate_mcp_server(&json!({
-        "id": "remote", "name": "Remote", "transport": "http", "enabled": true
-    }))
-    .unwrap_err();
-    assert!(err_no_url.contains("needs a url"), "{err_no_url}");
-
-    let err_bad_url = validate_mcp_server(&json!({
-        "id": "remote", "name": "Remote", "transport": "http", "url": "not a url", "enabled": true
-    }))
-    .unwrap_err();
-    assert!(err_bad_url.contains("not a valid URL"), "{err_bad_url}");
-
-    let err_sse = validate_mcp_server(&json!({
-        "id": "remote", "name": "Remote", "transport": "sse", "url": "https://example.com/sse", "enabled": true
-    }))
-    .unwrap_err();
-    assert!(err_sse.contains("Unknown MCP transport"), "{err_sse}");
 
     let srv_file = write_json_arg(
         &dir,
@@ -149,7 +123,7 @@ async fn mcp_validates_transports_and_redacts_configured_secrets_from_listing() 
         }),
     );
     let added = mcp_command(&dir, &["add".into(), srv_file]).await.unwrap();
-    assert_eq!(added.get("id").and_then(Value::as_str), Some("local"));
+    assert_eq!(added, json!({ "saved": "local" }));
 
     // Listing redacts configured secrets:
     let listed = mcp_command(&dir, &["list".into()]).await.unwrap();
@@ -832,8 +806,9 @@ async fn mcp_remove_and_endpoint_edits_delete_the_servers_stored_credential() {
         "svc-a.json",
         &json!({ "id": "svc", "name": "Svc", "transport": "http", "url": "https://a.example.test/mcp", "enabled": true }),
     );
-    let added = mcp_command(&dir, &["add".into(), f1]).await.unwrap();
-    let cred_a = mcp_credential_id(&added);
+    mcp_command(&dir, &["add".into(), f1]).await.unwrap();
+    let saved = || read_json_value(&dir.join("aiden-mcp.json"), json!([])).unwrap()[0].clone();
+    let cred_a = mcp_credential_id(&saved());
     let creds = InsightCredentials::new(&dir);
     creds.write(&cred_a, &json!({ "accessToken": "tok-a" }).to_string()).await.unwrap();
     assert!(creds.read(&cred_a).await.unwrap().is_some());
@@ -844,11 +819,11 @@ async fn mcp_remove_and_endpoint_edits_delete_the_servers_stored_credential() {
         "svc-b.json",
         &json!({ "id": "svc", "name": "Svc", "transport": "http", "url": "https://b.example.test/mcp", "enabled": true }),
     );
-    let edited = mcp_command(&dir, &["add".into(), f2]).await.unwrap();
+    mcp_command(&dir, &["add".into(), f2]).await.unwrap();
     assert!(creds.read(&cred_a).await.unwrap().is_none());
 
     // Removing server deletes its current credential:
-    let cred_b = mcp_credential_id(&edited);
+    let cred_b = mcp_credential_id(&saved());
     creds.write(&cred_b, &json!({ "accessToken": "tok-b" }).to_string()).await.unwrap();
     let _ignored = mcp_command(&dir, &["remove".into(), "svc".into()]).await.unwrap();
     assert!(creds.read(&cred_b).await.unwrap().is_none());
@@ -1082,17 +1057,27 @@ async fn mcp_migration_preserves_exact_legacy_bytes_privately_and_keeps_native_c
 async fn mcp_migration_recovers_a_completed_copy_and_refuses_conflicting_or_invalid_records_without_deleting_data() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
-    let legacy = json!([{ "id": "a", "name": "A", "transport": "http", "url": "https://a.example.test/mcp" }]);
-    let conflict = json!([{ "id": "b", "name": "B", "transport": "http", "url": "https://b.example.test/mcp" }]);
-    atomic_json(&dir.join("mcp.json"), &legacy).unwrap();
-    atomic_json(&dir.join("aiden-mcp.json"), &conflict).unwrap();
+    let [legacy, destination] = ["mcp.json", "aiden-mcp.json"].map(|name| dir.join(name));
+    let read = |file: &Path| read_json_value(file, Value::Null).unwrap();
+    let server =
+        |id: &str| json!({ "id": id, "name": "Old", "enabled": false, "transport": "stdio", "command": "example" });
+    atomic_json(&legacy, &json!([server("old")])).unwrap();
+    atomic_json(&destination, &json!([server("new")])).unwrap();
+    let refused = migrate_aiden_mcp_config(&dir).unwrap_err();
+    assert!(refused.contains("Reconcile them before continuing; neither file was changed."), "{refused}");
+    assert_eq!((read(&legacy), read(&destination)), (json!([server("old")]), json!([server("new")])));
+    assert!(!dir.join("mcp.pre-pi-1.json").exists());
 
-    // Conflicting records refuse and leave both files intact:
-    assert!(migrate_aiden_mcp_config(&dir).is_err());
-    assert!(dir.join("mcp.json").exists());
-    assert!(dir.join("aiden-mcp.json").exists());
-    let current = read_json_value(&dir.join("aiden-mcp.json"), json!([])).unwrap();
-    assert_eq!(current[0]["id"].as_str(), Some("b"));
+    // A copy an interrupted migration left is finished.
+    atomic_json(&destination, &json!([server("old")])).unwrap();
+    migrate_aiden_mcp_config(&dir).unwrap();
+    assert!(!legacy.exists());
+    assert_eq!(read(&destination), json!([server("old")]));
+
+    atomic_json(&legacy, &json!([{ "id": "invalid" }])).unwrap();
+    let invalid = migrate_aiden_mcp_config(&dir).unwrap_err();
+    assert!(invalid.contains("MCP server needs a non-empty name"), "{invalid}");
+    assert_eq!(read(&legacy), json!([{ "id": "invalid" }]));
 }
 
 /// ts: MCP reads stay available while another process owns the Aiden MCP lease

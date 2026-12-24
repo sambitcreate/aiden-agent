@@ -40,8 +40,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMAND_HELP, CLI_COMMANDS, CliModelRuntime, DELETED_WORKING_DIRECTORY_MESSAGE,
-    anthropic_oauth_login, migrate_aiden_mcp_config, openai_chatgpt_oauth_login, provider_offers_oauth_login,
-    read_aiden_settings, resolve_cli_agent_dir, unknown_command_message, write_stdout_quiet_on_epipe,
+    anthropic_oauth_login, openai_chatgpt_oauth_login, provider_offers_oauth_login, read_aiden_settings,
+    resolve_cli_agent_dir, unknown_command_message, write_stdout_quiet_on_epipe,
 };
 use crate::guard::{ProfileSnapshot, SINGLETON_POLL, disallowed_writes, watch_singleton};
 use crate::host::{Host, HostOptions, log_line};
@@ -57,7 +57,7 @@ use crate::serve_lifetime::{
     SERVE_LOG, acquire_lease, atomic_json, bots_args_for_daemon, read_json, remote_daemon_command,
 };
 use crate::serve_parity::credentials::CliProviderCredentials;
-use crate::serve_parity::mcp_and_oauth::mcp_command_with_warnings;
+use crate::serve_parity::mcp_and_oauth::{mcp_command_with_warnings, migrate_aiden_mcp_config_once};
 use crate::serve_parity::providers_and_config::worktrees::cli_git_service;
 use crate::serve_parity::providers_and_config::{
     CliAppControls, CliSpeech, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
@@ -1275,6 +1275,7 @@ pub fn main() -> ExitCode {
     }
 
     let env = EnvSnapshot::capture_all();
+    crate::daemon_turns::stored_keys::remember_environment_keys(&env);
 
     // 2. Backwards-compatible v0.1/v0.2 legacy entry points (`pair`, `status`, `revoke`, `serve --profile-dir`).
     if is_legacy_invocation(&argv) {
@@ -1303,11 +1304,10 @@ pub fn main() -> ExitCode {
         eprintln!("{err}");
         return ExitCode::FAILURE;
     }
-    let mut mcp_stderr = String::new();
-    if let Err(err) = migrate_aiden_mcp_config(&agent_dir, &mut mcp_stderr) {
-        eprintln!("aiden: MCP migration deferred ({err})");
-    } else if !mcp_stderr.is_empty() {
-        eprint!("{mcp_stderr}");
+    // A pending migration never keeps `aiden` from starting; `aiden mcp` tries it again and stops.
+    match migrate_aiden_mcp_config_once(&agent_dir) {
+        Ok(warnings) => warnings.iter().for_each(|warning| eprintln!("{warning}")),
+        Err(error) => eprintln!("aiden: MCP migration deferred ({error})"),
     }
 
     let runtime = aiden_remote_server::server::RemoteRuntime::default();

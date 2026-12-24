@@ -246,3 +246,77 @@ fn only_the_checkout_the_registry_describes_can_be_removed() {
     assert_eq!(cli.read("agent/managed-worktrees.json"), json!({ "mine": true }));
     assert!(!git(&cli.project(), &["branch", "--list"]).contains("feature/three"));
 }
+
+#[test]
+fn an_old_mcp_json_moves_only_when_it_is_valid_and_the_only_list() {
+    let cli = Cli::new();
+    let server =
+        |id: &str| json!({ "id": id, "name": "Old", "enabled": false, "transport": "stdio", "command": "example" });
+    let unchanged = |old: &Value| {
+        assert_eq!(&cli.read("agent/mcp.json"), old);
+        assert!(!cli.agent().join("mcp.pre-pi-1.json").exists());
+    };
+
+    // Any command tries the migration. A refused one never keeps it from running.
+    let two = json!([server("old"), { "id": "broken", "transport": "stdio" }]);
+    cli.write("agent/mcp.json", &two);
+    let started = cli.run(&["workspace", "list"]);
+    assert!(started.status.success(), "{}", printed(&started));
+    assert!(printed(&started).contains("aiden: MCP migration deferred (MCP server needs a non-empty name.)"));
+    unchanged(&two);
+    assert!(!cli.agent().join("aiden-mcp.json").exists());
+
+    let old = json!([server("old")]);
+    cli.write("agent/mcp.json", &old);
+    cli.write("agent/aiden-mcp.json", &json!([server("current")]));
+    let refused = cli.refused(&["mcp", "list"]);
+    assert!(refused.contains("Both mcp.json and aiden-mcp.json contain Aiden servers. Reconcile them"), "{refused}");
+    unchanged(&old);
+    assert_eq!(cli.read("agent/aiden-mcp.json"), json!([server("current")]));
+
+    fs::remove_file(cli.agent().join("aiden-mcp.json")).unwrap();
+    assert_eq!(cli.json(&["mcp", "list"]), old);
+    assert_eq!(cli.read("agent/mcp.pre-pi-1.json"), old);
+    assert!(!cli.agent().join("mcp.json").exists());
+}
+
+#[test]
+fn mcp_preset_adds_the_server_and_an_unknown_server_is_an_error() {
+    let cli = Cli::new();
+    let saved = || cli.read("agent/aiden-mcp.json");
+    let linear = json!({
+        "id": "preset-linear", "name": "Linear", "transport": "http", "url": "https://mcp.linear.app/mcp",
+        "oauth": true, "presetId": "linear", "enabled": true
+    });
+    assert_eq!(cli.json(&["mcp", "preset", "linear"]), json!({ "saved": "preset-linear" }));
+    assert_eq!(saved(), json!([linear]));
+    assert_eq!(cli.json(&["mcp", "list"]), json!([linear]));
+
+    // A preset with a key is added from a file, so the key is in no shell history.
+    let refused = cli.refused(&["mcp", "preset", "github"]);
+    assert!(refused.contains("GitHub personal access token") && refused.contains("aiden mcp add <file>"), "{refused}");
+    let mut github: Value = serde_json::from_str(refused[refused.find('{').unwrap()..].trim()).unwrap();
+    let header = github["headers"].as_object().unwrap().keys().next().unwrap().clone();
+    github["headers"][&header] = json!(PLAIN_KEY);
+    cli.write("project/github.json", &github);
+    let added = cli.run(&["mcp", "add", "github.json"]);
+    assert!(added.status.success() && !printed(&added).contains(PLAIN_KEY), "{}", printed(&added));
+    assert_eq!(saved(), json!([linear, github]));
+    let before = saved();
+    for (args, reason) in [
+        (["mcp", "preset", "imcp"], "in Aiden Agent."),
+        (["mcp", "preset", "no-such"], "MCP preset not found."),
+        (["mcp", "remove", "no-such"], "MCP server not found."),
+        (["mcp", "logout", "no-such"], "MCP server not found."),
+        (["mcp", "login", "no-such"], "MCP server not found."),
+    ] {
+        let refused = cli.refused(&args);
+        assert!(refused.contains(reason), "{args:?}: {refused}");
+    }
+    assert_eq!(saved(), before);
+
+    // A file that is no list is somebody's data too.
+    cli.write("agent/aiden-mcp.json", &json!({ "mine": true }));
+    cli.refused(&["mcp", "preset", "linear"]);
+    assert_eq!(saved(), json!({ "mine": true }));
+}

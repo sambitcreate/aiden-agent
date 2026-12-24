@@ -2044,6 +2044,7 @@ dependencies = [
  "aiden-fake-provider",
  "aiden-json",
  "aiden-net-trust",
+ "aiden-shared",
  "aiden-testkit",
  "base64",
  "indexmap",

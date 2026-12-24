@@ -474,6 +474,7 @@ pub mod credentials {
     use super::*;
     use aiden_secrets::SecretsError;
     use aiden_secrets::pi_store::validate_credential;
+    use aiden_secrets::stored_secrets::{credential_secrets, remember_stored_secrets, retain_stored_secrets};
 
     /// Portable file cipher implementing `aiden_secrets::Cipher` using the exact TS layout:
     /// 32-byte key at `<agentDir>/credentials/wrapping-key` (mode `0600`), ciphertext formatted as
@@ -602,6 +603,24 @@ pub mod credentials {
         res
     }
 
+    fn stored_form(entry: &Value) -> Option<&str> {
+        entry.as_str().or_else(|| entry.get("ciphertext").and_then(Value::as_str))
+    }
+
+    /// Stop masking what a credential document no longer holds.
+    fn forget_changed_secrets(file: &Path, doc: &Value) {
+        let entries = doc.get("entries").and_then(Value::as_object);
+        retain_stored_secrets(file, |id| entries.and_then(|entries| entries.get(id)).and_then(stored_form));
+    }
+
+    /// The secrets of a stored value: those of a JSON record, else the value itself.
+    fn named_secrets(value: &str) -> Vec<String> {
+        match aiden_json::parse(value) {
+            Ok(aiden_json::Value::Object(record)) => credential_secrets(&record),
+            _ => vec![value.to_owned()],
+        }
+    }
+
     /// Named encrypted secret store at `<agentDir>/credentials/insights.json`, using the exact
     /// TS CLI wire format (`{ version: 1, entries: { <id>: { ciphertext } } }`) encrypted via
     /// [`CliFileCipher`] (`credentials/wrapping-key` + `aiden-remote-crypto` AES-256-GCM).
@@ -651,10 +670,15 @@ pub mod credentials {
         /// Returns an error if the stored entry cannot be decrypted or read.
         pub async fn read(&self, source: &str) -> Result<Option<String>, String> {
             let doc = read_json_value(&self.file, json!({ "version": 1, "entries": {} }))?;
+            forget_changed_secrets(&self.file, &doc);
             let Some(entry) = doc.get("entries").and_then(Value::as_object).and_then(|e| e.get(source)) else {
                 return Ok(None);
             };
-            self.decode_entry(entry)
+            let value = self.decode_entry(entry)?;
+            if let (Some(stored), Some(value)) = (stored_form(entry), &value) {
+                remember_stored_secrets(&self.file, source, stored, named_secrets(value));
+            }
+            Ok(value)
         }
 
         /// Lists stored credential names without decrypting any values.
@@ -691,7 +715,7 @@ pub mod credentials {
                     return Err("This credential changed while the operation was in progress.".to_owned());
                 }
                 let mut doc = read_json_value(&file, json!({ "version": 1, "entries": {} }))?;
-                let enc = cipher.encrypt_string(&value_owned)?;
+                let enc = BASE64_STANDARD.encode(cipher.encrypt_string(&value_owned)?);
                 let entries = doc
                     .as_object_mut()
                     .ok_or_else(|| "Invalid insights credential store.".to_owned())?
@@ -699,8 +723,9 @@ pub mod credentials {
                     .or_insert_with(|| json!({}))
                     .as_object_mut()
                     .ok_or_else(|| "Invalid insights entries map.".to_owned())?;
-                entries.insert(source_owned, json!({ "ciphertext": BASE64_STANDARD.encode(enc) }));
+                entries.insert(source_owned.clone(), json!({ "ciphertext": enc }));
                 atomic_json(&file, &doc)?;
+                remember_stored_secrets(&file, &source_owned, &enc, named_secrets(&value_owned));
                 #[cfg(unix)]
                 {
                     let _ignored = fs::set_permissions(&file, fs::Permissions::from_mode(0o600));
@@ -762,6 +787,7 @@ pub mod credentials {
                     }
                 }
                 atomic_json(&this.file, &doc)?;
+                forget_changed_secrets(&this.file, &doc);
                 #[cfg(unix)]
                 {
                     let _ignored = fs::set_permissions(&this.file, fs::Permissions::from_mode(0o600));
@@ -801,6 +827,7 @@ pub mod credentials {
                     entries.remove(&source_owned);
                 }
                 atomic_json(&file, &doc)?;
+                forget_changed_secrets(&file, &doc);
                 Ok(())
             })
             .await
@@ -893,6 +920,7 @@ pub mod credentials {
                 let (out, dirty) = op(&mut doc)?;
                 if dirty {
                     atomic_json(&self.file, &doc)?;
+                    forget_changed_secrets(&self.file, &doc);
                     #[cfg(unix)]
                     {
                         let _ignored = fs::set_permissions(&self.file, fs::Permissions::from_mode(0o600));
@@ -1008,10 +1036,15 @@ pub mod credentials {
         pub async fn read(&self, provider_id: &str) -> Result<Option<Value>, String> {
             self.ready().await?;
             let doc = read_json_value(&self.file, json!({ "version": 1, "entries": {} }))?;
+            forget_changed_secrets(&self.file, &doc);
             let Some(entry) = doc.get("entries").and_then(Value::as_object).and_then(|e| e.get(provider_id)) else {
                 return Ok(None);
             };
-            Ok(Some(self.decrypt_entry(entry)?))
+            let credential = self.decrypt_entry(entry)?;
+            if let Some(stored) = stored_form(entry) {
+                remember_stored_secrets(&self.file, provider_id, stored, named_secrets(&credential.to_string()));
+            }
+            Ok(Some(credential))
         }
 
         /// Lists stored provider credentials (`[{ providerId, type }]`).
@@ -2773,19 +2806,23 @@ pub mod sessions_usage_cache {
 /// `aiden_mcp::transport::StdioTransport` + `ureq` TLS HTTP, Composio, and OAuth PKCE/OIDC/DCR.
 pub mod mcp_and_oauth {
     use super::credentials::{InsightCredentials, with_credential_writer_lease};
-    use super::state::{acquire_lease, atomic_json, http_request, is_loopback_url, read_json_value};
+    use super::state::{http_request, is_loopback_url, read_json_value};
     use super::*;
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
-    use aiden_mcp::server::{
-        McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url, parse_mcp_server,
-        validate_mcp_server_metadata,
-    };
+    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url};
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
     use aiden_shared::redaction::redact_diagnostic_text;
 
+    mod command;
+    mod migration;
     mod presets;
+    pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
+    pub use migration::{
+        migrate_aiden_mcp_config, migrate_aiden_mcp_config_once, migrate_aiden_mcp_config_with_hooks,
+        validate_mcp_server,
+    };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
@@ -2798,76 +2835,6 @@ pub mod mcp_and_oauth {
     pub const MCP_INVENTORY_BYTE_BUDGET: usize = 1024 * 1024;
     /// Maximum tools admitted from one MCP server.
     pub const MCP_INVENTORY_MAX_TOOLS: usize = 512;
-
-    /// Validates an MCP server record using `aiden_mcp::server::{parse_mcp_server, validate_mcp_server_metadata}`.
-    ///
-    /// # Errors
-    /// Returns an error matching Aiden's MCP validation rules.
-    pub fn validate_mcp_server(server: &Value) -> Result<McpServer, String> {
-        let obj = server.as_object().ok_or_else(|| "MCP server must be a JSON object.".to_owned())?;
-        let id = obj.get("id").and_then(Value::as_str).ok_or_else(|| "MCP server requires a string id.".to_owned())?;
-        if id.starts_with('-') || id.starts_with('+') {
-            return Err("MCP server id cannot begin with '-' or '+'.".to_owned());
-        }
-        if id.contains('/') || id.contains("..") || id.trim().is_empty() {
-            return Err("MCP server id must be a safe identifier.".to_owned());
-        }
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "MCP server needs a non-empty name.".to_owned())?;
-        if name.starts_with('-') {
-            return Err("MCP server name cannot begin with '-'.".to_owned());
-        }
-        if is_mac_app_connector(server) {
-            return Err("This connector works only in Aiden Agent on your Mac.".to_owned());
-        }
-        let transport = obj.get("transport").and_then(Value::as_str).unwrap_or("");
-        match transport {
-            "stdio" => {
-                if obj.get("command").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
-                    return Err("Stdio MCP server needs a command.".to_owned());
-                }
-            }
-            "http" => {
-                let raw_url = obj
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "HTTP MCP server needs a url.".to_owned())?;
-                let parsed = url::Url::parse(raw_url).map_err(|_| format!("MCP url is not a valid URL: {raw_url}"))?;
-                if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback_url(&parsed)) {
-                    return Err("Remote MCP HTTP servers must use HTTPS.".to_owned());
-                }
-            }
-            other => return Err(format!("Unknown MCP transport \"{other}\".")),
-        }
-        if let Some(exposure) = obj.get("exposure").and_then(Value::as_str)
-            && !matches!(exposure, "direct" | "auto" | "hidden")
-        {
-            return Err(format!("Invalid MCP exposure \"{exposure}\"."));
-        }
-        if let Some(hidden) = obj.get("hiddenTools").and_then(Value::as_array) {
-            let mut seen = HashSet::new();
-            for item in hidden {
-                let s = item.as_str().ok_or_else(|| "Hidden MCP tools must be strings.".to_owned())?;
-                if !seen.insert(s) {
-                    return Err(format!("Hidden MCP tools contains duplicate \"{s}\"."));
-                }
-            }
-        }
-        if let Some(meta_url) = obj.get("authServerMetadataUrl").and_then(Value::as_str) {
-            let service_url = obj.get("url").and_then(Value::as_str);
-            let _ = parse_mcp_oauth_metadata_url(meta_url, service_url)?;
-        }
-        let aj = sj_to_aj(server);
-        let parsed = parse_mcp_server(&aj)?;
-        validate_mcp_server_metadata(&parsed)?;
-        Ok(parsed)
-    }
 
     /// Computes the stable OAuth authorization binding for an MCP server.
     pub fn mcp_oauth_binding_for_server(server: &Value) -> String {
@@ -2975,209 +2942,6 @@ pub mod mcp_and_oauth {
         }
     }
 
-    fn redact_server_for_listing(server: &Value) -> Value {
-        let mut obj = server.as_object().cloned().unwrap_or_default();
-        if obj.contains_key("env") {
-            obj.remove("env");
-        }
-        if obj.contains_key("headers") {
-            obj.remove("headers");
-        }
-        if let Some(secret) = obj.remove("oauthClientSecret")
-            && secret.as_str().is_some_and(|s| s.starts_with(MCP_FIELD_SECRET_PREFIX))
-        {
-            obj.insert("hasOAuthClientSecret".to_owned(), Value::Bool(true));
-        }
-        Value::Object(obj)
-    }
-
-    /// Migrates legacy array `mcp.json` into `aiden-mcp.json` while keeping native `{ "mcpServers": ... }`
-    /// untouched, preserving exact legacy bytes at `mcp.pre-pi-1.json` (mode `0600`), and safely claiming
-    /// the source without removing concurrent replacements.
-    ///
-    /// # Errors
-    /// Returns an error if validation fails, records conflict, or another process holds the lease.
-    pub fn migrate_aiden_mcp_config(agent_dir: &Path) -> Result<Vec<String>, String> {
-        migrate_aiden_mcp_config_with_hooks(
-            agent_dir,
-            |s| {
-                let transport = s.get("transport").and_then(Value::as_str).unwrap_or("");
-                if transport == "sse" {
-                    return Ok(());
-                }
-                validate_mcp_server(s).map(|_| ())
-            },
-            |src, dst| fs::rename(src, dst).map_err(|e| e.to_string()),
-        )
-    }
-
-    /// Same as [`migrate_aiden_mcp_config`] with injectable per-server validator and claim rename hook.
-    ///
-    /// # Errors
-    /// Returns an error on validation failure, conflict, concurrent modification, or lease contention.
-    pub fn migrate_aiden_mcp_config_with_hooks<V, R>(
-        agent_dir: &Path,
-        mut validate: V,
-        mut claim_rename: R,
-    ) -> Result<Vec<String>, String>
-    where
-        V: FnMut(&Value) -> Result<(), String>,
-        R: FnMut(&Path, &Path) -> Result<(), String>,
-    {
-        let mut warnings = Vec::new();
-        let legacy = agent_dir.join("mcp.json");
-        let dest = agent_dir.join("aiden-mcp.json");
-        if !legacy.exists() {
-            return Ok(warnings);
-        }
-        let raw_bytes = match fs::read(&legacy) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(warnings),
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                warnings.push(format!("aiden: skipped MCP migration; {} is unreadable (EACCES).", legacy.display()));
-                return Ok(warnings);
-            }
-            Err(err) => return Err(format!("Cannot read mcp.json: {err}")),
-        };
-        let parsed: Value = match serde_json::from_slice(&raw_bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                warnings.push(format!("aiden: skipped MCP migration; mcp.json is not valid JSON ({e})"));
-                return Ok(warnings);
-            }
-        };
-        // Native pi `mcp.json` is an object (`{ "mcpServers": ... }`), NOT an Aiden array.
-        let Some(servers) = parsed.as_array() else {
-            return Ok(warnings);
-        };
-        let lease = acquire_lease(&dest, None)?;
-        let res = (|| -> Result<Vec<String>, String> {
-            let initial_hash = sha256_hex(&raw_bytes);
-            if dest.exists() {
-                let existing = read_json_value(&dest, json!([]))?;
-                if existing != parsed {
-                    return Err(
-                        "Both mcp.json and aiden-mcp.json exist with different servers. Reconcile them manually."
-                            .to_owned(),
-                    );
-                }
-                let _ignored = fs::remove_file(&legacy);
-                return Ok(warnings);
-            }
-            for s in servers {
-                validate(s)?;
-            }
-            // Write exact legacy bytes backup privately (0600) and write migrated destination.
-            let backup = agent_dir.join("mcp.pre-pi-1.json");
-            {
-                let mut opts = OpenOptions::new();
-                opts.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                opts.mode(0o600);
-                let mut f = opts.open(&backup).map_err(|e| format!("Cannot write backup: {e}"))?;
-                f.write_all(&raw_bytes).map_err(|e| e.to_string())?;
-                f.sync_all().map_err(|e| e.to_string())?;
-                #[cfg(unix)]
-                {
-                    let _ignored = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
-                }
-            }
-            atomic_json(&dest, &parsed)?;
-
-            // Check if legacy source changed during validation BEFORE claiming.
-            let before_claim_bytes = fs::read(&legacy).ok();
-            if before_claim_bytes.as_deref().map(sha256_hex).as_deref() != Some(initial_hash.as_str()) {
-                return Err("mcp.json changed during migration; preserved the replacement.".to_owned());
-            }
-
-            // Claim source by moving it into a private `.mcp-migration-<uuid>/mcp.json` (0700 dir)
-            // so any open descriptor still writes to the claimed inode without being unlinked.
-            let recovery_dir = agent_dir.join(format!(".mcp-migration-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&recovery_dir).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                let _ignored = fs::set_permissions(&recovery_dir, fs::Permissions::from_mode(0o700));
-            }
-            let claimed = recovery_dir.join("mcp.json");
-            claim_rename(&legacy, &claimed)?;
-
-            // Verify claimed file still matches the migrated snapshot; if a replacement was written
-            // right before rename, restore it to `legacy` if `legacy` does not yet hold another file,
-            // and fail cleanly without deleting either file!
-            let claimed_bytes = fs::read(&claimed).unwrap_or_default();
-            if sha256_hex(&claimed_bytes) != initial_hash {
-                if !legacy.exists() {
-                    let _ignored = fs::rename(&claimed, &legacy);
-                }
-                return Err("mcp.json changed during migration; preserved the replacement.".to_owned());
-            }
-            Ok(warnings)
-        })();
-        drop(lease);
-        res
-    }
-
-    /// Prunes retired `transport: "sse"` servers from `aiden-mcp.json` and deletes unshared
-    /// credentials/client-secrets. If credential deletion fails, keeps the retired entry until a
-    /// subsequent read succeeds.
-    pub async fn prune_retired_mcp_servers(agent_dir: &Path) -> Vec<String> {
-        let mut warnings = Vec::new();
-        let dest = agent_dir.join("aiden-mcp.json");
-        if !dest.exists() {
-            return warnings;
-        }
-        let Ok(doc) = read_json_value(&dest, json!([])) else {
-            return warnings;
-        };
-        let Some(servers) = doc.as_array() else {
-            return warnings;
-        };
-        let (retired, live): (Vec<&Value>, Vec<&Value>) =
-            servers.iter().partition(|s| s.get("transport").and_then(Value::as_str) == Some("sse"));
-        if retired.is_empty() {
-            return warnings;
-        }
-        let live_cred_ids: HashSet<String> = live.iter().map(|s| mcp_credential_id(s)).collect();
-        let live_secret_markers: HashSet<String> = live
-            .iter()
-            .filter_map(|s| s.get("oauthClientSecret").and_then(Value::as_str).map(ToOwned::to_owned))
-            .collect();
-        let creds = InsightCredentials::new(agent_dir);
-        let mut remaining_retired: Vec<&Value> = Vec::new();
-        for entry in retired {
-            let mut failed = false;
-            let cid = mcp_credential_id(entry);
-            if !live_cred_ids.contains(&cid)
-                && let Err(e) = creds.delete(&cid).await
-            {
-                warnings.push(format!("aiden: could not remove retired SSE MCP servers yet ({e})"));
-                failed = true;
-            }
-            if !failed
-                && let Some(marker) = entry.get("oauthClientSecret").and_then(Value::as_str)
-                && marker.starts_with(MCP_FIELD_SECRET_PREFIX)
-                && !live_secret_markers.contains(marker)
-                && let Err(e) = creds.delete(&client_secret_credential_id(marker)).await
-            {
-                warnings.push(format!("aiden: could not remove retired SSE MCP servers yet ({e})"));
-                failed = true;
-            }
-            if failed {
-                remaining_retired.push(entry);
-            } else {
-                warnings.push(format!(
-                    "aiden: removed retired SSE MCP server {}",
-                    entry.get("id").and_then(Value::as_str).unwrap_or("unknown")
-                ));
-            }
-        }
-        if remaining_retired.is_empty() {
-            let kept: Vec<Value> = live.into_iter().cloned().collect();
-            let _ignored = atomic_json(&dest, &kept);
-        }
-        warnings
-    }
-
     fn load_mcp_records_raw(agent_dir: &Path) -> Result<Vec<Value>, String> {
         let dest = agent_dir.join("aiden-mcp.json");
         let doc = read_json_value(&dest, json!([]))?;
@@ -3188,142 +2952,6 @@ pub mod mcp_and_oauth {
             return Ok(arr.clone());
         }
         Ok(Vec::new())
-    }
-
-    /// Runs `aiden mcp <action>` and returns `(result, warnings)`.
-    ///
-    /// # Errors
-    /// Returns an error on invalid arguments, validation failure, or lease contention.
-    pub async fn mcp_command_with_warnings(agent_dir: &Path, args: &[String]) -> Result<(Value, Vec<String>), String> {
-        let action = args.first().map(String::as_str).unwrap_or("list");
-        let mut warnings = Vec::new();
-        match action {
-            "presets" => return Ok((Value::Array(cli_mcp_presets()), warnings)),
-            "preset" => {
-                let id = args.get(1).map(String::as_str).unwrap_or("");
-                if id == "imcp" || aiden_mcp::presets::get_mcp_preset(id).is_some_and(|p| p.mac_app.is_some()) {
-                    return Err("This connector is set up in Aiden Agent on your Mac.".to_owned());
-                }
-                let preset = cli_mcp_presets()
-                    .into_iter()
-                    .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
-                    .ok_or_else(|| format!("Unknown MCP preset \"{id}\"."))?;
-                return Ok((preset, warnings));
-            }
-            _ => {}
-        }
-
-        // Only run migration if legacy `mcp.json` is an Aiden array (never block reads when absent/native).
-        let legacy = agent_dir.join("mcp.json");
-        if legacy.exists() {
-            warnings.extend(migrate_aiden_mcp_config(agent_dir)?);
-        }
-        warnings.extend(prune_retired_mcp_servers(agent_dir).await);
-
-        let dest = agent_dir.join("aiden-mcp.json");
-        match action {
-            "list" => {
-                let records = load_mcp_records_raw(agent_dir)?;
-                let visible: Vec<Value> = records
-                    .into_iter()
-                    .filter(|s| s.get("transport").and_then(Value::as_str) != Some("sse"))
-                    .map(|s| redact_server_for_listing(&s))
-                    .collect();
-                Ok((Value::Array(visible), warnings))
-            }
-            "add" => {
-                let file = args.get(1).ok_or_else(|| "Usage: mcp add <file>".to_owned())?;
-                let raw = fs::read_to_string(file).map_err(|e| format!("Cannot read {file}: {e}"))?;
-                let mut record: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {e}"))?;
-                let _validated = validate_mcp_server(&record)?;
-
-                // Encrypt plaintext `oauthClientSecret` into `InsightCredentials` before persisting.
-                if let Some(secret) = record
-                    .get("oauthClientSecret")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.starts_with(MCP_FIELD_SECRET_PREFIX))
-                    .map(ToOwned::to_owned)
-                {
-                    let hex = hex_encode(&OsRandom.bytes(16).map_err(|e| e.to_string())?);
-                    let marker = format!("{MCP_FIELD_SECRET_PREFIX}{hex}");
-                    InsightCredentials::new(agent_dir).write(&client_secret_credential_id(&marker), &secret).await?;
-                    if let Some(obj) = record.as_object_mut() {
-                        obj.insert("oauthClientSecret".to_owned(), Value::String(marker));
-                    }
-                }
-
-                let id = record.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                let lease = acquire_lease(&dest, None)?;
-                let mut list = load_mcp_records_raw(agent_dir)?;
-                let previous = list.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(&id)).cloned();
-                if let Some(slot) = list.iter_mut().find(|s| s.get("id").and_then(Value::as_str) == Some(&id)) {
-                    *slot = record.clone();
-                } else {
-                    list.push(record.clone());
-                }
-                let save_res = atomic_json(&dest, &list);
-                drop(lease);
-                save_res?;
-
-                // If endpoint URL changed, delete the old endpoint's stored OAuth credential.
-                if let Some(prev) = previous {
-                    let old_cid = mcp_credential_id(&prev);
-                    let new_cid = mcp_credential_id(&record);
-                    if old_cid != new_cid {
-                        let _ignored = InsightCredentials::new(agent_dir).delete(&old_cid).await;
-                    }
-                }
-                Ok((redact_server_for_listing(&record), warnings))
-            }
-            "remove" => {
-                let id = args.get(1).ok_or_else(|| "Usage: mcp remove <id>".to_owned())?;
-                let lease = acquire_lease(&dest, None)?;
-                let mut list = load_mcp_records_raw(agent_dir)?;
-                let removed = list.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned();
-                list.retain(|s| s.get("id").and_then(Value::as_str) != Some(id.as_str()));
-                let save_res = atomic_json(&dest, &list);
-                drop(lease);
-                save_res?;
-                if let Some(rem) = removed {
-                    let creds = InsightCredentials::new(agent_dir);
-                    let _ignored = creds.delete(&mcp_credential_id(&rem)).await;
-                    if let Some(marker) = rem.get("oauthClientSecret").and_then(Value::as_str)
-                        && marker.starts_with(MCP_FIELD_SECRET_PREFIX)
-                    {
-                        let _ignored = creds.delete(&client_secret_credential_id(marker)).await;
-                    }
-                }
-                Ok((json!({ "removed": id }), warnings))
-            }
-            "logout" => {
-                let id = args.get(1).ok_or_else(|| "Usage: mcp logout <id>".to_owned())?;
-                let list = load_mcp_records_raw(agent_dir)?;
-                if let Some(srv) = list.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str())) {
-                    let _ignored = InsightCredentials::new(agent_dir).delete(&mcp_credential_id(srv)).await;
-                }
-                Ok((json!({ "signedOut": id }), warnings))
-            }
-            "login" => {
-                let id = args.get(1).ok_or_else(|| "Usage: mcp login <id>".to_owned())?;
-                let list = load_mcp_records_raw(agent_dir)?;
-                let srv = list
-                    .into_iter()
-                    .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                    .ok_or_else(|| format!("Unknown MCP server \"{id}\"."))?;
-                let _res = mcp_login(agent_dir, &srv, McpLoginOptions::default()).await?;
-                Ok((json!({ "signedIn": id }), warnings))
-            }
-            _ => Err("Usage: mcp list | presets | preset <id> | add <file> | remove <id> | login <id> | logout <id>"
-                .to_owned()),
-        }
-    }
-
-    /// Runs `aiden mcp <action>` returning the JSON result.
-    ///
-    /// # Errors
-    /// Returns an error if the command fails.
-    pub async fn mcp_command(agent_dir: &Path, args: &[String]) -> Result<Value, String> {
-        mcp_command_with_warnings(agent_dir, args).await.map(|(v, _)| v)
     }
 
     /// Performs an outbound HTTP/HTTPS GET via `ureq` TLS (rejecting non-loopback `http://`).

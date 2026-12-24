@@ -82,6 +82,7 @@ use aiden_remote_host::chats::project_chat;
 use aiden_remote_host::ports::ModelsPort;
 use aiden_remote_host::visuals::{ServerArtifactsOptions, ServerArtifactsTools};
 use aiden_remote_server::catalog::RemoteModels;
+use aiden_shared::redaction::redact_diagnostic_text;
 use aiden_tools::bounded_shell::agent_run_command_env;
 use aiden_tools::coding::{
     AssertReadPath, CodingToolsOptions, PinnedWorkspaceIdentity, build_coding_tools, build_pinned_coding_tools,
@@ -106,6 +107,7 @@ use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
 mod compaction;
 mod instructions;
 mod one_shot_turn;
+pub(crate) mod stored_keys;
 
 use compaction::TurnCompaction;
 pub use compaction::{CachedSessionPrefix, CompactionInput, compact_without_memory_facts};
@@ -756,55 +758,6 @@ pub fn filter_runtime_warnings(warnings: &[(&str, Option<&str>)]) -> Vec<String>
         out.push(format!("{label}: {message}"));
     }
     out
-}
-
-/// Migrates legacy `<agentDir>/mcp.json` (an array of Aiden servers) to `aiden-mcp.json`,
-/// never blocking on malformed or unreadable files (`packages/cli/src/mcp-config-migration.ts`).
-pub fn migrate_aiden_mcp_config(agent_dir: &Path, stderr: &mut String) -> Result<(), String> {
-    let legacy = agent_dir.join("mcp.json");
-    let destination = agent_dir.join("aiden-mcp.json");
-    let bytes = match fs::read(&legacy) {
-        Ok(b) => b,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            let code = match err.kind() {
-                io::ErrorKind::PermissionDenied => "EACCES",
-                _ => "error",
-            };
-            stderr.push_str(&format!("aiden: skipped MCP migration; {} is unreadable ({code}).\n", legacy.display()));
-            return Ok(());
-        }
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let data = match aiden_json::parse(&text) {
-        Ok(v) => v,
-        Err(_) => {
-            stderr.push_str(&format!("aiden: skipped MCP migration; {} is not valid JSON.\n", legacy.display()));
-            return Ok(());
-        }
-    };
-    if !data.is_array() {
-        return Ok(());
-    }
-    let lease = acquire_lease(&destination)?;
-    let res = (|| {
-        let backup = agent_dir.join("mcp.pre-pi-1.json");
-        if !backup.exists() {
-            let mut f =
-                OpenOptions::new().write(true).create_new(true).mode(0o600).open(&backup).map_err(|e| e.to_string())?;
-            f.write_all(&bytes).map_err(|e| e.to_string())?;
-        }
-        if !destination.exists() {
-            atomic_json(&destination, &data)?;
-        }
-        let recovery_dir = agent_dir.join(format!(".mcp-migration-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(&recovery_dir).map_err(|e| e.to_string())?;
-        let claimed = recovery_dir.join("mcp.json");
-        fs::rename(&legacy, &claimed).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    lease.release().ok();
-    res
 }
 
 /// Snapshot of one `aiden app` topic (`memory`, `web-search`, `skills`).
@@ -2312,6 +2265,7 @@ fn lookup_auth_entry_key<'a>(map: &'a Object, provider_id: &'a str) -> Option<&'
 fn read_auth_credential(agent_dir: &Path, provider_id: &str) -> Result<Option<(bool, String, Value)>, String> {
     let auth_path = agent_dir.join("auth.json");
     let Some(Value::Object(root)) = read_json_optional(&auth_path)? else {
+        stored_keys::forget_changed_credentials(&auth_path, None);
         return Ok(None);
     };
     let is_v1 = root.get("version").and_then(Value::as_f64) == Some(1.0)
@@ -2320,17 +2274,21 @@ fn read_auth_credential(agent_dir: &Path, provider_id: &str) -> Result<Option<(b
         let Some(entries) = root.get("entries").and_then(Value::as_object) else {
             return Ok(None);
         };
+        stored_keys::forget_changed_credentials(&auth_path, Some(entries));
         let Some(key_name) = lookup_auth_entry_key(entries, provider_id) else {
             return Ok(None);
         };
         let entry = entries.get(key_name).ok_or_else(|| "Provider credential missing.".to_owned())?;
         let decrypted = decrypt_cli_credential_entry(agent_dir, entry)?;
+        stored_keys::remember_credential(&auth_path, key_name, entry, &decrypted);
         return Ok(Some((true, key_name.to_owned(), decrypted)));
     }
+    stored_keys::forget_changed_credentials(&auth_path, Some(&root));
     let Some(key_name) = lookup_auth_entry_key(&root, provider_id) else {
         return Ok(None);
     };
     let entry = root.get(key_name).cloned().ok_or_else(|| "Provider credential missing.".to_owned())?;
+    stored_keys::remember_credential(&auth_path, key_name, &entry, &entry);
     Ok(Some((false, key_name.to_owned(), entry)))
 }
 
@@ -2409,6 +2367,8 @@ fn refresh_oauth_credential_http(
     let text =
         body.read_to_string().map_err(|e| format!("OAuth token refresh response unreadable for {provider_id}: {e}"))?;
     if !(200..300).contains(&status) {
+        // The answer may repeat the refresh token.
+        let text = redact_diagnostic_text(&text);
         return Err(format!("OAuth token refresh failed for {provider_id} (HTTP {status}): {text}"));
     }
     let parsed = aiden_json::parse(&text)
@@ -2501,17 +2461,20 @@ fn read_or_refresh_saved_provider_secret(
         let Some(Value::Object(mut root)) = read_json_optional(&auth_path)? else {
             return Err("auth.json disappeared during OAuth token refresh.".to_owned());
         };
-        if is_v1 {
+        let saved = if is_v1 {
             let encrypted = encrypt_cli_credential_entry(agent_dir, &refreshed)?;
             let Some(Value::Object(mut entries)) = root.remove("entries") else {
                 return Err("auth.json v1 store is missing entries during OAuth refresh.".to_owned());
             };
-            entries.insert(key_name, encrypted);
+            entries.insert(key_name.clone(), encrypted.clone());
             root.insert("entries", Value::Object(entries));
+            encrypted
         } else {
-            root.insert(key_name, refreshed.clone());
-        }
+            root.insert(key_name.clone(), refreshed.clone());
+            refreshed.clone()
+        };
         write_auth_json_atomic(&auth_path, &Value::Object(root))?;
+        stored_keys::remember_credential(&auth_path, &key_name, &saved, &refreshed);
         Ok(extract_credential_secret(&refreshed))
     })();
 
@@ -2712,9 +2675,11 @@ impl CliModelRuntime {
     pub fn open_with_auth(agent_dir: &Path, auth: Arc<dyn ProviderAuthPort>) -> Result<Self, String> {
         let mut providers = builtin_cli_providers();
 
-        if let Some(Value::Object(root)) = read_json_optional(&agent_dir.join("models.json"))?
-            && let Some(Value::Object(map)) = root.get("providers")
-        {
+        let models_path = agent_dir.join("models.json");
+        let models = read_json_optional(&models_path)?;
+        let configured = models.as_ref().and_then(|root| root.get("providers")).and_then(Value::as_object);
+        stored_keys::remember_configured_keys(&models_path, configured);
+        if let Some(map) = configured {
             for (pid, pval) in map {
                 let Some(pobj) = pval.as_object() else { continue };
                 let existing_idx = providers.iter().position(|p| p.id == *pid);
@@ -4548,7 +4513,9 @@ impl DaemonChats {
         })
     }
 
+    /// Write one line for the person who runs the server (`serve.log`), without credentials.
     fn log_diagnostic(&self, message: &str) {
+        let message = &redact_diagnostic_text(message);
         if let Some(cb) = &self.on_diagnostic {
             cb(message);
         } else {

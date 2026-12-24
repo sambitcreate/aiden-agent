@@ -234,8 +234,8 @@ use crate::serve_hosts::{
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
     CONTROL_MAX_REQUEST_BYTES, DEFAULT_STOP_TIMEOUT, DETACHED_SERVE_ENV, ExistingDirPolicy, ServeLifetime,
-    StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json, current_platform_name,
-    daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
+    ServeLogRotation, StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json,
+    current_platform_name, daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
     recover_stale_serve_lease, remote_daemon_command, remote_daemon_command_with_timeout, require_json_file,
     start_daemon, stop_daemon,
 };
@@ -9998,6 +9998,7 @@ async fn serve_with_handles(
     let detached = env.get(DETACHED_SERVE_ENV) == Some("1");
     let mut lease = acquire_lease(&agent_dir.join("serve"), detached, options.test_hooks.owner_argv.clone())?;
     let mcp_watch = record_serve_mcp_groups(agent_dir);
+    let _log_rotation = ServeLogRotation::start(agent_dir);
 
     let outcome = serve_owned(agent_dir, shutdown, options, env, on_started).await;
 
