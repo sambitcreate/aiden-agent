@@ -21,22 +21,29 @@ use super::{
 };
 use crate::host::{ScheduledLook, ScheduledViewHost};
 
-/// A field of code or JSON in the app's code font, `rows` lines tall before it grows.
-#[allow(clippy::too_many_arguments, reason = "one text field's parts")]
+/// What a [`code_area`] is called and shows while it is empty; it is `rows` lines tall before it
+/// grows.
+pub(super) struct CodeField<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub placeholder: &'a str,
+    pub rows: f32,
+}
+
+/// A field of code or JSON in the app's code font.
 pub(super) fn code_area<H: ScheduledViewHost>(
-    key: &str,
-    label: &str,
+    field: &CodeField<'_>,
     edit: &TextEdit,
     access: fn(&mut H) -> &mut TextEdit,
-    placeholder: &str,
     invalid: bool,
-    rows: f32,
     focus: Focus<H>,
     look: &ScheduledLook,
 ) -> El {
     let mut t = look.t;
     t.regular = t.regular.family(t.code.family);
-    textarea::<H>(key, label, edit, access, placeholder, (invalid, false), Density::Default, focus, &look.p, &t)
+    let state = (invalid, false);
+    let CodeField { key, label, placeholder, rows } = *field;
+    textarea::<H>(key, label, edit, access, placeholder, state, Density::Default, focus, &look.p, &t)
         .min_h(rows * 20.0 + 12.0)
         .w_full()
 }
@@ -166,13 +173,15 @@ pub(super) fn check_fields<H: ScheduledViewHost>(ed: &ScheduledEditorState, look
                 "Plain JS (top-level await allowed) executed in QuickJS with 0 tokens. Return { wake: { prompt }, state, done } to wake Aiden, or { state } to stay quiet.",
             ),
             code_area::<H>(
-                "sched-editor-check-code",
-                "JS check code",
+                &CodeField {
+                    key: "sched-editor-check-code",
+                    label: "JS check code",
+                    placeholder: STAYS_QUIET,
+                    rows: 5.0,
+                },
                 &ed.check_code,
                 check_code_access::<H>,
-                STAYS_QUIET,
                 false,
-                5.0,
                 Focus { focused: ed.focused == Some("check_code"), set: check_code_focus::<H> },
                 look,
             ),
@@ -187,13 +196,15 @@ pub(super) fn check_fields<H: ScheduledViewHost>(ed: &ScheduledEditorState, look
                 .w_full()
                 .gap(4.0)
                 .child(code_area::<H>(
-                    "sched-editor-check-args",
-                    "JS check JSON arguments",
+                    &CodeField {
+                        key: "sched-editor-check-args",
+                        label: "JS check JSON arguments",
+                        placeholder: "{\"threshold\": 5}",
+                        rows: 2.0,
+                    },
                     &ed.check_args,
                     check_args_access::<H>,
-                    "{\"threshold\": 5}",
                     error.is_some(),
-                    2.0,
                     Focus { focused: ed.focused == Some("check_args"), set: check_args_focus::<H> },
                     look,
                 ))
@@ -260,24 +271,28 @@ pub(super) fn precheck_fields<H: ScheduledViewHost>(
         let error = args_error(&ed.precheck_args, look);
         body = body
             .child(code_area::<H>(
-                "sched-editor-precheck-code",
-                "Pre-check JS code",
+                &CodeField {
+                    key: "sched-editor-precheck-code",
+                    label: "Pre-check JS code",
+                    placeholder: WAKES,
+                    rows: 4.0,
+                },
                 &ed.precheck_code,
                 precheck_code_access::<H>,
-                WAKES,
                 false,
-                4.0,
                 Focus { focused: ed.focused == Some("precheck_code"), set: precheck_code_focus::<H> },
                 look,
             ))
             .child(code_area::<H>(
-                "sched-editor-precheck-args",
-                "Pre-check JSON arguments",
+                &CodeField {
+                    key: "sched-editor-precheck-args",
+                    label: "Pre-check JSON arguments",
+                    placeholder: "Optional JSON args, e.g. {\"threshold\": 5}",
+                    rows: 2.0,
+                },
                 &ed.precheck_args,
                 precheck_args_access::<H>,
-                "Optional JSON args, e.g. {\"threshold\": 5}",
                 error.is_some(),
-                2.0,
                 Focus { focused: ed.focused == Some("precheck_args"), set: precheck_args_focus::<H> },
                 look,
             ))

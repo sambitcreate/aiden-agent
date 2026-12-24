@@ -8,7 +8,7 @@ use aiden_ui::components::field::{Focus, input_submitting};
 use aiden_ui::components::settings::FieldLayout;
 use rune::{El, col, row};
 
-use super::checks::{code_area, dry_run};
+use super::checks::{CodeField, WAKES, code_area, dry_run};
 use super::controls::{
     Opt, field_error, mcp_event_access, mcp_event_focus, mcp_filter_access, mcp_filter_focus, mcp_uri_access,
     mcp_uri_focus, opt, row_field, select_control, small,
@@ -153,14 +153,7 @@ pub(super) fn mcp_event_fields<H: ScheduledViewHost>(
         col()
             .w_full()
             .gap(8.0)
-            .child(code_area::<H>(
-                "sched-editor-mcp-filter",
-                "MCP event JS filter code",
-                &ed.mcp_filter,
-                mcp_filter_access::<H>,
-                "return { wake: Boolean(input.event) };",
-                false,
-                4.0,
+            .child(code_area::<H>(&CodeField { key: "sched-editor-mcp-filter", label: "MCP event JS filter code", placeholder: WAKES, rows: 4.0 }, &ed.mcp_filter, mcp_filter_access::<H>, false,
                 Focus { focused: ed.focused == Some("mcp_filter"), set: mcp_filter_focus::<H> },
                 look,
             ))
