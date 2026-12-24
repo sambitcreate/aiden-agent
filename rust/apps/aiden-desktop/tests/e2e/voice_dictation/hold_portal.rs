@@ -2,7 +2,6 @@
 //! (`main/services/linux-dictation-portal.ts` and `main/services/keybindings-main.ts`): the
 //! desktop takes the chord over from Aiden's own dictation toggle, and gives it back when it says
 //! no or its session ends. A script stands in for the portal helper; no real portal is asked.
-#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;

@@ -1,6 +1,5 @@
-//! port-of: main/services/linux-background-tray.test.ts
-//!
-//! The lifecycle around it in `main/index.ts` too: on Linux, closing Aiden's window while Aiden
+//! rust-only (main v0.74 `linux-background-tray.test.ts` and the lifecycle around it in
+//! `main/index.ts`): on Linux, closing Aiden's window while Aiden
 //! Remote runs leaves a tray icon, and the window that comes back takes it away and closes again.
 //! A recorder stands in for the desktop's tray; no icon is drawn.
 
@@ -8,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aiden_core::Platform;
-use aiden_desktop::background_tray::BackgroundTray;
+use aiden_desktop::core::background_tray::BackgroundTray;
 use aiden_e2e::{AppHarness, Options};
 use aiden_shell_core::lifecycle::{CloseKind, CloseState};
 use aiden_shell_core::linux_background_tray::{BackgroundTrayHandle, BackgroundTrayMenuItem};
@@ -57,7 +56,7 @@ fn launched(platform: Platform, remote: bool) -> (AppHarness, Shown) {
     let shown = Shown::default();
     let icons = shown.clone();
     app.with_app(|s| {
-        s.background_tray =
+        s.shell_cores.background_tray =
             BackgroundTray::with_factory(platform, move || Ok(Box::new(FakeIcon(icons.clone(), false)) as Box<_>));
         if remote {
             let runtime = s.services.background.as_ref().expect("background work");
@@ -73,7 +72,7 @@ fn close(app: &mut AppHarness) -> rune::CloseResponse {
     response
 }
 
-/// ts: tray only shows on Linux when Remote keeps the app alive with no non-auxiliary windows
+/// rust-only (a main v0.74 title): tray only shows on Linux when Remote keeps the app alive with no non-auxiliary windows
 #[test]
 fn closing_the_window_on_linux_with_remote_on_leaves_a_tray_icon_until_it_is_back() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
@@ -85,7 +84,7 @@ fn closing_the_window_on_linux_with_remote_on_leaves_a_tray_icon_until_it_is_bac
     assert_eq!(app.state().shell_cores.close_flow.state(), &CloseState::Finished(CloseKind::Window));
     let icon = ["Aiden Agent — Remote Access running", "Open Aiden, -, Quit Aiden"];
     assert_eq!(*shown.0.borrow(), icon);
-    assert!(app.state().background_tray.active());
+    assert!(app.state().shell_cores.background_tray.active());
 
     // The icon opens the window: it is a new document, and it closes like the first one did.
     app.with_app(aiden_desktop::App::show_main_window);
@@ -109,7 +108,7 @@ fn a_reopened_window_on_a_mac_closes_again_and_never_shows_a_tray_icon() {
     assert!(shown.0.borrow().is_empty());
 }
 
-/// ts: tray only shows on Linux when Remote keeps the app alive with no non-auxiliary windows
+/// rust-only (a main v0.74 title): tray only shows on Linux when Remote keeps the app alive with no non-auxiliary windows
 /// (without Aiden Remote, the last window's close quits)
 #[test]
 fn closing_the_window_on_linux_without_remote_quits_and_shows_no_tray_icon() {

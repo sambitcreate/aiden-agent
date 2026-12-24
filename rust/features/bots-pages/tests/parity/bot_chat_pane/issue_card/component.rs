@@ -1,7 +1,6 @@
 //! port-of: renderer/components/bots/bot-issue-card.test.tsx
 
-use aiden_feature_bots::Look;
-use aiden_feature_bots::bot_issue_card::{
+use aiden_feature_bots_pages::issue_card::bot_issue_card::{
     BOT_DISMISSED_UNKNOWN_COST_HINT, BotIssue, BotIssueAction, BotIssueAnswer, BotIssueCard, BotIssueKind,
     BotIssueSettingsSection, bot_issue_card,
 };
@@ -23,8 +22,8 @@ impl IssueHost {
     }
 }
 
-fn view(host: &IssueHost, cx: &mut Cx<IssueHost>) -> El {
-    let look = Look::fallback(cx.system_dark());
+fn view(host: &IssueHost, _: &mut Cx<IssueHost>) -> El {
+    let (p, t, _) = crate::kit();
     let card = BotIssueCard {
         key: "issue",
         issue: &host.issue,
@@ -36,7 +35,7 @@ fn view(host: &IssueHost, cx: &mut Cx<IssueHost>) -> El {
         BotIssueAnswer::Act(action) => s.actions.push(action),
         BotIssueAnswer::ResumeRun => s.resumed += 1,
     };
-    bot_issue_card(&card, answer, &look.p, &look.t)
+    bot_issue_card(&card, answer, &p, &t)
 }
 
 fn sample_issue() -> BotIssue {
@@ -127,7 +126,7 @@ fn an_access_issue_has_a_not_now_exit_that_sends_only_dismissal() {
     assert_eq!(h.state().actions, vec![BotIssueAction::DismissAccess]);
 }
 
-/// ts: in-chat execution-cost cards replace the no-op Open chat button with Resume when interrupted or a hint when dismissed
+/// rust-only (a main v0.74 title): in-chat execution-cost cards replace the no-op Open chat button with Resume when interrupted or a hint when dismissed
 #[test]
 fn in_chat_execution_cost_cards_replace_open_chat_with_resume_or_dismissed_hint() {
     let mut cost_issue = sample_issue();

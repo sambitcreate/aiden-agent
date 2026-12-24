@@ -5,7 +5,7 @@ use super::*;
 const TITLE: &str = "Review this run before resuming";
 /// The card's own button, not the "was interrupted" bar's.
 const RESUME: &str = "bcp-issue-card-action-resume_run";
-const HINT: &str = aiden_feature_bots::bot_issue_card::BOT_DISMISSED_UNKNOWN_COST_HINT;
+const HINT: &str = aiden_feature_bots_pages::issue_card::bot_issue_card::BOT_DISMISSED_UNKNOWN_COST_HINT;
 
 /// Sends [`QUESTION`] to a hosted model that fails, until the run waits on its card.
 fn interrupted() -> AppHarness {

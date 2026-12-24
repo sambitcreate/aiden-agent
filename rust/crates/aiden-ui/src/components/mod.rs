@@ -9,6 +9,7 @@ pub mod controls;
 pub mod data;
 pub mod field;
 pub mod marks;
+pub mod notice_card;
 pub mod overlay;
 pub mod settings;
 pub mod shell;

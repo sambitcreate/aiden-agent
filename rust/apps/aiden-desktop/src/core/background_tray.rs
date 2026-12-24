@@ -10,7 +10,7 @@ use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
 use crate::app::App;
 
-const APP_ICON: &[u8] = include_bytes!("../../../../resources/app-icon.png");
+const APP_ICON: &[u8] = include_bytes!("../../../../../resources/app-icon.png");
 /// `rawIcon.resize({ width: 22, height: 22 })`.
 const ICON_SIZE: u32 = 22;
 

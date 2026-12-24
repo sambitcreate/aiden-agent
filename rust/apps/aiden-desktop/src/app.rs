@@ -585,8 +585,6 @@ pub struct App {
     pub(crate) sidebar_expansion: crate::navigation_queue::SidebarExpansion,
     /// Held-key navigation coalescing, deferred route side effects, and O(1) workspace index (W2-3).
     pub navigation: crate::navigation_queue::NavigationState,
-    /// The Linux tray icon while Aiden Remote runs with no window.
-    pub background_tray: crate::background_tray::BackgroundTray,
     /// The chat the composer's text and attachments belong to (the composer is keyed by chat).
     composer_owner: String,
     /// Unsent text and attachments of the chats the person left.
@@ -1618,7 +1616,6 @@ impl App {
             writes: Vec::new(),
             sidebar_expansion: crate::navigation_queue::SidebarExpansion::default(),
             navigation: crate::navigation_queue::NavigationState::default(),
-            background_tray: crate::background_tray::BackgroundTray::new(env.platform),
             composer_owner: String::new(),
             composer_drafts: HashMap::new(),
             detached_sends: HashMap::new(),

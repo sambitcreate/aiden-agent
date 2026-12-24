@@ -1,15 +1,17 @@
 //! A "Needs you" issue in the Bot's own chat: `BotIssueCard` with `inChat`
 //! (`renderer/main/bots/bot-chat-pane.tsx`).
 
-use aiden_feature_bots::bot_issue_card::{
-    BotIssue, BotIssueAction, BotIssueAnswer, BotIssueCard, BotIssueKind, RESUME_RUN_KEY, bot_issue_action_key,
-    bot_issue_card,
-};
 use aiden_ui::Pal;
 use aiden_ui::typo::Type;
 use rune::El;
 use serde_json::Value;
 
+pub mod bot_issue_card;
+
+use self::bot_issue_card::{
+    BotIssue, BotIssueAction, BotIssueAnswer, BotIssueCard, BotIssueKind, RESUME_RUN_KEY, bot_issue_action_key,
+    bot_issue_card,
+};
 use crate::ActionCallback;
 use crate::chat_pane::{BotCard, BotChatPaneAction, BotChatPaneState};
 

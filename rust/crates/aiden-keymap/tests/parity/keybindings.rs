@@ -104,7 +104,7 @@ fn linux_uses_control_as_the_portable_primary_modifier() {
     );
 }
 
-/// ts: acceleratorToXdgPortalTrigger converts Aiden canonical bindings to XDG GlobalShortcuts syntax
+/// rust-only (a main v0.74 title): acceleratorToXdgPortalTrigger converts Aiden canonical bindings to XDG GlobalShortcuts syntax
 /// (`main/services/linux-dictation-portal.test.ts`)
 #[test]
 fn accelerators_convert_to_xdg_global_shortcuts_triggers() {

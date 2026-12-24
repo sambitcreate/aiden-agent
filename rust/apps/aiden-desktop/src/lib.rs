@@ -9,9 +9,7 @@ pub mod app_controls;
 pub mod app_proposals;
 pub mod attach_workspace;
 mod attachment_intake;
-pub mod background_tray;
 pub mod mention_index;
-pub mod reveal_in_folder;
 // NOTE G-agent: workspace artifacts store/runner/handlers/tool and Environment panel Artifacts tab.
 pub mod artifacts_ui;
 // NOTE H1-bot-computers: desktop Bot computers host/control/sessions/viewer wiring (Plan §10).
@@ -270,7 +268,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
             if let Some(handle) = overlay_host_for_init.get() {
                 app.services.bots.bubbles.attach_app(handle.clone());
                 app.navigation.main_window.set(handle.clone());
-                app.background_tray.attach(handle.clone());
+                app.shell_cores.background_tray.attach(handle.clone());
             }
             app
         })
@@ -297,7 +295,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         // The Dock's Quit, logout and shutdown ask what the menu's Quit asks (`before-quit`).
         .on_quit_request(|s, tx| {
             if s.update_quit_requested || create_images::may_close(s, create_images::CloseRequest::Quit, tx) {
-                s.background_tray.hide();
+                s.shell_cores.background_tray.hide();
                 rune::QuitResponse::Quit
             } else {
                 // The question needs a window to be answered in.

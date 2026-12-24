@@ -204,6 +204,8 @@ pub struct ShellCores {
     pub lifecycle_errors: Rc<RefCell<Vec<String>>>,
     pub close_flow: CloseFlow,
     pub window: WindowStateSnapshot,
+    /// The Linux tray icon while Aiden Remote runs with no window.
+    pub background_tray: crate::core::background_tray::BackgroundTray,
     pub window_controls: WindowControlsTracker,
     /// The native window's maximized state as last observed by `poll` (Electron's
     /// `maximize`/`unmaximize` events): the drawn controls follow `app:window-state`
@@ -358,6 +360,7 @@ impl ShellCores {
         let image_cache = Arc::new(rune::ImageCache::new(Arc::new(move || wake.wake())));
         let image_budget = Arc::new(ImageBudget::new(Arc::clone(&env.clock)));
         Self {
+            background_tray: crate::core::background_tray::BackgroundTray::new(env.platform),
             lifecycle_check,
             lifecycle_errors,
             close_flow: CloseFlow::new(),
@@ -544,7 +547,7 @@ impl App {
             shutting_down: self.update_quit_requested,
             remaining_windows_auxiliary: Vec::new(),
         }) {
-            self.background_tray.show();
+            self.shell_cores.background_tray.show();
         }
     }
 
@@ -570,7 +573,7 @@ impl App {
         self.shell_cores.window.destroyed = false;
         self.shell_cores.close_flow = CloseFlow::new();
         self.renew_document();
-        self.background_tray.hide();
+        self.shell_cores.background_tray.hide();
     }
 
     fn renew_document(&mut self) {

@@ -4,10 +4,10 @@
 //! The Bot may have written the change after reading an error or a page somebody else wrote, so
 //! both versions are shown in full and Aiden Live can't press the buttons.
 
-use aiden_feature_bots::shared_cards::{NoticeCard, NoticeTone, notice_card};
 use aiden_icons::lucide;
 use aiden_ui::Pal;
 use aiden_ui::components::button::{Size, Variant};
+use aiden_ui::components::notice_card::{NoticeCard, NoticeTone, notice_card};
 use aiden_ui::typo::Type;
 use rune::{El, col, text};
 use serde_json::Value;

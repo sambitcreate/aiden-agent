@@ -1160,7 +1160,6 @@ dependencies = [
  "aiden-bot-computers",
  "aiden-bots",
  "aiden-core",
- "aiden-feature-bots",
  "aiden-icons",
  "aiden-json",
  "aiden-rune-test",

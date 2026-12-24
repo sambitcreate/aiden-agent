@@ -45,7 +45,7 @@ impl aiden_core::Opener for SystemOpener {
                 if !macos {
                     let late_failure = Arc::clone(&self.late_failure);
                     std::thread::spawn(move || {
-                        if let Err(message) = crate::reveal_in_folder::reveal_on_this_desktop(&path)
+                        if let Err(message) = crate::core::reveal_in_folder::reveal_on_this_desktop(&path)
                             && let Some(report) = late_failure.get()
                         {
                             report(message);

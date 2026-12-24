@@ -8,7 +8,7 @@ use aiden_ui::pal::Pal;
 use aiden_ui::typo::Type;
 use rune::{El, Icon, Tx, col, text};
 
-use crate::shared_cards::{NoticeCard, NoticeTone, notice_card};
+use aiden_ui::components::notice_card::{NoticeCard, NoticeTone, notice_card};
 
 /// `BOT_DISMISSED_UNKNOWN_COST_HINT`: shown in chat when an unknown-cost issue's interrupted turn was dismissed.
 pub const BOT_DISMISSED_UNKNOWN_COST_HINT: &str = "The interrupted run was dismissed before its provider charge could be confirmed. Send a new message when you’re ready to review and confirm it.";

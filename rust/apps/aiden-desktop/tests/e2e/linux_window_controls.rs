@@ -1,5 +1,7 @@
 //! port-of: tests/e2e/linux-window-controls.spec.ts
 
+mod background_tray;
+
 use aiden_core::Platform;
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, Options, read_json};

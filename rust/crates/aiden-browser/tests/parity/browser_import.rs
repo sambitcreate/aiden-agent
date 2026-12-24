@@ -250,7 +250,7 @@ fn macos_browser_discovery_keeps_application_support_regardless_of_linux_overrid
     assert_eq!(paths(&sources), [expected]);
 }
 
-/// ts: Linux discovers upstream Chromium alongside Chrome and tracks Chromium running state
+/// rust-only (a main v0.74 title): Linux discovers upstream Chromium alongside Chrome and tracks Chromium running state
 #[test]
 fn linux_discovers_upstream_chromium_alongside_chrome_and_tracks_chromium_running_state() {
     let p = Profiles::new();
@@ -268,7 +268,7 @@ fn linux_discovers_upstream_chromium_alongside_chrome_and_tracks_chromium_runnin
     assert_eq!(found, [("Chrome".to_owned(), chrome, false), ("Chromium".to_owned(), chromium, true)]);
 }
 
-/// ts: Linux default ~/.config/chromium and macOS Chromium profiles are discovered
+/// rust-only (a main v0.74 title): Linux default ~/.config/chromium and macOS Chromium profiles are discovered
 #[test]
 fn linux_default_config_chromium_and_macos_chromium_profiles_are_discovered() {
     let p = Profiles::new();

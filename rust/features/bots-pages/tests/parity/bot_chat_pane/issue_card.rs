@@ -1,8 +1,10 @@
 //! The Bot issue card in its chat (`BotIssueCard inChat`).
 
-use aiden_feature_bots::bot_issue_card::BOT_DISMISSED_UNKNOWN_COST_HINT;
+use aiden_feature_bots_pages::issue_card::bot_issue_card::BOT_DISMISSED_UNKNOWN_COST_HINT;
 
 use super::*;
+
+mod component;
 
 /// rust-only (`BotIssueCard inChat onResumeRun`): a run that may have cost money offers Resume
 /// while it is interrupted, never a dead "Open chat", and says why once it was dismissed.

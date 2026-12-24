@@ -4,7 +4,7 @@
 use aiden_e2e::{AppHarness, Options};
 use aiden_shared::bots::secret_service_errors::SECRET_SERVICE_LOCKED_GUIDANCE;
 
-use crate::bot_live_chat::create_bot;
+use super::create_bot;
 
 const TITLE: &str = "Your Bots couldn’t be loaded";
 

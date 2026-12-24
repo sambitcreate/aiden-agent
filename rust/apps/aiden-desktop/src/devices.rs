@@ -986,7 +986,6 @@ impl DeviceFeatureIpcPort for DesktopFeaturePort<'_> {
     }
 
     fn reveal_in_finder(&mut self, path: &str) {
-        // `void showItemInFolderWithFallback(file).catch(() => undefined)`.
         self.opener.open(aiden_core::OpenRequest::Reveal(PathBuf::from(path))).ok();
     }
 }

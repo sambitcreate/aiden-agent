@@ -75,7 +75,6 @@ mod aiden_remote_tailscale;
 mod aiden_remote_tailscale_route;
 mod aiden_remote_workspace_http;
 mod app_proposals;
-mod bot_routine_change_cards;
 mod bots_fixture;
 mod chats_fixture;
 mod client;

@@ -14,9 +14,9 @@ use rune::{Align, Cx, El, HasPopup, Side, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::bot_avatar::{BotAvatarProps, BotAvatarSize, PhotoLoading, bot_avatar};
-use crate::live_guard::{BotLiveGuard, live_guard_you};
 use crate::shared_cards::{RememberOption, ask_card, popup_menu};
 use crate::sprite::DEFAULT_BOT_AVATAR;
+use aiden_ui::live_guard::{LiveGuard, live_guard_you};
 
 /// `BOT_REQUEST_ACCESS_TOOL_NAME`.
 pub const BOT_REQUEST_ACCESS_TOOL_NAME: &str = "request_access";
@@ -257,7 +257,7 @@ fn access_actions<H: AccessRequestCardHost + 'static>(h: &H, p: &Pal, t: &Type) 
             p,
             |s: &mut H| s.set_access_menu_open(false),
         )
-        .data(BotLiveGuard("you"));
+        .data(LiveGuard("you"));
         for option in &remember {
             let label = option.label.clone();
             let mut item = Button::<H>::new(format!("access-remember-{}", option.key), label.clone())
@@ -276,7 +276,7 @@ fn access_actions<H: AccessRequestCardHost + 'static>(h: &H, p: &Pal, t: &Type) 
                         .child(item)
                         .child(styled(option.hint.clone(), Step::Small, Ink::Tertiary, p, t).wrap()),
                 )
-                .data(BotLiveGuard("you"));
+                .data(LiveGuard("you"));
         }
         out = out.child(live_guard_you(menu));
     }

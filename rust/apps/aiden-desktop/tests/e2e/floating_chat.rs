@@ -451,7 +451,7 @@ fn open_qc_model_popover(app: &mut AppHarness) {
 }
 
 /// port-of: main/windows/quick-chat-window-core.test.ts, renderer/quick-chat/floating-chat-app.test.tsx
-/// ts: compact stage removes the transparent shadow gutter on Wayland tiling compositors
+/// rust-only (a main v0.74 title): compact stage removes the transparent shadow gutter on Wayland tiling compositors
 #[test]
 fn e2e_quick_chat_card_is_the_whole_window_on_a_tiling_wayland_desktop() {
     let open_on = |desktop: &str| {

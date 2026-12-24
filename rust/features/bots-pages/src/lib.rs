@@ -47,7 +47,7 @@ pub mod event_routines;
 pub mod health_section;
 pub mod host;
 pub mod interruptions_page;
-mod issue_card;
+pub mod issue_card;
 pub mod learning_page;
 pub mod memory_page;
 pub mod open_work_page;

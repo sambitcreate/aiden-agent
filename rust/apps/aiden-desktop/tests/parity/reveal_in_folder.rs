@@ -1,4 +1,4 @@
-//! port-of: main/services/reveal-in-folder.test.ts
+//! rust-only (main v0.74 `reveal-in-folder.test.ts`).
 //!
 //! "non-Linux platforms call showItemInFolder directly" is `SystemOpener`'s own macOS branch,
 //! which would open Finder here.
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aiden_core::BoundedCommandError;
-use aiden_desktop::reveal_in_folder::{BusClient, file_manager_on_the_bus, reveal_item_in_folder};
+use aiden_desktop::core::reveal_in_folder::{BusClient, file_manager_on_the_bus, reveal_item_in_folder};
 
 type Answer = Result<String, BoundedCommandError>;
 
@@ -28,7 +28,7 @@ fn ok(answer: &str) -> Answer {
     Ok(answer.to_owned())
 }
 
-/// ts: D-Bus FileManager1 probe detects owned, activatable, and missing services across gdbus and dbus-send
+/// rust-only (a main v0.74 title): D-Bus FileManager1 probe detects owned, activatable, and missing services across gdbus and dbus-send
 #[test]
 fn dbus_file_manager_probe_detects_owned_activatable_and_missing_services_across_both_clients() {
     let owned = probe(|program, method| {
@@ -87,7 +87,7 @@ fn reveal(program: &str, running: bool, shows: Answer) -> (Vec<Vec<String>>, Vec
     (shown.into_inner(), opened.into_inner())
 }
 
-/// ts: Linux calls showItemInFolder when org.freedesktop.FileManager1 is available
+/// rust-only (a main v0.74 title): Linux calls showItemInFolder when org.freedesktop.FileManager1 is available
 #[test]
 fn linux_shows_the_item_when_a_file_manager_is_available() {
     // A quote or a comma in a name stays inside the one address.
@@ -102,7 +102,7 @@ fn linux_shows_the_item_when_a_file_manager_is_available() {
     assert_eq!(opened, Vec::<PathBuf>::new());
 }
 
-/// ts: Linux falls back to openPath on parent folder when FileManager1 is unavailable or showItemInFolder throws
+/// rust-only (a main v0.74 title): Linux falls back to openPath on parent folder when FileManager1 is unavailable or showItemInFolder throws
 #[test]
 fn linux_opens_the_parent_folder_when_no_file_manager_answers_or_it_fails() {
     let folder = [PathBuf::from("/home/aiden/It's here, now")];
@@ -112,7 +112,7 @@ fn linux_opens_the_parent_folder_when_no_file_manager_answers_or_it_fails() {
     assert_eq!((shown.len(), opened.as_slice()), (1, folder.as_slice()));
 }
 
-/// ts: Linux reports a failure when the parent folder cannot be opened either
+/// rust-only (a main v0.74 title): Linux reports a failure when the parent folder cannot be opened either
 #[test]
 fn linux_reports_a_failure_when_the_parent_folder_cannot_be_opened_either() {
     let result = reveal_item_in_folder(Path::new(ITEM), &|_, _, _| Err(BoundedCommandError::NotInstalled), &|folder| {

@@ -87,7 +87,7 @@ fn desktop_entry_candidates(vars: &[(&str, &str)]) -> Vec<String> {
     visited
 }
 
-/// ts: portal desktop entry lookup honors XDG_DATA_HOME and XDG_DATA_DIRS
+/// rust-only (a main v0.74 title): portal desktop entry lookup honors XDG_DATA_HOME and XDG_DATA_DIRS
 #[test]
 fn portal_desktop_entry_lookup_honors_xdg_data_home_and_xdg_data_dirs() {
     const ENTRY: &str = "applications/com.sambitcreate.aiden-agent.desktop";
