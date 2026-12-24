@@ -17,13 +17,13 @@ rust/apps/aiden-desktop/src/dictation.rs 4143
 rust/apps/aiden-desktop/src/environment_ui.rs 3427
 rust/apps/aiden-desktop/src/git_review_ui.rs 1928
 rust/apps/aiden-desktop/src/github_pr.rs 1656
-rust/apps/aiden-desktop/src/hosts/settings.rs 3214
+rust/apps/aiden-desktop/src/hosts/settings.rs 3180
 rust/apps/aiden-desktop/src/live.rs 2091
 rust/apps/aiden-desktop/src/peers.rs 2782
 rust/apps/aiden-desktop/src/providers/mod.rs 1591
 rust/apps/aiden-desktop/src/quick_chat/state.rs 1573
 rust/apps/aiden-desktop/src/remote_api.rs 2193
-rust/apps/aiden-desktop/src/remote_chat.rs 1641
+rust/apps/aiden-desktop/src/remote_chat.rs 1619
 rust/apps/aiden-desktop/src/schedule_runtime.rs 2462
 rust/apps/aiden-desktop/src/subagent_background_host.rs 2748
 rust/apps/aiden-desktop/src/subagent_supervisor_bridge.rs 2632
@@ -33,7 +33,7 @@ rust/apps/aiden-desktop/src/turns/generation.rs 3053
 rust/apps/aiden-desktop/src/turns/mod.rs 3414
 rust/apps/aiden-desktop/src/turns/tools.rs 3113
 rust/apps/aiden-desktop/src/worktree_send.rs 1916
-rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs 2342
+rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs 2327
 rust/apps/aiden-desktop/tests/e2e/design_canvas.rs 1877
 rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs 1989
 rust/apps/aiden-server/src/daemon_turns.rs 7840
@@ -116,7 +116,7 @@ rust/crates/aiden-chat-orchestration/src/background_jobs.rs 1968
 rust/crates/aiden-chat-orchestration/src/generation/context.rs 1921
 rust/crates/aiden-chat-orchestration/src/listening_ports.rs 1603
 rust/crates/aiden-chat-orchestration/src/mcp.rs 2965
-rust/crates/aiden-chat-orchestration/src/service.rs 3669
+rust/crates/aiden-chat-orchestration/src/service.rs 3648
 rust/crates/aiden-chat-orchestration/tests/generation_service.rs 2455
 rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats.rs 2055
 rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs 1820
