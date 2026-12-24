@@ -146,7 +146,7 @@ pub async fn drive_timers_with_sleep_and_digest(
             }
             start_resume_wake(&user_data, &core, &rearm, &clock, &handle);
         } else {
-            let _ = core.process_due(false).await;
+            drop(core.process_due(false).await);
             core.pump_catch_up(now_wall);
         }
 

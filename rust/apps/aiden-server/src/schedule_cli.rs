@@ -78,7 +78,7 @@ pub async fn drive_cli_wall_clock(ctx: CliWallClockContext) {
     let mut watches: HashMap<String, CliWatchTracker> = HashMap::new();
     loop {
         let now = SystemClock::new().now_ms();
-        let _ = ctx.service.process_due(false).await;
+        drop(ctx.service.process_due(false).await);
         let _ = ctx.service.pump_catch_up(now);
 
         let next_watch_delay = tick_cli_codemode_watches(&ctx, &state_store, &mut watches).await;
@@ -125,7 +125,7 @@ async fn tick_cli_codemode_watches(
         if let Some(exp) = task.expires_at
             && now >= exp
         {
-            let _ = ctx.service.process_due(false).await;
+            drop(ctx.service.process_due(false).await);
             continue;
         }
         active_ids.insert(task.id.clone());

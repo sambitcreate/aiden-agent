@@ -19,7 +19,7 @@ use aiden_bot_runtime::bot_routines_tool::{
     BotRoutinesDirectPolicy, BotRoutinesToolDeps, bot_routines_candidate_with_direct,
 };
 use aiden_bot_runtime::bot_session_service::{
-    BOT_NOTICE_ENTRY_KIND, BotSendInput, BotSessionServiceHooks, BotSessionServiceOptions, create_bot_session_service,
+    BOT_NOTICE_ENTRY_KIND, BotSendInput, BotSessionServiceHooks, BotSessionServiceOptions,
     create_bot_session_service_with_hooks,
 };
 use aiden_bot_runtime::bot_tool_policy::{
@@ -100,14 +100,14 @@ fn host_opts(profile_dir: std::path::PathBuf, reports: Arc<Mutex<Vec<(String, St
         max_retries: None,
         now: Some(Arc::new(|| 1_700_000_000_000)),
         on_report: Some(Arc::new(move |bot_id, msg| {
-            reports.lock().unwrap().push((bot_id.to_owned(), msg.to_owned()));
+            reports.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((bot_id.to_owned(), msg.to_owned()));
         })),
     }
 }
 
 fn to_aiden_obj(value: Value) -> Object {
-    match aiden_json::parse(&value.to_string()).unwrap() {
-        aiden_json::Value::Object(obj) => obj,
+    match aiden_json::parse(&value.to_string()) {
+        Ok(aiden_json::Value::Object(obj)) => obj,
         other => panic!("expected object, got {other:?}"),
     }
 }
@@ -678,9 +678,8 @@ async fn b20_routine_no_update_await_event_direct_routines_and_projection() {
             .allowed
     );
 
-    // Verify `create_bot_session_service` also accepts a basic send and shutdown cleanly.
-    let _ = service.send("bot:p1", BotSendInput::new("ping")).await;
-    let _ = create_bot_session_service;
+    // A basic send, then a clean shutdown.
+    drop(service.send("bot:p1", BotSendInput::new("ping")).await);
     service.shutdown().await.unwrap();
 }
 
@@ -712,7 +711,12 @@ impl DurableModelProvider for ScriptedModel {
         _request: DurableModelRequest,
         _signal: BotSignal,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AssistantMessage, String>> + Send>> {
-        let msg = self.responses.lock().unwrap().pop_front().unwrap_or_else(|| scripted_text("done"));
+        let msg = self
+            .responses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_else(|| scripted_text("done"));
         Box::pin(async move { Ok(msg) })
     }
 }
@@ -913,7 +917,8 @@ async fn b20_a_page_read_in_a_real_session_keeps_direct_routines_and_waits_from_
     assert_eq!(wait_store.list("bot:real").unwrap().len(), 1, "the person's own request opens the wait");
 }
 
-/// ts: updateBotReadOutside detects non-toolResult untrusted inputs and scopes to current turn
+/// rust-only: main's "updateBotReadOutside detects non-toolResult untrusted inputs and scopes to
+/// current turn" (bot-settings-changes/tool.test.ts); this tree's copy of that file is older
 #[test]
 fn what_counts_as_outside_content_and_where_the_scan_stops() {
     let entry = |id: u64, kind: &str, data: Option<Value>, message: Value| EntryRecord {

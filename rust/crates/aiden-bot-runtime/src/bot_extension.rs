@@ -3894,13 +3894,8 @@ impl Runtime {
             append_entry: Some(Arc::new(move |kind, data| {
                 append_api.append_entry(kind, data).map(|_| ()).map_err(|error| BotError::new(error.to_string()))
             })),
-            entries: Some(Arc::new(move || {
-                let entries = entries_api.entries().map_err(|error| BotError::new(error.to_string()))?;
-                Ok(entries.into_iter().map(|entry| (entry.kind, entry.data.unwrap_or(Value::Null))).collect())
-            })),
-            full_entries: Some(Arc::new(move || {
-                full_entries_api.entries().map_err(|error| BotError::new(error.to_string()))
-            })),
+            entries: Some(Arc::new(move || crate::tool_adapter::call_entries(&entries_api))),
+            full_entries: Some(Arc::new(move || crate::tool_adapter::call_full_entries(&full_entries_api))),
         };
         let nested = api
             .read_memo(NESTED_EXECUTION_MEMO)

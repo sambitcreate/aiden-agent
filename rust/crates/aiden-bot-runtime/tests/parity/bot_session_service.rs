@@ -91,6 +91,7 @@ use crate::support::{
     child_arguments, faux_call, faux_text, faux_tool_use, kill_child, print_tag, spawn_child, wait_for_child_tag,
 };
 
+mod quit_fence;
 mod stall_stop;
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -571,23 +572,6 @@ async fn the_same_request_id_twice_admits_one_user_message_and_reports_the_repea
     assert!(matches!(reply(&service, "bot:a", &first.submission_id).await, BotReplyOutcome::Completed { .. }));
     assert_eq!(entry_kinds(&service, "bot:a").await, vec!["pi.user", ASSISTANT_ENTRY_KIND]);
     assert_eq!(faux.calls(), 1);
-    service.shutdown().await.unwrap();
-}
-
-// rust-only: main's `bot-session-lifecycle-core.ts` closes with the app's quit fence, before the
-// session runtime's own shutdown.
-#[tokio::test]
-async fn a_committed_quit_refuses_new_messages_and_deletes_before_the_service_closes() {
-    let profile = tempfile::tempdir().unwrap();
-    let faux = Script::new(vec![say("never")]);
-    let service = Setup::new(&faux).open(profile.path());
-    let quit = aiden_core::QuitFence::new();
-    service.attach_quit_fence(quit.clone());
-    quit.commit();
-    let refused = service.send("bot:a", input("hello", "desk-1")).await.unwrap_err();
-    assert_eq!(refused, "The Bot runtime is shutting down.");
-    assert_eq!(service.delete_bot("bot:a").await.unwrap_err(), "The Bot runtime is shutting down.");
-    assert_eq!(faux.calls(), 0);
     service.shutdown().await.unwrap();
 }
 

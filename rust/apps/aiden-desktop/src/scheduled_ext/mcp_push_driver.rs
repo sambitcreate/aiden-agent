@@ -252,7 +252,7 @@ pub async fn handle_mcp_push_notification(rt: McpPushRuntime, task_id: String, e
         source: format!("mcp:{server_id}:{}", envelope.method),
         payload,
     };
-    let run_id = format!("mcp-{}-{}", &envelope.id.chars().take(16).collect::<String>(), now_ms);
+    let run_id = format!("mcp-{}-{}", envelope.id.chars().take(16).collect::<String>(), now_ms);
     let outcome = rt.core.run_event(&task_id, trigger, &run_id).await;
     if let Ok(run) = outcome
         && wake_delivered(Some(&run))

@@ -2168,13 +2168,18 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                     ScheduledTaskMode::Llm => {
                         let mut effective_prompt = task.prompt.clone().unwrap_or_default();
                         if let Some(ev) = precheck_event_text.take() {
-                            effective_prompt = if effective_prompt.is_empty() { ev } else { format!("{effective_prompt}\n\n{ev}") };
+                            effective_prompt =
+                                if effective_prompt.is_empty() { ev } else { format!("{effective_prompt}\n\n{ev}") };
                         }
                         if let ScheduledRunTrigger::Event { ref payload, .. } = trigger
                             && !payload.is_empty()
                         {
                             let fenced = aiden_schedule::precheck::fence_precheck_wake_data(payload);
-                            effective_prompt = if effective_prompt.is_empty() { fenced } else { format!("{effective_prompt}\n\n{fenced}") };
+                            effective_prompt = if effective_prompt.is_empty() {
+                                fenced
+                            } else {
+                                format!("{effective_prompt}\n\n{fenced}")
+                            };
                         }
                         let provider_id = task.provider_id.as_deref().unwrap_or("").trim();
                         let model = task.model.as_deref().unwrap_or("").trim();
@@ -2402,18 +2407,17 @@ impl CliScheduler {
             .unwrap_or(true);
         self.service.start_with_settings(async move { Ok(enabled) }).await?;
         let now = SystemClock::new().now_ms();
-        let _ = self.service.process_due(false).await;
+        drop(self.service.process_due(false).await);
         let _ = self.service.pump_catch_up(now);
-        let handle = tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(
-            crate::schedule_cli::CliWallClockContext {
+        let handle =
+            tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(crate::schedule_cli::CliWallClockContext {
                 service: Arc::clone(&self.service),
                 store: Arc::clone(&self.store),
                 agent_dir: self.agent_dir.clone(),
                 env: self.env.clone(),
                 rearm: Arc::clone(&self.rearm),
                 cancel: self.ticker_cancel.clone(),
-            },
-        ));
+            }));
         *self.ticker_handle.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         Ok(())
     }
@@ -7108,20 +7112,9 @@ impl CliBots {
 
         // 10. Reconstruct full conversation history (preserving user, assistant + toolCalls, and
         //     toolResult entries!) for multi-provider `aiden_pi_ai::Context`.
-        let mut system_parts = Vec::new();
-        if !instructions.trim().is_empty() {
-            system_parts.push(instructions.trim().to_owned());
-        }
-        if !memory_text.trim().is_empty() {
-            system_parts.push(format!("Bot memory:\n{}", memory_text.trim()));
-        }
-        if !locations.is_empty() {
-            system_parts.push(format!(
-                "Working directory: {}. Use only the offered tools within their granted locations.",
-                working_dir.display()
-            ));
-        }
-        let system_prompt = (!system_parts.is_empty()).then(|| system_parts.join("\n\n"));
+        let name = bot.get("name").and_then(Value::as_str).unwrap_or(bot_id);
+        let system_prompt =
+            crate::bot_routines_proactive::durable_bot_system_prompt(name, instructions, &working_dir, &memory_text);
 
         let supports_images = resolved.model.input.iter().any(|i| i == "image");
         let mut messages: Vec<Message> = Vec::new();
@@ -7161,7 +7154,7 @@ impl CliBots {
                 // Resolve fresh credentials/runtime for this round (handles live OAuth refresh).
                 let (_, _, round_resolved) = self.resolve_bound_bot_model(bot_id, bot)?;
                 let context = Context {
-                    system_prompt: system_prompt.clone(),
+                    system_prompt: Some(system_prompt.clone()),
                     messages: messages.clone(),
                     tools: (!declared_tools.is_empty()).then(|| declared_tools.clone()),
                 };
@@ -7441,16 +7434,27 @@ impl CliBots {
                     let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
                     let rid = pro::cli_bot_routine_request_id(&task.id, &trigger, started, run_id.as_deref());
                     let bot_id = task.bot_id.as_deref().ok_or_else(|| "Routine task is missing botId.".to_owned())?;
+                    let skipped = |reason: &str| {
+                        Ok(pro::skipped_cli_bot_routine_run(task.id.clone(), rid.clone(), started, by_hand, reason))
+                    };
+                    if bots.is_paused(bot_id)? {
+                        return skipped("paused_by_person");
+                    }
+                    let session = bots.read_durable_session(bot_id)?;
+                    if session.get("status").and_then(Value::as_str) == Some("interrupted") {
+                        return skipped("bot_paused");
+                    }
                     let prompt = pro::compose_cli_bot_routine_prompt(
                         &bots.agent_dir,
                         bot_id,
                         &task.id,
                         task.prompt.as_deref().unwrap_or(""),
                     );
-                    let outcome = bots
-                        .send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel))
-                        .await
-                        .map(|val| val.get("reply").and_then(Value::as_str).unwrap_or("").to_owned());
+                    let sent = bots.send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel)).await;
+                    if sent.as_ref().is_ok_and(|val| val.get("deduped").and_then(Value::as_bool) == Some(true)) {
+                        return skipped("duplicate");
+                    }
+                    let outcome = sent.map(|val| val.get("reply").and_then(Value::as_str).unwrap_or("").to_owned());
                     let finished = SystemClock::new().now_ms();
                     Ok(pro::finalize_cli_bot_routine_outcome(task.id, rid, started, finished, by_hand, outcome))
                 })

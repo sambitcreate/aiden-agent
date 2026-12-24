@@ -408,16 +408,7 @@ impl ToolExecutionApi {
 
     /// Every committed entry of the calling conversation (newest first), compacted ones included.
     pub fn entries(&self) -> Result<Vec<EntryRecord>, DurableError> {
-        let mut entries = Vec::new();
-        let mut cursor = None;
-        loop {
-            let page = self.storage.scan_entries(&self.conversation_id, EntryScanOrder::Descending, 5_000, cursor)?;
-            entries.extend(page.items);
-            cursor = page.next;
-            if cursor.is_none() {
-                return Ok(entries);
-            }
-        }
+        self.storage.all_entries(&self.conversation_id)
     }
 
     /// Lookup committed submissions by request id, in order.
