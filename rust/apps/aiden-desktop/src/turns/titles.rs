@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use aiden_chat_orchestration::title::{ChatTitleService, ChatTitleServiceDeps, TITLE_TIMEOUT_MS};
 use aiden_json::Value;
+use aiden_shared::provider_failure::provider_error_log_label;
 
 use crate::app::{AppEvent, LaunchEnv, Services, UiEvent};
 use crate::turns::generation::PiRuntime;
@@ -47,7 +48,9 @@ pub fn desktop_chat_titles(services: &Services, env: &LaunchEnv, pi_runtime: &Pi
         broadcast_metadata_updated: Arc::new(move |update| {
             ui.send(UiEvent::App(AppEvent::ChatTitleChanged { chat_id: update.chat_id.clone() }));
         }),
-        log_warn: Arc::new(|message, chat_id, error| eprintln!("chat: {message} ({chat_id}): {error}")),
+        log_warn: Arc::new(|message, chat_id, error| {
+            eprintln!("chat: {message} ({chat_id}): {}", provider_error_log_label(error));
+        }),
         now_ms: Arc::new(move || clock.now_ms() as f64),
         timeout: Duration::from_millis(TITLE_TIMEOUT_MS),
     })

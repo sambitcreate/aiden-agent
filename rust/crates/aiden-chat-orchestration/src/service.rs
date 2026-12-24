@@ -1556,7 +1556,7 @@ impl GenerationService {
         .map_err(AgentCommandError::Failed)?
         .with_shared_media_limits(&params.chat_id)
         .with_local_compiler(aiden_compaction::vcc::local_compiler(
-            aiden_design_core::credential_redaction::sanitize_credential_text,
+            aiden_shared::credential_text::sanitize_credential_text,
         ))
         .with_summary_runtime(Arc::new(AccountedSummaryRuntime::new(
             Arc::new(RuntimeSummary(deps.runtime.clone())),
@@ -1608,7 +1608,7 @@ impl GenerationService {
         // Summaries name `vcc_recall`, so every turn can look up what they left out of this chat.
         tools.push(Arc::new(aiden_compaction::vcc::RecallTool::new(
             session.clone(),
-            aiden_design_core::credential_redaction::sanitize_credential_text,
+            aiden_shared::credential_text::sanitize_credential_text,
         )));
         // `options.excludeToolNames`: every assembly step skips the excluded names.
         tools.retain(|tool| !unattended_turn.excludes(tool.name()));

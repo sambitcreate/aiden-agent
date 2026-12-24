@@ -1,12 +1,14 @@
-//! Local port of `redactMultilineCredentialBlocks` and `sanitizeCredentialText`
-//! (`renderer/shared/subagent-safe-text.ts`) for `design_app::last_log_lines`.
-//! Bare credential token redaction delegates to `aiden_shared::bots::redaction`.
+//! `redactMultilineCredentialBlocks` and `sanitizeCredentialText`
+//! (`renderer/shared/subagent-safe-text.ts`), for helper text, compaction and Design App logs.
+//! It knows shapes only; the runtime secret registry is in [`crate::redaction`].
 
 use std::sync::LazyLock;
 
 use aiden_json::Value;
-use aiden_shared::js::is_safe_integer;
 use regex::Regex;
+
+use crate::js::is_safe_integer;
+use crate::redaction::{mask_url_userinfo, redact_bare_credential_tokens};
 
 const KEY_SEPARATOR: &str = r"(?:[.\t\p{Z}\p{Pd}\p{Pc}\u{00b7}\u{2022}\u{2219}]{1,4})";
 const OPTIONAL_KEY_SEPARATOR: &str = r"(?:[.\t\p{Z}\p{Pd}\p{Pc}\u{00b7}\u{2022}\u{2219}]{1,4})?";
@@ -51,8 +53,6 @@ static BEARER_SECRET: LazyLock<Regex> =
 
 static BASIC_SECRET: LazyLock<Regex> =
     LazyLock::new(|| compile_regex(r"(?i)Basic\s+(?:\*{1,2}|_{1,2}|~~)?[A-Za-z0-9+/=]+(?:\*{1,2}|_{1,2}|~~)?"));
-
-static CREDENTIAL_URI: LazyLock<Regex> = LazyLock::new(|| compile_regex(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@"));
 
 static COMPLETE_ASSIGNED_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     let field = sensitive_field_pattern();
@@ -230,11 +230,6 @@ pub fn redact_multiline_credential_blocks(value: &str) -> String {
     sanitized
 }
 
-/// Redact bare self-identifying credential tokens (`sk-...`, `ghp_...`, `AKIA...`, etc.).
-pub fn redact_bare_credential_tokens(value: &str, replacement: &str) -> String {
-    aiden_shared::bots::redaction::redact_bare_credential_tokens(value, replacement)
-}
-
 fn json_value_has_only_redacted_strings(root: &Value) -> bool {
     fn walk(value: &Value, depth: usize, has_placeholder: &mut bool) -> bool {
         if depth > 64 {
@@ -271,7 +266,14 @@ fn json_value_has_only_redacted_strings(root: &Value) -> bool {
     walk(root, 0, &mut has_placeholder) && has_placeholder
 }
 
-fn redacted_json_value_end(value: &str, start: usize) -> Option<usize> {
+/// `isJsonPropertyPrefix`: the name and colon of a JSON property.
+pub fn is_json_property_prefix(prefix: &str) -> bool {
+    JSON_PROPERTY_PREFIX.is_match(prefix.trim_start())
+}
+
+/// `redactedJsonValueEnd`: when `value[start..]` begins a balanced single-line JSON value whose
+/// every string leaf is an exact redaction placeholder, the end of that value.
+pub fn redacted_json_value_end(value: &str, start: usize) -> Option<usize> {
     let bytes = value.as_bytes();
     let first = *bytes.get(start)?;
     if !matches!(first, b'"' | b'[' | b'{') {
@@ -378,7 +380,7 @@ fn redact_assigned_secret_lines(
             search = value_start;
             continue;
         }
-        if JSON_PROPERTY_PREFIX.is_match(prefix.trim_start())
+        if is_json_property_prefix(prefix)
             && let Some(safe_end) = redacted_json_value_end(value, value_start)
         {
             out.push_str(&value[cursor..safe_end]);
@@ -408,6 +410,29 @@ fn redact_assigned_secret_lines(
     out
 }
 
+/// `stripRedactedJsonAssignmentsForPrefix`: drop the JSON assignments (key and value) that are
+/// already redacted, before a policy checks the text that is left.
+pub fn strip_redacted_json_assignments(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let (mut cursor, mut search) = (0usize, 0usize);
+    while let Some(prefix) = COMPLETE_ASSIGNED_PREFIX.find_at(value, search) {
+        if prev_byte_is_ident(value, prefix.start()) || PUBLIC_TOKEN_PREFIX.is_match(prefix.as_str()) {
+            search = next_char_boundary(value, prefix.start());
+            continue;
+        }
+        search = prefix.end();
+        if is_json_property_prefix(prefix.as_str())
+            && let Some(end) = redacted_json_value_end(value, prefix.end())
+        {
+            out.push_str(&value[cursor..prefix.start()]);
+            cursor = end;
+            search = end;
+        }
+    }
+    out.push_str(&value[cursor..]);
+    out
+}
+
 /// Redact credential patterns from `value` (assigned secrets, PEM/PuTTY blocks, Bearer/Basic,
 /// credential URIs, and bare credential tokens).
 pub fn sanitize_credential_text(value: &str) -> String {
@@ -427,9 +452,7 @@ pub fn sanitize_credential_text(value: &str) -> String {
         sanitized = replace_with_boundary(&sanitized, &BASIC_SECRET, prev_byte_is_alnum, None, |_| {
             "Basic [REDACTED]".to_owned()
         });
-        sanitized = replace_with_boundary(&sanitized, &CREDENTIAL_URI, prev_byte_is_alnum, None, |caps| {
-            format!("{}[REDACTED]@", caps.get(1).map_or("", |m| m.as_str()))
-        });
+        sanitized = mask_url_userinfo(&sanitized, "[REDACTED]");
     }
     let bare = redact_bare_credential_tokens(&sanitized, "[REDACTED CREDENTIAL]");
     REDACTED_BRACKET_TRAIL.replace_all(&bare, "$1").into_owned()
@@ -441,14 +464,13 @@ mod tests {
 
     #[test]
     fn all_redaction_regexes_compile() {
-        let all: [&LazyLock<Regex>; 20] = [
+        let all: [&LazyLock<Regex>; 19] = [
             &ASSIGNMENT_SECRET_HINT,
             &STANDALONE_CREDENTIAL_HINT,
             &PRIVATE_KEY_BLOCK,
             &PUTTY_PRIVATE_KEY,
             &BEARER_SECRET,
             &BASIC_SECRET,
-            &CREDENTIAL_URI,
             &COMPLETE_ASSIGNED_PREFIX,
             &CONNECTION_STRING_PREFIX,
             &PUBLIC_TOKEN_PREFIX,

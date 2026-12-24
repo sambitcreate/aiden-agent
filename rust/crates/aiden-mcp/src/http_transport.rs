@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use aiden_json::Value;
+use aiden_shared::redaction::{redact_cut_secret, redact_diagnostic_text};
 
 use crate::fetch_policy::{FetchBody, FetchHeaders, FetchRequest, FetchResponse, McpFetchPolicy};
 use crate::rpc::{AbortSignal, McpError, McpErrorKind, McpFuture, SendOptions, Transport, TransportListener};
@@ -266,9 +267,11 @@ fn is_retryable(error: &McpError) -> bool {
     error.code().or(error.errno()).is_some_and(|code| code.starts_with('E') || code.starts_with("UND_ERR"))
 }
 
-/// Pi's `describeHttpFailure`.
+/// Pi's `describeHttpFailure`. The body is redacted before it is shortened, so the cut never
+/// leaves half a secret that no pattern knows.
 fn describe_http_failure(status: u16, body: &str) -> String {
-    let text = body.trim();
+    let safe = redact_cut_secret(&redact_diagnostic_text(body), "[redacted]");
+    let text = safe.trim();
     let snippet = if text.chars().count() > ERROR_MESSAGE_BODY_CHARS {
         format!("{}...", text.chars().take(ERROR_MESSAGE_BODY_CHARS - 3).collect::<String>())
     } else {
@@ -1029,5 +1032,21 @@ mod tests {
         let messages = listener.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].get("id"), Some(&Value::from(7)));
+    }
+
+    // rust-only: main copies the body into the error as it is.
+    #[test]
+    fn an_http_failure_hides_a_registered_key_the_server_repeats() {
+        let group = "test:http-failure";
+        aiden_shared::redaction::register_secret_values(group, ["q7Zp0xW3vN8mT2zz"]);
+        assert_eq!(
+            describe_http_failure(403, "invalid key q7Zp0xW3vN8mT2zz"),
+            "MCP HTTP request failed with status 403: invalid key [redacted]"
+        );
+        // Neither the 500-character cut nor the end of the excerpt leaves half of it.
+        for body in [format!("{} q7Zp0xW3vN8mT2zz tail", "x".repeat(485)), "invalid key q7Zp0xW3".to_owned()] {
+            assert!(!describe_http_failure(403, &body).contains("q7Zp"), "{body}");
+        }
+        aiden_shared::redaction::clear_secret_group(group);
     }
 }

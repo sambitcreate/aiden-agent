@@ -448,8 +448,14 @@ const REDACTED: &str = "[credential redacted]";
 /// leave half of one behind.
 pub fn redact_advisor_text(value: &str) -> String {
     let mut redacted = aiden_shared::redaction::redact_credential_text(value, REDACTED);
-    if redacted.len() > ADVISOR_TEXT_MAX_CHARS {
-        redacted.truncate(redacted.floor_char_boundary(ADVISOR_TEXT_MAX_CHARS));
+    // The limit counts UTF-16 units, as main does, so other scripts keep as much as English.
+    let mut units = 0usize;
+    let cut = redacted.char_indices().find(|(_, ch)| {
+        units += ch.len_utf16();
+        units > ADVISOR_TEXT_MAX_CHARS
+    });
+    if let Some((at, _)) = cut {
+        redacted.truncate(at);
         redacted.push_str("\n[Text truncated before advisor transfer.]");
     }
     redacted
@@ -1981,5 +1987,19 @@ impl AdvisorRuntime {
             parameters,
         });
         Some(Arc::new(AdvisorExtension { system_prompt: prompt, tool }))
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::{ADVISOR_TEXT_MAX_CHARS, redact_advisor_text};
+
+    // main/services/advisor-context.ts:32 counts UTF-16 units.
+    #[test]
+    fn the_text_limit_counts_utf16_units() {
+        let fits = "\u{4e2d}".repeat(ADVISOR_TEXT_MAX_CHARS);
+        assert_eq!(redact_advisor_text(&fits), fits);
+        let long = redact_advisor_text(&format!("{fits}\u{4e2d}"));
+        assert_eq!(long, format!("{fits}\n[Text truncated before advisor transfer.]"));
     }
 }

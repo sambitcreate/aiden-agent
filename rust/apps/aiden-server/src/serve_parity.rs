@@ -2875,7 +2875,10 @@ pub mod mcp_and_oauth {
         validate_mcp_server_metadata,
     };
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
-    use aiden_shared::redaction::redact_diagnostic_text;
+    use aiden_shared::redaction::redact_untrusted_error;
+
+    /// The most text of a server's error that is redacted and kept; a reply may be 32 MiB.
+    const MAX_MCP_ERROR_TEXT_BYTES: usize = 64 * 1024;
 
     mod presets;
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
@@ -2930,7 +2933,7 @@ pub mod mcp_and_oauth {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "HTTP MCP server needs a url.".to_owned())?;
-                let parsed = url::Url::parse(raw_url).map_err(|_| format!("MCP url is not a valid URL: {raw_url}"))?;
+                let parsed = url::Url::parse(raw_url).map_err(|_| "MCP url is not a valid URL.".to_owned())?;
                 if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback_url(&parsed)) {
                     return Err("Remote MCP HTTP servers must use HTTPS.".to_owned());
                 }
@@ -3447,11 +3450,11 @@ pub mod mcp_and_oauth {
     }
 
     fn validate_oauth_endpoint(raw_url: &str, label: &str) -> Result<url::Url, String> {
-        let parsed = url::Url::parse(raw_url).map_err(|_| format!("Invalid OAuth {label} URL: {raw_url}"))?;
+        let parsed = url::Url::parse(raw_url).map_err(|_| format!("Invalid OAuth {label} URL."))?;
         if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_url(&parsed)) {
             Ok(parsed)
         } else {
-            Err(format!("OAuth {label} endpoint must use HTTPS: {raw_url}"))
+            Err(format!("OAuth {label} endpoint must use HTTPS."))
         }
     }
 
@@ -3953,13 +3956,16 @@ pub mod mcp_and_oauth {
                             return Err(format!(
                                 "MCP HTTP {method} failed with status {}: {}",
                                 resp.status,
-                                redact_diagnostic_text(&resp.text())
+                                redact_untrusted_error(&resp.text(), MAX_MCP_ERROR_TEXT_BYTES)
                             ));
                         }
                         let parsed: Value =
                             serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid MCP JSON-RPC: {e}"))?;
                         if let Some(err) = parsed.get("error") {
-                            return Err(redact_diagnostic_text(&format!("MCP protocol error: {err}")));
+                            return Err(redact_untrusted_error(
+                                &format!("MCP protocol error: {err}"),
+                                MAX_MCP_ERROR_TEXT_BYTES,
+                            ));
                         }
                         return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
                     }
@@ -4361,7 +4367,7 @@ pub mod mcp_and_oauth {
                         .ok_or_else(|| "HTTP server missing url.".to_owned())?
                         .to_owned();
                     if !is_mcp_loopback_service_url(Some(&url)) && !url.starts_with("https://") {
-                        return Err(format!("MCP HTTP server must use HTTPS: {url}"));
+                        return Err("MCP HTTP server must use HTTPS.".to_owned());
                     }
                     let headers: BTreeMap<String, String> = server
                         .get("headers")

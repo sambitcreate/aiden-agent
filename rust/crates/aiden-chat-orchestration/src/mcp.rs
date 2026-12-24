@@ -52,7 +52,7 @@ use aiden_mcp::mac_apps::{McpMacAppProbe as _, SystemMacAppProbe};
 use aiden_mcp::presets::McpPresetHost;
 use aiden_mcp::resources::{McpResourcePart, McpResourceTool};
 use aiden_mcp::rpc::{AbortSignal, CallOptions, McpClient, McpError, McpFuture};
-use aiden_mcp::secret_groups::{McpServerSecretScope, clear_mcp_server_registered_secrets};
+use aiden_mcp::secret_groups::{McpServerSecretScope, RetiredMcpServerSecrets};
 use aiden_mcp::selection::selected_mcp_servers;
 use aiden_mcp::server::McpServer;
 use aiden_mcp::status::{GenerationBoundConnectionAttempts, McpStatusView, inspect_initialized_mcp_status};
@@ -942,7 +942,8 @@ impl McpManager {
     /// window never waits for a local server to stop; the server's next connection does.
     pub fn disconnect(&self, server_id: &str) {
         drop(self.leases.invalidate(server_id));
-        clear_mcp_server_registered_secrets(server_id);
+        // Cleared once the connection has closed: a stopping server can still print its key.
+        let retired = RetiredMcpServerSecrets::of(server_id);
         self.recent_failures.clear(server_id);
         self.built.delete(server_id);
         lock(&self.snapshots).remove(server_id);
@@ -953,6 +954,7 @@ impl McpManager {
             self.run_on_runtime(|| {
                 self.closings.start(server_id, async move {
                     futures_util::future::join(clients.disconnect(&id), status_clients.disconnect(&id)).await;
+                    drop(retired);
                 })
             });
         }
@@ -962,7 +964,8 @@ impl McpManager {
     /// Disconnects a removed server and drops its per-id bookkeeping (`forget`).
     pub fn forget(&self, server_id: &str) {
         drop(self.leases.invalidate(server_id));
-        clear_mcp_server_registered_secrets(server_id);
+        // Cleared once the connection has closed: a stopping server can still print its key.
+        let retired = RetiredMcpServerSecrets::of(server_id);
         self.recent_failures.clear(server_id);
         self.built.delete(server_id);
         lock(&self.snapshots).remove(server_id);
@@ -971,6 +974,7 @@ impl McpManager {
                 futures_util::future::join(self.clients.forget(server_id), self.status_clients.forget(server_id)).await;
             });
         }
+        drop(retired);
         self.activity.forget(server_id);
         self.stop_idle_sweep_if_empty();
     }

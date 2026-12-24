@@ -72,6 +72,7 @@ use aiden_limits::usage_accounting::{
 };
 use aiden_limits::usage_store::{UsageRequestStatus, UsageStore};
 use aiden_pi_ai::{AssistantMessage, Message, Model, TranscriptContext};
+use aiden_shared::provider_failure::provider_error_log_label;
 use async_trait::async_trait;
 
 use crate::app::{UiEvent, UiSender};
@@ -342,7 +343,7 @@ impl AdvisorRuntimeDependencies for DesktopAdvisorDeps {
     }
 
     fn report_failure(&self, area: &str, error: &str) {
-        eprintln!("aiden: advisor {area} failed: {error}");
+        eprintln!("aiden: advisor {area} failed: {}", provider_error_log_label(error));
     }
 }
 

@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
-use aiden_shared::redaction::redact_url_credentials;
+use aiden_shared::redaction::redact_command_failure;
 use regex::Regex;
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
@@ -137,7 +137,7 @@ fn public_command_message(raw: &str, cwd: &Path) -> String {
     let without_ws = if cwd_str.is_empty() { raw.to_owned() } else { raw.replace(cwd_str.as_ref(), "the workspace") };
     let home = EnvSnapshot::capture(["HOME"]).get("HOME").map(str::to_owned).unwrap_or_default();
     let without_home = if home.is_empty() { without_ws } else { without_ws.replace(&home, "~") };
-    let cleaned = redact_url_credentials(&redact_absolute_paths(&without_home));
+    let cleaned = redact_command_failure(&redact_absolute_paths(&without_home));
     let mut out = String::with_capacity(cleaned.len());
     let mut prev_ctrl = false;
     for ch in cleaned.chars() {

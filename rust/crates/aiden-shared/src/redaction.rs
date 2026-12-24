@@ -6,8 +6,13 @@
 //! Order matters: private-key blocks, registered runtime secrets, keyed assignments,
 //! Authorization schemes, self-identifying vendor tokens, then URL credentials.
 //!
-//! The TS patterns use lookarounds. Here each one is a linear-time `regex` match plus an explicit
-//! boundary check, so untrusted text can never make a redaction backtrack.
+//! The TS patterns use lookarounds. Here each one is a linear-time `regex` match or a hand scan,
+//! and a token's left boundary is checked before its value is read, so untrusted text can never
+//! make a redaction backtrack or read the same run twice.
+//!
+//! It masks more than main in five places (`.orch/ELECTRON-DEFECTS.md`): a credential name after a
+//! prefix (`DB_PASSWORD=`, `X-Api-Key:`), the whole of a cookie or `Authorization` header, JSON
+//! inside a JSON string, a URL password with `@` or `/` in it, and signed-URL parameters.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
@@ -40,9 +45,6 @@ struct Patterns {
     keyed_prefix: Regex,
     leading_scheme: Regex,
     authorization_scheme: Regex,
-    google_oauth: Regex,
-    bare_token: Regex,
-    url_userinfo: Regex,
     url_secret_query: Regex,
     already_masked: Regex,
 }
@@ -55,40 +57,21 @@ fn patterns() -> &'static Patterns {
         // The tail of a cut-off block is still key material.
         unterminated_private_key: compact(r"(?i)-----BEGIN (?:[^-\n]+ )?PRIVATE KEY-----(?s:.*)\z"),
         keyed_prefix: compact(concat!(
-            r"(?i)(?:access[._ -]?token|api[._ -]?key|authorization",
+            r"(?i)(access[._ -]?token|api[._ -]?key|auth(?:orization)?[._ -]?token|authorization",
             r"|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)",
             r"|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url",
             r"|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password",
-            r"|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?",
-            r"|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)",
-            r#"[\s]*(?:["']?[\s]*:[\s]*|=[\s]*)"#,
+            r"|passphrase|private[._ -]?(?:key|token)|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?",
+            r"|session[._ -]?(?:id|key|secret|token)|set[._ -]?cookie|signing[._ -]?key|token)",
+            // A quote after the name may be escaped, once or more, in JSON inside a JSON string.
+            r#"[\s]*(?:(?:\\*["'])?[\s]*:[\s]*|=[\s]*)"#,
         )),
         leading_scheme: compact(r"(?i)^(Basic|Bearer)[\s]*[:=]?[\s]+"),
         authorization_scheme: compact(r"(?i)(Basic|Bearer)[\s]*[:=]?[\s]+([A-Za-z0-9._~+/=-]{4,})"),
-        google_oauth: compact(r"ya29\.[A-Za-z0-9._-]{4,}|1//[A-Za-z0-9._-]{20,}"),
-        bare_token: compact(concat!(
-            r"(?:AKIA|ASIA)[0-9A-Z]{16}",
-            r"|AIza[0-9A-Za-z_-]{20,}",
-            r"|SG\.[0-9A-Za-z_-]{12,}\.[0-9A-Za-z_-]{12,}",
-            r"|eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}",
-            r"|gh[pousr]_[0-9A-Za-z]{16,}",
-            r"|github_pat_[0-9A-Za-z_]{16,}",
-            r"|glpat-[0-9A-Za-z_-]{10,}",
-            r"|hf_[0-9A-Za-z]{10,}",
-            r"|npm_[0-9A-Za-z]{10,}",
-            r"|pypi-[0-9A-Za-z_-]{10,}",
-            r"|sk-[0-9A-Za-z_-]{8,}",
-            r"|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}",
-            r"|xox[baprs]-[0-9A-Za-z-]{8,}",
-            r"|ya29\.[0-9A-Za-z_-]{10,}",
-            r"|(?:r8_|gsk_|pplx-|csk-|nvapi-)[0-9A-Za-z_-]{16,}",
-            r"|tskey-(?:auth|api)-[0-9A-Za-z_-]{16,}",
-            r"|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}:[0-9A-Za-z_-]{16,}",
-        )),
-        url_userinfo: compact(r"(?i)([a-z][a-z0-9+.-]*://)([^/@\s]+)@"),
         url_secret_query: compact(concat!(
             r"(?i)([?&](?:access_token|auth|client_id|code|code_challenge|code_verifier|key|password",
-            r#"|private_token|signature|state|token)=)[^&\s"'<>]+"#,
+            r"|private_token|sig|signature|state|token|x-amz-(?:credential|security-token|signature)",
+            r#"|x-goog-(?:credential|signature))=)[^&\s"'<>]+"#,
         )),
         already_masked: compact(r#"(?i)^["']?(?:\*{3,}|\[(?:redacted|withheld|credential redacted)\])"#),
     });
@@ -441,6 +424,30 @@ fn quoted_value_end(text: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// The end of a quoted value whose quotes carry backslashes, as in JSON inside a JSON string.
+fn escaped_quoted_value_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let depth = bytes[start..].iter().take_while(|byte| **byte == b'\\').count();
+    let quote = *bytes.get(start + depth).filter(|byte| depth > 0 && matches!(byte, b'"' | b'\''))?;
+    let mut slashes = 0usize;
+    for (offset, &byte) in bytes[start + depth + 1..].iter().enumerate() {
+        let at = start + depth + 1 + offset;
+        if byte == b'\\' {
+            slashes += 1;
+            continue;
+        }
+        if byte == quote && slashes <= depth {
+            // Fewer backslashes close a string around this one, which stays readable.
+            return Some(if slashes == depth { at + 1 } else { at - slashes });
+        }
+        if matches!(byte, b'\n' | b'\r') {
+            return None;
+        }
+        slashes = 0;
+    }
+    None
+}
+
 /// The end of the value of a keyed assignment, or `None` when nothing follows the separator.
 fn keyed_value_end(text: &str, start: usize) -> Option<usize> {
     let rest = &text[start..];
@@ -461,22 +468,108 @@ fn keyed_value_end(text: &str, start: usize) -> Option<usize> {
             return Some(gap + 1);
         }
     }
-    if let Some(end) = quoted_value_end(text, start) {
+    if let Some(end) = quoted_value_end(text, start).or_else(|| escaped_quoted_value_end(text, start)) {
         return Some(end);
     }
     let end = bare_value_end(text, start);
     (end > start).then_some(end)
 }
 
+const AUTHORIZATION_SCHEMES: [&str; 12] = [
+    "apikey",
+    "api-key",
+    "aws4-hmac-sha256",
+    "digest",
+    "dpop",
+    "hawk",
+    "hmac",
+    "key",
+    "negotiate",
+    "ntlm",
+    "oauth",
+    "token",
+];
+
+/// The end of a cookie or `Authorization` header whose value is more than one word: every cookie
+/// pair, or what follows a scheme other than Basic and Bearer. `end` is where its first word ends.
+fn header_value_end(text: &str, name: std::ops::Range<usize>, value: usize, end: usize) -> usize {
+    let bytes = text.as_bytes();
+    let lower = text[name.clone()].to_ascii_lowercase();
+    let cookie = lower.ends_with("cookie");
+    if !cookie && lower != "authorization" || matches!(bytes[value], b'"' | b'\'' | b'\\') {
+        return end;
+    }
+    let first = &text[value..end];
+    // What an earlier pass masked stays, unless it left the other cookies.
+    if patterns().already_masked.is_match(&text[value..]) && !(cookie && bytes.get(end) == Some(&b';')) {
+        return end;
+    }
+    if !cookie
+        && ["basic", "bearer"]
+            .iter()
+            .any(|scheme| first.get(..scheme.len()).is_some_and(|head| head.eq_ignore_ascii_case(scheme)))
+    {
+        return end;
+    }
+    let header = text[name.end..value].contains(':');
+    if !header {
+        // `cookie=a=1; b=2 status=401` and `authorization=Token abc status=401`.
+        let mut end = end;
+        if !cookie {
+            let next = end + bytes[end..].iter().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
+            let known = AUTHORIZATION_SCHEMES.contains(&first.to_ascii_lowercase().as_str());
+            return if known && next > end { bare_value_end(text, next).max(end) } else { end };
+        }
+        while bytes.get(end) == Some(&b';') {
+            let next = end + 1 + bytes[end + 1..].iter().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
+            let pair = bare_value_end(text, next);
+            if !text[next..pair].contains('=') {
+                break;
+            }
+            end = pair;
+        }
+        return end;
+    }
+    let line = text[value..].find(['\n', '\r', '\u{2028}', '\u{2029}']).map_or(text.len(), |at| value + at);
+    // A header written as one quoted string ends at that quote.
+    let word = bytes[..name.start]
+        .iter()
+        .rev()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        .count();
+    let opening = name.start - word;
+    let Some(quote) = opening.checked_sub(1).map(|at| bytes[at]).filter(|byte| matches!(byte, b'"' | b'\'')) else {
+        return line.max(end);
+    };
+    let depth = bytes[..opening - 1].iter().rev().take_while(|byte| **byte == b'\\').count();
+    let mut slashes = 0usize;
+    for (at, &byte) in bytes.iter().enumerate().take(line).skip(value) {
+        if byte == b'\\' {
+            slashes += 1;
+            continue;
+        }
+        if byte == quote && slashes <= depth {
+            return at - slashes;
+        }
+        slashes = 0;
+    }
+    line.max(end)
+}
+
 fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
     let patterns = patterns();
-    let boundary = |before: Option<char>, _| !is_alnum(before) && !matches!(before, Some('_' | '-'));
+    // A prefix (`DB_`, `X-`, `--`) does not hide a name. A letter does: `mytoken` is one word.
+    let boundary = |before: Option<char>, _| !is_alnum(before);
     // A masked value (`****d974`) stays readable, and is stepped over whole.
     replace_checked(text, &patterns.keyed_prefix, boundary, |captures, value_start| {
         let end = keyed_value_end(text, value_start)?;
         let prefix = &captures[0];
+        let end = match captures.get(1) {
+            Some(name) => header_value_end(text, name.range(), value_start, end),
+            None => end,
+        };
         let value = &text[value_start..end];
-        if patterns.already_masked.is_match(value) {
+        if patterns.already_masked.is_match(value) && !value.contains(';') {
             return Some((end, format!("{prefix}{value}")));
         }
         let scheme = patterns.leading_scheme.captures(value).filter(|_| options.preserve_auth_scheme);
@@ -507,22 +600,213 @@ fn redact_authorization_schemes(text: &str, options: &RedactOptions<'_>) -> Stri
     )
 }
 
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+/// The end of the run of `class` bytes at `from`, when it has at least `min` of them.
+fn run_end(bytes: &[u8], from: usize, min: usize, class: impl Fn(u8) -> bool) -> Option<usize> {
+    let length = bytes.get(from..)?.iter().take_while(|byte| class(**byte)).count();
+    (length >= min).then_some(from + length)
+}
+
+/// Finds the shapes that need more than one run. It remembers the last run of word bytes, so a
+/// text full of beginnings (`eyJ-eyJ-…`) is still read once.
+#[derive(Default)]
+struct WordRuns {
+    last: std::ops::Range<usize>,
+}
+
+impl WordRuns {
+    fn end(&mut self, bytes: &[u8], from: usize, min: usize) -> Option<usize> {
+        if !(self.last.start <= from && from < self.last.end) {
+            self.last = from..run_end(bytes, from, 0, is_word)?;
+        }
+        (self.last.end >= from + min).then_some(self.last.end)
+    }
+
+    /// The end of the self-identifying token that starts at `at`.
+    fn token_end(&mut self, bytes: &[u8], at: usize) -> Option<usize> {
+        self.vendor_token_end(bytes, at).or_else(|| {
+            // A UUID, a colon and a secret.
+            let id = bytes.get(at..at + 37).filter(|id| id[36] == b':')?;
+            let shaped = id[..36].iter().enumerate().all(|(at, byte)| {
+                if matches!(at, 8 | 13 | 18 | 23) { *byte == b'-' } else { byte.is_ascii_hexdigit() }
+            });
+            if shaped { self.end(bytes, at + 37, 16) } else { None }
+        })
+    }
+
+    fn vendor_token_end(&mut self, bytes: &[u8], at: usize) -> Option<usize> {
+        let rest = &bytes[at..];
+        let after = |prefix: &str| rest.starts_with(prefix.as_bytes()).then_some(at + prefix.len());
+        let any = |prefixes: &[&str]| prefixes.iter().find_map(|prefix| after(prefix));
+        let alnum = |byte: u8| byte.is_ascii_alphanumeric();
+        match rest.first()? {
+            b'A' => {
+                if let Some(from) = any(&["AKIA", "ASIA"]) {
+                    let id = bytes.get(from..from + 16)?;
+                    let whole = id.iter().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+                        && !bytes.get(from + 16).copied().is_some_and(alnum);
+                    return whole.then_some(from + 16);
+                }
+                self.end(bytes, after("AIza")?, 20)
+            }
+            b'S' => {
+                let dot = self.end(bytes, after("SG.")?, 12).filter(|end| bytes.get(*end) == Some(&b'.'))?;
+                self.end(bytes, dot + 1, 12)
+            }
+            b'e' if rest.starts_with(b"eyJ") => {
+                let first = self.end(bytes, at + 3, 10).filter(|end| bytes.get(*end) == Some(&b'.'))?;
+                let second = self.end(bytes, first + 1, 10).filter(|end| bytes.get(*end) == Some(&b'.'))?;
+                self.end(bytes, second + 1, 10)
+            }
+            b'g' => {
+                if let Some(from) = any(&["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]) {
+                    return run_end(bytes, from, 16, alnum);
+                }
+                if let Some(from) = after("github_pat_") {
+                    return run_end(bytes, from, 16, |byte| alnum(byte) || byte == b'_');
+                }
+                if let Some(from) = after("glpat-") {
+                    return self.end(bytes, from, 10);
+                }
+                self.end(bytes, after("gsk_")?, 16)
+            }
+            b'h' => run_end(bytes, after("hf_")?, 10, alnum),
+            b'n' => match after("npm_") {
+                Some(from) => run_end(bytes, from, 10, alnum),
+                None => self.end(bytes, after("nvapi-")?, 16),
+            },
+            b'p' => match after("pypi-") {
+                Some(from) => self.end(bytes, from, 10),
+                None => self.end(bytes, after("pplx-")?, 16),
+            },
+            b's' | b'r' => {
+                if let Some(from) = after("sk-") {
+                    return self.end(bytes, from, 8);
+                }
+                if let Some(from) = after("r8_") {
+                    return self.end(bytes, from, 16);
+                }
+                run_end(bytes, any(&["sk_live_", "sk_test_", "rk_live_", "rk_test_"])?, 12, alnum)
+            }
+            b'x' => {
+                let from = any(&["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"])?;
+                run_end(bytes, from, 8, |byte| alnum(byte) || byte == b'-')
+            }
+            b'y' => self.end(bytes, after("ya29.")?, 10),
+            b'c' => self.end(bytes, after("csk-")?, 16),
+            b't' => self.end(bytes, any(&["tskey-auth-", "tskey-api-"])?, 16),
+            _ => None,
+        }
+    }
+}
+
+/// Replace every token that starts where no letter or digit precedes it. The left side is checked
+/// before the token is read: `xsk-xsk-…` costs one look per character, not one run per `sk-`.
+fn replace_tokens(text: &str, replacement: &str, mut token_end: impl FnMut(&[u8], usize) -> Option<usize>) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut at) = (0usize, 0usize);
+    while at < bytes.len() {
+        let open = bytes[at].is_ascii_alphanumeric() && !(at > 0 && bytes[at - 1].is_ascii_alphanumeric());
+        match open.then(|| token_end(bytes, at)).flatten() {
+            Some(end) => {
+                out.push_str(&text[copied..at]);
+                out.push_str(replacement);
+                copied = end;
+                at = end;
+            }
+            None => at += 1,
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// `ya29.…` access tokens and `1//…` refresh tokens.
+fn google_oauth_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let class = |byte: u8| is_word(byte) || byte == b'.';
+    if bytes[at..].starts_with(b"ya29.") {
+        return run_end(bytes, at + 5, 4, class);
+    }
+    bytes[at..].starts_with(b"1//").then(|| run_end(bytes, at + 3, 20, class)).flatten()
+}
+
 /// `redactBareCredentialTokens`: self-identifying credential shapes.
 pub fn redact_bare_credential_tokens(text: &str, replacement: &str) -> String {
-    let boundary = |before, after| !is_alnum(before) && !is_alnum(after);
-    replace_checked(text, &patterns().bare_token, boundary, |_, end| Some((end, replacement.to_owned())))
+    let mut runs = WordRuns::default();
+    replace_tokens(text, replacement, |bytes, at| runs.token_end(bytes, at))
+}
+
+/// Mask what stands before the host of every URL. The password may hold `@` and `/`, so the mask
+/// runs to the last `@` before white space, a quote, `<`, `>`, `?` or `#`.
+pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut search) = (0usize, 0usize);
+    // Where the current URL's text ends, and the last `@` in it.
+    let (mut span_end, mut last_at) = (0usize, None);
+    while let Some(found) = text[search..].find("://") {
+        let colon = search + found;
+        let start = colon + 3;
+        search = start;
+        let scheme = bytes[copied..colon]
+            .iter()
+            .rev()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
+            .any(u8::is_ascii_alphabetic);
+        if !scheme {
+            continue;
+        }
+        if start > span_end {
+            span_end = start;
+            last_at = None;
+            for (offset, ch) in text[start..].char_indices() {
+                if is_js_whitespace(ch) || matches!(ch, '"' | '\'' | '`' | '<' | '>' | '?' | '#') {
+                    break;
+                }
+                span_end = start + offset + ch.len_utf8();
+                if ch == '@' {
+                    last_at = Some(start + offset);
+                }
+            }
+        }
+        let authority = text[start..]
+            .char_indices()
+            .find(|(_, ch)| matches!(ch, '/' | '@') || is_js_whitespace(*ch))
+            .map(|(offset, ch)| (start + offset, ch));
+        let last = last_at.filter(|at| *at > start);
+        let end = match authority {
+            Some((at, '@')) if at > start => Some(last.unwrap_or(at).max(at)),
+            // `user:pa/ss@host`: what follows the colon is not a port.
+            Some((at, '/')) if at > start => {
+                let port = text[start..at].rsplit_once(':').map(|(_, port)| port);
+                let is_port = port.is_none_or(|port| port.bytes().all(|byte| byte.is_ascii_digit()));
+                last.filter(|_| !is_port && bytes[start] != b'[')
+            }
+            _ => None,
+        };
+        if let Some(end) = end {
+            out.push_str(&text[copied..start]);
+            out.push_str(placeholder);
+            copied = end;
+            search = end;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// `redactUrlCredentials(text, placeholder)`: mask URL userinfo and secret-bearing query values,
 /// keeping the URL shape.
 pub fn redact_url_credentials_with(text: &str, placeholder: &str) -> String {
-    let patterns = patterns();
-    let first = patterns
-        .url_userinfo
-        .replace_all(text, |captures: &regex::Captures<'_>| format!("{}{placeholder}@", &captures[1]));
-    patterns
+    patterns()
         .url_secret_query
-        .replace_all(&first, |captures: &regex::Captures<'_>| format!("{}{placeholder}", &captures[1]))
+        .replace_all(&mask_url_userinfo(text, placeholder), |captures: &regex::Captures<'_>| {
+            format!("{}{placeholder}", &captures[1])
+        })
         .into_owned()
 }
 
@@ -547,12 +831,7 @@ pub fn redact_text(text: &str, options: &RedactOptions<'_>) -> String {
     };
     let output = redact_keyed_assignments(&output, options);
     let output = redact_authorization_schemes(&output, options);
-    let output = replace_checked(
-        &output,
-        &patterns.google_oauth,
-        |before, _| !is_alnum(before),
-        |_, end| Some((end, options.placeholder.to_owned())),
-    );
+    let output = replace_tokens(&output, options.placeholder, google_oauth_end);
     let output = redact_bare_credential_tokens(&output, options.placeholder);
     if options.redact_urls {
         redact_url_credentials_with(&output, options.url_placeholder.unwrap_or(options.placeholder))
@@ -585,6 +864,20 @@ pub fn redact_diagnostic_text(text: &str) -> String {
     )
 }
 
+/// What Git or GitHub printed, for a person to read. Main masks URL credentials only; a token or
+/// registered secret that a hook or a remote printed gets the same `***`.
+pub fn redact_command_failure(text: &str) -> String {
+    redact_text(text, &RedactOptions { placeholder: "***", preserve_auth_scheme: true, ..RedactOptions::default() })
+}
+
+/// Text of an error that another program wrote: at most `max_bytes` of it, redacted before
+/// anything shortens it, with the first half of a registered secret at the cut masked too.
+pub fn redact_untrusted_error(text: &str, max_bytes: usize) -> String {
+    let kept = &text[..text.floor_char_boundary(max_bytes)];
+    let redacted = redact_diagnostic_text(kept);
+    if kept.len() == text.len() { redacted } else { redact_cut_secret(&redacted, "[redacted]") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,10 +898,155 @@ mod tests {
             ("Authorization: Bearer:, tail", "Authorization: [x], tail"),
             ("authorization: basic YWxpY2U6cHc=; tail", "authorization: [x]; tail"),
             ("cookie: ", "cookie: "),
-            ("mytoken=abc123 x-token=abc123", "mytoken=abc123 x-token=abc123"),
+            ("mytoken=abc123", "mytoken=abc123"),
             ("token=é漢字", "token=[x]"),
         ] {
             assert_eq!(redact_credential_tokens(input, "[x]"), expected, "{input}");
+        }
+    }
+
+    fn masked(input: &str) -> String {
+        redact_text(input, &RedactOptions { placeholder: "[x]", ..RedactOptions::default() })
+    }
+
+    // rust-only: main refuses a credential name after `_` or `-` (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn a_prefix_does_not_hide_a_credential_name() {
+        for (input, expected) in [
+            ("DB_PASSWORD=hunter2hunter", "DB_PASSWORD=[x]"),
+            ("ACME_API_KEY=q7Zp0xW3vN8mT2 next", "ACME_API_KEY=[x] next"),
+            ("STRIPE_WEBHOOK_SECRET=q7Zp0xW3", "STRIPE_WEBHOOK_SECRET=[x]"),
+            ("X-Api-Key: q7Zp0xW3vN8mT2", "X-Api-Key: [x]"),
+            ("run --token=q7Zp0xW3 --verbose", "run --token=[x] --verbose"),
+            ("session_token=q7Zp x_auth_token: q7Zp", "session_token=[x] x_auth_token: [x]"),
+            (
+                "SSH_PRIVATE_KEY=abc passphrase: def session-key=ghi",
+                "SSH_PRIVATE_KEY=[x] passphrase: [x] session-key=[x]",
+            ),
+        ] {
+            assert_eq!(masked(input), expected, "{input}");
+        }
+        for readable in [
+            "max_tokens=4096",
+            "\"max_tokens\": 4096",
+            "input_tokens: 12, output_tokens: 9",
+            "token_count=3",
+            "tokens: 5",
+        ] {
+            assert_eq!(masked(readable), readable);
+        }
+    }
+
+    // rust-only: main masks the first cookie and the scheme word only (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn a_header_with_several_words_is_masked_whole() {
+        for (input, expected) in [
+            ("Cookie: theme=dark; session=q7Zp0x\nHost: a", "Cookie: [x]\nHost: a"),
+            ("Set-Cookie: sid=q7Zp0x; Path=/; HttpOnly", "Set-Cookie: [x]"),
+            ("cookie: [x]; session=q7Zp0x", "cookie: [x]"),
+            ("Authorization: Token q7Zp0xW3\nHost: a", "Authorization: [x]\nHost: a"),
+            ("Proxy-Authorization: ApiKey q7Zp0xW3", "Proxy-Authorization: [x]"),
+            ("Authorization: Digest username=\"bob\", response=\"q7Zp\"\nok", "Authorization: [x]\nok"),
+            ("Authorization: AWS4-HMAC-SHA256 Credential=AK/2026, Signature=q7Zp", "Authorization: [x]"),
+            (
+                "curl -H 'Authorization: Token q7Zp0xW3' https://a.example/",
+                "curl -H 'Authorization: [x]' https://a.example/",
+            ),
+            (r#"{"log":"Cookie: a=1; b=q7Zp","status":401}"#, r#"{"log":"Cookie: [x]","status":401}"#),
+            (r#"{"m":"{\"h\":\"Cookie: a=1; b=q7Zp\"}"}"#, r#"{"m":"{\"h\":\"Cookie: [x]\"}"}"#),
+            ("authorization=Token q7Zp0xW3 status=401", "authorization=[x] status=401"),
+            ("cookie=a=1; b=q7Zp status=401", "cookie=[x] status=401"),
+            ("Authorization: Bearer q7Zp0xW3 was refused", "Authorization: [x] was refused"),
+        ] {
+            assert_eq!(masked(input), expected, "{input}");
+        }
+        assert_eq!(redact_model_text("Authorization: Token q7Zp0xW3"), "Authorization: [REDACTED]");
+    }
+
+    // rust-only: main reads a plain quote after the name only (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn a_credential_in_json_inside_a_json_string_is_masked() {
+        let secret = "q7Zp0 xW3\"vN8";
+        let mut body = serde_json::json!({ "password": secret, "user": "bob" }).to_string();
+        for level in 0..3 {
+            let shown = masked(&body);
+            assert!(!shown.contains("q7Zp0") && !shown.contains("vN8"), "level {level}: {shown}");
+            assert!(shown.contains("bob"), "level {level}: {shown}");
+            body = serde_json::json!({ "body": body }).to_string();
+        }
+        assert_eq!(masked(r#"{"b":"{\"token\":\"open"}"#), r#"{"b":"{\"token\":[x]"}"#);
+    }
+
+    // rust-only: main stops at the first `@` or `/` (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn a_url_password_with_reserved_characters_is_masked_whole() {
+        for (input, expected) in [
+            ("https://app:p@ssw0rd@db/x", "https://***@db/x"),
+            ("postgres://app:p@ss/w0rd@db:5432/x", "postgres://***@db:5432/x"),
+            ("postgres://app:pa/ss@db:5432/x", "postgres://***@db:5432/x"),
+            (
+                "see https://unpkg.com/@scope/pkg@1.2 and https://h:8080/@a",
+                "see https://unpkg.com/@scope/pkg@1.2 and https://h:8080/@a",
+            ),
+            ("(https://a:b@h/x) \"https://c:d@h/y\" me@h", "(https://***@h/x) \"https://***@h/y\" me@h"),
+            ("https://b/o?sv=1&sig=q7Zp0x", "https://b/o?sv=1&sig=***"),
+            (
+                "https://s3/x?X-Amz-Credential=AK&X-Amz-Signature=q7Zp&X-Amz-Security-Token=t&page=2",
+                "https://s3/x?X-Amz-Credential=***&X-Amz-Signature=***&X-Amz-Security-Token=***&page=2",
+            ),
+            ("https://g/x?X-Goog-Signature=q7Zp", "https://g/x?X-Goog-Signature=***"),
+            ("http://[::1]:80/a@b", "http://[::1]:80/a@b"),
+        ] {
+            assert_eq!(redact_url_credentials(input), expected, "{input}");
+        }
+    }
+
+    // rust-only: every vendor shape, against the letters around it.
+    #[test]
+    fn a_token_needs_a_left_boundary_and_its_full_length() {
+        let id = "0123abcd-0123-0123-0123-0123456789ab";
+        for token in [
+            "AKIAABCDEFGHIJKLMNOP".to_owned(),
+            "SG.abcdefghijkl.abcdefghijkl".to_owned(),
+            "csk-abcdefghijklmnop".to_owned(),
+            "tskey-auth-abcdefghijklmnop".to_owned(),
+            "rk_live_abcdefghijkl".to_owned(),
+            "nvapi-abcdefghijklmnop".to_owned(),
+            format!("{id}:abcdefghijklmnop"),
+            format!("{}:abcdefghijklmnop", id.to_uppercase()),
+        ] {
+            assert_eq!(redact_bare_credential_tokens(&format!("é{token}. _{token}"), "[x]"), "é[x]. _[x]", "{token}");
+            let inside = format!("x{token}");
+            assert_eq!(redact_bare_credential_tokens(&inside, "[x]"), inside);
+        }
+        for short in ["AKIAABCDEFGHIJKLMNOPQ", "SG.abcdefghijkl.abc", "eyJabcdefghijkl.abc", "csk-abc"] {
+            assert_eq!(redact_bare_credential_tokens(short, "[x]"), short);
+        }
+    }
+
+    // rust-only: a hostile connector's body must not cost time that grows with its square. At four
+    // steps per doubling these took far longer than the harness allows a test to run.
+    #[test]
+    fn hostile_text_is_redacted_in_linear_time() {
+        for unit in [
+            "xsk-",
+            "xya29.",
+            "-eyJ",
+            "-eyJabcdefghij.",
+            "xAIza-",
+            "SG.-",
+            "x://a:b/",
+            "://a@",
+            "xtoken=",
+            "-token:\\\"",
+            "token \\\\",
+            "Cookie:'",
+            "bearer ",
+            "a&b",
+            "-----BEGIN PRIVATE KEY",
+        ] {
+            let text = unit.repeat((1 << 20) / unit.len());
+            assert!(!masked(&text).is_empty());
         }
     }
 }

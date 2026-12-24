@@ -24,7 +24,19 @@ use crate::app::{App, AppEvent, UiEvent};
 const CLONE_OWNER_MARKER: &str = intake_core::CLONE_OWNER_MARKER;
 const CLONE_STAGING_REPO: &str = intake_core::CLONE_STAGING_REPO;
 /// `DEFAULT_TIMEOUT_MS` (`git-clone-runner.ts`): one hour.
+/// Git's own lines are far shorter; the rest of a longer one is dropped, not kept in memory.
+const MAX_CLONE_LINE_BYTES: usize = 64 * 1024;
 const CLONE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Keep the end of what Git printed, cut between characters.
+fn push_clone_error_line(tail: &mut String, line: &str) {
+    tail.push_str(line);
+    tail.push('\n');
+    if tail.len() > 8192 {
+        let cut = tail.ceil_char_boundary(tail.len() - 4096);
+        tail.drain(..cut);
+    }
+}
 
 /// Tracks in-flight repository clones for cancellation and destination locking.
 #[derive(Default)]
@@ -472,14 +484,9 @@ fn run_staged_clone(
                                 }));
                             }
                             let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
-                            t.push_str(&line);
-                            t.push('\n');
-                            if t.len() > 8192 {
-                                let keep = t.len() - 4096;
-                                t.drain(..keep);
-                            }
+                            push_clone_error_line(&mut t, &line);
                         }
-                    } else {
+                    } else if buf.len() < MAX_CLONE_LINE_BYTES {
                         buf.push(b);
                     }
                 }
@@ -735,5 +742,15 @@ mod tests {
         assert!(finished, "local file:// clone did not complete in time");
         assert!(Path::new(&destination).join("README.md").is_file());
         assert!(app.workspaces.iter().any(|w| w.name == "seed-repo"));
+    }
+
+    // rust-only: a cut inside a character once ended the reader, and Git with it.
+    #[test]
+    fn the_kept_end_of_git_output_is_cut_between_characters() {
+        let mut tail = String::new();
+        for _ in 0..400 {
+            push_clone_error_line(&mut tail, "remote: \u{043e}\u{0448}\u{0438}\u{0431}\u{043a}\u{0430} \u{4e2d}");
+        }
+        assert!(tail.len() <= 8192 && tail.ends_with("\u{4e2d}\n"));
     }
 }

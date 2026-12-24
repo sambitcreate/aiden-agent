@@ -5,7 +5,7 @@
 //! disposable connection (Settings test, Bot catalog, child agent) opens its own scope, so it never
 //! replaces or removes what a live connection registered.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -313,12 +313,15 @@ pub fn extract_server_secrets(server: &McpServer) -> Vec<String> {
     values
 }
 
-/// The groups each server id owns, so a disconnect clears all of them.
-static GROUPS: LazyLock<Mutex<BTreeMap<String, BTreeSet<String>>>> = LazyLock::new(Mutex::default);
+/// The groups each server id owns and when each was last registered, so a disconnect clears what
+/// it closes and nothing a new connection registered since.
+static GROUPS: LazyLock<Mutex<BTreeMap<String, BTreeMap<String, u64>>>> = LazyLock::new(Mutex::default);
 
 fn track(server_id: &str, group: &str) {
     let mut groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
-    groups.entry(server_id.to_owned()).or_default().insert(group.to_owned());
+    static REGISTRATION: AtomicU64 = AtomicU64::new(1);
+    let registration = REGISTRATION.fetch_add(1, Ordering::Relaxed);
+    groups.entry(server_id.to_owned()).or_default().insert(group.to_owned(), registration);
 }
 
 /// `registerLiveMcpServerSecrets`: replace what the live connection of this server registered.
@@ -338,9 +341,39 @@ pub fn replace_mcp_server_oauth_secrets(server_id: &str, tokens: &Value) {
 
 /// `clearMcpServerRegisteredSecrets`: drop the live, sign-in and scoped groups of a server.
 pub fn clear_mcp_server_registered_secrets(server_id: &str) {
-    let groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner).remove(server_id);
-    for group in groups.into_iter().flatten() {
-        clear_secret_group(&group);
+    drop(RetiredMcpServerSecrets::of(server_id));
+}
+
+/// The secrets a connection that is closing registered. They stay hidden until this is dropped,
+/// because a server can still print or answer with them while it stops (main clears them first).
+/// What a new connection registers in the meantime stays.
+#[derive(Debug)]
+pub struct RetiredMcpServerSecrets {
+    server_id: String,
+    groups: BTreeMap<String, u64>,
+}
+
+impl RetiredMcpServerSecrets {
+    /// Everything registered for this server up to now.
+    pub fn of(server_id: &str) -> Self {
+        let groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner).get(server_id).cloned();
+        Self { server_id: server_id.to_owned(), groups: groups.unwrap_or_default() }
+    }
+}
+
+impl Drop for RetiredMcpServerSecrets {
+    fn drop(&mut self) {
+        let mut groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(owned) = groups.get_mut(&self.server_id) else { return };
+        for (group, registration) in &self.groups {
+            if owned.get(group) == Some(registration) {
+                owned.remove(group);
+                clear_secret_group(group);
+            }
+        }
+        if owned.is_empty() {
+            groups.remove(&self.server_id);
+        }
     }
 }
 
@@ -396,5 +429,34 @@ impl Drop for McpServerSecretScope {
                 groups.remove(&self.server_id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aiden_shared::redaction::redact_diagnostic_text;
+
+    use super::*;
+
+    // rust-only: main clears the group before the server has stopped.
+    #[test]
+    fn secrets_stay_hidden_until_the_connection_has_closed() {
+        let server_id = "retired-secrets-test";
+        let tokens =
+            |value: &str| aiden_json::parse(&format!(r#"{{"access_token":"{value}"}}"#)).unwrap_or(Value::Null);
+        replace_mcp_server_oauth_secrets(server_id, &tokens("q7Zp0xW3vN8mT2"));
+        let retired = RetiredMcpServerSecrets::of(server_id);
+        assert_eq!(redact_diagnostic_text("bye q7Zp0xW3vN8mT2"), "bye [redacted]");
+        drop(retired);
+        assert_eq!(redact_diagnostic_text("bye q7Zp0xW3vN8mT2"), "bye q7Zp0xW3vN8mT2");
+
+        // A connection that opened in the meantime keeps what it registered.
+        replace_mcp_server_oauth_secrets(server_id, &tokens("q7Zp0xW3vN8mT2"));
+        let retired = RetiredMcpServerSecrets::of(server_id);
+        replace_mcp_server_oauth_secrets(server_id, &tokens("k4Rt9yB6cL1sH5"));
+        drop(retired);
+        assert_eq!(redact_diagnostic_text("hi k4Rt9yB6cL1sH5"), "hi [redacted]");
+        clear_mcp_server_registered_secrets(server_id);
+        assert_eq!(redact_diagnostic_text("hi k4Rt9yB6cL1sH5"), "hi k4Rt9yB6cL1sH5");
     }
 }

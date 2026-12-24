@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use aiden_json::Value;
-use aiden_subagents::safe_text::{normalize_subagent_model_text, sanitize_subagent_text};
+use aiden_subagents::safe_text::{normalize_subagent_model_text, sanitize_subagent_text_and_paths};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -100,34 +100,6 @@ fn collapse_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Redact secrets and absolute local filesystem paths while preserving relative paths and prose.
-pub(crate) fn sanitize_subagent_text_with_paths(value: &str) -> String {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    static RE_FILE_URL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)\bfile://[^\s\r\n)\]}"'`<>;,]+"#).unwrap_or_else(|_| unreachable!()));
-    static RE_POSIX_ABS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r#"(?P<p>^|[\s(\["'`=,;:])/(?:Users|home|etc|var|tmp|opt|usr|bin|sbin|Applications|Library|System|Volumes|root|srv|mnt|proc|dev|run)(?:/[^\s\r\n)\]}"'`<>;,]*)?"#,
-        )
-        .unwrap_or_else(|_| unreachable!())
-    });
-    static RE_WIN_ABS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)(?P<p>^|[\s(\["'`=,;:])[A-Z]:\\[^\s\r\n)\]}"'`<>;,]+"#).unwrap_or_else(|_| unreachable!())
-    });
-    static RE_UNC_ABS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?P<p>^|[\s(\["'`=,;:])\\\\[^\s\r\n)\]}"'`<>;,]+"#).unwrap_or_else(|_| unreachable!())
-    });
-
-    let s = sanitize_subagent_text(value);
-    let s = RE_FILE_URL.replace_all(&s, "[REDACTED ABSOLUTE PATH]");
-    let s = RE_POSIX_ABS.replace_all(&s, "${p}[REDACTED ABSOLUTE PATH]");
-    let s = RE_WIN_ABS.replace_all(&s, "${p}[REDACTED ABSOLUTE PATH]");
-    let s = RE_UNC_ABS.replace_all(&s, "${p}[REDACTED ABSOLUTE PATH]");
-    s.into_owned()
-}
-
 /// `sanitizeLspDiagnosticText`.
 pub fn sanitize_lsp_diagnostic_text(value: &str, max_chars: usize) -> String {
     if value.is_empty() {
@@ -143,7 +115,7 @@ pub fn sanitize_lsp_diagnostic_text(value: &str, max_chars: usize) -> String {
     if cleaned.trim().is_empty() {
         return String::new();
     }
-    let safe_raw = sanitize_subagent_text_with_paths(&cleaned);
+    let safe_raw = sanitize_subagent_text_and_paths(&cleaned);
     let no_ctrl: String = safe_raw
         .chars()
         .filter(|&c| !is_disallowed_control_or_bidi(c))

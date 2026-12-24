@@ -73,6 +73,16 @@ pub struct McpError {
     cause: Option<Arc<McpError>>,
 }
 
+/// The most text of a server's error a message keeps. Main keeps all of it, up to the reply limit.
+const MAX_ERROR_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// Every message is redacted where it is made: a server may repeat the key it refused, and the
+/// text goes to Settings, the model and the saved chat (main passes it on as it is; see
+/// `.orch/ELECTRON-DEFECTS.md`).
+fn safe_message(message: impl Into<String>) -> String {
+    aiden_shared::redaction::redact_untrusted_error(&message.into(), MAX_ERROR_MESSAGE_BYTES)
+}
+
 impl std::fmt::Display for McpError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.message)
@@ -84,7 +94,7 @@ impl std::error::Error for McpError {}
 impl McpError {
     fn new(message: impl Into<String>, class: &'static str, kind: McpErrorKind) -> Self {
         Self {
-            message: message.into(),
+            message: safe_message(message),
             class,
             kind,
             code: None,
@@ -253,7 +263,7 @@ impl McpError {
 
     /// The same error with a different display message.
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
-        self.message = message.into();
+        self.message = safe_message(message);
         self
     }
 
@@ -1279,5 +1289,17 @@ mod tests {
         .unwrap();
         let err_without_data = req_without_data.await.unwrap().unwrap_err();
         assert!(!err_without_data.has_data());
+    }
+
+    // rust-only: main passes the server's text on as it is.
+    #[test]
+    fn an_error_message_hides_a_registered_key_and_is_bounded() {
+        let group = "test:rpc-error";
+        aiden_shared::redaction::register_secret_values(group, ["w2Jd8nQ5fX0pU7"]);
+        assert_eq!(McpError::protocol(-32000, "bad key w2Jd8nQ5fX0pU7").message(), "bad key [redacted]");
+        assert_eq!(McpError::closed().with_message("bad key w2Jd8nQ5fX0pU7").message(), "bad key [redacted]");
+        let long = McpError::io(format!("{}w2Jd8nQ5fX0pU7", " ".repeat(super::MAX_ERROR_MESSAGE_BYTES - 8)));
+        assert!(!long.message().contains("w2Jd"));
+        aiden_shared::redaction::clear_secret_group(group);
     }
 }

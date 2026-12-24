@@ -9,6 +9,7 @@ description = "Live voice runtime: Gemini Live protocol, SDK contract, service, 
 [dependencies]
 aiden-core.workspace = true
 aiden-json.workspace = true
+aiden-shared.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

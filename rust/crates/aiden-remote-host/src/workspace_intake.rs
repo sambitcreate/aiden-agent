@@ -16,7 +16,7 @@ use std::time::Duration;
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_json::{Object, Value};
 use aiden_remote_proto::ErrorCode;
-use aiden_shared::redaction::redact_url_credentials;
+use aiden_shared::redaction::redact_command_failure;
 
 use crate::error::{HostError, HostResult};
 use crate::peer_project_file_io::{assert_peer_project_root, capture_peer_project_root, create_peer_project_file};
@@ -335,7 +335,7 @@ pub fn clone_failure_detail(stderr_tail: &str, home: &str) -> Option<String> {
     let last =
         stderr_tail.split(['\r', '\n']).map(str::trim).rfind(|line| !line.is_empty() && !is_progress_pct_line(line))?;
     let without_home = if !home.is_empty() { last.replace(home, "~") } else { last.to_owned() };
-    let redacted = redact_url_credentials(&without_home);
+    let redacted = redact_command_failure(&without_home);
     Some(redacted.chars().take(300).collect())
 }
 

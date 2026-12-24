@@ -1,5 +1,6 @@
 //! `redactUrlCredentials` (`main/shared/redaction.ts`) and `publicGitMessage` (`git.ts`).
 
+use aiden_shared::redaction::redact_command_failure;
 pub use aiden_shared::redaction::redact_url_credentials;
 
 /// The default failure message.
@@ -19,7 +20,8 @@ fn truncate_utf16(text: &str, max_units: usize) -> String {
 }
 
 /// `publicGitMessage`: no NULs, the workspace and home folder named instead of shown, URL
-/// credentials masked, at most 1,200 UTF-16 units.
+/// credentials masked, at most 1,200 UTF-16 units. Unlike main, a token or registered secret that
+/// a hook or a remote printed is masked too, with the same `***`.
 pub fn public_git_message(value: &str, cwd: &str, home: Option<&str>) -> String {
     let raw = if value.is_empty() { DEFAULT_FAILURE.to_owned() } else { value.replace('\0', "") };
     let raw = raw.trim();
@@ -28,7 +30,7 @@ pub fn public_git_message(value: &str, cwd: &str, home: Option<&str>) -> String 
         Some(home) if !home.is_empty() => without_workspace.replace(home, "~"),
         _ => without_workspace,
     };
-    let redacted = redact_url_credentials(&without_home);
+    let redacted = redact_command_failure(&without_home);
     let message = if redacted.is_empty() { DEFAULT_FAILURE.to_owned() } else { redacted };
     truncate_utf16(&message, 1_200)
 }
@@ -51,5 +53,14 @@ mod tests {
             "fatal: the workspace is broken in ~"
         );
         assert_eq!(public_git_message("", "/w", None), DEFAULT_FAILURE);
+    }
+
+    // rust-only: main masks URLs only.
+    #[test]
+    fn a_token_a_hook_printed_is_masked() {
+        assert_eq!(
+            public_git_message("remote: bad ghp_madeupmadeupmadeup12 for https://u:p@ss@host/x", "", None),
+            "remote: bad *** for https://***@host/x"
+        );
     }
 }

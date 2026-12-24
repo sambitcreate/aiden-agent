@@ -209,6 +209,7 @@ use aiden_generation_core::contracts::UsageOwner;
 use aiden_limits::spending_core::SpendingOwner;
 use aiden_mcp::identity::McpAgentTool;
 use aiden_schedule::tz::system_timezone;
+use aiden_shared::provider_failure::provider_error_log_label;
 use aiden_skills::WorkspacePermission;
 use aiden_skills::core::SkillSource;
 use aiden_skills::discovery::parse_skill_md;
@@ -2658,7 +2659,10 @@ impl DesktopBotServices {
             }),
             reserve_tokens: None,
             on_error: Some(Arc::new(|bot_id, error| {
-                eprintln!("aiden-desktop: Bot {bot_id} compaction memory step failed: {error}");
+                eprintln!(
+                    "aiden-desktop: Bot {bot_id} compaction memory step failed: {}",
+                    provider_error_log_label(&error.to_string())
+                );
             })),
             flush_timeout_ms: None,
             now_ms: Some(Arc::new(move || clock_for_compact.now_ms())),
@@ -2687,7 +2691,10 @@ impl DesktopBotServices {
                 admit_memory_work(&admit_ctx_review, bot_id).map_err(|error| BotMemoryError::Store(error.to_string()))
             }),
             on_error: Some(Arc::new(|bot_id, error| {
-                eprintln!("aiden-desktop: Bot {bot_id} memory review failed: {error}");
+                eprintln!(
+                    "aiden-desktop: Bot {bot_id} memory review failed: {}",
+                    provider_error_log_label(&error.to_string())
+                );
             })),
             extras: Some({
                 let learning = Arc::clone(&learning);

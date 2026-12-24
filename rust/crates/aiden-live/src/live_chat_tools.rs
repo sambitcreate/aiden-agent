@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use fancy_regex::Regex as FancyRegex;
+use aiden_shared::redaction::redact_bare_credential_tokens;
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use regex::Regex;
 
@@ -204,63 +204,75 @@ fn utf16_head(text: &str, max_units: usize) -> String {
 // ---------------------------------------------------------------------------
 // redaction
 
-static SECRET_KEY_PART: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(
+fn pattern(source: &str) -> Regex {
+    Regex::new(source).unwrap_or_else(|e| panic!("invalid secret pattern: {e}"))
+}
+
+static SECRET_KEY_PART: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
         r"(?i)(?:^|[_.-])(?:PASSWORD|PASSWD|PASS|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CLIENT_?SECRET|CREDENTIALS?)(?:$|[_.-])",
     )
-    .unwrap_or_else(|e| panic!("invalid secret key pattern: {e}"))
 });
-static ASSIGNMENT: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(r"(?m)^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]{0,80})(\s*[=:]\s*)(.+)$")
-        .unwrap_or_else(|e| panic!("invalid assignment pattern: {e}"))
-});
-static INLINE_ASSIGNMENT: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(r#"(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]{0,80})(\s*=\s*)("[^"\n]*"|'[^'\n]*'|[^\s"']+)"#)
-        .unwrap_or_else(|e| panic!("invalid inline assignment pattern: {e}"))
-});
-static INLINE_COLON_ASSIGNMENT: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(r"(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]{0,80})(\s*:\s*)([^\n]+)")
-        .unwrap_or_else(|e| panic!("invalid inline colon pattern: {e}"))
-});
-static PEM_BLOCK: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(r"(?s)-----BEGIN [A-Z0-9 ]*KEY-----.*?(?:-----END [A-Z0-9 ]*KEY-----|$)")
-        .unwrap_or_else(|e| panic!("invalid pem pattern: {e}"))
-});
-static BARE_CREDENTIAL_TOKEN: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(
-        r"(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|SG\.[0-9A-Za-z_-]{12,}\.[0-9A-Za-z_-]{12,}|eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}|gh[pousr]_[0-9A-Za-z]{16,}|github_pat_[0-9A-Za-z_]{16,}|glpat-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z]{10,}|npm_[0-9A-Za-z]{10,}|pypi-[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{8,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}|xox[baprs]-[0-9A-Za-z-]{8,}|ya29\.[0-9A-Za-z_-]{10,}|(?:r8_|gsk_|pplx-|csk-|nvapi-)[0-9A-Za-z_-]{16,}|tskey-(?:auth|api)-[0-9A-Za-z_-]{16,}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}:[0-9A-Za-z_-]{16,})(?![A-Za-z0-9])",
-    )
-    .unwrap_or_else(|e| panic!("invalid bare token pattern: {e}"))
-});
+static ASSIGNMENT: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?m)^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_.-]{0,80})(\s*[=:]\s*)(.+)$"));
+static INLINE_NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"([A-Za-z_][A-Za-z0-9_.-]{0,80})\s*([=:])\s*"));
+static PEM_BLOCK: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?s)-----BEGIN [A-Z0-9 ]*KEY-----.*?(?:-----END [A-Z0-9 ]*KEY-----|$)"));
 
 const REDACTED: &str = "[hidden]";
 
-fn key_is_secret(key: &str) -> bool {
-    SECRET_KEY_PART.is_match(key).unwrap_or(false)
+/// The end of what is assigned at `start`: after `:` the rest of the line, after `=` one word or
+/// one quoted text.
+fn assigned_end(text: &str, start: usize, colon: bool) -> usize {
+    let rest = &text[start..];
+    let line = rest.find('\n').unwrap_or(rest.len());
+    let quoted = rest.chars().next().filter(|first| !colon && matches!(first, '"' | '\''));
+    start
+        + match quoted {
+            Some(quote) => rest[1..line].find(quote).map_or(1, |close| close + 2),
+            None if colon => line,
+            None => rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).unwrap_or(rest.len()),
+        }
 }
 
-/// Hides credential-shaped tokens, secret assignments, and PEM key blocks.
+/// Hide what follows every secret name in the middle of a line. A plain name hides nothing and
+/// the search goes on right behind it, so `Note: password: x` and `a=1&token=x` are found.
+fn hide_inline_assignments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut search) = (0usize, 0usize);
+    while let Some(found) = INLINE_NAME.captures_at(text, search) {
+        let (Some(whole), Some(name), Some(sign)) = (found.get(0), found.get(1), found.get(2)) else { break };
+        // A name that starts inside a longer word is not a name; look again behind the word.
+        let inside =
+            text[..name.start()].ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+        search = if inside { name.start() + 1 } else { whole.end() };
+        if inside || !SECRET_KEY_PART.is_match(name.as_str()) || text[whole.end()..].starts_with(REDACTED) {
+            continue;
+        }
+        let end = assigned_end(text, whole.end(), sign.as_str() == ":");
+        if end > whole.end() {
+            out.push_str(&text[copied..whole.end()]);
+            out.push_str(REDACTED);
+            copied = end;
+            search = end;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Hides credential-shaped tokens, secret assignments, and PEM key blocks. Every step is linear:
+/// a chat message has no length limit here.
 pub fn redact_live_chat_secrets(text: &str) -> String {
     let without_keys = PEM_BLOCK.replace_all(text, "[hidden key]");
-    let without_assignments = ASSIGNMENT
-        .replace_all(&without_keys, |caps: &fancy_regex::Captures<'_, str>| {
-            let whole = caps.get(0).map(|m| m.as_str()).unwrap_or_default().to_owned();
-            let lead = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-            let key = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-            let separator = caps.get(3).map(|m| m.as_str()).unwrap_or_default();
-            if key_is_secret(key) { format!("{lead}{key}{separator}{REDACTED}") } else { whole }
-        })
-        .into_owned();
-    let hide = |caps: &fancy_regex::Captures<'_, str>| {
-        let whole = caps.get(0).map(|m| m.as_str()).unwrap_or_default().to_owned();
-        let key = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-        let separator = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-        let value = caps.get(3).map(|m| m.as_str()).unwrap_or_default();
-        if key_is_secret(key) && value != REDACTED { format!("{key}{separator}{REDACTED}") } else { whole }
-    };
-    let without_inline = INLINE_ASSIGNMENT.replace_all(&without_assignments, hide);
-    let without_colon = INLINE_COLON_ASSIGNMENT.replace_all(&without_inline, hide);
-    BARE_CREDENTIAL_TOKEN.replace_all(&without_colon, REDACTED).into_owned()
+    let without_assignments = ASSIGNMENT.replace_all(&without_keys, |caps: &regex::Captures<'_>| {
+        if SECRET_KEY_PART.is_match(&caps[2]) {
+            format!("{}{}{}{REDACTED}", &caps[1], &caps[2], &caps[3])
+        } else {
+            caps[0].to_owned()
+        }
+    });
+    redact_bare_credential_tokens(&hide_inline_assignments(&without_assignments), REDACTED)
 }
 
 fn one_line(text: &str) -> String {
@@ -708,4 +720,26 @@ fn _candidate_map(chats: &[LiveChatCandidate]) -> HashMap<String, usize> {
 #[allow(dead_code, reason = "kept tiny")]
 fn _nfc(text: &str) -> String {
     ComposingNormalizerBorrowed::new_nfc().normalize(text).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_live_chat_secrets;
+
+    // rust-only: a backtracking limit once stopped the redactor, or panicked, on a long message.
+    #[test]
+    fn a_long_message_is_redacted_to_its_end() {
+        for filler in ["word_word-word.word ", "a.b-c_d", "name : value, ", "xsk-"] {
+            let text = format!("{} DB_PASSWORD=made-up-horse-9", filler.repeat(1_200_000 / filler.len()));
+            assert!(!redact_live_chat_secrets(&text).contains("made-up-horse-9"), "after {filler:?}");
+        }
+    }
+
+    // rust-only: a plain name in front does not use up the text a secret name needs.
+    #[test]
+    fn a_secret_name_behind_a_plain_one_is_hidden() {
+        assert_eq!(redact_live_chat_secrets("see note: my api_key: made up"), "see note: my api_key: [hidden]");
+        assert_eq!(redact_live_chat_secrets("run a=1 token='x y' b=2"), "run a=1 token=[hidden] b=2");
+        assert_eq!(redact_live_chat_secrets("monkey=1 compass: north"), "monkey=1 compass: north");
+    }
 }
