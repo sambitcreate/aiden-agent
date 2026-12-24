@@ -259,7 +259,7 @@ The Rust app follows this page except where its own parts replace Electron's:
   desktop was asked for. If the session ends during a dictation, Aiden cancels it.
 - **Clipboard for dictation.** Aiden writes the transcript with `wl-copy`, `xclip` or
   `xsel` when one is installed, else to the clipboard itself. When neither takes it, Aiden
-  sends no paste keys and says so; the transcript stays in History.
+  sends no paste keys and says so. History, when it is on, keeps the transcript.
 - **Bots that can't start.** When something other than the keyring stops the Bots from
   starting, **Try again** in their list starts them again without a restart.
 

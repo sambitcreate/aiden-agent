@@ -252,15 +252,15 @@ fn page_headers_clear_the_main_menu_button_on_tiling_window_managers() {
         if !app.state().shell.split.state().collapsed {
             app.click_key(TOGGLE_KEY);
         }
-        let collapsed = |a: &AppHarness| {
-            let forward = rect_of(a, FORWARD_KEY);
-            let heading = a.role("heading", title).expect("the page's title").info.rect;
-            forward[0] < 200.0 && heading[0] >= forward[0] + forward[2]
-        };
-        if !app.try_wait_until(2_000, &collapsed) {
-            let heading = app.role("heading", title).expect("the page's title").info.rect;
-            panic!("{title}'s title {heading:?} sits under the forward button {:?}", rect_of(&app, FORWARD_KEY));
-        }
+        // Only the end of the slide counts: on its way the title passes the button.
+        app.h.settle();
+        let forward = rect_of(&app, FORWARD_KEY);
+        let heading = app.role("heading", title).expect("the page's title").info.rect;
+        assert!(forward[0] < 200.0, "the sidebar is collapsed: {forward:?}");
+        assert!(
+            heading[0] >= forward[0] + forward[2],
+            "{title}'s title {heading:?} sits under the forward button {forward:?}"
+        );
     }
 }
 
