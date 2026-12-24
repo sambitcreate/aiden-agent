@@ -1,11 +1,10 @@
 //! port-of: main/services/linux-dictation-portal.test.ts
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use aiden_voice::portal::{
-    BindOutcome, LinuxDictationPortal, PortalChild, PortalEvent, PortalKillSignal,
-    linux_dictation_desktop_entry_available,
+    BindOutcome, LinuxDictationPortal, PortalChild, PortalEvent, linux_dictation_desktop_entry_available,
 };
 
 fn env(vars: &[(&str, &str)]) -> aiden_core::EnvSnapshot {
@@ -14,22 +13,12 @@ fn env(vars: &[(&str, &str)]) -> aiden_core::EnvSnapshot {
 
 #[derive(Clone, Default)]
 struct FakePortalChild {
-    killed: Rc<Cell<bool>>,
-    exited: Rc<Cell<bool>>,
-    signals: Rc<RefCell<Vec<PortalKillSignal>>>,
-    ignore_graceful: bool,
+    stopped: Rc<Cell<bool>>,
 }
 
 impl PortalChild for FakePortalChild {
-    fn kill(&mut self, signal: PortalKillSignal) {
-        self.killed.set(true);
-        self.signals.borrow_mut().push(signal);
-        if !self.ignore_graceful || signal == PortalKillSignal::SigKill {
-            self.exited.set(true);
-        }
-    }
-    fn has_exited(&self) -> bool {
-        self.exited.get()
+    fn stop(self) {
+        self.stopped.set(true);
     }
 }
 
@@ -186,7 +175,7 @@ fn unknown_informational_event_keeps_bound_shortcut_and_explicit_error_or_close_
 #[test]
 fn permission_request_timeout_kills_its_owner() {
     let child = FakePortalChild::default();
-    let killed = Rc::clone(&child.killed);
+    let killed = Rc::clone(&child.stopped);
     let mut portal = LinuxDictationPortal::<FakePortalChild>::new();
     let gen_id = portal.begin_bind(|| Ok(child));
     portal.on_timeout(gen_id);
@@ -204,17 +193,4 @@ fn stdin_failure_ends_bound_authority_without_unhandled_stream_error() {
     portal.on_stdin_error(gen_id);
     assert!(!portal.active());
     assert_eq!(portal.drain_events(), vec![PortalEvent::Lost]);
-}
-
-/// ts: closing a helper that ignores graceful shutdown escalates to SIGKILL
-#[test]
-fn closing_helper_that_ignores_graceful_shutdown_escalates_to_sigkill() {
-    let child = FakePortalChild { ignore_graceful: true, ..FakePortalChild::default() };
-    let signals = Rc::clone(&child.signals);
-    let mut portal = LinuxDictationPortal::<FakePortalChild>::new();
-    let gen_id = portal.begin_bind(|| Ok(child));
-    send(&mut portal, gen_id, "bound");
-    portal.close();
-    portal.escalate_kill_if_still_running();
-    assert_eq!(*signals.borrow(), vec![PortalKillSignal::Default, PortalKillSignal::SigKill]);
 }

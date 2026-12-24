@@ -254,7 +254,14 @@ The Rust app follows this page except where its own parts replace Electron's:
   unless that chat is open in the focused window. Clicking a notice does not open the
   chat yet, on any platform.
 - **Hold-to-dictate.** The portal request carries your dictation shortcut as the
-  preferred trigger when the portal can express it.
+  preferred trigger when the portal can express it. While the desktop asks, **Press to
+  toggle** takes the question back, and a new dictation shortcut wins over the one the
+  desktop was asked for. If the session ends during a dictation, Aiden cancels it.
+- **Clipboard for dictation.** Aiden writes the transcript with `wl-copy`, `xclip` or
+  `xsel` when one is installed, else to the clipboard itself. When neither takes it, Aiden
+  sends no paste keys and says so; the transcript stays in History.
+- **Bots that can't start.** When something other than the keyring stops the Bots from
+  starting, **Try again** in their list starts them again without a restart.
 
 ### Dictation paste
 

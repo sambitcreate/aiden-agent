@@ -1597,6 +1597,7 @@ impl App {
                 &env.env_snapshot,
                 env.clock.clone(),
                 env.platform,
+                services.ui.clone(),
             ),
             tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
             // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).

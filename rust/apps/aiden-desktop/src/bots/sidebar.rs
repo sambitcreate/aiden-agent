@@ -17,7 +17,6 @@ use aiden_feature_bots::bot_sidebar::{
 use aiden_json::Value;
 use aiden_peer::types::{PeerHostFeedSnapshot, PeerSupervisorState};
 use aiden_shared::bots::routes::bot_chat_route_bot_id;
-use aiden_shared::bots::secret_service_errors::is_bot_secret_service_guidance_message;
 use aiden_shell_core::route::Route;
 use rune::{El, Tx, col};
 
@@ -33,6 +32,7 @@ enum Ask {
     OpenBubble(String),
     BringBack(String),
     RemoteChat { host_id: String, bot_id: String, request_id: u64 },
+    Restart,
 }
 
 /// What the app last told the list.
@@ -73,6 +73,10 @@ impl SidebarLink {
 impl BotSidebarHost for SidebarLink {
     fn list_bots(&mut self, _request_id: u64) -> ListReply {
         ListReply::Ready(self.0.borrow().list.clone())
+    }
+
+    fn retry_startup(&mut self) {
+        self.ask(Ask::Restart);
     }
 
     fn live_summary(&mut self, bot_id: &str, _read_id: u64) -> SummaryReply {
@@ -207,8 +211,8 @@ fn shown_route(app: &App) -> String {
 pub(crate) fn refresh(app: &mut App, listed: Result<Vec<aiden_bots::types::BotDefinition>, String>) {
     super::ui::load_remote_seen(app);
     let route = shown_route(app);
-    // Without the keyring no Bot can act, so the way to get it back replaces the names.
-    let locked_out = listed.as_ref().is_err_and(|error| is_bot_secret_service_guidance_message(error));
+    // Without its services no Bot can act, so what went wrong replaces the names.
+    let locked_out = app.services.bots.startup_failed();
     let list = listed.map(|bots| bots.iter().map(row).collect::<Vec<_>>());
     let summaries: HashMap<String, BotLiveSummary> =
         app.bots_ui.feeds.summaries().map(|summary| (summary.bot_id.clone(), row_summary(summary))).collect();
@@ -337,6 +341,10 @@ fn settle(app: &mut App, tx: &mut Tx) {
 fn carry_out(app: &mut App, ask: Ask) {
     let heads = &app.services.bots.bubbles.service;
     let refused: Option<String> = match ask {
+        Ask::Restart => {
+            app.services.bots.retry_startup();
+            None
+        }
         Ask::Pause(bot_id) => {
             app.services.bots.pause_bot_async(&bot_id);
             None

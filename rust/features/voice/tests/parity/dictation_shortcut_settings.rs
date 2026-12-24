@@ -164,6 +164,18 @@ fn while_a_behavior_saves_focus_stays_on_the_selector_and_a_second_choice_waits(
     assert_eq!(h.state().state.activation_mode, DictationActivationMode::Hybrid);
 }
 
+/// rust-only: on Linux a hold behavior waits for the desktop's permission dialog. Press to toggle
+/// takes that request back instead of waiting for it.
+#[test]
+fn press_to_toggle_takes_back_a_behavior_the_desktop_is_still_asking_about() {
+    let mut h = mount(caps(|c| c.dictation_hold_setup = true), |_| {}, None);
+    h.update(|s, _| s.gated = true);
+    choose(&mut h, "shortcut-behavior-trigger", "Hold to dictate");
+    choose(&mut h, "shortcut-behavior-trigger", "Press to toggle");
+    let chosen = [DictationActivationMode::Hold, DictationActivationMode::Toggle];
+    assert_eq!(h.state().saves, chosen.map(DictationShortcutPatch::ActivationMode));
+}
+
 /// ts: a desktop that assigns the hold shortcut keeps saying so while Press to toggle is selected
 #[test]
 fn a_desktop_that_assigns_the_hold_shortcut_keeps_saying_so_while_press_to_toggle_is_selected() {

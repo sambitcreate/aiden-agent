@@ -13,6 +13,7 @@
 //! The composer mic records with the same recorder and transcription lane and inserts at the
 //! composer caret (`dictationInsertion`) instead of pasting.
 
+pub(crate) mod hold_portal;
 mod pill_window;
 
 pub use pill_window::{PillWindow, pill_window_spec};
@@ -64,6 +65,7 @@ use aiden_voice::vocabulary::parse_dictation_vocabulary;
 use aiden_voice::voice_check::{PressVoiceCheck, PressVoiceCheckDeps, VoiceResolutionCheck};
 
 use crate::app::App;
+use crate::dictation_linux::LinuxPortalHost;
 use crate::live::transcription::{
     GeminiLiveTranscriptionManager, LiveTranscriptionFinished, LiveTranscriptionStart, LiveTranscriptionSurface,
 };
@@ -574,13 +576,16 @@ pub trait DictationPaster: Send {
     /// Deliver `text` (paste, or copy with a reason).
     fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult;
     /// `deliverTranscript` with the saved settings (Linux reads `dictationLinuxPasteMethod`).
+    ///
+    /// # Errors
+    /// The text reached neither the focused app nor the clipboard; the pill shows the message.
     fn deliver_with_settings(
         &mut self,
         text: &str,
         clipboard: &mut Vec<String>,
         _settings: &Object,
-    ) -> PasteDeliveryResult {
-        self.deliver(text, clipboard)
+    ) -> Result<PasteDeliveryResult, String> {
+        Ok(self.deliver(text, clipboard))
     }
     /// Spawns the key-release watcher `watch_mac_key_until_up` asked for.
     ///
@@ -665,10 +670,12 @@ fn spawn_watch_process(
 }
 
 /// A hold-to-talk watcher's answer, applied on the main thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum HoldEvent {
     Released,
     Failed,
+    /// The desktop's shortcut was already up when this operation started to watch it.
+    DesktopReleased(String),
 }
 
 /// The platform paster: macOS Accessibility paste with the Secure Input probe, Linux keystroke
@@ -751,7 +758,7 @@ impl DictationPaster for SystemPaster {
         text: &str,
         _clipboard: &mut Vec<String>,
         settings: &Object,
-    ) -> PasteDeliveryResult {
+    ) -> Result<PasteDeliveryResult, String> {
         let method =
             aiden_voice::preferences::resolve_dictation_linux_paste_method(settings.get("dictationLinuxPasteMethod"));
         self.linux
@@ -795,6 +802,12 @@ pub struct DesktopDictationDeps {
     binding: Option<String>,
     hold_watch: Option<aiden_voice::key_state::KeyWatchHandle>,
     hold_tx: Sender<HoldEvent>,
+    /// Linux XDG GlobalShortcuts portal supervisor (`LinuxDictationPortal`).
+    portal: Arc<LinuxPortalHost>,
+    /// `linuxPortalPressed`: the desktop's shortcut is down.
+    portal_pressed: bool,
+    /// The operation that ends when the desktop's shortcut comes up (`linuxReleaseListeners`).
+    release_watch: Option<String>,
     /// Text to put on the clipboard (`tx.copy`) on the next poll.
     clipboard: Vec<String>,
     /// The cleanup answer computed beside the transcript: (raw, cleaned).
@@ -900,7 +913,7 @@ impl DictationCoordinatorDeps for DesktopDictationDeps {
         self.outbox.push(payload);
     }
     fn paste(&mut self, text: &str) -> Result<PasteDeliveryResult, String> {
-        Ok(self.paster.deliver_with_settings(text, &mut self.clipboard, &self.settings))
+        self.paster.deliver_with_settings(text, &mut self.clipboard, &self.settings)
     }
     fn set_timer(&mut self, _kind: CoordinatorTimerKind, delay_ms: u64) -> TimerId {
         self.next_timer += 1;
@@ -919,9 +932,27 @@ impl DictationCoordinatorDeps for DesktopDictationDeps {
         self.now_ms()
     }
     fn get_activation_mode(&mut self) -> DictationActivationMode {
-        // macOS watches the physical key; elsewhere no release source exists (Linux's portal
-        // hold shortcut is not wired), so the shortcut toggles.
-        resolve_dictation_activation_mode(&self.settings, self.platform.hold_to_talk)
+        // Linux reports releases only while the portal bound a hold shortcut; macOS watches the
+        // physical key.
+        let linux_hold = self.portal.active();
+        if linux_hold {
+            self.settings.insert("dictationHoldToTalk", Value::Bool(true));
+        }
+        resolve_dictation_activation_mode(&self.settings, linux_hold || self.platform.hold_to_talk)
+    }
+    fn has_desktop_release_watch(&self) -> bool {
+        self.portal.active()
+    }
+    /// `subscribeLinuxDictationRelease`.
+    fn start_desktop_release_watch(&mut self, operation_id: &str) -> Result<bool, String> {
+        if !self.portal.active() {
+            return Ok(false);
+        }
+        self.release_watch = Some(operation_id.to_owned());
+        if !self.portal_pressed {
+            self.hold_tx.send(HoldEvent::DesktopReleased(operation_id.to_owned())).ok();
+        }
+        Ok(true)
     }
     fn get_hold_key_code(&mut self) -> Option<u8> {
         if !self.platform.hold_to_talk {
@@ -953,6 +984,7 @@ impl DictationCoordinatorDeps for DesktopDictationDeps {
         Ok(active)
     }
     fn stop_hold_watch(&mut self) {
+        self.release_watch = None;
         if let Some(handle) = self.hold_watch.take() {
             handle.stop();
         }
@@ -1867,19 +1899,18 @@ pub struct DictationRuntime {
     pub playback: Option<HistoryPlayback>,
     /// The on-device engines.
     pub local: LocalVoice,
-    /// Linux XDG GlobalShortcuts portal supervisor (`LinuxDictationPortal`).
-    pub linux_portal: Arc<crate::dictation_linux::LinuxPortalHost>,
-    /// Hold-to-talk settings transaction (`DictationHoldSettingsTransaction`).
-    pub hold_settings_tx:
-        aiden_voice::hold_settings::DictationHoldSettingsTransaction<crate::dictation_linux::DesktopHoldPortal>,
+    /// Wakes the app when the desktop reports a press (idle in the background it polls nothing).
+    ui: crate::app::UiSender,
     /// Monotonic revision fencing asynchronous Linux portal binds against newer Settings edits.
     pub(crate) hold_bind_rev: u64,
     /// Latest requested hold-to-talk preference (`true` = Hold or Hybrid, `false` = Toggle).
     pub(crate) hold_bind_latest_hold: bool,
+    /// What the newest bind saves once the desktop agrees, and the chord it was started for.
+    pub(crate) hold_bind_for: (DictationActivationMode, Option<String>),
     /// Number of in-flight background portal binds awaiting settlement on the UI thread.
     pub(crate) hold_bind_pending: usize,
-    pub(crate) hold_bind_tx: Sender<(u64, aiden_voice::preferences::DictationActivationMode, Result<(), String>)>,
-    pub(crate) hold_bind_rx: Receiver<(u64, aiden_voice::preferences::DictationActivationMode, Result<(), String>)>,
+    pub(crate) hold_bind_tx: Sender<(u64, Result<(), String>)>,
+    pub(crate) hold_bind_rx: Receiver<(u64, Result<(), String>)>,
     /// History Retries running on background threads (`dictation:historyRetry`): entry id and
     /// the delivered text or the error message.
     history_retry_tx: Sender<(String, Result<String, String>)>,
@@ -1922,11 +1953,13 @@ impl DictationRuntime {
         env: &aiden_core::EnvSnapshot,
         clock: Arc<dyn Clock>,
         platform: aiden_core::Platform,
+        ui: crate::app::UiSender,
     ) -> Self {
         let (jobs_tx, jobs_rx) = channel();
         let (hold_tx, hold_rx) = channel();
         let (history_retry_tx, history_retry_rx) = channel();
         let (hold_bind_tx, hold_bind_rx) = channel();
+        let portal = Arc::new(LinuxPortalHost::new(env, hold_portal::packaged_helper()));
         let mut coordinator = DictationCoordinator::new(DesktopDictationDeps {
             clock,
             outbox: Vec::new(),
@@ -1941,22 +1974,16 @@ impl DictationRuntime {
             binding: None,
             hold_watch: None,
             hold_tx,
+            portal: Arc::clone(&portal),
+            portal_pressed: false,
+            release_watch: None,
             clipboard: Vec::new(),
             cleaned: None,
             logs: Vec::new(),
         });
         // The pill draws from main-process state: it is ready before the first press.
         coordinator.ready();
-        // `resolveDictationPortalHelper`: the packaged GlobalShortcuts helper beside the app.
-        let portal_helper = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("aiden-global-shortcuts-portal")))
-            .filter(|helper| helper.is_file());
-        let linux_portal = Arc::new(crate::dictation_linux::LinuxPortalHost::new(env, portal_helper));
-        let hold_settings_tx = aiden_voice::hold_settings::DictationHoldSettingsTransaction::new(
-            crate::dictation_linux::DesktopHoldPortal::new(Arc::clone(&linux_portal)),
-        );
-        Self {
+        let mut runtime = Self {
             coordinator,
             gate: aiden_voice::operation_gate::DictationOperationGate::new(),
             recorder: None,
@@ -1981,10 +2008,10 @@ impl DictationRuntime {
             gemini_key_setup: None,
             playback: None,
             local: LocalVoice::for_app(user_data),
-            linux_portal,
-            hold_settings_tx,
+            ui,
             hold_bind_rev: 0,
             hold_bind_latest_hold: false,
+            hold_bind_for: (DictationActivationMode::Toggle, None),
             hold_bind_pending: 0,
             hold_bind_tx,
             hold_bind_rx,
@@ -1999,7 +2026,9 @@ impl DictationRuntime {
             gemini_recording_endpoint: GEMINI_INTERACTIONS_ENDPOINT.to_owned(),
             composer_voice: None,
             slow_load: SlowModelLoad::default(),
-        }
+        };
+        runtime.set_linux_portal(portal);
+        runtime
     }
 
     /// Whether a transcription is waiting for an on-device model that is slow to load.
@@ -2326,14 +2355,22 @@ fn request_cleanup_with_timeout(
     }
 }
 
-/// The global `dictation.toggle` shortcut (`toggleDictation`): debounced against key chatter.
+/// The global `dictation.toggle` shortcut (`toggleDictation`): debounced against key chatter, which
+/// the desktop's own shortcut does not have.
 pub fn toggle(s: &mut App) {
     let now = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
-    if !aiden_voice::hotkey::should_accept_dictation_press(
-        s.dictation.last_press_at,
-        now,
-        aiden_voice::hotkey::DICTATION_PRESS_DEBOUNCE_MS,
-    ) {
+    toggle_at(s, now);
+}
+
+/// [`toggle`] for a press that reached the app at `now`.
+fn toggle_at(s: &mut App, now: u64) {
+    if !s.dictation.linux_portal().active()
+        && !aiden_voice::hotkey::should_accept_dictation_press(
+            s.dictation.last_press_at,
+            now,
+            aiden_voice::hotkey::DICTATION_PRESS_DEBOUNCE_MS,
+        )
+    {
         return;
     }
     s.dictation.last_press_at = now;
@@ -2357,7 +2394,7 @@ pub fn toggle(s: &mut App) {
     s.dictation.coordinator.deps_mut().settings = settings;
     s.dictation.coordinator.deps_mut().binding =
         s.bindings().get(aiden_keymap::commands::CommandId::DictationToggle).map(str::to_owned);
-    s.dictation.coordinator.press();
+    s.dictation.coordinator.press_at(now);
     apply_effects(s);
 }
 
@@ -3214,26 +3251,19 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         match event {
             HoldEvent::Released => s.dictation.coordinator.release(None),
             HoldEvent::Failed => s.dictation.coordinator.on_hold_watch_failed(),
+            HoldEvent::DesktopReleased(operation_id) => s.dictation.coordinator.release(Some(&operation_id)),
         }
     }
-    while let Ok((rev, mode, outcome)) = s.dictation.hold_bind_rx.try_recv() {
+    while let Ok((rev, outcome)) = s.dictation.hold_bind_rx.try_recv() {
         s.dictation.hold_bind_pending = s.dictation.hold_bind_pending.saturating_sub(1);
-        changed |= crate::hosts::voice::finish_hold_portal_bind(s, rev, mode, outcome);
+        changed |= crate::hosts::voice::finish_hold_portal_bind(s, rev, outcome);
     }
     if s.dictation.hold_bind_pending > 0 {
         tx.wake_after(ACTIVE_POLL);
     }
-    for portal_event in s.dictation.linux_portal.drain_events() {
+    for (event, at) in s.dictation.linux_portal().drain_events() {
         changed = true;
-        match portal_event {
-            aiden_voice::portal::PortalEvent::Activated => toggle(s),
-            aiden_voice::portal::PortalEvent::Deactivated => s.dictation.coordinator.release(None),
-            aiden_voice::portal::PortalEvent::Lost => {
-                s.dictation.coordinator.on_hold_watch_failed();
-                // The ordinary toggle takes the chord back.
-                crate::menu::apply_shortcuts(s);
-            }
-        }
+        hold_portal::apply(s, event, at);
     }
     // The coalesced trailing preload pass (`createLocalVoicePreloader`'s `again`).
     if !s.dictation.local.preload_running.load(Ordering::SeqCst)

@@ -182,13 +182,7 @@ fn has_role_name<S>(h: &Harness<S>, role: &str, name: &str) -> bool {
 }
 
 fn seed_bot(app: &AppHarness, bot_id: &str, name: &str) {
-    app.state()
-        .services
-        .bots
-        .runtime
-        .bot_store
-        .create_with_id(bot_id, &BotCreateInput::new(name, format!("You are {name}.")))
-        .expect("create Bot");
+    super::bots_starter::create_app_bot(app, bot_id, BotCreateInput::new(name, format!("You are {name}.")));
 }
 
 fn invoke_peer(app: &AppHarness, rt: &tokio::runtime::Runtime, channel: &str, input: AidenValue) -> AidenValue {

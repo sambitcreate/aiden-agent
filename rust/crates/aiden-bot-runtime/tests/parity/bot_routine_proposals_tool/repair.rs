@@ -215,3 +215,75 @@ async fn a_phone_cannot_answer_a_card_it_was_never_shown() {
     assert_eq!(f.statuses(), ["pending"]);
     assert_eq!(f.routines.list(BOT)[0].prompt, "Read the old feed.");
 }
+
+/// A change the Bot suggests by the routine's name in a turn it was not asked to fix anything in.
+fn later_change(requested: bool) -> Value {
+    json!({ "action": "propose", "name": "Morning brief", "prompt": "Another fix.", "requested": requested })
+}
+
+/// Main's rules for a Bot's own idea (main/services/bot-routine-proposals.ts:333-334, 746-754, 786):
+/// the button asks for one card, not for every later one.
+#[tokio::test]
+async fn after_the_repairs_own_turn_a_change_follows_the_rules_for_suggestions() {
+    let (_dir, budget) = budget();
+    let f = Fixture::with_budget(false, Some(budget.clone()));
+    failing(&f);
+    offered(&budget, &["routine", "issue", "issue"]);
+    let fix = json!({ "action": "propose", "prompt": "Read the new feed." });
+    let card = f.call(fix.clone()).await.unwrap()["proposalId"].clone();
+    assert!(card.is_string(), "the fix the person asked for always shows");
+    assert_eq!(f.respond(card.as_str().unwrap(), "dismiss").0, "dismissed");
+    let declined = f.call(json!({ "action": "list" })).await.unwrap()["recentDecisions"].clone();
+    assert_eq!((&declined[0]["name"], &declined[0]["status"]), (&json!("Morning brief"), &json!("dismissed")));
+    // Asking for the fix again in the same turn is not held back.
+    let again = f.call(fix).await.unwrap()["proposalId"].clone();
+    f.respond(again.as_str().unwrap(), "dismiss");
+
+    // A routine event starts the next turn; the Bot can't claim that the person asked.
+    say(&f, "pi.user", json!({}));
+    f.controls.owner_asked.store(false, Ordering::SeqCst);
+    assert_eq!(f.call(later_change(true)).await.unwrap()["code"], "declined_before");
+    // In the person's own turn it is only a claim that gets past their Not now, and past the limit.
+    f.controls.owner_asked.store(true, Ordering::SeqCst);
+    assert_eq!(f.call(later_change(false)).await.unwrap()["code"], "declined_before");
+    assert!(f.call(later_change(true)).await.unwrap()["proposalId"].is_string());
+}
+
+#[tokio::test]
+async fn a_later_change_waits_for_the_daily_limit_and_for_a_week_without_suggestions() {
+    let (_dir, budget) = budget();
+    let f = Fixture::with_budget(false, Some(budget.clone()));
+    failing(&f);
+    say(&f, "pi.user", json!({}));
+    offered(&budget, &["routine", "issue", "issue"]);
+    assert_eq!(f.call(later_change(false)).await.unwrap()["code"], "suggestion_limit");
+
+    let f = Fixture::new(false);
+    failing(&f);
+    say(&f, "pi.user", json!({}));
+    for name in ["One", "Two", "Three"] {
+        f.decline(name, None);
+    }
+    // Asking never gets past the week without suggestions.
+    assert_eq!(f.call(later_change(true)).await.unwrap()["code"], "cooling_off");
+}
+
+/// Electron counts every answered card that the host did not settle toward its week without
+/// suggestions (`proposalBackoff`, main/services/bot-routine-proposals.ts:130-157), and keeps the
+/// fields it does not know.
+#[tokio::test]
+async fn turning_a_change_down_leaves_electrons_own_count_alone() {
+    let f = Fixture::new(false);
+    failing(&f);
+    for _ in 0..3 {
+        let card = f.call(json!({ "action": "propose", "prompt": "Read the new feed." })).await.unwrap();
+        f.respond(card["proposalId"].as_str().unwrap(), "dismiss");
+    }
+    let file = bot_session_directory(f.root.path(), BOT).unwrap().join(BOT_ROUTINE_PROPOSALS_FILE);
+    let saved: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let records = saved["proposals"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert!(records.iter().all(|record| record["status"] == "dismissed" && record["settledBy"] == "host"), "{saved}");
+    // Nor does it hold back the Bot's other suggestions here.
+    assert!(f.propose("Weekly meal plan", false).is_ok());
+}

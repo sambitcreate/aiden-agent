@@ -549,6 +549,12 @@ impl Menu {
     pub fn recording_suspended(&self) -> bool {
         self.recording_suspended
     }
+
+    /// The desktop agreed to hold `binding`. The next reconcile compares the saved chord with it:
+    /// the chord may have changed while the desktop asked.
+    pub(crate) fn desktop_holds(&mut self, binding: Option<String>) {
+        self.dictation_binding = binding;
+    }
 }
 
 /// `setShortcutRecordingSuspended(suspended)` (`main/services/shortcut.ts`): while the Keyboard
@@ -636,7 +642,7 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
     let dictation_binding = bindings.get(CommandId::DictationToggle).map(str::to_owned);
     // The desktop portal's hold shortcut stands in for the dictation toggle until the toggle is
     // turned off, rebound or recorded over.
-    let portal_active = s.dictation.linux_portal.active();
+    let portal_active = s.dictation.linux_portal().active();
     let release_portal = portal_active
         && (!can_bind_portal_dictation_shortcut(
             global_shortcuts_enabled(s),
@@ -667,17 +673,18 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
     let result = reconcile_global_shortcuts(&mut port, &s.menu.registered, &desired);
     s.menu.registered.clone_from(&result.registered);
     if release_portal {
-        s.dictation.linux_portal.close();
-        s.dictation.coordinator.on_hold_watch_failed();
+        s.dictation.linux_portal().close();
+        crate::dictation::hold_portal::session_ended(s);
     }
     s.menu.dictation_binding = dictation_binding;
     s.menu.shortcut_status = desired
         .iter()
         .map(|item| {
-            let held_by_desktop = item.command_id == CommandId::DictationToggle && s.dictation.linux_portal.active();
+            let held_by_desktop = item.command_id == CommandId::DictationToggle && s.dictation.linux_portal().active();
             (item.command_id, held_by_desktop || result.registered.contains_key(&item.command_id))
         })
         .collect();
+    crate::hosts::voice::refresh_hold_shortcut(s);
     result
 }
 

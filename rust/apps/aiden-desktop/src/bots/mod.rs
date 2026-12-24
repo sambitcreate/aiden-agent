@@ -37,7 +37,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aiden_bot_handlers::bot_lazy_groups::BotPlatformCapabilities;
+use aiden_bot_handlers::bot_lazy_groups::{BotPlatformCapabilities, BotStartupOutcome};
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput, BotWithdrawResult};
 use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarter};
@@ -52,7 +52,6 @@ use aiden_core::{Clock, EnvSnapshot, Platform};
 use aiden_schedule::store::ScheduleStore as RealScheduleStore;
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
-use aiden_shared::bots::secret_service_errors::is_bot_secret_service_guidance_message;
 use aiden_subagents::child_runtime::SubagentRuntimeRegistry;
 
 use self::bubbles::DesktopBotBubbles;
@@ -83,8 +82,8 @@ pub struct DesktopBots {
     tokio_handle: Mutex<Option<tokio::runtime::Handle>>,
     /// Bots that started or stopped needing the person.
     attention: Arc<Mutex<Vec<String>>>,
-    /// How to get the desktop keyring back, when Bots could not start without it.
-    keyring_guidance: Arc<Mutex<Option<String>>>,
+    /// Why Bots could not start. Until they do, every list of them is this error (`list`).
+    startup_error: Mutex<Option<String>>,
     ui: UiSender,
 }
 
@@ -170,7 +169,7 @@ impl DesktopBots {
             starter,
             tokio_handle: Mutex::new(None),
             attention,
-            keyring_guidance: Arc::default(),
+            startup_error: Mutex::default(),
             ui,
         })
     }
@@ -188,8 +187,10 @@ impl DesktopBots {
         let ui = self.ui.clone();
         let bots = Arc::clone(self);
         handle.spawn(async move {
-            let (_, started) = handlers.start_and_reconcile(&runtime).await;
-            bots.note_startup(runtime.app_service.initialize().map_err(|error| error.to_string()));
+            let (outcome, started) = handlers.start_and_reconcile(&runtime).await;
+            if outcome != BotStartupOutcome::Started {
+                bots.initialize();
+            }
             // Finish deletes a quit cut short, and find the turns it interrupted.
             let recovered = match started {
                 Ok(()) => runtime.sessions.initialize().await.map(|_| ()),
@@ -202,11 +203,26 @@ impl DesktopBots {
         });
     }
 
-    /// Remembers why Bots could not start, when it is the keyring: only that has a way out to show.
-    pub fn note_startup(&self, started: Result<(), String>) {
-        let guidance = started.err().filter(|error| is_bot_secret_service_guidance_message(error));
-        *locked(&self.keyring_guidance) = guidance;
-        self.ui.wake();
+    /// Starts the Bot application service, or remembers why it can't (`ensureInitialized`).
+    fn initialize(&self) {
+        let failed = self.runtime.app_service.initialize().err().map(|error| error.to_string());
+        if let Some(error) = &failed {
+            eprintln!("[bots] Bots could not start: {error}");
+        }
+        *locked(&self.startup_error) = failed;
+        self.live.report(BotUiOutcome::Startup);
+    }
+
+    /// Whether Bots could not start.
+    pub(crate) fn startup_failed(&self) -> bool {
+        locked(&self.startup_error).is_some()
+    }
+
+    /// The list's Try again after Bots could not start: main starts them again for every list.
+    pub(crate) fn retry_startup(self: &Arc<Self>) {
+        let Some(handle) = locked(&self.tokio_handle).clone().filter(|_| self.startup_failed()) else { return };
+        let bots = Arc::clone(self);
+        handle.spawn_blocking(move || bots.initialize());
     }
 
     /// How a Bot's file is shown in its folder.
@@ -234,11 +250,10 @@ impl DesktopBots {
         if !self.capabilities.bots {
             return Ok(Vec::new());
         }
-        let bots = self.runtime.bot_store.list().map_err(|e| e.to_string())?;
-        match locked(&self.keyring_guidance).clone() {
-            Some(guidance) if !bots.is_empty() => Err(guidance),
-            _ => Ok(bots),
+        if let Some(error) = locked(&self.startup_error).clone() {
+            return Err(error);
         }
+        self.runtime.bot_store.list().map_err(|e| e.to_string())
     }
 
     pub fn get_bot(&self, bot_id: &str) -> Result<Option<BotDefinition>, String> {

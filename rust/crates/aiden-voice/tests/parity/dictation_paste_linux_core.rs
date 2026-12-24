@@ -5,9 +5,9 @@ use std::path::Path;
 
 use aiden_voice::paste::{CHECK_FIELD_MESSAGE, DictationCopiedReason, PasteDeliveryResult, PasteOutcome};
 use aiden_voice::paste_linux::{
-    ClipboardKind, LinuxDesktop, LinuxPasteDeps, LinuxPasteStatus, LinuxPasteTool, LinuxPaster, LinuxRunOptions,
-    LinuxRunResult, LinuxSession, LinuxSessionType, RESTORE_DELAY_MS, TOOL_CACHE_MS, detect_linux_session,
-    dotool_type_script, find_executables,
+    CLIPBOARD_UNAVAILABLE_MESSAGE, ClipboardKind, LinuxDesktop, LinuxPasteDeps, LinuxPasteStatus, LinuxPasteTool,
+    LinuxPaster, LinuxRunOptions, LinuxRunResult, LinuxSession, LinuxSessionType, RESTORE_DELAY_MS, TOOL_CACHE_MS,
+    detect_linux_session, dotool_type_script, find_executables,
 };
 use aiden_voice::preferences::DictationLinuxPasteMethod;
 
@@ -62,6 +62,10 @@ struct FakeLinuxDeps {
     responders: BTreeMap<String, ToolResponder>,
     clipboard: String,
     selection: String,
+    /// The buffers nothing takes text for.
+    refused: Vec<ClipboardKind>,
+    /// What happened in order: clipboard writes, waits and tools.
+    steps: Vec<String>,
     sockets: BTreeMap<String, u32>,
     uid: u32,
     now: u64,
@@ -81,6 +85,8 @@ impl FakeLinuxDeps {
             responders: BTreeMap::new(),
             clipboard: String::new(),
             selection: String::new(),
+            refused: Vec::new(),
+            steps: Vec::new(),
             sockets: BTreeMap::new(),
             uid: 1000,
             now: 1_000,
@@ -110,6 +116,7 @@ impl LinuxPasteDeps for FakeLinuxDeps {
     }
     fn run(&mut self, file: &str, args: &[String], options: LinuxRunOptions) -> LinuxRunResult {
         let tool = Path::new(file).file_name().and_then(|s| s.to_str()).unwrap_or(file).to_owned();
+        self.steps.push(tool.clone());
         self.calls.push(Call { tool: tool.clone(), args: args.to_vec(), options: options.clone() });
         if let Some(resp) = self.responders.get_mut(&tool) {
             return resp(args, &options);
@@ -128,11 +135,19 @@ impl LinuxPasteDeps for FakeLinuxDeps {
             ClipboardKind::Selection => self.selection.clone(),
         }
     }
-    fn write_clipboard(&mut self, text: &str, kind: ClipboardKind) {
+    fn write_clipboard(&mut self, text: &str, kind: ClipboardKind) -> bool {
+        if self.refused.contains(&kind) {
+            return false;
+        }
+        self.steps.push(format!("write {kind:?}"));
         match kind {
             ClipboardKind::Clipboard => self.clipboard = text.to_owned(),
             ClipboardKind::Selection => self.selection = text.to_owned(),
         }
+        true
+    }
+    fn sleep(&mut self, delay_ms: u64) {
+        self.steps.push(format!("wait {delay_ms}"));
     }
     fn socket_owner(&self, socket_path: &str) -> Option<u32> {
         self.sockets.get(socket_path).copied()
@@ -175,18 +190,60 @@ fn session_detection_reads_session_type_then_display_vars_and_names_kde_and_gnom
 fn x11_pastes_with_xdotool_clearing_held_modifiers() {
     let mut paster = LinuxPaster::new(FakeLinuxDeps::new(x11(), &["xdotool", "ydotool", "wtype", "dotool"]));
     assert_eq!(
-        paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto),
+        paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap(),
         PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }
     );
     let calls: Vec<_> = paster.deps().key_calls().into_iter().map(|c| (c.tool.clone(), c.args.clone())).collect();
     assert_eq!(calls, vec![("xdotool".into(), vec!["key".into(), "--clearmodifiers".into(), "ctrl+v".into()])]);
 }
 
+/// rust-only: main waits `PRE_KEYSTROKE_DELAY_MS` between the clipboard and the keys
+/// (`dictation-paste-linux-core.ts`), with no test for it. Typing never touches the clipboard first.
+#[test]
+fn the_paste_keys_wait_until_the_clipboard_has_settled() {
+    let mut paster = LinuxPaster::new(FakeLinuxDeps::new(x11(), &["xdotool"]));
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::ShiftInsert).unwrap();
+    assert_eq!(paster.deps().steps, ["write Clipboard", "write Selection", "wait 60", "xdotool"]);
+
+    let mut typed = LinuxPaster::new(FakeLinuxDeps::new(wlroots(), &["wtype"]));
+    typed.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Type).unwrap();
+    assert_eq!(typed.deps().steps, ["wtype"]);
+}
+
+/// rust-only: Electron always has a clipboard of its own; here nothing may take the transcript.
+/// The keys would then paste the old clipboard, and "Copied" would not be true.
+#[test]
+fn a_transcript_that_no_clipboard_took_is_neither_pasted_nor_called_copied() {
+    for (tools, method) in [
+        (&["xdotool"][..], DictationLinuxPasteMethod::Auto),
+        (&[][..], DictationLinuxPasteMethod::Auto),
+        (&[][..], DictationLinuxPasteMethod::Type),
+        (&["xdotool"][..], DictationLinuxPasteMethod::Copy),
+    ] {
+        let mut deps = FakeLinuxDeps::new(x11(), tools);
+        deps.clipboard = "password123".into();
+        deps.refused = vec![ClipboardKind::Clipboard, ClipboardKind::Selection];
+        let mut paster = LinuxPaster::new(deps);
+        assert_eq!(paster.deliver(TRANSCRIPT, method), Err(CLIPBOARD_UNAVAILABLE_MESSAGE.to_owned()));
+        assert!(paster.deps().calls.is_empty(), "{method:?} sent no keys");
+        assert_eq!(paster.pending_restore_delay_ms(), None);
+    }
+
+    // A terminal reads Shift+Insert from the primary selection, which would still hold the old text.
+    let mut deps = FakeLinuxDeps::new(x11(), &["xdotool"]);
+    deps.refused = vec![ClipboardKind::Selection];
+    let mut paster = LinuxPaster::new(deps);
+    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::ShiftInsert).unwrap();
+    assert_eq!(result.message.as_deref(), Some("Copied — press Ctrl+V to paste."));
+    assert!(paster.deps().calls.is_empty());
+    assert_eq!(paster.deps().clipboard, TRANSCRIPT);
+}
+
 /// ts: Wayland outside KDE and GNOME tries wtype first
 #[test]
 fn wayland_outside_kde_and_gnome_tries_wtype_first() {
     let mut paster = LinuxPaster::new(FakeLinuxDeps::new(wlroots(), &["xdotool", "ydotool", "wtype", "dotool"]));
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::CtrlShiftV);
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::CtrlShiftV).unwrap();
     let calls: Vec<_> = paster.deps().key_calls().into_iter().map(|c| (c.tool.clone(), c.args.clone())).collect();
     assert_eq!(
         calls,
@@ -206,7 +263,7 @@ fn gnome_and_kde_wayland_skip_wtype_for_uinput_tools() {
     for env in [gnome_wayland(), kde_wayland()] {
         let mut paster = LinuxPaster::new(FakeLinuxDeps::new(env, &["wtype", "dotool", "ydotool"]));
         assert_eq!(
-            paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto),
+            paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap(),
             PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }
         );
         let calls: Vec<_> = paster
@@ -226,7 +283,7 @@ fn installed_tool_that_fails_hands_over_to_next_one() {
     deps.responders.insert("dotool".into(), Box::new(|_, _| fail("permission denied: /dev/uinput")));
     let mut paster = LinuxPaster::new(deps);
     assert_eq!(
-        paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto),
+        paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap(),
         PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }
     );
     let key_calls = paster.deps().key_calls();
@@ -256,7 +313,7 @@ fn transcript_never_reaches_argv_or_env_only_stdin_when_typing() {
                 }),
             );
             let mut paster = LinuxPaster::new(deps);
-            paster.deliver(TRANSCRIPT, method);
+            paster.deliver(TRANSCRIPT, method).unwrap();
             assert!(!paster.deps().calls.is_empty());
             for call in &paster.deps().calls {
                 for a in &call.args {
@@ -281,7 +338,7 @@ fn previous_clipboard_text_comes_back_only_while_transcript_is_still_there() {
     let mut deps = FakeLinuxDeps::new(x11(), &["xdotool"]);
     deps.clipboard = "what I copied before".into();
     let mut restored = LinuxPaster::new(deps);
-    restored.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    restored.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(restored.deps().clipboard, TRANSCRIPT);
     assert_eq!(restored.pending_restore_delay_ms(), Some(RESTORE_DELAY_MS));
     restored.flush_pending_restore();
@@ -290,7 +347,7 @@ fn previous_clipboard_text_comes_back_only_while_transcript_is_still_there() {
     let mut deps2 = FakeLinuxDeps::new(x11(), &["xdotool"]);
     deps2.clipboard = "what I copied before".into();
     let mut copied_since = LinuxPaster::new(deps2);
-    copied_since.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    copied_since.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     copied_since.deps_mut().clipboard = "copied during the paste".into();
     copied_since.flush_pending_restore();
     assert_eq!(copied_since.deps().clipboard, "copied during the paste");
@@ -302,8 +359,8 @@ fn dictation_starting_before_last_restore_keeps_original_clipboard() {
     let mut deps = FakeLinuxDeps::new(x11(), &["xdotool"]);
     deps.clipboard = "original".into();
     let mut paster = LinuxPaster::new(deps);
-    paster.deliver("first transcript", DictationLinuxPasteMethod::Auto);
-    paster.deliver("second transcript", DictationLinuxPasteMethod::Auto);
+    paster.deliver("first transcript", DictationLinuxPasteMethod::Auto).unwrap();
+    paster.deliver("second transcript", DictationLinuxPasteMethod::Auto).unwrap();
     paster.flush_pending_restore();
     assert_eq!(paster.deps().clipboard, "original");
 }
@@ -325,7 +382,7 @@ fn failed_paste_leaves_transcript_on_clipboard_and_never_restores() {
         }),
     );
     let mut paster = LinuxPaster::new(deps);
-    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(result.outcome, PasteOutcome::Copied);
     assert_eq!(result.reason, Some(DictationCopiedReason::PasteUnavailable));
     assert!(result.message.unwrap().contains("xdotool and ydotool"));
@@ -345,7 +402,7 @@ fn with_no_tool_installed_transcript_is_copied_and_message_names_one_for_session
     ];
     for (env, hint) in cases {
         let mut paster = LinuxPaster::new(FakeLinuxDeps::new(env, &[]));
-        let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+        let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
         assert_eq!(
             result,
             PasteDeliveryResult {
@@ -364,7 +421,7 @@ fn with_no_tool_installed_transcript_is_copied_and_message_names_one_for_session
 #[test]
 fn copy_only_never_runs_a_tool() {
     let mut paster = LinuxPaster::new(FakeLinuxDeps::new(x11(), &["xdotool"]));
-    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Copy);
+    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Copy).unwrap();
     assert_eq!(result.outcome, PasteOutcome::Copied);
     assert!(paster.deps().calls.is_empty());
     assert_eq!(paster.deps().clipboard, TRANSCRIPT);
@@ -377,7 +434,7 @@ fn every_tool_runs_with_timeout_and_timed_out_paste_stops_without_trying_another
     deps.clipboard = "before".into();
     deps.responders.insert("xdotool".into(), Box::new(|_, _| LinuxRunResult::Timeout));
     let mut paster = LinuxPaster::new(deps);
-    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(
         result,
         PasteDeliveryResult {
@@ -405,8 +462,8 @@ fn ydotool_key_syntax_follows_help_text_and_unrecognized_answer_is_asked_again()
         ),
     );
     let mut symbolic = LinuxPaster::new(d1);
-    symbolic.deliver(TRANSCRIPT, DictationLinuxPasteMethod::ShiftInsert);
-    symbolic.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    symbolic.deliver(TRANSCRIPT, DictationLinuxPasteMethod::ShiftInsert).unwrap();
+    symbolic.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     let key_args: Vec<_> = symbolic.deps().key_calls().into_iter().map(|c| c.args.clone()).collect();
     assert_eq!(key_args, vec![vec!["key", "shift+insert"], vec!["key", "ctrl+v"]]);
     assert_eq!(symbolic.deps().calls.len() - symbolic.deps().key_calls().len(), 1);
@@ -423,7 +480,7 @@ fn ydotool_key_syntax_follows_help_text_and_unrecognized_answer_is_asked_again()
         }),
     );
     let mut raw = LinuxPaster::new(d2);
-    raw.deliver(TRANSCRIPT, DictationLinuxPasteMethod::CtrlShiftV);
+    raw.deliver(TRANSCRIPT, DictationLinuxPasteMethod::CtrlShiftV).unwrap();
     assert_eq!(raw.deps().key_calls()[0].args, vec!["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"]);
 
     let mut d3 = FakeLinuxDeps::new(gnome_wayland(), &["ydotool"]);
@@ -436,8 +493,8 @@ fn ydotool_key_syntax_follows_help_text_and_unrecognized_answer_is_asked_again()
         ),
     );
     let mut unknown = LinuxPaster::new(d3);
-    unknown.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
-    unknown.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    unknown.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
+    unknown.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(unknown.deps().key_calls()[0].args, vec!["key", "29:1", "47:1", "47:0", "29:0"]);
     assert_eq!(unknown.deps().calls.len() - unknown.deps().key_calls().len(), 2);
 }
@@ -451,7 +508,7 @@ fn ydotool_finds_ydotoold_socket_only_when_root_or_this_user_owns_it() {
     deps.sockets.insert("/tmp/.ydotool_socket".into(), 1001);
     deps.sockets.insert("/run/ydotoold/socket".into(), 0);
     let mut paster = LinuxPaster::new(deps);
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert!(paster.deps().calls.iter().all(|c| {
         c.options.env.as_ref().and_then(|e| e.get("YDOTOOL_SOCKET")).map(String::as_str) == Some("/run/ydotoold/socket")
     }));
@@ -461,7 +518,7 @@ fn ydotool_finds_ydotoold_socket_only_when_root_or_this_user_owns_it() {
     let mut deps2 = FakeLinuxDeps::new(env2, &["ydotool"]);
     deps2.sockets.insert("/run/ydotoold/socket".into(), 0);
     let mut preset = LinuxPaster::new(deps2);
-    preset.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    preset.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert!(preset.deps().calls.iter().all(|c| c.options.env.is_none()));
 }
 
@@ -478,18 +535,18 @@ fn path_scanned_in_order_relative_entries_ignored_and_cached_until_tool_fails() 
     let mut deps = FakeLinuxDeps::new(x11(), &["xdotool"]);
     deps.responders.insert("xdotool".into(), Box::new(move |_, _| if w.get() { ok("", "") } else { fail("boom") }));
     let mut paster = LinuxPaster::new(deps);
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     let scans = paster.deps().probes.len();
     assert!(paster.deps().probes.iter().all(|p| p.starts_with('/')));
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(paster.deps().probes.len(), scans);
     works.set(false);
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(paster.deps().probes.len(), scans * 2);
     works.set(true);
     paster.deps_mut().now += TOOL_CACHE_MS;
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(paster.deps().probes.len(), scans * 3);
 }
 
@@ -500,7 +557,7 @@ fn typing_sends_text_on_stdin_leaves_clipboard_alone_and_releases_xdotool_modifi
     deps.clipboard = "keep me".into();
     let mut paster = LinuxPaster::new(deps);
     assert_eq!(
-        paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Type),
+        paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Type).unwrap(),
         PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None }
     );
     let summary: Vec<_> = paster
@@ -526,7 +583,7 @@ fn typing_that_fails_everywhere_copies_transcript_instead() {
     let mut deps = FakeLinuxDeps::new(kde_wayland(), &["dotool"]);
     deps.responders.insert("dotool".into(), Box::new(|_, _| fail("boom")));
     let mut paster = LinuxPaster::new(deps);
-    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Type);
+    let result = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Type).unwrap();
     assert_eq!(result.outcome, PasteOutcome::Copied);
     assert_eq!(paster.deps().clipboard, TRANSCRIPT);
 }
@@ -547,7 +604,7 @@ fn shift_insert_offers_transcript_on_primary_selection_and_restores_it() {
     deps.clipboard = "clip".into();
     deps.selection = "highlighted".into();
     let mut paster = LinuxPaster::new(deps);
-    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::ShiftInsert);
+    paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::ShiftInsert).unwrap();
     assert_eq!(paster.deps().selection, TRANSCRIPT);
     assert_eq!(paster.deps().key_calls()[0].args, vec!["key", "--clearmodifiers", "shift+Insert"]);
     paster.flush_pending_restore();
@@ -557,7 +614,7 @@ fn shift_insert_offers_transcript_on_primary_selection_and_restores_it() {
     let mut deps2 = FakeLinuxDeps::new(x11(), &["xdotool"]);
     deps2.selection = "highlighted".into();
     let mut ctrl_v = LinuxPaster::new(deps2);
-    ctrl_v.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto);
+    ctrl_v.deliver(TRANSCRIPT, DictationLinuxPasteMethod::Auto).unwrap();
     assert_eq!(ctrl_v.deps().selection, "highlighted");
 }
 
@@ -583,7 +640,7 @@ fn super_v_paste_method_drives_wtype_logo_ydotool_raw_and_wl_copy_command() {
 
     let deps = FakeLinuxDeps::new(wlroots(), &["wtype"]);
     let mut paster = LinuxPaster::new(deps);
-    let outcome = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::SuperV);
+    let outcome = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::SuperV).unwrap();
     assert_eq!(outcome.outcome, PasteOutcome::Pasted);
     assert_eq!(paster.deps().key_calls()[0].args, vec!["-M", "logo", "-k", "v", "-m", "logo"]);
 
@@ -597,7 +654,7 @@ fn super_v_paste_method_drives_wtype_logo_ydotool_raw_and_wl_copy_command() {
         ),
     );
     let mut yd_paster = LinuxPaster::new(ydotool_deps);
-    let yd_outcome = yd_paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::SuperV);
+    let yd_outcome = yd_paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::SuperV).unwrap();
     assert_eq!(yd_outcome.outcome, PasteOutcome::Pasted);
     assert_eq!(yd_paster.deps().key_calls()[0].args, vec!["key", "125:1", "47:1", "47:0", "125:0"]);
 

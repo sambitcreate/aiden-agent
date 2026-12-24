@@ -8,9 +8,10 @@ use aiden_e2e::{AppHarness, Options, read_json};
 use aiden_feature_settings::appearance::SAVE_DEBOUNCE_MS;
 use aiden_json::Value;
 use aiden_shared::window_chrome::WindowChrome;
-use aiden_shell::split::MAIN_MENU_KEY;
+use aiden_shell::split::{FORWARD_KEY, MAIN_MENU_KEY, TOGGLE_KEY};
 use aiden_shell::top_bar::{TITLE_KEY, TOP_BAR_KEY};
 use aiden_shell::window_controls::WINDOW_CONTROLS_KEY;
+use aiden_shell_core::route::Route;
 
 fn linux_options() -> Options {
     Options::default().with_platform(Platform::Linux)
@@ -234,6 +235,32 @@ fn tiling_window_managers_default_to_the_system_title_bar() {
         app.h.rt.set_on_popup_menu(Some(aiden_desktop::on_popup_menu));
         app.click_button("Main menu");
         app.wait_until("the application menu", |a| a.role("menuitem", "File").is_some());
+    }
+}
+
+/// The headers that span the window make room for the whole leading cluster, the main menu button
+/// included, while the sidebar is collapsed (`renderer/components/split-view-inset.ts:13-15`).
+#[test]
+fn page_headers_clear_the_main_menu_button_on_tiling_window_managers() {
+    let options =
+        linux_options().with_env("XDG_CURRENT_DESKTOP", "sway").with_env("AIDEN_EXPERIMENTAL_CREATE_IMAGES", "1");
+    let mut app = AppHarness::launch(options);
+    app.finish_lm_studio_onboarding();
+    for (location, title) in [("/profile", "Profile"), ("/images", "Images")] {
+        app.h.update(|s, _| s.navigate(Route::parse(location)));
+        app.wait_until(title, |a| a.role("heading", title).is_some());
+        if !app.state().shell.split.state().collapsed {
+            app.click_key(TOGGLE_KEY);
+        }
+        let collapsed = |a: &AppHarness| {
+            let forward = rect_of(a, FORWARD_KEY);
+            let heading = a.role("heading", title).expect("the page's title").info.rect;
+            forward[0] < 200.0 && heading[0] >= forward[0] + forward[2]
+        };
+        if !app.try_wait_until(2_000, &collapsed) {
+            let heading = app.role("heading", title).expect("the page's title").info.rect;
+            panic!("{title}'s title {heading:?} sits under the forward button {:?}", rect_of(&app, FORWARD_KEY));
+        }
     }
 }
 

@@ -52,21 +52,11 @@ pub enum PortalEvent {
     Lost,
 }
 
-/// Kill signal requested on the helper child process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortalKillSignal {
-    /// Graceful termination (`SIGTERM`).
-    Default,
-    /// Forced termination after grace period (`SIGKILL`).
-    SigKill,
-}
-
-/// Abstract helper process handle for [`LinuxDictationPortal`].
+/// Helper process handle for [`LinuxDictationPortal`].
 pub trait PortalChild {
-    /// Send a termination signal to the child.
-    fn kill(&mut self, signal: PortalKillSignal);
-    /// Whether the child has exited.
-    fn has_exited(&self) -> bool;
+    /// Ends the helper: asks it to stop, and kills this same process when it does not leave within
+    /// a second. The portal lets go of it here, so a later session is never ended by mistake.
+    fn stop(self);
 }
 
 /// Result of a pending `bind()` operation once settled.
@@ -91,7 +81,6 @@ pub struct LinuxDictationPortal<C: PortalChild> {
     buffer: String,
     bind_outcome: BindOutcome,
     child: Option<C>,
-    pending_escalation_generation: Option<u64>,
     events: Vec<PortalEvent>,
 }
 
@@ -112,7 +101,6 @@ impl<C: PortalChild> LinuxDictationPortal<C> {
             buffer: String::new(),
             bind_outcome: BindOutcome::Pending,
             child: None,
-            pending_escalation_generation: None,
             events: Vec::new(),
         }
     }
@@ -270,28 +258,8 @@ impl<C: PortalChild> LinuxDictationPortal<C> {
         if mark_cancelled && matches!(self.bind_outcome, BindOutcome::Pending) {
             self.bind_outcome = BindOutcome::Failed("Desktop shortcut setup was cancelled.".into());
         }
-        if let Some(child) = self.child.as_mut()
-            && !child.has_exited()
-        {
-            child.kill(PortalKillSignal::Default);
-            if !child.has_exited() {
-                self.pending_escalation_generation = Some(self.generation);
-                return;
-            }
+        if let Some(child) = self.child.take() {
+            child.stop();
         }
-        self.child = None;
-        self.pending_escalation_generation = None;
-    }
-
-    /// Escalate a still-running closed helper to `SIGKILL` after the 1-second grace period.
-    pub fn escalate_kill_if_still_running(&mut self) {
-        if self.pending_escalation_generation.is_some()
-            && let Some(child) = self.child.as_mut()
-            && !child.has_exited()
-        {
-            child.kill(PortalKillSignal::SigKill);
-        }
-        self.child = None;
-        self.pending_escalation_generation = None;
     }
 }

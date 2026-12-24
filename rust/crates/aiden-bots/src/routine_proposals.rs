@@ -134,9 +134,14 @@ pub struct BotRoutineProposalRecord {
     /// Optional decline reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decline_reason: Option<String>,
-    /// `"host"` when settled by host (never counts as a decline).
+    /// `"host"` when settled by host (never counts as a decline). A change the person turned down
+    /// has it too, with `turned_down`: the Electron app, which knows nothing of changes, would
+    /// count it against the Bot's own suggestions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_by: Option<String>,
+    /// The person turned this change down. Rust only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turned_down: Option<bool>,
     /// Replacement proposal ID when revised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
@@ -175,6 +180,9 @@ impl BotRoutineProposalRecord {
                 fields.shift_remove(key);
             }
         }
+        if fields.get("turnedDown").is_some_and(|value| !value.is_boolean()) {
+            fields.shift_remove("turnedDown");
+        }
         for key in ["createdAt", "decidedAt"] {
             match fields.get(key).map(Value::as_f64) {
                 Some(Some(at)) => fields.insert(key.to_owned(), json!(at as i64)),
@@ -183,6 +191,19 @@ impl BotRoutineProposalRecord {
             };
         }
         serde_json::from_value(Value::Object(fields)).ok()
+    }
+
+    /// When the person answered this card; nothing while it waits or when the host settled it.
+    fn answered_at(&self) -> Option<i64> {
+        let by_person = self.settled_by.as_deref() != Some("host") || self.turned_down == Some(true);
+        self.decided_at.filter(|_| by_person && self.status != "pending")
+    }
+
+    /// Whether this card is for the routine named `wanted` ([`normalized_proposal_name`]): by the
+    /// name it gives, or for a change by the one the routine had.
+    fn names(&self, wanted: &str) -> bool {
+        normalized_proposal_name(&self.name) == wanted
+            || self.change.as_ref().is_some_and(|change| normalized_proposal_name(&change.from.name) == wanted)
     }
 
     /// When the routine would run, as its card says it (`botRoutineProposalWhen`).
@@ -225,6 +246,7 @@ impl BotRoutineProposalRecord {
             routine_id: None,
             decline_reason: None,
             settled_by: None,
+            turned_down: None,
             superseded_by: None,
             decided_at: None,
             change,
@@ -426,28 +448,23 @@ pub fn normalized_proposal_name(name: &str) -> String {
 
 /// Evaluate cooling-off and same-name decline backoff (`proposalBackoff`).
 pub fn proposal_backoff(records: &[BotRoutineProposalRecord], name: &str, now: i64) -> Option<ProposalBackoff> {
-    let mut settled: Vec<&BotRoutineProposalRecord> = records
-        .iter()
-        .filter(|r| r.status != "pending" && r.decided_at.is_some() && r.settled_by.as_deref() != Some("host"))
-        // Turning down a fix the person asked for says nothing about suggestions.
-        .filter(|r| r.change.is_none())
-        .collect();
-    settled.sort_by_key(|a| std::cmp::Reverse(a.decided_at.unwrap_or(0)));
+    let mut settled: Vec<(i64, &BotRoutineProposalRecord)> =
+        records.iter().filter_map(|record| Some((record.answered_at()?, record))).collect();
+    settled.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
 
-    let window = &settled[..settled.len().min(COOLING_WINDOW)];
-    let dismissed: Vec<&&BotRoutineProposalRecord> = window.iter().filter(|r| r.status == "dismissed").collect();
+    // Turning down a fix the person asked for says nothing about suggestions in general.
+    let window = settled.iter().filter(|(_, record)| record.change.is_none()).take(COOLING_WINDOW);
+    let dismissed: Vec<i64> = window.filter(|(_, record)| record.status == "dismissed").map(|(at, _)| *at).collect();
     if dismissed.len() >= COOLING_DISMISSALS {
-        let until = dismissed[0].decided_at.unwrap_or(0) + COOLING_MS;
+        let until = dismissed[0] + COOLING_MS;
         if until > now {
             return Some(ProposalBackoff::CoolingOff { until });
         }
     }
     let wanted = normalized_proposal_name(name);
-    let declined_same = settled.iter().any(|r| {
-        r.status == "dismissed"
-            && normalized_proposal_name(&r.name) == wanted
-            && now - r.decided_at.unwrap_or(0) < SAME_NAME_MS
-    });
+    let declined_same = settled
+        .iter()
+        .any(|(at, record)| record.status == "dismissed" && record.names(&wanted) && now - at < SAME_NAME_MS);
     if declined_same { Some(ProposalBackoff::DeclinedBefore) } else { None }
 }
 
@@ -787,7 +804,9 @@ impl BotRoutineProposalService {
         rec.status = status.to_owned();
         rec.routine_id = routine_id;
         rec.decline_reason = decline_reason;
-        rec.settled_by = by_host.then(|| "host".into());
+        let turned_down = !by_host && status == "dismissed" && rec.change.is_some();
+        rec.turned_down = turned_down.then_some(true);
+        rec.settled_by = (by_host || turned_down).then(|| "host".into());
         rec.superseded_by = superseded_by;
         rec.decided_at = Some((self.deps.now)());
         let next = rec.clone();
@@ -977,11 +996,8 @@ impl BotRoutineProposalService {
 
     /// Return up to 10 newest person-decided proposals (`recentDecisions`).
     pub fn recent_decisions(&self, bot_id: &str) -> Result<Vec<BotRoutineProposalDecisionSummary>, String> {
-        let mut records: Vec<BotRoutineProposalRecord> = self
-            .load(bot_id)?
-            .into_iter()
-            .filter(|r| r.status != "pending" && r.decided_at.is_some() && r.settled_by.as_deref() != Some("host"))
-            .collect();
+        let mut records: Vec<BotRoutineProposalRecord> =
+            self.load(bot_id)?.into_iter().filter(|record| record.answered_at().is_some()).collect();
         records.sort_by_key(|a| std::cmp::Reverse(a.decided_at.unwrap_or(0)));
         records.truncate(RECENT_DECISIONS_LIMIT);
         Ok(records
@@ -1047,9 +1063,11 @@ impl BotRoutineProposalService {
         };
         let mut recs = self.load(bot_id)?;
         self.reconcile(bot_id, &mut recs, append, entries)?;
-        // The person pressed the button that asks for a fix.
-        let requested = change.is_some() || self.asked_by_owner(bot_id, input.requested);
-        let found = if input.host_follow_up || change.is_some() {
+        // The person pressed the button that asks for a fix. It asks for this turn's card only: in a
+        // later turn a change is the Bot's own idea again.
+        let fix_asked = change.is_some() && input.repair.as_ref().is_some_and(|repair| repair.this_turn);
+        let requested = fix_asked || self.asked_by_owner(bot_id, input.requested);
+        let found = if input.host_follow_up || fix_asked {
             None
         } else {
             proposal_backoff(&recs, content.name(), (self.deps.now)())

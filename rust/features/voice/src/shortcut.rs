@@ -135,7 +135,8 @@ pub struct DictationShortcutState {
     pub accessibility: AccessibilityPermission,
     /// Whether a Grant access request is in flight.
     pub accessibility_requesting: bool,
-    /// Whether a behavior save is currently in flight (blocks a second choice).
+    /// Whether a behavior save is currently in flight. A second choice waits for it, except Press
+    /// to toggle: it takes the question back that the desktop is asking.
     pub behavior_busy: bool,
     /// Whether behavior dropdown is open.
     pub behavior_open: bool,
@@ -690,9 +691,11 @@ pub fn dictation_shortcut_view<S: 'static>(
                         let st = access(s);
                         st.behavior_open = false;
                         // Not disabled while it saves: the trigger keeps focus, and a
-                        // second choice waits for the first to land.
+                        // second choice waits for the first to land. Press to toggle does not:
+                        // on Linux the desktop's permission dialog may stay open for minutes.
                         tx.focus("shortcut-behavior-trigger", false);
-                        if st.behavior_busy || st.activation_mode == opt {
+                        let takes_back = st.behavior_busy && opt == DictationActivationMode::Toggle;
+                        if !takes_back && (st.behavior_busy || st.activation_mode == opt) {
                             return;
                         }
                         st.behavior_busy = true;
