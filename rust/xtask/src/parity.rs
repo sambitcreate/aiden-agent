@@ -395,7 +395,7 @@ fn check_entry(
     if let Some(m) = &options.milestone
         && &entry.milestone == m
     {
-        if entry.status != "ported" && entry.status != "not-applicable" {
+        if !matches!(entry.status.as_str(), "ported" | "not-applicable" | "ts-ahead") {
             problems.push(error(ts, "milestone", format!("{m} entry is `{}`", entry.status)));
         }
         for case in &entry.excluded_cases {

@@ -25,6 +25,7 @@ use aiden_chat_orchestration::mcp_apps::{
     McpAppBotFacts, McpAppBotRuled, McpAppHookVerdict, McpAppToolCall, McpAppToolFacts,
 };
 use aiden_mcp::identity::mcp_remote_tool_descriptor;
+use aiden_shared::mcp_apps::mcp_app_bot_id_of;
 use serde_json::Value;
 
 use crate::bot_tool_assembly::{BotAdmission, McpRuleFacts, page_text_bot_rule};
@@ -33,6 +34,14 @@ use crate::tools::to_serde;
 const SERVER_REFUSED: &str = "This Bot isn't allowed to use this app's server.";
 const TOOL_REFUSED: &str = "This Bot isn't allowed to use that tool.";
 const TOOL_CHANGED: &str = "That tool changed since this Bot was given it. Review the Bot's access first.";
+
+/// Whether a chat or Bot whose apps are kept still exists (`mcpAppOwnerExists`), for the sweep.
+pub fn mcp_app_owner_exists(chat_id: &str, chat: impl Fn(&str) -> bool, bot: impl Fn(&str) -> bool) -> bool {
+    match mcp_app_bot_id_of(chat_id) {
+        Some(bot_id) => bot(bot_id),
+        None => chat(chat_id),
+    }
+}
 
 /// The Bot's PreToolUse hooks, asked about one app tool call.
 pub struct McpAppHookCall<'a> {

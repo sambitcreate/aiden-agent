@@ -480,8 +480,9 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 - `not-applicable`: no Rust port; `naCategory` + `reason` required; `replaced` needs `coveredBy`
   pointing at existing Rust tests.
 - `ts-ahead`: the port of a test from a newer `main` than this checkout's `main/` (`portedAgainst`
-  names that commit and `reason` the version). Everything but the titles is checked; the checker
-  fails ("flip to ported or partial") once the checkout has the file.
+  names that commit and `reason` the version). Everything but the titles is checked, and a milestone
+  counts it as ported; the checker fails ("flip to ported or partial") once the checkout has the
+  file.
 - `ts-removed`: the TS file was deleted upstream; the Rust tests stay (they still describe
   behaviour) until the area owner retires them. Lets the TS app keep evolving without breaking
   the Rust checker.

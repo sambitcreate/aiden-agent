@@ -1484,6 +1484,71 @@
     }
   },
   {
+    "ts": "main/services/mcp-apps-bot.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/mcp_apps_bot.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "f4907d99bbec52d77e3197ab89efd5b3ee7d965794bfc85baf126c25d995f401"
+    }
+  },
+  {
+    "ts": "main/services/mcp-apps-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/mcp_manager/apps_handshake.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/mcp_apps_core.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "9b63717a5d5d3e62f3496eb42c5e949c95de0e4c80e6951091a76ceb653a7140"
+    }
+  },
+  {
+    "ts": "main/services/mcp-apps-server-port.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/mcp_manager/connector_apps.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "871508555436696ad88deca8e6fbd49aaea64585642ec4f4e2bad429140ed378"
+    }
+  },
+  {
+    "ts": "main/services/mcp-apps-store.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/apps_store.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "5c2715c445ef8e287b615760316df65e672c077d5041693b361f37530b03e9aa"
+    }
+  },
+  {
     "ts": "main/services/mcp-config-lease.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",

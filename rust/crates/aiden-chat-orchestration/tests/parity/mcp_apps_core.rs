@@ -2,7 +2,7 @@
 //!
 //! TS runs an SDK server in process; here the server port and the capture's resource read answer
 //! directly. "Aiden advertises the MCP Apps extension to servers" is tested over the real client in
-//! `mcp_manager/connector_apps.rs`.
+//! `mcp_manager/apps_handshake.rs`.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};

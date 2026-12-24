@@ -260,6 +260,22 @@
     }
   },
   {
+    "ts": "main/services/preview-visual-tool.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/preview_visual_tool.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "7e1711163a60b9a2591e06c35ebc24929641c2e5f6dfc2c5ac902b7a90472604"
+    }
+  },
+  {
     "ts": "main/services/transcription-core.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
@@ -645,6 +661,30 @@
     }
   },
   {
+    "ts": "renderer/components/mcp-app-frame.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/features/transcript/tests/parity/mcp_app_frame.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "ae602f675588ec432751e36d8a6f29c894635c07b7d56fb100277faf1ee6b8a1"
+    },
+    "excludedCases": [
+      {
+        "title": "restricted preloads without MCP App channels render children cleanly without invoking list",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A window preload that throws on unlisted IPC channels; the Rust windows have no preload."
+      }
+    ]
+  },
+  {
     "ts": "renderer/components/message-list-visuals.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
@@ -849,6 +889,30 @@
       "commit": "1fb9dd7cd",
       "sha256": "91f76b972a210ceb50339b914747d0b085b293be7bca22f6b067a7f9a9366f42"
     }
+  },
+  {
+    "ts": "renderer/lib/mcp-app-host.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/features/transcript/tests/parity/mcp_app_host.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "2b5b119204ee3b11e1664002f9601d7dbf9330685d144af4780ef6f5eb1331f1"
+    },
+    "excludedCases": [
+      {
+        "title": "teardown waits for the app's answer, then the session goes quiet",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "No production code in main calls the host's teardown(): McpAppFrame only disposes it, as the Rust frame does, so the Rust host never had it."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/slash-command-actions.test.ts",
@@ -1080,6 +1144,22 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "37bc5a545839343d0bd194838df21be42046f3396ad3a9f3d3a6877f91439080"
+    }
+  },
+  {
+    "ts": "renderer/shared/mcp-apps.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/mcp_apps.rs"
+    ],
+    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "portedAgainst": {
+      "commit": "f50cd3847e",
+      "sha256": "3c18ad6e99f0a81b5eb6f657ed46e9ffd5882e43e10c2ccb17a4ad503157ca7e"
     }
   },
   {

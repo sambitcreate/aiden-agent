@@ -1,8 +1,7 @@
 //! port-of: main/services/mcp-apps-bot.test.ts
 //!
 //! The Bot's own hooks run behind `McpAppBotPorts::pre_tool_use`; the desktop tests run them with the
-//! real hook dispatcher. Two titles are covered elsewhere: the store's delete and sweep in
-//! `aiden-mcp`'s `apps_store.rs`, and "the sweep after a crash" over real chats and Bots in the desktop.
+//! real hook dispatcher.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -15,7 +14,7 @@ use aiden_bot_runtime::bot_tool_assembly::BotAdmission;
 use aiden_bot_runtime::bot_tool_policy::bot_turn_from_desktop;
 use aiden_bot_runtime::durable_harness::SubmitInput;
 use aiden_bot_runtime::error::BotSignal;
-use aiden_bot_runtime::mcp_apps::{McpAppBotPolicy, McpAppBotPorts, McpAppHookCall};
+use aiden_bot_runtime::mcp_apps::{McpAppBotPolicy, McpAppBotPorts, McpAppHookCall, mcp_app_owner_exists};
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::rules::types::{BotRule, BotRuleBehavior};
 use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
@@ -28,7 +27,7 @@ use aiden_core::{Clock, FakeClock};
 use aiden_mcp::apps::ledger::{MCP_APP_CAPTURE_DETAIL, McpAppCallCapture, record_mcp_app_call};
 use aiden_mcp::apps::store::{McpAppAddInput, McpAppStore, StoredMcpApp};
 use aiden_mcp::server::McpServer;
-use aiden_shared::mcp_apps::{MCP_APP_MIME_TYPE, McpAppCsp, McpAppToolInfo};
+use aiden_shared::mcp_apps::{MCP_APP_MIME_TYPE, McpAppCsp, McpAppToolInfo, mcp_app_bot_chat_id};
 use pretty_assertions::assert_eq;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -654,4 +653,28 @@ async fn the_bots_app_policy_reads_its_hooks_rules_page_and_own_rules_under_a_fr
     assert!(policy.allowed_servers(BOT, both).await.unwrap().is_empty());
     assert_eq!(*ports.admitted.lock().unwrap() - before, 5);
     assert_eq!(ports.admitted.lock().unwrap().clone(), ports.released.lock().unwrap().clone());
+}
+
+/// ts: deleting a Bot removes its conversation's apps, and a late app can't land after
+#[test]
+fn deleting_a_bot_removes_its_conversations_apps_and_a_late_app_cant_land_after() {
+    let kept = requests(|_| {});
+    kept.store.delete_chat(CHAT).unwrap();
+    assert_eq!(kept.store.index(CHAT).unwrap(), Vec::new());
+    assert!(kept.store.get(CHAT, &kept.app).is_err());
+    assert!(kept.store.add(CHAT, app("server-a", "late", Some("<p>Late</p>"))).is_err());
+}
+
+/// ts: the sweep after a crash removes a deleted Bot's apps and keeps a live Bot's and chats'
+#[test]
+fn the_sweep_after_a_crash_removes_a_deleted_bots_apps_and_keeps_a_live_bots_and_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = McpAppStore::at(dir.path());
+    let owners = [mcp_app_bot_chat_id("gone"), mcp_app_bot_chat_id("kept"), "chat-1".to_owned()];
+    for owner in &owners {
+        store.add(owner, app("server-a", "c", Some("<p>x</p>"))).unwrap();
+    }
+    let removed = store.sweep(|owner| mcp_app_owner_exists(owner, |chat| chat == "chat-1", |bot| bot == "kept"));
+    assert_eq!(removed, 1);
+    assert_eq!(owners.each_ref().map(|owner| store.index(owner).unwrap().len()), [0, 1, 1]);
 }

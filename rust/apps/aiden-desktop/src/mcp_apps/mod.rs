@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aiden_bot_runtime::bot_extension::BotRuntimeToolFinishedFn;
 use aiden_bot_runtime::bot_tool_policy::bot_turn_from_desktop;
-use aiden_bot_runtime::mcp_apps::McpAppBotPolicy;
+use aiden_bot_runtime::mcp_apps::{McpAppBotPolicy, mcp_app_owner_exists};
 use aiden_bots::bot_store::BotStore;
 use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
 use aiden_chat_orchestration::mcp::McpManager;
@@ -24,7 +24,7 @@ use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_feature_transcript::mcp_app_frame::{self, McpAppReply};
 use aiden_mcp::apps::store::McpAppStore;
-use aiden_shared::mcp_apps::{McpAppIndexEntryV1, mcp_app_bot_chat_id, mcp_app_bot_id_of};
+use aiden_shared::mcp_apps::{McpAppIndexEntryV1, mcp_app_bot_chat_id};
 use serde_json::json;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
@@ -124,12 +124,10 @@ impl ConnectorApps {
         if !self.swept.swap(true, Ordering::Relaxed) && store.dir().exists() {
             let (sweep, chats, bots) = (Arc::clone(&store), Arc::clone(&self.chats), Arc::clone(&self.bots));
             // A chat or Bot that can't be read now keeps its apps.
-            let exists = move |chat_id: &str| match mcp_app_bot_id_of(chat_id) {
-                Some(bot_id) => !matches!(bots.get(bot_id), Ok(None)),
-                None => !matches!(chats.get_meta(chat_id), Ok(None)),
-            };
+            let chat = move |id: &str| !matches!(chats.get_meta(id), Ok(None));
+            let bot = move |id: &str| !matches!(bots.get(id), Ok(None));
             let run = move || {
-                sweep.sweep(exists);
+                sweep.sweep(|owner| mcp_app_owner_exists(owner, &chat, &bot));
             };
             drop(std::thread::Builder::new().name("aiden-mcp-apps-sweep".to_owned()).spawn(run));
         }

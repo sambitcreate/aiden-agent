@@ -1,12 +1,12 @@
 //! port-of: main/services/mcp-apps-server-port.test.ts
 //!
 //! What a connector's MCP Apps need from the manager, over the production client and transport:
-//! Aiden says it can show apps, a finished call that declared one is kept for the chat, and an
-//! app's own requests reach the same server.
+//! a finished call that declared one is kept for the chat, and an app's own requests reach the same
+//! server. `apps_handshake.rs` has the handshake.
 
 use aiden_agent_core::{CancelSignal, ToolUpdates};
 use aiden_mcp::apps::ledger::{mcp_app_capture_token, take_mcp_app_call};
-use aiden_shared::mcp_apps::{MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE};
+use aiden_shared::mcp_apps::MCP_APP_MIME_TYPE;
 
 use super::*;
 
@@ -16,10 +16,10 @@ const TOOLS: &str = r#"{"tools":[
     {"name":"refresh","inputSchema":{"type":"object","properties":{}},"_meta":{"ui":{"visibility":["app"]}}}]}"#;
 
 /// The Weather service; it keeps every request it got.
-struct Weather(Mutex<Vec<(String, Value)>>);
+pub(super) struct Weather(Mutex<Vec<(String, Value)>>);
 
 impl Weather {
-    fn seen(&self, method: &str) -> Vec<Value> {
+    pub(super) fn seen(&self, method: &str) -> Vec<Value> {
         let seen = self.0.lock().unwrap();
         seen.iter().filter(|(name, _)| name == method).map(|(_, params)| params.clone()).collect()
     }
@@ -51,7 +51,10 @@ impl McpFetch for Weather {
     }
 }
 
-fn desktop(servers: Arc<Mutex<Vec<McpServer>>>, apps: bool) -> (Arc<Weather>, Arc<McpManager>, tempfile::TempDir) {
+pub(super) fn desktop(
+    servers: Arc<Mutex<Vec<McpServer>>>,
+    apps: bool,
+) -> (Arc<Weather>, Arc<McpManager>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let service = Arc::new(Weather(Mutex::default()));
     let manager = McpManager::new(
@@ -72,22 +75,6 @@ fn call(mcp: &McpManager, name: &str) -> aiden_agent_core::AgentToolResult {
     args.insert("city", Value::from("Paris"));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(tool.execute("raw-1", args, CancelSignal::default(), ToolUpdates::default())).unwrap()
-}
-
-/// `createMcpClient(…, { apps: true })`, and only where Aiden shows apps: a server that hears it
-/// may answer with an app instead of text.
-#[test]
-fn aiden_advertises_the_mcp_apps_extension_only_where_it_shows_apps() {
-    for apps in [true, false] {
-        let (service, mcp, _dir) = desktop(Arc::new(Mutex::new(vec![server()])), apps);
-        mcp.turn_tools(None, None, false);
-        let hello = serde_json::Value::from(&service.seen("initialize")[0]);
-        let offered = &hello["capabilities"]["extensions"][MCP_APP_EXTENSION_ID];
-        let expected =
-            if apps { serde_json::json!({ "mimeTypes": [MCP_APP_MIME_TYPE] }) } else { serde_json::Value::Null };
-        assert_eq!(*offered, expected, "apps: {apps}");
-        mcp.disconnect(SERVER_ID);
-    }
 }
 
 /// A finished call whose tool declared an app names a capture of its raw answer; the model's result

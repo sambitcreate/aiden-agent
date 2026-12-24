@@ -4495,7 +4495,8 @@ pub mod mcp_and_oauth {
                         Box::pin(async move {
                             Self::assert_server_config_unchanged(&ad_c, &sid_c, &fp_c)?;
                             let action = args.get("action").and_then(Value::as_str).unwrap_or("describe");
-                            let live_tools = conn_c.list_tools_uncached().await?;
+                            let mut live_tools = conn_c.list_tools_uncached().await?;
+                            live_tools.retain(offered_to_model);
                             if action == "describe" {
                                 return Ok(json!({ "tools": live_tools }));
                             }
@@ -4529,7 +4530,7 @@ pub mod mcp_and_oauth {
             let mut out = Vec::new();
             for tool in raw_tools {
                 let raw_name = tool.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-                if hidden.contains(&raw_name) {
+                if hidden.contains(&raw_name) || !offered_to_model(&tool) {
                     continue;
                 }
                 let raw_schema = tool.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object" }));
@@ -4641,6 +4642,12 @@ pub mod mcp_and_oauth {
                 conn.close().await;
             }
         }
+    }
+
+    /// Whether the model may be offered this listed tool. A connector app's own tools are for the app,
+    /// which `aiden serve` never shows.
+    fn offered_to_model(tool: &Value) -> bool {
+        aiden_mcp::exposure::mcp_tool_visible_to_model(&sj_to_aj(tool))
     }
 
     /// Starts all enabled MCP servers concurrently within `startup_budget_ms`, returning the pool,

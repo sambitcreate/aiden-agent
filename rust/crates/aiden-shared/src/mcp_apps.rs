@@ -1095,87 +1095,13 @@ pub fn normalize_mcp_app_tool_result(result: &Value) -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::sanitize_mcp_app_download_name as named;
 
     #[test]
-    fn tool_ui_and_visibility_match_spec_rules() {
-        let nested = json!({ "ui": { "resourceUri": "ui://demo/view", "visibility": ["app"] } });
-        assert_eq!(mcp_app_tool_ui(Some(&nested)).unwrap().resource_uri, "ui://demo/view");
-        assert!(!mcp_app_tool_visible_to_model(Some(&nested)));
-        assert!(mcp_app_tool_callable_by_app(Some(&nested)));
-
-        let flat = json!({ "ui/resourceUri": "ui://legacy/app" });
-        assert_eq!(mcp_app_tool_ui(Some(&flat)).unwrap().resource_uri, "ui://legacy/app");
-        assert!(mcp_app_tool_visible_to_model(Some(&flat)));
-        assert!(mcp_app_tool_callable_by_app(Some(&flat)));
-
-        let bad = json!({ "ui": { "resourceUri": "https://evil.example/app" } });
-        assert!(mcp_app_tool_ui(Some(&bad)).is_none());
-    }
-
-    #[test]
-    fn domain_filter_and_csp_reject_non_public_and_broad_wildcards() {
-        let raw = json!([
-            "https://api.example.org",
-            "wss://*.charts.example.org:8443",
-            "http://api.example.org",
-            "https://localhost:3000",
-            "https://127.0.0.1",
-            "https://printer.local",
-            "https://intranet.internal",
-            "https://*.com",
-            "https://*.co.uk",
-            "https://api.example.org/path"
-        ]);
-        let parsed = parse_mcp_app_domains(Some(&raw));
-        assert_eq!(parsed, vec!["https://api.example.org", "wss://*.charts.example.org:8443"]);
-
-        let csp = mcp_app_content_security_policy(&McpAppCsp {
-            connect_domains: vec!["https://api.example.org".to_owned()],
-            resource_domains: vec!["https://cdn.example.org".to_owned()],
-        });
-        assert!(csp.contains("default-src 'none'"));
-        assert!(csp.contains("connect-src https://api.example.org"));
-        assert!(csp.contains("script-src 'unsafe-inline' https://cdn.example.org"));
-        assert!(csp.contains("frame-src 'none'"));
-        assert!(csp.contains("worker-src 'none'"));
-        assert!(csp.contains("webrtc 'block'"));
-    }
-
-    #[test]
-    fn review_json_escapes_bidi_and_download_sanitizes_active_extensions() {
-        let reviewed = mcp_app_review_json(&json!({ "name": "safe\u{202e}gnp.exe" }));
-        assert!(reviewed.contains("\\u202e"), "{reviewed}");
-        assert!(!reviewed.contains('\u{202e}'));
-
-        assert_eq!(sanitize_mcp_app_download_name(Some("report.csv"), None), "report.csv");
-        assert_eq!(sanitize_mcp_app_download_name(Some("evil.sh"), None), "evil.sh.txt");
-        assert_eq!(sanitize_mcp_app_download_name(Some("../foo/bar\u{202e}.command"), None), "-foo-bar.command.txt");
+    fn a_download_without_a_name_takes_the_last_part_of_its_address() {
+        assert_eq!(named(Some("../foo/bar\u{202e}.command"), None), "-foo-bar.command.txt");
         // `renderer/shared/mcp-apps.ts:675` on main: the last non-empty part, query included.
-        assert_eq!(sanitize_mcp_app_download_name(None, Some("ui://app/export.json")), "export.json");
-        assert_eq!(sanitize_mcp_app_download_name(None, Some("ui://app/export.json?v=1")), "v=1");
-    }
-
-    #[test]
-    fn open_link_download_and_model_context_parsers_enforce_caps() {
-        assert!(parse_mcp_app_open_link(json!({ "url": "javascript:alert(1)" }).as_object().unwrap()).is_none());
-        assert!(
-            parse_mcp_app_open_link(json!({ "url": "https://user:pass@example.org/" }).as_object().unwrap()).is_none()
-        );
-        assert_eq!(
-            parse_mcp_app_open_link(json!({ "url": "https://example.org/docs" }).as_object().unwrap()).as_deref(),
-            Some("https://example.org/docs")
-        );
-
-        let ctx = normalize_mcp_app_model_context(
-            json!({ "content": [{ "type": "text", "text": "Selected row 3" }], "structuredContent": { "id": 3 } })
-                .as_object()
-                .unwrap(),
-        );
-        assert_eq!(ctx, Some(ModelContextUpdate::Set("Selected row 3\n\n{\"id\":3}".to_owned())));
-        assert_eq!(
-            normalize_mcp_app_model_context(json!({ "content": [] }).as_object().unwrap()),
-            Some(ModelContextUpdate::Clear)
-        );
+        assert_eq!(named(None, Some("ui://app/export.json")), "export.json");
+        assert_eq!(named(None, Some("ui://app/export.json?v=1")), "v=1");
     }
 }

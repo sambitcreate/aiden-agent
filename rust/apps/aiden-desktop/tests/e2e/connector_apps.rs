@@ -17,6 +17,8 @@ use aiden_browser::types::{BrowserSnapshot, BrowserTab};
 use aiden_desktop::bots::runtime::DESKTOP_AUDIENCE_ID;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::Object;
+use aiden_mcp::apps::store::{McpAppAddInput, McpAppStore};
+use aiden_shared::mcp_apps::{McpAppCsp, McpAppToolInfo, mcp_app_bot_chat_id};
 use aiden_shell::host::SidebarHost as _;
 use serde_json::{Value, json};
 
@@ -176,6 +178,39 @@ fn stored_apps(app: &AppHarness) -> usize {
     std::fs::read_dir(app.paths().user_data.join("mcp-apps")).map_or(0, |files| files.flatten().count())
 }
 
+/// An app whose owner's delete never reached it.
+fn left_app() -> McpAppAddInput {
+    McpAppAddInput {
+        generation_id: "gen-left".to_owned(),
+        tool_call_id: "call-left".to_owned(),
+        server_id: "mcp-fixture".to_owned(),
+        server_name: "Fixture".to_owned(),
+        resource_uri: "ui://fixture/board".to_owned(),
+        tool: McpAppToolInfo { name: "show_board".to_owned(), title: None, description: None, input_schema: None },
+        tool_input: serde_json::Map::new(),
+        tool_result: serde_json::Map::new(),
+        csp: McpAppCsp::default(),
+        prefers_border: None,
+        html: Some("<p>Board</p>".to_owned()),
+        unattended: false,
+    }
+}
+
+fn create_board_bot(app: &mut AppHarness) {
+    app.wait_until("the Bot store", |a| a.state().services.bots.access_notice().is_ok());
+    app.state().services.bots.acknowledge_notice("continue_full", false).expect("acknowledge full access");
+    let input = CreateBotApplicationInput {
+        audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
+        bot_id: Some("bot-board".to_owned()),
+        bot: BotCreateInput::new("Kanban", "Keeps the board."),
+        preset_id: None,
+        source: Some("e2e".to_owned()),
+        access: None,
+        grant_full_web_search: true,
+    };
+    app.state().services.bots.runtime.app_service.create_bot(input).expect("create the Bot");
+}
+
 /// Confirms the ask on screen once its button is armed.
 fn confirm(app: &mut AppHarness, ask: &str, button: &str) {
     app.wait_until("the ask", |a| a.role("group", ask).is_some());
@@ -314,18 +349,7 @@ fn a_bots_app_runs_in_the_bots_chat() {
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("calls.log");
     let (mut app, pages) = launch(&log);
-    app.wait_until("the Bot store", |a| a.state().services.bots.access_notice().is_ok());
-    app.state().services.bots.acknowledge_notice("continue_full", false).expect("acknowledge full access");
-    let input = CreateBotApplicationInput {
-        audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
-        bot_id: Some("bot-board".to_owned()),
-        bot: BotCreateInput::new("Kanban", "Keeps the board."),
-        preset_id: None,
-        source: Some("e2e".to_owned()),
-        access: None,
-        grant_full_web_search: true,
-    };
-    app.state().services.bots.runtime.app_service.create_bot(input).expect("create the Bot");
+    create_board_bot(&mut app);
     app.click_role("button", "Bots");
     app.wait_until("the Bot is listed", |a| a.starting_with("button", "Kanban").is_some());
     app.click_starting("button", "Kanban");
@@ -350,4 +374,35 @@ fn a_bots_app_runs_in_the_bots_chat() {
     assert!(board.answer(&mut app, message)["result"].is_object());
     app.wait_until("the Bot answers the app's message", |a| a.has_text_containing("Card 9 is done."));
     assert_eq!(app.state().bots_ui.chat_pane.draft, "half a thought", "the composer is left alone");
+}
+
+/// rust-only: the sweep after a crash removes a deleted Bot's and a deleted chat's apps and keeps a
+/// live Bot's and chat's
+#[test]
+fn a_launch_removes_the_apps_whose_bot_or_chat_is_gone() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, pages) = launch(&temp.path().join("calls.log"));
+    show_board(&app, "Show me the board", "Here is the board.");
+    app.send("Show me the board");
+    app.wait_for_reply("Here is the board.");
+    app.wait_until("the live turn's app", |_| pages.opened() == 1);
+    create_board_bot(&mut app);
+    let chats = app.state().services.chats.list(None).expect("chats");
+    let chat_id = chats[0].get("id").and_then(aiden_json::Value::as_str).expect("a saved chat").to_owned();
+    let (kept, gone) = (mcp_app_bot_chat_id("bot-board"), mcp_app_bot_chat_id("bot-gone"));
+    let store = McpAppStore::at(&app.paths().user_data);
+    for owner in [kept.as_str(), gone.as_str(), "chat-gone"] {
+        store.add(owner, left_app()).expect("an app left behind");
+    }
+    assert_eq!(stored_apps(&app), 4);
+
+    let mut app = app.relaunch();
+    app.h.update({
+        let chat_id = chat_id.clone();
+        move |s, tx| s.open_chat(&chat_id, tx)
+    });
+    app.wait_until("the apps left behind go", |a| stored_apps(a) == 2);
+    for (owner, apps) in [(chat_id.as_str(), 1), (&kept, 1), (&gone, 0), ("chat-gone", 0)] {
+        assert_eq!(store.index(owner).expect("readable").len(), apps, "{owner}");
+    }
 }

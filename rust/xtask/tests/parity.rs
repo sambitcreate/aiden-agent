@@ -147,6 +147,8 @@ fn a_port_of_a_test_from_a_newer_main_is_checked_until_the_checkout_has_the_file
     let said = r#","reason":"New in v2.","portedAgainst":{"commit":"abc","sha256":"0"}"#;
     fixture.write(shard, &with(said));
     assert_eq!(errors(&check(&fixture, &CheckOptions::default())), vec![]);
+    let gate = CheckOptions { strict: true, milestone: Some("later".to_owned()) };
+    assert!(!has(&check(&fixture, &gate), "main/newer.test.ts", "milestone"), "its milestone counts it as ported");
     assert_eq!(parity::sync(&fixture.repo()).unwrap().1, 0, "sync leaves it alone");
 
     fixture.write("main/newer.test.ts", "test(\"x\", () => {});\n");

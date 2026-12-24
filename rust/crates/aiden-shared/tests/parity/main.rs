@@ -26,6 +26,7 @@ mod command_reading;
 mod computer_noun;
 mod follow_through;
 mod gemini_usage_scope;
+mod mcp_apps;
 mod provider_failure;
 mod redaction;
 mod remote_bot_seen;
