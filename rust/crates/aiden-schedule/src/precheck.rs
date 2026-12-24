@@ -1,157 +1,171 @@
-//! Cron pre-check state persistence and zero-token pre-check gate (`main/services/schedule-execution.ts` #1084).
+//! A cron task's pre-check: JavaScript that decides, without a model, whether the run is worth one
+//! (`main/services/schedule-execution.ts` `loadPrecheckState`, `savePrecheckState` and the pre-check
+//! step of `run`).
 //!
-//! Runs a task's optional `precheck` script with zero LLM tokens before starting a cron model run.
-//! - If `!woke`: commits state immediately and returns `PrecheckDecision::Silent` (`result: "skipped",
-//!   reason: "precheck_silent"`), skipping the LLM completely.
-//! - If `woke`: fences `wakePrompt` as untrusted data and returns a deferred state commit that is
-//!   only persisted after the LLM run succeeds.
+//! A quiet check keeps its state at once and the run is silent. One that wakes the model keeps its
+//! state only when the model's turn really starts, so a run that never got a chat is checked again.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use aiden_core::utf16_prefix;
+use aiden_fs::durable::{WriteAtomic, write_file_atomic};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::chat_delivery::fence_as_data;
 use crate::codemode::ScheduledCodemodeOutcome;
-use crate::types::ScheduledTask;
+use crate::trigger::CODEMODE_MAX_STATE_BYTES;
+use crate::types::{ScheduledTask, ScheduledTaskMode};
 
-/// Persisted state record for a task's cron precheck.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What a pre-check remembers between runs, and how often it ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrecheckStateRecord {
     pub state: Value,
     pub runs: u64,
 }
 
-/// Deterministic filename `<sha256(taskId)[..32]>.json` under `<userData>/scheduled-task-precheck-state/`.
+/// `<userData>/scheduled-task-precheck-state/<sha256(taskId)[..32]>.json`.
 pub fn precheck_state_path(user_data: &Path, task_id: &str) -> PathBuf {
     let hash: String = Sha256::digest(task_id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     user_data.join("scheduled-task-precheck-state").join(format!("{}.json", &hash[..32]))
 }
 
-/// Storage for cron precheck state (file-backed under `<userData>` or in-memory for tests).
+/// The desktop's pre-check state files.
+#[derive(Debug, Clone)]
 pub struct PrecheckStateStore {
-    root: Option<PathBuf>,
-    memory: Mutex<HashMap<String, PrecheckStateRecord>>,
+    user_data: PathBuf,
 }
 
 impl PrecheckStateStore {
-    pub fn in_memory() -> Self {
-        Self { root: None, memory: Mutex::new(HashMap::new()) }
-    }
-
     pub fn at_user_data(user_data: PathBuf) -> Self {
-        Self { root: Some(user_data), memory: Mutex::new(HashMap::new()) }
+        Self { user_data }
     }
 
+    /// A missing or unreadable file starts over.
     pub fn load(&self, task_id: &str) -> PrecheckStateRecord {
-        if let Some(root) = &self.root {
-            let path = precheck_state_path(root, task_id);
-            if let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(record) = serde_json::from_str::<PrecheckStateRecord>(&text)
-            {
-                return record;
-            }
-            return PrecheckStateRecord::default();
+        let saved: Value = std::fs::read(precheck_state_path(&self.user_data, task_id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        PrecheckStateRecord {
+            state: saved.get("state").cloned().unwrap_or_default(),
+            runs: saved.get("runs").and_then(Value::as_u64).unwrap_or_default(),
         }
-        self.memory.lock().unwrap_or_else(PoisonError::into_inner).get(task_id).cloned().unwrap_or_default()
     }
 
     pub fn save(&self, task_id: &str, record: &PrecheckStateRecord) -> Result<(), String> {
-        if let Some(root) = &self.root {
-            let path = precheck_state_path(root, task_id);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let json = serde_json::to_string(record).map_err(|e| e.to_string())?;
-            std::fs::write(&path, json).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                drop(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)));
-            }
-            return Ok(());
+        let text = json!({ "state": record.state, "runs": record.runs }).to_string();
+        if text.len() > CODEMODE_MAX_STATE_BYTES + 256 {
+            return Err("Pre-check state exceeds the 32 KB limit.".to_owned());
         }
-        self.memory.lock().unwrap_or_else(PoisonError::into_inner).insert(task_id.to_owned(), record.clone());
-        Ok(())
+        let file = precheck_state_path(&self.user_data, task_id);
+        std::fs::create_dir_all(file.parent().unwrap_or(&self.user_data)).map_err(|error| error.to_string())?;
+        write_file_atomic(&file, text.as_bytes(), WriteAtomic::default()).map_err(|error| error.to_string())
     }
 
+    /// A removed task leaves no state behind.
     pub fn remove(&self, task_id: &str) {
-        if let Some(root) = &self.root {
-            drop(std::fs::remove_file(precheck_state_path(root, task_id)));
-        }
-        self.memory.lock().unwrap_or_else(PoisonError::into_inner).remove(task_id);
+        drop(std::fs::remove_file(precheck_state_path(&self.user_data, task_id)));
     }
 }
 
-/// Host port invoked by [`crate::execution::ScheduledTaskExecution`] to run a task's cron precheck.
+/// What a host does for a task's pre-check.
 #[async_trait]
 pub trait PrecheckRunnerPort: Send + Sync {
-    async fn run_precheck(
-        &self,
-        task: &ScheduledTask,
-        state: Value,
-        runs: u64,
-        now_ms: i64,
-    ) -> ScheduledCodemodeOutcome;
+    /// Runs `task.precheck` with the task's own tools (`executeCodemodeCheck`).
+    async fn run_precheck(&self, task: &ScheduledTask, saved: &PrecheckStateRecord) -> ScheduledCodemodeOutcome;
 
-    /// Optional callback to mark a task completed & disabled when precheck returns `{ done: true }`.
-    async fn complete_task(&self, _task_id: &str, _now_ms: i64) {}
+    /// The check said it is finished: the task is completed and turned off.
+    async fn complete_task(&self, task_id: &str);
 }
 
-/// Fence untrusted precheck wake output as data before passing to the LLM (`fenceAsData`).
-pub fn fence_precheck_wake_data(text: &str) -> String {
-    let trimmed = text.trim();
-    format!("<untrusted_data source=\"scheduled_precheck\">\n{trimmed}\n</untrusted_data>")
+/// What a finished pre-check means for its run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrecheckGate {
+    /// Nothing to report: `record` is kept and no model runs.
+    Quiet { record: PrecheckStateRecord, done: bool },
+    /// The model runs with `prompt` (the task's own, then what the check reported, fenced as
+    /// data); `record` is kept once its turn starts.
+    Wake { prompt: String, record: PrecheckStateRecord, done: bool },
+    /// The check couldn't run now (`unavailable`: a tool it needs is missing) or it failed.
+    Failed { error: String, unavailable: bool },
 }
 
-/// Result of evaluating a task's cron precheck before calling the model.
-#[derive(Debug, Clone)]
-pub enum PrecheckGateOutcome {
-    /// No precheck configured; proceed directly to model delivery.
-    Proceed,
-    /// Precheck ran with zero tokens and returned no wake: skip the LLM run (`precheck_silent`).
-    SkipSilent { output: String, done: bool },
-    /// Precheck requested waking the model with fenced `event_text`; commit `next_record` only on success.
-    Wake { event_text: String, next_record: PrecheckStateRecord, done: bool },
-    /// Precheck failed with an error; record error (or skipped when tool unavailable) without calling the LLM.
-    Error { error: String, unavailable: bool },
+/// Whether a run of `task` starts with its pre-check.
+pub fn has_precheck(task: &ScheduledTask) -> bool {
+    task.mode == ScheduledTaskMode::Llm && task.precheck.is_some() && task.trigger.is_none()
 }
 
-/// Evaluate `task.precheck` if present, updating state immediately only on silent runs.
-pub async fn evaluate_cron_precheck(
+pub fn gate_precheck(
     task: &ScheduledTask,
-    runner: &dyn PrecheckRunnerPort,
-    state_store: &PrecheckStateStore,
-    now_ms: i64,
-) -> PrecheckGateOutcome {
-    if task.precheck.is_none() || task.trigger.is_some() {
-        return PrecheckGateOutcome::Proceed;
-    }
-    let current = state_store.load(&task.id);
-    match runner.run_precheck(task, current.state.clone(), current.runs, now_ms).await {
-        ScheduledCodemodeOutcome::Err { error, unavailable, .. } => PrecheckGateOutcome::Error { error, unavailable },
-        ScheduledCodemodeOutcome::Ok { woke, wake_prompt, wake_summary, state, has_state, done, .. } => {
-            let next_record = PrecheckStateRecord {
-                state: if has_state { state.unwrap_or(Value::Null) } else { current.state },
-                runs: current.runs.saturating_add(1),
+    saved: &PrecheckStateRecord,
+    outcome: ScheduledCodemodeOutcome,
+) -> PrecheckGate {
+    match outcome {
+        ScheduledCodemodeOutcome::Err { error, unavailable, .. } => {
+            PrecheckGate::Failed { error: utf16_prefix(&error, 4_096).to_owned(), unavailable }
+        }
+        ScheduledCodemodeOutcome::Ok { woke, wake_prompt, state, has_state, done, .. } => {
+            let record = PrecheckStateRecord {
+                state: if has_state { state.unwrap_or_default() } else { saved.state.clone() },
+                runs: saved.runs.saturating_add(1),
             };
             if !woke {
-                drop(state_store.save(&task.id, &next_record));
-                if done {
-                    runner.complete_task(&task.id, now_ms).await;
-                }
-                let output = wake_summary
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Skipped: pre-check returned no wake.".to_owned());
-                PrecheckGateOutcome::SkipSilent { output, done }
-            } else {
-                let raw = wake_prompt.or(wake_summary).unwrap_or_else(|| "Pre-check requested a wake.".to_owned());
-                PrecheckGateOutcome::Wake { event_text: fence_precheck_wake_data(&raw), next_record, done }
+                return PrecheckGate::Quiet { record, done };
             }
+            let own = task.prompt.as_deref().unwrap_or_default().trim();
+            let found = fence_as_data("Pre-check output", wake_prompt.unwrap_or_default().trim());
+            let prompt = if own.is_empty() { found } else { format!("{own}\n\n{found}") };
+            PrecheckGate::Wake { prompt, record, done }
+        }
+    }
+}
+
+/// Keeps a waking check's state (`pendingPrecheckCommits`).
+pub(crate) struct PrecheckCommit {
+    pub(crate) runner: Arc<dyn PrecheckRunnerPort>,
+    pub(crate) store: PrecheckStateStore,
+    pub(crate) task_id: String,
+    pub(crate) record: PrecheckStateRecord,
+    pub(crate) done: bool,
+}
+
+impl PrecheckCommit {
+    pub(crate) async fn commit(self) -> Result<(), String> {
+        self.store.save(&self.task_id, &self.record)?;
+        if self.done {
+            self.runner.complete_task(&self.task_id).await;
+        }
+        Ok(())
+    }
+}
+
+/// Told once that a run's model turn was admitted to its chat (`commitPrecheckAfterAdmission`); a
+/// run that never gets that far drops what it would have kept.
+#[derive(Clone, Default)]
+pub struct TurnAdmitted {
+    commit: Arc<Mutex<Option<PrecheckCommit>>>,
+}
+
+impl std::fmt::Debug for TurnAdmitted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnAdmitted").finish_non_exhaustive()
+    }
+}
+
+impl TurnAdmitted {
+    pub(crate) fn with(commit: PrecheckCommit) -> Self {
+        Self { commit: Arc::new(Mutex::new(Some(commit))) }
+    }
+
+    /// `Err` when the check's state couldn't be saved; the turn goes on either way.
+    pub async fn confirm(&self) -> Result<(), String> {
+        let pending = self.commit.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match pending {
+            Some(commit) => commit.commit().await,
+            None => Ok(()),
         }
     }
 }

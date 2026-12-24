@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::precheck::TurnAdmitted;
 use crate::types::{ScheduledRunResult, ScheduledTask};
 
 pub const MAX_TASK_RUNS_PER_CHAT_PER_HOUR: usize = 6;
@@ -115,11 +116,18 @@ pub struct TaskRunDeliveryOptions {
     pub trigger: Option<ScheduledRunTrigger>,
     pub event_text: Option<String>,
     pub cancel: Option<watch::Receiver<bool>>,
+    /// Told when the run's model turn is admitted to its chat.
+    pub admitted: TurnAdmitted,
 }
 
 impl Default for TaskRunDeliveryOptions {
     fn default() -> Self {
-        Self { trigger: Some(ScheduledRunTrigger::Automatic { fire_time: 1 }), event_text: None, cancel: None }
+        Self {
+            trigger: Some(ScheduledRunTrigger::Automatic { fire_time: 1 }),
+            event_text: None,
+            cancel: None,
+            admitted: TurnAdmitted::default(),
+        }
     }
 }
 
@@ -144,11 +152,13 @@ pub trait TaskRunChatDeliveryDeps: Send + Sync {
     async fn current_task(&self, task_id: &str) -> Option<ScheduledTask>;
     async fn release_origin_chat(&self, task_id: &str, chat_id: &str) -> Result<(), String>;
     async fn ensure_own_chat(&self, task: &ScheduledTask) -> Result<String, String>;
+    /// `admitted` is told once the model's turn has the chat.
     async fn run_in_own_chat(
         &self,
         task: &ScheduledTask,
         chat_id: &str,
         event_text: Option<&str>,
+        admitted: &TurnAdmitted,
     ) -> Result<TaskRunExecution, String>;
     async fn report_own_chat_failure(&self, task: &ScheduledTask, chat_id: &str, message: &str) -> Result<(), String>;
     async fn run_script(&self, task: &ScheduledTask) -> Result<TaskRunExecution, String>;
@@ -312,18 +322,17 @@ impl TaskRunChatDelivery {
     async fn in_own_chat(
         &self,
         task: &ScheduledTask,
-        cancel: Option<&watch::Receiver<bool>>,
-        event_text: Option<&str>,
+        options: &TaskRunDeliveryOptions,
     ) -> Result<TaskRunOutcome, String> {
         let chat_id = self.deps.ensure_own_chat(task).await?;
-        let fenced = event_text.and_then(|ev| {
+        let fenced = options.event_text.as_deref().and_then(|ev| {
             if ev.trim().is_empty() {
                 None
             } else {
                 Some(fence_as_data(TRIGGER_EVENT_LABEL, &head_text(ev, EVENT_TEXT_CHARS)))
             }
         });
-        match self.deps.run_in_own_chat(task, &chat_id, fenced.as_deref()).await {
+        match self.deps.run_in_own_chat(task, &chat_id, fenced.as_deref(), &options.admitted).await {
             Ok(execution) => Ok(TaskRunOutcome::FellBack { chat_id, execution }),
             Err(cause) => {
                 let error = truncate_error(&cause);
@@ -333,7 +342,7 @@ impl TaskRunChatDelivery {
                 Ok(TaskRunOutcome::FellBack {
                     chat_id,
                     execution: TaskRunExecution {
-                        result: if is_aborted(cancel) {
+                        result: if is_aborted(options.cancel.as_ref()) {
                             ScheduledRunResult::Blocked
                         } else {
                             ScheduledRunResult::Error
@@ -504,6 +513,9 @@ impl TaskRunChatDelivery {
                 AdmissionStep::Moved => return Ok(None),
                 AdmissionStep::Budget => return Ok(Some(self.over_budget(task, chat_id).await)),
                 AdmissionStep::Admitted(handle) => {
+                    if let Err(error) = options.admitted.confirm().await {
+                        self.deps.on_error(&error);
+                    }
                     let execution = handle.finish().await?;
                     return Ok(Some(TaskRunOutcome::Ran { chat_id: chat_id.to_string(), execution }));
                 }
@@ -525,7 +537,7 @@ impl TaskRunChatDelivery {
         options: TaskRunDeliveryOptions,
     ) -> Result<TaskRunOutcome, String> {
         let Some(chat_id) = self.origin_chat(task).await else {
-            return self.in_own_chat(task, options.cancel.as_ref(), options.event_text.as_deref()).await;
+            return self.in_own_chat(task, &options).await;
         };
         let counts_against_budget = !matches!(options.trigger, Some(ScheduledRunTrigger::Manual { .. }));
         if counts_against_budget {
@@ -549,7 +561,7 @@ impl TaskRunChatDelivery {
 
         match outcome {
             Ok(Some(done)) => Ok(done),
-            Ok(None) => self.in_own_chat(task, options.cancel.as_ref(), options.event_text.as_deref()).await,
+            Ok(None) => self.in_own_chat(task, &options).await,
             Err(cause) => {
                 let error = truncate_error(&cause);
                 let aborted = is_aborted(options.cancel.as_ref());

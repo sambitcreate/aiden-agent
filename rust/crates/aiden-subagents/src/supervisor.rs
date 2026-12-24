@@ -45,6 +45,8 @@ use crate::wire::{
 
 pub const DEFAULT_TREE_DEADLINE_MS: u64 = 86_400_000;
 pub const BOT_TREE_DEADLINE_MS: u64 = 60 * 60_000;
+/// How long a settled turn waits for its helpers' last transcript saves.
+pub const SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS: u64 = 250;
 pub const BOT_SUBAGENT_LIMIT_REACHED_RESULT: &str = "Helpers can't start again in this reply because the 60-minute limit for Bot replies was reached. Finish the work yourself or tell the person.";
 const BOT_STOPPED_AT_LIMIT_WARNING: &str = "Stopped at the 60-minute limit for Bot replies.";
 const GUIDANCE_STOP_WARNING: &str = "Stopped because the user sent new guidance. Read it before relaunching this task.";

@@ -5,8 +5,7 @@
 //! Tasks for the same `chat_id` execute strictly in FIFO order while tasks for different chats run
 //! concurrently. `drain_chat(chat_id, timeout_ms)` expedites any pending retry backoff and waits
 //! for queued work to finish (used before chat deletion, workspace moves, or recovery).
-//! `cancel_chat(chat_id)` drops queued work and aborts active backoff for deleted or taken-back
-//! chats. `flush_all(timeout_ms)` drains all active chats during shutdown.
+//! `flush_all(timeout_ms)` drains every chat during shutdown. Queued work is never dropped.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -102,6 +101,10 @@ fn default_sleep(ms: u64, cancel: CancellationToken) -> Pin<Box<dyn Future<Outpu
     })
 }
 
+fn drain_timeout(timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS))
+}
+
 struct QueuedTask {
     label: String,
     run: PostTurnTaskFn,
@@ -113,7 +116,6 @@ struct ChatQueueState {
     running: bool,
     running_label: Option<String>,
     active_drains: usize,
-    cancelled_gen: u64,
     wake_token: Option<CancellationToken>,
     drained_notify: Arc<Notify>,
 }
@@ -125,10 +127,13 @@ impl ChatQueueState {
             running: false,
             running_label: None,
             active_drains: 0,
-            cancelled_gen: 0,
             wake_token: None,
             drained_notify: Arc::new(Notify::new()),
         }
+    }
+
+    fn idle(&self) -> bool {
+        !self.running && self.tasks.is_empty()
     }
 
     fn has_label(&self, label: &str) -> bool {
@@ -193,17 +198,26 @@ impl PostTurnSettlementQueue {
         };
         if should_start {
             let queue = Arc::clone(self);
+            let stalled = Arc::clone(&state_arc);
             let fut = async move {
                 queue.run_loop(chat_id, state_arc).await;
             };
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(fut);
             } else {
-                drop(std::thread::Builder::new().name("aiden-post-turn".to_owned()).spawn(move || {
-                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                        rt.block_on(fut);
-                    }
-                }));
+                // Without a runtime of the caller's, the lane gets a thread. The runtime is made
+                // first, so the only failure left is the thread itself.
+                let started = tokio::runtime::Builder::new_current_thread().enable_all().build().and_then(|runtime| {
+                    std::thread::Builder::new()
+                        .name("aiden-post-turn".to_owned())
+                        .spawn(move || runtime.block_on(fut))
+                        .map(drop)
+                });
+                if let Err(error) = started {
+                    eprintln!("aiden: post-turn work could not start yet: {error}");
+                    // The tasks stay queued; the chat's next one starts the lane again.
+                    stalled.lock().unwrap_or_else(PoisonError::into_inner).running = false;
+                }
             }
         }
     }
@@ -233,13 +247,12 @@ impl PostTurnSettlementQueue {
     /// Expedites any pending retry backoff for `chat_id` and waits up to `timeout_ms` for its
     /// queued and running tasks to settle. Returns `true` when drained before timeout.
     pub async fn drain_chat(&self, chat_id: &str, timeout_ms: Option<u64>) -> bool {
-        let timeout_ms = timeout_ms.unwrap_or(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS);
-        let state_arc = {
-            let map = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-            map.get(chat_id).cloned()
-        };
-        let Some(state_arc) = state_arc else { return true };
-        drain_chat_state(state_arc, timeout_ms).await
+        let Some(state) = self.state_of(chat_id) else { return true };
+        drain_chat_state(state, drain_timeout(timeout_ms)).await
+    }
+
+    fn state_of(&self, chat_id: &str) -> Option<Arc<Mutex<ChatQueueState>>> {
+        self.queues.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned()
     }
 
     /// Returns `true` when `chat_id` currently has any queued or running post-turn task.
@@ -256,46 +269,8 @@ impl PostTurnSettlementQueue {
     /// Expedites retry backoff for `chat_id` and waits until no queued or running task with `label`
     /// remains (or `timeout_ms` elapses). Avoids waiting behind unrelated slower tasks queued later.
     pub async fn drain_label(&self, chat_id: &str, label: &str, timeout_ms: Option<u64>) -> bool {
-        let timeout_ms = timeout_ms.unwrap_or(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS);
-        let state_arc = {
-            let map = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-            map.get(chat_id).cloned()
-        };
-        let Some(state_arc) = state_arc else { return true };
-        let notify = {
-            let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            if !st.has_label(label) {
-                return true;
-            }
-            st.active_drains += 1;
-            if let Some(wake) = st.wake_token.take() {
-                wake.cancel();
-            }
-            Arc::clone(&st.drained_notify)
-        };
-        let label_owned = label.to_owned();
-        let wait_fut = async {
-            loop {
-                let notified = notify.notified();
-                {
-                    let st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !st.has_label(&label_owned) {
-                        return true;
-                    }
-                }
-                notified.await;
-            }
-        };
-        let drained = if timeout_ms == 0 {
-            !state_arc.lock().unwrap_or_else(PoisonError::into_inner).has_label(label)
-        } else {
-            tokio::time::timeout(Duration::from_millis(timeout_ms), wait_fut).await.unwrap_or(false)
-        };
-        {
-            let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            st.active_drains = st.active_drains.saturating_sub(1);
-        }
-        drained
+        let Some(state) = self.state_of(chat_id) else { return true };
+        drain_until(&state, drain_timeout(timeout_ms), |st| !st.has_label(label)).await
     }
 
     /// Blocking convenience wrapper around [`Self::drain_label`].
@@ -323,48 +298,36 @@ impl PostTurnSettlementQueue {
         }
     }
 
-    /// Cancels all queued (not-yet-started) tasks and interrupts retry backoff for `chat_id`
-    /// (used when a chat is deleted or a turn is taken back).
-    pub fn cancel_chat(&self, chat_id: &str) {
-        let state_arc = {
-            let map = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-            map.get(chat_id).cloned()
-        };
-        if let Some(state_arc) = state_arc {
-            let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            st.tasks.clear();
-            st.cancelled_gen = st.cancelled_gen.wrapping_add(1);
-            if let Some(wake) = st.wake_token.take() {
-                wake.cancel();
-            }
-            if !st.running {
-                st.drained_notify.notify_waiters();
-            }
-        }
-    }
-
-    /// Drains all chats with pending post-turn work concurrently up to `timeout_ms` (default 5s;
-    /// pass 1000ms on shutdown). Returns `true` when every chat settled before the deadline.
+    /// Drains every chat at once, up to `timeout_ms` in all (default 5 s; shutdown passes 1 s),
+    /// and again for work that joined meanwhile. Returns `false` when the deadline came first.
     pub async fn flush_all(&self, timeout_ms: Option<u64>) -> bool {
-        let timeout_ms = timeout_ms.unwrap_or(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS);
-        let states: Vec<Arc<Mutex<ChatQueueState>>> = {
-            let map = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-            map.values().cloned().collect()
-        };
-        if states.is_empty() {
-            return true;
-        }
-        let mut set = tokio::task::JoinSet::new();
-        for state_arc in states {
-            set.spawn(drain_chat_state(state_arc, timeout_ms));
-        }
-        let mut all_ok = true;
-        while let Some(joined) = set.join_next().await {
-            if !joined.unwrap_or(false) {
-                all_ok = false;
+        let budget = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS));
+        let deadline = tokio::time::Instant::now() + budget;
+        loop {
+            let states: Vec<Arc<Mutex<ChatQueueState>>> = {
+                let map = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+                map.values()
+                    .filter(|state| !state.lock().unwrap_or_else(PoisonError::into_inner).idle())
+                    .cloned()
+                    .collect()
+            };
+            if states.is_empty() {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let mut drains = tokio::task::JoinSet::new();
+            for state in states {
+                drains.spawn(drain_chat_state(state, left));
+            }
+            while let Some(drained) = drains.join_next().await {
+                if !drained.unwrap_or(false) {
+                    return false;
+                }
             }
         }
-        all_ok
     }
 
     /// Blocking convenience wrapper around [`Self::flush_all`] for synchronous shutdown paths.
@@ -400,121 +363,81 @@ impl PostTurnSettlementQueue {
     async fn run_loop(&self, chat_id: String, state_arc: Arc<Mutex<ChatQueueState>>) {
         loop {
             let next = {
-                let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                let task = st.tasks.pop_front();
-                let cancel_gen = st.cancelled_gen;
-                if task.is_none() {
-                    st.running = false;
-                    st.running_label = None;
-                    st.wake_token = None;
-                    st.drained_notify.notify_waiters();
-                    None
-                } else {
-                    task.map(|t| {
-                        st.running_label = Some(t.label.clone());
-                        (t, cancel_gen)
-                    })
-                }
-            };
-            let Some((task, start_gen)) = next else {
-                // Clean up idle map entry if still pointing at this state with no new tasks.
+                // Both locks, in the order `enqueue` takes them: a task that joins now either
+                // finds the lane still running or starts a new one.
                 let mut map = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-                if map.get(&chat_id).is_some_and(|cur| Arc::ptr_eq(cur, &state_arc)) {
-                    let st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !st.running && st.tasks.is_empty() && st.active_drains == 0 {
-                        drop(st);
+                let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                let next = st.tasks.pop_front();
+                st.running_label = next.as_ref().map(|task| task.label.clone());
+                if next.is_none() {
+                    st.running = false;
+                    if map.get(&chat_id).is_some_and(|current| Arc::ptr_eq(current, &state_arc)) {
                         map.remove(&chat_id);
                     }
                 }
-                return;
-            };
-            self.execute_with_retry(&chat_id, &state_arc, task, start_gen).await;
-            {
-                let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                st.running_label = None;
+                // Also for a drain that waits on one label only.
                 st.drained_notify.notify_waiters();
-            }
+                next
+            };
+            let Some(task) = next else { return };
+            self.execute_with_retry(&chat_id, &state_arc, task).await;
         }
     }
 
-    async fn execute_with_retry(
-        &self,
-        chat_id: &str,
-        state_arc: &Arc<Mutex<ChatQueueState>>,
-        task: QueuedTask,
-        start_gen: u64,
-    ) {
+    async fn execute_with_retry(&self, chat_id: &str, state_arc: &Arc<Mutex<ChatQueueState>>, task: QueuedTask) {
         let mut retries_used = 0usize;
-        loop {
-            let outcome = (task.run)().await;
-            match outcome {
-                Ok(()) => return,
-                Err(error) => {
-                    let (cancelled, draining) = {
-                        let st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                        (st.cancelled_gen != start_gen, st.active_drains > 0)
-                    };
-                    if cancelled {
-                        return;
-                    }
-                    if retries_used >= task.max_retries {
-                        if let Some(cb) = &self.on_exhausted {
-                            cb(PostTurnExhaustedInfo {
-                                chat_id: chat_id.to_owned(),
-                                label: task.label.clone(),
-                                attempts: retries_used + 1,
-                                error,
-                            });
-                        }
-                        return;
-                    }
-                    retries_used += 1;
-                    let delay_ms = if draining {
-                        0
-                    } else {
-                        post_turn_retry_delay_ms(retries_used, self.base_delay_ms, self.max_delay_ms)
-                    };
-                    if let Some(cb) = &self.on_retry {
-                        cb(PostTurnRetryInfo {
-                            chat_id: chat_id.to_owned(),
-                            label: task.label.clone(),
-                            attempt: retries_used,
-                            max_retries: task.max_retries,
-                            delay_ms,
-                            error,
-                        });
-                    }
-                    if delay_ms > 0 {
-                        let token = CancellationToken::new();
-                        {
-                            let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                            if st.cancelled_gen != start_gen {
-                                return;
-                            }
-                            if st.active_drains > 0 {
-                                continue;
-                            }
-                            st.wake_token = Some(token.clone());
-                        }
-                        (self.sleep)(delay_ms, token).await;
-                        {
-                            let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                            st.wake_token = None;
-                            if st.cancelled_gen != start_gen {
-                                return;
-                            }
-                        }
-                    }
+        while let Err(error) = (task.run)().await {
+            if retries_used >= task.max_retries {
+                if let Some(on_exhausted) = &self.on_exhausted {
+                    on_exhausted(PostTurnExhaustedInfo {
+                        chat_id: chat_id.to_owned(),
+                        label: task.label,
+                        attempts: retries_used + 1,
+                        error,
+                    });
                 }
+                return;
             }
+            retries_used += 1;
+            let delay_ms = post_turn_retry_delay_ms(retries_used, self.base_delay_ms, self.max_delay_ms);
+            if let Some(on_retry) = &self.on_retry {
+                on_retry(PostTurnRetryInfo {
+                    chat_id: chat_id.to_owned(),
+                    label: task.label.clone(),
+                    attempt: retries_used,
+                    max_retries: task.max_retries,
+                    delay_ms,
+                    error,
+                });
+            }
+            let wake = CancellationToken::new();
+            {
+                let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                if st.active_drains > 0 {
+                    // Someone waits for this chat, so the retry comes at once.
+                    wake.cancel();
+                }
+                st.wake_token = Some(wake.clone());
+            }
+            (self.sleep)(delay_ms, wake).await;
+            state_arc.lock().unwrap_or_else(PoisonError::into_inner).wake_token = None;
         }
     }
 }
 
-async fn drain_chat_state(state_arc: Arc<Mutex<ChatQueueState>>, timeout_ms: u64) -> bool {
+/// Waits up to `timeout` until the chat has no work left, with its retries sent at once.
+async fn drain_chat_state(state_arc: Arc<Mutex<ChatQueueState>>, timeout: Duration) -> bool {
+    drain_until(&state_arc, timeout, ChatQueueState::idle).await
+}
+
+async fn drain_until(
+    state_arc: &Mutex<ChatQueueState>,
+    timeout: Duration,
+    settled: impl Fn(&ChatQueueState) -> bool,
+) -> bool {
     let notify = {
         let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-        if !st.running && st.tasks.is_empty() {
+        if settled(&st) {
             return true;
         }
         st.active_drains += 1;
@@ -523,30 +446,17 @@ async fn drain_chat_state(state_arc: Arc<Mutex<ChatQueueState>>, timeout_ms: u64
         }
         Arc::clone(&st.drained_notify)
     };
-
-    let wait_fut = async {
+    let wait = async {
         loop {
-            let notified = notify.notified();
-            {
-                let st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                if !st.running && st.tasks.is_empty() {
-                    return true;
-                }
+            let changed = notify.notified();
+            if settled(&state_arc.lock().unwrap_or_else(PoisonError::into_inner)) {
+                return;
             }
-            notified.await;
+            changed.await;
         }
     };
-
-    let drained = if timeout_ms == 0 {
-        let st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-        !st.running && st.tasks.is_empty()
-    } else {
-        tokio::time::timeout(Duration::from_millis(timeout_ms), wait_fut).await.unwrap_or(false)
-    };
-
-    {
-        let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-        st.active_drains = st.active_drains.saturating_sub(1);
-    }
+    let drained = tokio::time::timeout(timeout, wait).await.is_ok();
+    let mut st = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+    st.active_drains = st.active_drains.saturating_sub(1);
     drained
 }

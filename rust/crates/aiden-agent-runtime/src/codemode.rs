@@ -976,7 +976,7 @@ fn parse_script_error(json: &str) -> Result<String, (String, String)> {
 }
 
 /// The model-facing projection of a nested call (`{ content, structuredContent?, isError }`).
-fn project_nested(outcome: CodemodeToolOutcome, script: Option<McpScriptResult>) -> Value {
+pub fn project_nested(outcome: CodemodeToolOutcome, script: Option<McpScriptResult>) -> Value {
     let mut projected = Object::new();
     if let Some(script) = script {
         projected.insert("content", Value::Array(script.content));

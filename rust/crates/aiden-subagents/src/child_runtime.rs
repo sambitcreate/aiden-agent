@@ -928,7 +928,7 @@ pub struct ProductionChildToolsAssembly {
 pub type ChildMcpToolExecFn =
     Arc<dyn Fn(String, String, String, Value) -> BoxFuture<'static, Result<AgentToolResult, String>> + Send + Sync>;
 
-/// Real backend executors wired into `build_production_subagent_child_tools`.
+/// Backend executors for `build_production_subagent_child_tools`; `mcp_tool` takes (server, tool, call id, arguments).
 /// Every privileged capability invokes its real injected service backend; when a backend is
 /// absent, execution fails closed rather than fabricating success.
 #[derive(Default, Clone)]

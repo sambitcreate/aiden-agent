@@ -2582,7 +2582,7 @@ mod tests {
                 .schedule_store
                 .save(
                     aiden_bots::scheduled_routines::ScheduledTaskSaveInput {
-                        id: Some("routine-pf-1".to_owned()),
+                        id: None,
                         name: "Morning check".to_owned(),
                         mode: "llm".to_owned(),
                         cron: "0 9 * * *".to_owned(),

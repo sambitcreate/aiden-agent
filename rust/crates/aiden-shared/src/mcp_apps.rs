@@ -351,17 +351,10 @@ pub fn mcp_app_content_security_policy(csp: &McpAppCsp) -> String {
     let resources: Vec<String> = csp.resource_domains.iter().filter_map(|d| parse_single_domain(d)).collect();
     let connect: Vec<String> = csp.connect_domains.iter().filter_map(|d| parse_single_domain(d)).collect();
     let with_resources = |base: &str| {
-        if resources.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{base} {}", resources.join(" "))
-        }
+        if resources.is_empty() { base.to_owned() } else { format!("{base} {}", resources.join(" ")) }
     };
-    let connect_src = if connect.is_empty() {
-        "connect-src 'none'".to_owned()
-    } else {
-        format!("connect-src {}", connect.join(" "))
-    };
+    let connect_src =
+        if connect.is_empty() { "connect-src 'none'".to_owned() } else { format!("connect-src {}", connect.join(" ")) };
     [
         "default-src 'none'".to_owned(),
         with_resources("script-src 'unsafe-inline'"),
@@ -408,9 +401,7 @@ pub fn mcp_app_frame_leaves_document(target_url: &str, current_url: Option<&str>
 /// Clamp an app frame's height to `80..=1600` (`clampMcpAppHeight`).
 pub fn clamp_mcp_app_height(height: Option<f64>) -> u32 {
     match height {
-        Some(h) if h.is_finite() => {
-            h.clamp(MCP_APP_MIN_HEIGHT as f64, MCP_APP_MAX_HEIGHT as f64).round() as u32
-        }
+        Some(h) if h.is_finite() => h.clamp(MCP_APP_MIN_HEIGHT as f64, MCP_APP_MAX_HEIGHT as f64).round() as u32,
         _ => MCP_APP_DEFAULT_HEIGHT,
     }
 }
@@ -667,11 +658,9 @@ pub fn parse_mcp_app_message(data: &Value) -> Option<McpAppInbound> {
         }
         return match obj.get("id") {
             None => Some(McpAppInbound::Notification { method: method.to_owned(), params }),
-            Some(id_val) => Some(McpAppInbound::Request {
-                id: parse_json_rpc_id(id_val)?,
-                method: method.to_owned(),
-                params,
-            }),
+            Some(id_val) => {
+                Some(McpAppInbound::Request { id: parse_json_rpc_id(id_val)?, method: method.to_owned(), params })
+            }
         };
     }
     if !obj.contains_key("method") && (obj.contains_key("result") || obj.contains_key("error")) {
@@ -896,9 +885,7 @@ const ACTIVE_EXTENSIONS: &[&str] = &[
 pub fn sanitize_mcp_app_download_name(name: Option<&str>, uri: Option<&str>) -> String {
     let raw = match name.map(str::trim).filter(|s| !s.is_empty()) {
         Some(n) => n,
-        None => uri
-            .and_then(|u| u.split(['/', '?', '#']).filter(|seg| !seg.is_empty()).next_back())
-            .unwrap_or("download"),
+        None => uri.and_then(|u| u.split(['/', '?', '#']).rfind(|seg| !seg.is_empty())).unwrap_or("download"),
     };
     let replaced: String = raw
         .chars()
@@ -964,13 +951,12 @@ pub fn parse_mcp_app_download(params: &Map<String, Value>) -> Option<Vec<McpAppD
                 return None;
             }
             base64::engine::general_purpose::STANDARD.decode(blob).ok()?
-        } else if let Some(text) = resource.get("text").and_then(Value::as_str) {
+        } else {
+            let text = resource.get("text").and_then(Value::as_str)?;
             if text.len() > limits::DOWNLOAD_BYTES {
                 return None;
             }
             text.as_bytes().to_vec()
-        } else {
-            return None;
         };
         total = total.saturating_add(bytes.len());
         if total > limits::DOWNLOAD_BYTES {
@@ -1154,13 +1140,17 @@ mod tests {
         assert_eq!(sanitize_mcp_app_download_name(Some("report.csv"), None), "report.csv");
         assert_eq!(sanitize_mcp_app_download_name(Some("evil.sh"), None), "evil.sh.txt");
         assert_eq!(sanitize_mcp_app_download_name(Some("../foo/bar\u{202e}.command"), None), "-foo-bar.command.txt");
-        assert_eq!(sanitize_mcp_app_download_name(None, Some("ui://app/export.json?v=1")), "export.json");
+        // `renderer/shared/mcp-apps.ts:675` on main: the last non-empty part, query included.
+        assert_eq!(sanitize_mcp_app_download_name(None, Some("ui://app/export.json")), "export.json");
+        assert_eq!(sanitize_mcp_app_download_name(None, Some("ui://app/export.json?v=1")), "v=1");
     }
 
     #[test]
     fn open_link_download_and_model_context_parsers_enforce_caps() {
         assert!(parse_mcp_app_open_link(json!({ "url": "javascript:alert(1)" }).as_object().unwrap()).is_none());
-        assert!(parse_mcp_app_open_link(json!({ "url": "https://user:pass@example.org/" }).as_object().unwrap()).is_none());
+        assert!(
+            parse_mcp_app_open_link(json!({ "url": "https://user:pass@example.org/" }).as_object().unwrap()).is_none()
+        );
         assert_eq!(
             parse_mcp_app_open_link(json!({ "url": "https://example.org/docs" }).as_object().unwrap()).as_deref(),
             Some("https://example.org/docs")

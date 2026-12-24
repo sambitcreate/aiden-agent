@@ -940,7 +940,10 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   the launcher sets no `LaunchCodeRequirement` on exec; short `.output()` spawns are not under
   `aiden_core::spawn_lock`; `aiden serve` has no MCP OAuth (`cliOAuthRuntime`, later) and no
   cleanup journal (TS matches); provider logout does not clear connector key sharing (no logout
-  UI). (`C-mcp3`, `R-C-mcp`, `R-C-mcp-oauth2`, `C-mcp-final`)
+  UI). Enabled connectors connect in the background at launch, as in main; main also does so when
+  `config.json` changes outside the app, which the Rust app does not watch, so such a connector
+  starts on the next turn. (`C-mcp3`, `R-C-mcp`, `R-C-mcp-oauth2`,
+  `C-mcp-final`, `P1-MCP-CATALOG-OAUTH`)
 - **Background jobs:** logs live at `logs/background-job-<id>.log`, not `background-jobs/<id>.log`
   (allowlist); nothing calls `on_ended`/`stop_settled` yet, so the end message and 20-minute quiet
   stop in the tool description do not happen. (`R-B-tools2`, `R-C-websearch`)
@@ -960,10 +963,14 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   path is not yet run on Linux); the unfocused cursor is solid (TS hollow). (`R-B-terminal`, `R-C-terminal2`)
 - **Transcript:** display math renders inline through a small Unicode typesetter, not KaTeX;
   desktop `hover_surface_slot` is `None`. (`R-C-views-wire`)
-- **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`); the MCP
-  preset key save does no prewarm. The shortcut editor has a recording state, but recording does
-  not pause global shortcuts (they are behind the dev gate in v0.2). (`R-C-polish`, `R-B-views`,
+- **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`). The shortcut
+  editor has a recording state, but recording does not pause global shortcuts (they are behind the
+  dev gate in v0.2). (`R-C-polish`, `R-B-views`,
   `R-G-palette`)
+- **MCP, intended differences:** a helper never gets a connector tool marked for the connector's own
+  app (`_meta.ui.visibility` without `model`); Electron hides those from chats only. A quit gives
+  local servers 2 seconds to close, then kills what is left; Electron only sends SIGTERM.
+  (`IMPL-P1-MCP-CATALOG-OAUTH`)
 - **Analytics:** no Rust analytics transport yet (PostHog in distribution builds is v0.3,
   section 10), so approval-card events (`approval_shown`, `approval_answered`,
   `approval_mode_changed`) are not sent; consent is stored with a Noop transport. (`R-D-approvals`)

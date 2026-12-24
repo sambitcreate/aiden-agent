@@ -7,11 +7,13 @@
 use std::sync::Arc;
 
 use aiden_chat_orchestration::mcp::controls::{ApprovalCardShown, McpPublish, McpSecretStore, McpSettingsControls};
+use aiden_feature_settings::mcp::{McpHostCall, McpProbe, McpWatchInspectResult};
 use aiden_json::Value;
 use aiden_mcp::server::McpServer;
+use aiden_mcp::status::McpStatusView;
 use aiden_secrets::provider_keys::ProviderKeyStore;
 
-use crate::app::App;
+use crate::app::{App, AppEvent, UiEvent};
 
 /// [`McpSecretStore`] over the desktop's encrypted provider key store.
 pub struct ProviderKeyStoreMcpSecrets(pub Arc<ProviderKeyStore>);
@@ -166,14 +168,81 @@ pub fn mcp_controls(app: &App) -> McpSettingsControls {
 pub(crate) fn start_authorize(app: &App, server: &aiden_mcp::server::McpServer) {
     let controls = mcp_controls(app);
     let ui = app.services.ui.clone();
+    let mcp = Arc::clone(&app.services.mcp);
     let server = server.clone();
     std::thread::spawn(move || {
         let result = controls.authorize(&server).map(|outcome| aiden_feature_settings::mcp::McpAuthorizeResult {
             authorized: outcome.authorized,
             connection_error: outcome.connection_error,
         });
+        if result.is_ok() {
+            mcp.prewarm(Some(&server.id));
+        }
         ui.send(crate::app::UiEvent::App(crate::app::AppEvent::McpAuthorizeFinished { server_id: server.id, result }));
     });
+}
+
+/// `mcp:status` or `mcp:testDraft` off the UI thread: the result comes back as
+/// `AppEvent::McpProbeFinished`, for the control that asked.
+pub(crate) fn start_probe(
+    app: &App,
+    probe: &McpProbe,
+    check: impl FnOnce() -> Result<McpStatusView, String> + Send + 'static,
+) -> McpHostCall<McpStatusView> {
+    let ui = app.services.ui.clone();
+    let probe = probe.clone();
+    std::thread::spawn(move || {
+        let result = check();
+        ui.send(UiEvent::App(AppEvent::McpCheckFinished(McpCheckFinished::Probe { probe, result })));
+    });
+    McpHostCall::Pending
+}
+
+/// `mcp:inspectComposioWatch` off the UI thread: the outcome arrives as
+/// `AppEvent::McpCheckFinished`.
+pub(crate) fn start_composio_check(
+    app: &App,
+    calendar_read: bool,
+    check: impl FnOnce() -> Result<McpWatchInspectResult, String> + Send + 'static,
+) -> McpHostCall<McpWatchInspectResult> {
+    let ui = app.services.ui.clone();
+    std::thread::spawn(move || {
+        let result = check();
+        ui.send(UiEvent::App(AppEvent::McpCheckFinished(McpCheckFinished::Composio { calendar_read, result })));
+    });
+    McpHostCall::Pending
+}
+
+/// What a Settings → Connectors check found, on its way back to the window.
+#[derive(Debug)]
+pub enum McpCheckFinished {
+    Probe { probe: McpProbe, result: Result<McpStatusView, String> },
+    Composio { calendar_read: bool, result: Result<McpWatchInspectResult, String> },
+}
+
+impl McpCheckFinished {
+    /// Shows the outcome wherever the check was started.
+    pub(crate) fn settle(self, app: &mut App, tx: &mut rune::Tx) {
+        use aiden_feature_settings::SettingsHost as _;
+        match self {
+            Self::Probe { probe, result } => aiden_feature_settings::mcp::finish_probe(app, probe, result, tx),
+            Self::Composio { calendar_read: true, result } => {
+                app.settings_ui_mut().mcp.finish_composio_calendar(result);
+            }
+            Self::Composio { calendar_read: false, result } => {
+                app.settings_ui_mut().mcp.finish_composio_watch(result);
+            }
+        }
+        app.sync();
+    }
+}
+
+/// `prewarmMcpServers(servers)` off the UI thread: connects `server_id`, or every enabled server.
+/// Settings hears each one through `AppEvent::McpStatusChanged`.
+pub(crate) fn prewarm(app: &App, server_id: Option<&str>) {
+    let mcp = Arc::clone(&app.services.mcp);
+    let server_id = server_id.map(str::to_owned);
+    drop(std::thread::spawn(move || mcp.prewarm(server_id.as_deref())));
 }
 
 /// Settle a finished `mcp:authorize` on whichever dialog started it (the custom connector editor
@@ -205,7 +274,7 @@ mod tests {
     use aiden_chat_orchestration::mcp::controls::McpSaveRequest;
     use aiden_core::{EnvSnapshot, Platform};
     use aiden_feature_settings::SettingsHost as _;
-    use aiden_feature_settings::mcp::{McpHostCall, McpSaveOptions};
+    use aiden_feature_settings::mcp::McpSaveOptions;
     use aiden_mcp::credentials::mcp_preset_key_binding;
     use aiden_mcp::presets::{McpPresetHost, get_mcp_preset, preset_secret_id, server_from_preset};
     use aiden_mcp::secrets::{is_mcp_field_secret_marker, mcp_field_secret_id, mcp_stdio_launch_fingerprint};
@@ -276,7 +345,7 @@ mod tests {
         // Saved without the editor's launch approval (an enable toggle, a hand edit).
         save(&mut app, &server, false).unwrap();
 
-        let status = app.mcp_test_draft(&server, None).unwrap();
+        let status = mcp_controls(&app).test_draft(&server, None).unwrap();
         assert!(!status.connected);
         assert_eq!(status.error.as_deref(), Some("Approve this server to run before testing it."));
         assert!(!marker.exists(), "testing an unapproved saved command must not run it");
@@ -286,7 +355,7 @@ mod tests {
             args: vec!["-c".to_owned(), format!("touch '{}'", marker.display()), "x".to_owned()],
             ..server
         };
-        drop(app.mcp_test_draft(&typed, None));
+        drop(mcp_controls(&app).test_draft(&typed, None));
         assert!(marker.exists(), "a typed draft runs because the person asked");
     }
 
@@ -355,7 +424,7 @@ mod tests {
         assert_eq!(app.mcp_launch_approvals().len(), 1);
         let saved = app.services.mcp.configured_servers().into_iter().find(|s| s.id == "pending").unwrap();
         assert_eq!(
-            app.mcp_test_draft(&saved, None).unwrap().error.as_deref(),
+            mcp_controls(&app).test_draft(&saved, None).unwrap().error.as_deref(),
             Some("Approve this server to run before testing it.")
         );
         assert!(!marker.exists());

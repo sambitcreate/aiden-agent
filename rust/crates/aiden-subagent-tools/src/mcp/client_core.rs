@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_json::{Object, Value};
+use aiden_mcp::exposure::mcp_tool_visible_to_model;
 use aiden_mcp::inventory::{McpOutputSchemaMode, McpToolCallGuard, read_guarded_mcp_inventory};
 use aiden_mcp::rpc::{McpError, McpRequester as _};
 use aiden_mcp::server::{McpServer, McpTransport};
@@ -127,6 +128,8 @@ impl IsolatedSubagentMcpClient for McpClientIsolatedAdapter {
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
+                    // An MCP App's app-only tools are for the app, never a helper's model either.
+                    .filter(|item| mcp_tool_visible_to_model(item))
                     .filter_map(|item| {
                         let name = item.get("name").and_then(Value::as_str)?.to_owned();
                         Some(SubagentMcpRemoteTool {

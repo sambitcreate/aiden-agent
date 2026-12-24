@@ -14,6 +14,7 @@ use aiden_chat_orchestration::{
 };
 use aiden_json::{Object, Value};
 use aiden_shell::host::LoadState;
+use aiden_subagents::supervisor::SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS;
 
 use crate::app::{App, AppEvent, Services, UiEvent};
 use crate::app_proposals::WindowTask;
@@ -74,9 +75,10 @@ pub(super) fn publish_terminal_run_event(
 /// [`Services::post_turn_settlement`] queue so turn settlement is not blocked by disk cleanup,
 /// HTML artifact commit, design-canvas placement, or subagent transcript flushing.
 ///
-/// Fast artifact cleanup/commit tasks are queued ahead of `subagent-transcript-flush` (which can
-/// take up to 5 s) and wake the window when they settle so image-recovery state never flashes a
-/// stale banner or blocks a quick follow-up message.
+/// The window waits for the artifact tasks in [`image_recovery_state`], so a small task behind them
+/// wakes it once they settled, also when one was given up on.
+///
+/// [`image_recovery_state`]: super::recovery::image_recovery_state
 pub(super) fn enqueue_post_turn_side_effects(
     app: &App,
     chat_id: &str,
@@ -89,16 +91,21 @@ pub(super) fn enqueue_post_turn_side_effects(
 
     if !displayed_images.is_empty() {
         let store = Arc::clone(&app.services.display_image_artifacts);
-        let wake = app.services.wake.clone();
         let cid = chat_id.to_owned();
         let ids: Vec<String> = displayed_images.iter().map(|img| img.artifact.attachment.id.clone()).collect();
         queue.enqueue_sync(
             chat_id,
             DISPLAY_IMAGE_CLEANUP_LABEL,
+            move || store.remove(&cid, &ids).map_err(|error| error.to_string()),
+            opts,
+        );
+        let wake = app.services.wake.clone();
+        queue.enqueue_sync(
+            chat_id,
+            "wake-window",
             move || {
-                let res = store.remove(&cid, &ids).map_err(|e| format!("display-image cleanup: {e}"));
                 wake.wake();
-                res
+                Ok(())
             },
             opts,
         );
@@ -106,7 +113,6 @@ pub(super) fn enqueue_post_turn_side_effects(
 
     if !presented_html_visuals.is_empty() {
         let store = Arc::clone(app.services.extensions.generative_ui_artifacts());
-        let wake = app.services.wake.clone();
         let cid = chat_id.to_owned();
         let media_ids: Vec<String> = presented_html_visuals.iter().map(|item| item.artifact.media_id.clone()).collect();
         queue.enqueue_sync(
@@ -114,9 +120,7 @@ pub(super) fn enqueue_post_turn_side_effects(
             "generative-ui-artifact-commit",
             move || {
                 let refs: Vec<&str> = media_ids.iter().map(String::as_str).collect();
-                let res = store.commit(&cid, &refs).map_err(|e| format!("html artifact commit: {e}"));
-                wake.wake();
-                res
+                store.commit(&cid, &refs).map_err(|error| error.to_string())
             },
             opts,
         );
@@ -219,7 +223,7 @@ pub(super) fn enqueue_post_turn_side_effects(
                 let sups = sups.clone();
                 Box::pin(async move {
                     for sup in &sups {
-                        sup.flush_transcripts_only(Some(5_000)).await;
+                        sup.flush_transcripts_only(Some(SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS)).await;
                     }
                     Ok(())
                 })
@@ -229,9 +233,9 @@ pub(super) fn enqueue_post_turn_side_effects(
     }
 }
 
-/// Applies a settled turn delta to the sidebar list and open transcript in O(1) using
-/// [`aiden_chats::apply_chat_turn_settlement`] when possible, falling back to `reload_chats` /
-/// `reload_transcript` on missing cache or any fail-closed rejection (`#1165`).
+/// Shows a settled turn in the sidebar and the open transcript without listing every chat or making
+/// the chat's other messages again. Anything the settlement does not fit falls back to
+/// `reload_chats` / `reload_transcript` (`#1165`).
 pub(super) fn apply_settled_turn_to_window(
     app: &mut App,
     chat_id: &str,
@@ -283,13 +287,37 @@ pub(super) fn apply_settled_turn_to_window(
     }
 }
 
+/// `drainPostTurnSettlement`'s warning: the caller goes on either way.
+fn note_drain(chat_id: &str, drained: bool) {
+    if !drained {
+        eprintln!(
+            "aiden: queued post-turn settlement for chat {chat_id} did not finish within \
+             {DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS}ms; continuing."
+        );
+    }
+}
+
+/// Waits for `chat_id`'s queued post-turn work before the chat is moved or deleted
+/// (`drainPostTurnSettlement`).
+pub(crate) async fn drain(queue: &PostTurnSettlementQueue, chat_id: &str) {
+    note_drain(chat_id, queue.drain_chat(chat_id, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS)).await);
+}
+
+/// [`drain`] for a caller without an async context.
+pub(crate) fn drain_blocking(queue: &PostTurnSettlementQueue, chat_id: &str) {
+    note_drain(chat_id, queue.drain_chat_blocking(chat_id, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS)));
+}
+
 /// Drains queued display-image artifact cleanup for `chat_id` without waiting behind slower
 /// post-turn tasks (such as subagent transcript flushes) queued afterwards.
 pub(crate) fn drain_image_cleanup(services: &Services, chat_id: &str) {
-    let _drained = services.post_turn_settlement.drain_label_blocking(
+    note_drain(
         chat_id,
-        DISPLAY_IMAGE_CLEANUP_LABEL,
-        Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS),
+        services.post_turn_settlement.drain_label_blocking(
+            chat_id,
+            DISPLAY_IMAGE_CLEANUP_LABEL,
+            Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS),
+        ),
     );
 }
 
@@ -309,7 +337,7 @@ pub(crate) fn run_after_drain(app: &App, chat_id: &str, finish: impl FnOnce(&mut
     let ui = app.services.ui.clone();
     let cid = chat_id.to_owned();
     bg.runtime.spawn(async move {
-        let _drained = queue.drain_chat(&cid, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS)).await;
+        drain(&queue, &cid).await;
         ui.send(UiEvent::App(AppEvent::WindowTask(WindowTask::from_fn(finish))));
     });
     true
@@ -367,15 +395,15 @@ fn finish_delete_chat_entry(app: &mut App, id: &str) -> Result<(), String> {
 pub(crate) fn before_remote_delete(
     queue: Arc<PostTurnSettlementQueue>,
 ) -> aiden_remote_server::chat_deletion::OnChatDeleted {
-    Arc::new(move |chat_id: &str| {
-        let _drained = queue.drain_chat_blocking(chat_id, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS));
-    })
+    Arc::new(move |chat_id: &str| drain_blocking(&queue, chat_id))
 }
 
 /// Flushes pending post-turn settlement tasks and any coalesced `index.json` rewrite during clean
 /// app shutdown (`main/shutdown-budgets.ts`, origin/main `#1165`).
 pub(crate) fn shutdown(services: &Services) {
-    let _flushed = services.post_turn_settlement.flush_all_blocking(Some(DEFAULT_POST_TURN_SHUTDOWN_TIMEOUT_MS));
+    if !services.post_turn_settlement.flush_all_blocking(Some(DEFAULT_POST_TURN_SHUTDOWN_TIMEOUT_MS)) {
+        eprintln!("aiden: quit before every chat's post-turn work finished");
+    }
     if let Err(error) = services.chats.flush_index() {
         eprintln!("aiden: could not flush coalesced chat index on shutdown: {error}");
     }
