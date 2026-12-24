@@ -14,7 +14,7 @@ use crate::hosts::host_chat_adapter::{
     HostChatForkInput, HostChatInput, HostChatLineage, HostChatObserver, HostChatQuestionInput, HostChatQuestionResult,
     HostChatRenameInput, HostChatResult, HostChatSendInput, HostChatStatus, HostChatTurnReceipt, HostChatWindowRequest,
     HostForkedChat, HostForkedChatPrefill, HostStagedAttachment, HostTurnModel, PeerAttachmentContent,
-    RemoteContextPressure, Unsubscribe, fenced_error,
+    RemoteContextPressure, Unsubscribe, fenced_error, skill_invocation_json,
 };
 use crate::hosts::host_resources::{
     HostBrowserPage, HostBrowserRoot, HostCreatedChat, HostCreatedWorkspace, HostFolderSelection, HostModelCatalog,
@@ -1157,14 +1157,7 @@ impl HostChatAdapter for RemoteHostAdapter {
             body.insert("attachmentIds".into(), json!(ids));
         }
         if let Some(skill) = input.skill {
-            body.insert(
-                "skill".into(),
-                json!({
-                    "invocationId": skill.invocation_id,
-                    "displayName": skill.display_name,
-                    "source": skill.source,
-                }),
-            );
+            body.insert("skill".into(), skill_invocation_json(&skill));
         }
         for (k, v) in turn_selection_body(input.model.as_ref(), input.thinking_level.as_deref()) {
             body.insert(k, v);
