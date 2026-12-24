@@ -89,9 +89,9 @@ fn evict_oldest<V>(map: &mut HashMap<String, V>, keep: &str) {
 /// service, as main's terminal output observer does. Returns whether the visible list changed.
 pub fn poll(s: &mut App) -> bool {
     let mut announced: Vec<(String, Vec<BrowserServer>)> = Vec::new();
-    let live: Vec<usize> = s.terminal.panes.iter().map(|pane| pane.id).collect();
+    let live: Vec<usize> = s.terminal.all_panes().map(|pane| pane.id).collect();
     s.browser.servers.seen.retain(|id, _| live.contains(id));
-    for pane in &s.terminal.panes {
+    for pane in s.terminal.all_panes() {
         let seen = s.browser.servers.seen.get(&pane.id).copied().unwrap_or(0);
         let Some((data, total)) = pane.output_since(seen) else {
             continue;

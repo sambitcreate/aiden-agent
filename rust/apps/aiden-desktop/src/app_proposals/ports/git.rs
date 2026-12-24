@@ -1,19 +1,18 @@
 //! `aiden_git`, and the review a commit or push approval holds it to.
 
-use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 
 use aiden_approvals::coordinator::AbortSignal;
-use aiden_chat_orchestration::app_tools::git::{Comparison, GitManagePort, TOOL_NAME};
+use aiden_chat_orchestration::app_tools::git::{Comparison, GitManagePort};
 use aiden_core::utf16_prefix;
 use aiden_git::{CancelToken, CommitInput, CommitMode, DiffInput, GitService, PushCapability, PushInput};
 use aiden_json::{Object, Value, json};
 
 use super::super::host::StopLink;
+use super::super::pins::Pins;
+use super::super::review::ToolReviews;
 use super::record;
-
-type ChatWorkspaces = Mutex<HashMap<String, (String, PathBuf)>>;
 
 /// What the person approved, held until the call runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,52 +21,20 @@ enum Pin {
     Push { branch: String, head: String, remote: String, destination: String, identity: String },
 }
 
-/// More approvals than one app has open at a time.
-const MAX_PINS: usize = 256;
-
 /// Approved commits and pushes by tool call.
 pub struct GitPins {
     git: Arc<GitService>,
-    pins: Mutex<VecDeque<(String, Pin)>>,
-}
-
-/// One app's pins, and the address of its chat-workspace map.
-type AppPins = (usize, Weak<GitPins>);
-
-/// Each app's pins by its chat-workspace map, which is all an approval review is given.
-static PINS: LazyLock<Mutex<Vec<AppPins>>> = LazyLock::new(Default::default);
-
-fn key(workspaces: &ChatWorkspaces) -> usize {
-    std::ptr::from_ref(workspaces) as usize
+    pins: Pins<Pin>,
 }
 
 impl GitPins {
-    /// For the app whose chats `workspaces` names.
-    pub fn open(git: Arc<GitService>, workspaces: &ChatWorkspaces) -> Arc<Self> {
-        let pins = Arc::new(Self { git, pins: Mutex::default() });
-        let key = key(workspaces);
-        let mut all = PINS.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|(other, pins)| *other != key && pins.strong_count() > 0);
-        all.push((key, Arc::downgrade(&pins)));
-        pins
+    /// Over the app's git.
+    pub fn new(git: Arc<GitService>) -> Self {
+        Self { git, pins: Pins::default() }
     }
 
-    fn hold(&self, call_id: &str, pin: Pin) {
-        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
-        pins.retain(|(id, _)| id != call_id);
-        if pins.len() == MAX_PINS {
-            pins.pop_front();
-        }
-        pins.push_back((call_id.to_owned(), pin));
-    }
-
-    fn take(&self, call_id: &str) -> Option<Pin> {
-        let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = pins.iter().position(|(id, _)| id == call_id)?;
-        pins.remove(at).map(|(_, pin)| pin)
-    }
-
-    fn approve(&self, folder: &Path, call_id: &str, args: &Object) -> Result<Option<String>, String> {
+    /// Pins the commit or push a card asks about and answers what the card says.
+    pub fn approve(&self, folder: &Path, call_id: &str, args: &Object) -> Result<Option<String>, String> {
         let flag = |name: &str| args.get(name) == Some(&Value::Bool(true));
         match args.get("action").and_then(Value::as_str) {
             Some("push") => {
@@ -77,13 +44,13 @@ impl GitPins {
                 let upstream = if flag("setUpstream") { " (set upstream)" } else { "" };
                 let head = utf16_prefix(head, 12);
                 let summary = format!("Push branch {branch} (head {head}) to {remote}/{destination}{upstream}");
-                self.hold(call_id, pin);
+                self.pins.hold(call_id, pin);
                 Ok(Some(summary))
             }
             Some("commit") => {
                 let review = self.git.review(folder, None).map_err(|error| error.to_string())?;
                 let snapshot = commit_snapshot(&review.commit)?;
-                self.hold(call_id, Pin::Commit { snapshot });
+                self.pins.hold(call_id, Pin::Commit { snapshot });
                 let message = args.get("message").and_then(Value::as_str).unwrap_or_default();
                 Ok(Some(format!(
                     "Commit on branch {} ({}, {} changed file(s); runs repository hooks). Complete message \
@@ -97,28 +64,6 @@ impl GitPins {
             _ => Ok(None),
         }
     }
-}
-
-/// Pins the commit or push a card asks about and answers what the card says; `None` for another
-/// call. An error blocks the call: there is nothing safe to approve.
-pub fn git_approval(
-    workspaces: &ChatWorkspaces,
-    chat_id: &str,
-    call_id: &str,
-    tool_name: &str,
-    args: &Object,
-) -> Result<Option<String>, String> {
-    if tool_name != TOOL_NAME {
-        return Ok(None);
-    }
-    let folder =
-        workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).map(|(_, folder)| folder.clone());
-    let pins = {
-        let all = PINS.lock().unwrap_or_else(PoisonError::into_inner);
-        all.iter().find(|(other, _)| *other == key(workspaces)).and_then(|(_, pins)| pins.upgrade())
-    };
-    let (folder, pins) = folder.zip(pins).ok_or("The repository to approve is unavailable.")?;
-    pins.approve(&folder, call_id, args)
 }
 
 fn commit_snapshot(state: &aiden_git::CommitState) -> Result<String, String> {
@@ -148,7 +93,7 @@ fn push_pin(capability: &PushCapability) -> Result<Pin, String> {
 
 /// The repository in one workspace folder.
 pub struct GitPort {
-    pub pins: Arc<GitPins>,
+    pub reviews: Arc<ToolReviews>,
     pub folder: PathBuf,
 }
 
@@ -162,7 +107,7 @@ impl GitPort {
         let cancel = CancelToken::new();
         let stop = cancel.clone();
         let _link = StopLink::new(signal, move || stop.cancel());
-        work(&self.pins.git, &self.folder, Some(&cancel)).map_err(|error| error.to_string())
+        work(&self.reviews.git.git, &self.folder, Some(&cancel)).map_err(|error| error.to_string())
     }
 }
 
@@ -250,7 +195,7 @@ impl GitManagePort for GitPort {
         stage_all: bool,
         signal: Option<&AbortSignal>,
     ) -> Result<Value, String> {
-        let expected_snapshot = match self.pins.take(call_id) {
+        let expected_snapshot = match self.reviews.git.pins.take(call_id) {
             Some(Pin::Commit { snapshot }) => snapshot,
             _ => commit_snapshot(&self.run(signal, |git, folder, cancel| git.review(folder, cancel))?.commit)?,
         };
@@ -263,7 +208,7 @@ impl GitManagePort for GitPort {
     }
 
     fn push(&self, call_id: &str, set_upstream: bool, signal: Option<&AbortSignal>) -> Result<Value, String> {
-        let pin = match self.pins.take(call_id) {
+        let pin = match self.reviews.git.pins.take(call_id) {
             Some(pin @ Pin::Push { .. }) => pin,
             _ => push_pin(&self.run(signal, |git, folder, cancel| git.push_capability(folder, cancel))?)?,
         };

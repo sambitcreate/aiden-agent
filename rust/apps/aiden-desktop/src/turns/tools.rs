@@ -1883,10 +1883,11 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
             rule_target: None,
         })),
         WorkspaceToolApproval::Ask { rule_target, mac_grant } => {
-            let summary = match crate::app_proposals::git_approval(workspaces, chat_id, tool_call_id, tool_name, args) {
-                Ok(pinned) => browser_file_summary.or(pinned),
-                Err(reason) => return ApprovalNeed::Refuse(reason),
-            };
+            let summary =
+                match crate::app_proposals::app_tool_approval(workspaces, chat_id, tool_call_id, tool_name, args) {
+                    Ok(pinned) => browser_file_summary.or(pinned),
+                    Err(reason) => return ApprovalNeed::Refuse(reason),
+                };
             let summary = if let Some(summary) = summary {
                 summary
             } else if aiden_browser::tools::is_browser_mutation_tool(tool_name) {

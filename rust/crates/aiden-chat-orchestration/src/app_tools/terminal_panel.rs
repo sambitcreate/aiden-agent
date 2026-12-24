@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use aiden_json::{Value, json};
+use aiden_json::{Object, Value, json};
 use aiden_tools::seam::ToolSpec;
 
 use super::{Declaration, Record, answer, outside_answer, schema, tool};
@@ -36,6 +36,22 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    /// What the approval card says a call does to this terminal; `None` for a call that needs none.
+    pub fn approval_summary(&self, args: &Object) -> Option<String> {
+        let foreground = self.foreground_command.as_ref().map(|name| format!(", foreground: {name}"));
+        let terminal =
+            format!("workspace terminal ({}, cwd: {}{})", self.id, self.cwd, foreground.as_deref().unwrap_or_default());
+        match args.get("action").and_then(Value::as_str)? {
+            "send" => {
+                let input = args.get("input").and_then(Value::as_str).unwrap_or_default();
+                Some(format!("Send input to {terminal}: {}", aiden_json::to_string(&input.into())))
+            }
+            "read" => Some(format!("Read output from {terminal}")),
+            "close" => Some(format!("Close {terminal} and stop what runs in it")),
+            _ => None,
+        }
+    }
+
     fn to_value(&self) -> Value {
         json!({
             "id": self.id,

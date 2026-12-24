@@ -1,0 +1,67 @@
+//! What a chat does to the window itself (`aiden_window`'s port in `llm-client.ts`). The answer comes
+//! at once; the window changes as the same event ends.
+
+use aiden_json::{Value, json};
+use aiden_shell::window_controls::WindowAction;
+
+use crate::app::App;
+use crate::shell_wiring::WindowStateSnapshot;
+
+fn shown(state: WindowStateSnapshot) -> Value {
+    json!({ "maximized": state.maximized, "fullScreen": state.full_screen })
+}
+
+impl App {
+    /// The open window's state, or `None` while it is closed.
+    pub(crate) fn window_now(&self) -> Option<WindowStateSnapshot> {
+        let window = &self.navigation.main_window;
+        let state = self.shell_cores.window;
+        (!state.destroyed && !window.closed())
+            .then(|| WindowStateSnapshot { minimized: window.minimized().unwrap_or(state.minimized), ..state })
+    }
+
+    /// Minimizes the window. A full-screen one stays.
+    pub(crate) fn ask_minimize(&mut self) -> bool {
+        let can = self.window_now().is_some_and(|state| !state.full_screen);
+        if can {
+            self.shell_cores.window_asks.push(WindowAction::Minimize);
+        }
+        can
+    }
+
+    /// Maximizes the window; its state afterwards, or null when there is none to maximize.
+    pub(crate) fn ask_maximize(&mut self) -> Value {
+        let Some(state) = self.window_now().filter(|state| !state.full_screen) else { return Value::Null };
+        if state.minimized {
+            self.bring_window_back();
+        }
+        if !state.maximized {
+            self.shell_cores.window_asks.push(WindowAction::ToggleMaximize);
+        }
+        shown(WindowStateSnapshot { maximized: true, ..state })
+    }
+
+    /// Takes the window out of the Dock, or back to its size; its state afterwards.
+    pub(crate) fn ask_restore(&mut self) -> Value {
+        let Some(mut state) = self.window_now() else { return Value::Null };
+        if state.minimized {
+            self.bring_window_back();
+        } else if state.maximized && !state.full_screen {
+            self.shell_cores.window_asks.push(WindowAction::ToggleMaximize);
+            state.maximized = false;
+        }
+        shown(state)
+    }
+
+    fn bring_window_back(&mut self) {
+        self.shell_cores.window.minimized = false;
+        self.navigation.main_window.bring_forward();
+    }
+
+    /// Carries out what was asked for.
+    pub(crate) fn run_window_asks(&mut self, tx: &mut rune::Tx) {
+        for action in std::mem::take(&mut self.shell_cores.window_asks) {
+            self.run_window_control_action(action, tx);
+        }
+    }
+}

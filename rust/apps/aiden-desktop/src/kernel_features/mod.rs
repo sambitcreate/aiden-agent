@@ -40,6 +40,8 @@ pub struct FrameSeen {
     /// The system's `prefers-reduced-motion`, so a "System" Reduce Motion preference follows the
     /// OS as the TS appearance engine does.
     pub reduced_motion: Cell<Option<bool>>,
+    /// Whether the window is full screen.
+    pub full_screen: Cell<Option<bool>>,
     /// OS Increase Contrast (`Cx::system_increased_contrast`) or Forced Colors
     /// (`Cx::system_contrast().is_some()`).
     pub high_contrast: Cell<Option<bool>>,
@@ -298,6 +300,16 @@ pub(crate) fn observe_system(
     let sc_changed = seen.system_contrast.replace(contrast) != contrast && contrast != applied.system_contrast;
     let tier_changed = seen.render_tier.replace(tier) != tier && tier != applied.render_tier;
     if dark_changed || motion_changed || hc_changed || sc_changed || tier_changed {
+        s.services.wake.wake();
+    }
+}
+
+/// The frame saw whether the window is full screen; a change wakes `poll` to apply it.
+pub(crate) fn observe_full_screen(s: &App, full_screen: bool) {
+    let Some(seen) = slots(s).peek(&FRAME_SEEN) else { return };
+    if seen.full_screen.replace(Some(full_screen)) != Some(full_screen)
+        && full_screen != s.shell_cores.native_full_screen_seen
+    {
         s.services.wake.wake();
     }
 }

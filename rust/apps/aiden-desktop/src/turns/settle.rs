@@ -54,6 +54,7 @@ impl App {
         }
         // NOTE R-git2: `chats:settled` refreshes the chat workspace's working-tree reads.
         crate::git_queries::turn_settled(self, chat_id);
+        crate::tts::agent::reply_ended(self, chat_id, !failed && !end.cancelled);
         super::queue::turn_finished(self, chat_id, failed, end.cancelled);
         // NOTE S-final2: `goalTurnHooks().runSettled(...)`: the goal looks at the chat. Main calls a
         // run with an unsaved reply a success here, so its goal pays for a look at a chat that has

@@ -150,6 +150,7 @@ fn each_turn_gets_the_tools_it_may_use() {
 
     let here = names(&s, turn("chat", Some(&folder)));
     assert!(DESKTOP_ONLY_TOOL_NAMES.iter().all(|name| here.iter().any(|tool| tool == name)), "{here:?}");
+    assert!(here.contains(&"aiden_usage".to_owned()), "{here:?}");
     assert!(here.contains(&"aiden_git".to_owned()) && here.contains(&"pull_request".to_owned()));
 
     // A phone's turn declares the same tools, so its prompt stays the same, but cannot run these.
@@ -158,6 +159,17 @@ fn each_turn_gets_the_tools_it_may_use() {
     for tool in DESKTOP_ONLY_TOOL_NAMES {
         let refused = call(&s, away(), tool, json!({ "action": "list" })).unwrap_err();
         assert!(refused.contains("only available in an attended desktop Aiden window"), "{tool}: {refused}");
+    }
+
+    let usage = call(&s, away(), "aiden_usage", json!({})).expect("usage is the same from a phone");
+    assert!(usage.contains("botMonthSpends"), "{usage}");
+
+    // A terminal needs a folder it may change.
+    let offers = |turn: AppToolsTurn| names(&s, turn).contains(&"terminal_panel".to_owned());
+    assert!(!offers(turn("chat", None)));
+    for permission in ["none", "read-only"] {
+        let turn = AppToolsTurn { permission: Some(permission.to_owned()), ..turn("chat", Some(&folder)) };
+        assert!(!offers(turn), "{permission}");
     }
 
     // No Access keeps the folder's tools away, an excluded tool is not declared, and a Bot gets none.

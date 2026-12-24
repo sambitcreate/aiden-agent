@@ -2,6 +2,7 @@
 
 mod outside_content;
 mod peer_open_work;
+mod self_readout;
 
 pub(crate) use outside_content::saved_inputs;
 

@@ -125,6 +125,7 @@ pub mod ui_state;
 pub mod updates_ui;
 pub mod view;
 pub mod voice_usage;
+mod window_asks;
 pub mod window_state;
 pub mod workspace_folder;
 pub mod workspace_host;

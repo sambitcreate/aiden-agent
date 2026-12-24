@@ -209,6 +209,10 @@ pub struct ShellCores {
     /// `maximize`/`unmaximize` events): the drawn controls follow `app:window-state`
     /// (`window.maximized`), which only a native change re-reads.
     pub native_maximized_seen: bool,
+    /// The native window's full-screen state as last observed by `poll`.
+    pub native_full_screen_seen: bool,
+    /// Window changes a chat asked for, for the next event to carry out.
+    pub(crate) window_asks: Vec<aiden_shell::window_controls::WindowAction>,
     pub app_navigation: AidenAppNavigation,
     pub readiness: RendererReadinessGate,
     pub guarded_history: GuardedHistory,
@@ -364,6 +368,8 @@ impl ShellCores {
             window: WindowStateSnapshot::default(),
             window_controls: WindowControlsTracker::new(),
             native_maximized_seen: false,
+            native_full_screen_seen: false,
+            window_asks: Vec::new(),
             app_navigation: AidenAppNavigation::new(),
             readiness: RendererReadinessGate::new(),
             guarded_history: GuardedHistory::new("/"),

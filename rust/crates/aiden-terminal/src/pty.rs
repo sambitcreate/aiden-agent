@@ -93,6 +93,8 @@ struct SharedSession {
 pub struct LocalPty {
     pub id: usize,
     pub workspace_id: String,
+    /// The folder its shell starts in.
+    pub cwd: PathBuf,
     pub resolved_shell: String,
     pub preferred_shell_skipped: bool,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -113,7 +115,6 @@ pub struct LocalPty {
 }
 
 struct PendingStart {
-    cwd: PathBuf,
     env: Option<Vec<(String, String)>>,
     original_shell: Option<String>,
     candidates: Vec<String>,
@@ -239,6 +240,7 @@ impl LocalPty {
         Self {
             id,
             workspace_id,
+            cwd: cwd.to_path_buf(),
             resolved_shell,
             preferred_shell_skipped,
             stdin: Arc::new(Mutex::new(None)),
@@ -249,7 +251,6 @@ impl LocalPty {
             stop_tx: None,
             shared,
             pending: Some(PendingStart {
-                cwd: cwd.to_path_buf(),
                 env: env.map(<[(String, String)]>::to_vec),
                 original_shell,
                 candidates,
@@ -287,10 +288,8 @@ impl LocalPty {
 
     /// Starts the shell at the screen's current size if it has not started yet.
     pub fn ensure_started(&mut self) {
-        let Some(PendingStart { cwd, env, original_shell, candidates, history_path, clock }) = self.pending.take()
-        else {
-            return;
-        };
+        let Some(start) = self.pending.take() else { return };
+        let PendingStart { env, original_shell, candidates, history_path, clock } = start;
         match choose_shell(&candidates, &is_executable, &mut launch_shell) {
             Ok(shell) => {
                 self.preferred_shell_skipped = candidates.first().is_some_and(|first| *first != shell)
@@ -312,7 +311,7 @@ impl LocalPty {
             cmd.env_clear();
             cmd.envs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         }
-        cmd.current_dir(&cwd)
+        cmd.current_dir(&self.cwd)
             .env("TERM", "xterm-256color")
             .env("SHELL", "/bin/sh")
             .stdin(Stdio::piped())

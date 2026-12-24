@@ -68,8 +68,8 @@ enum StorageEvent {
 struct UiFacts {
     /// Chats with a reply or a compaction running in this window.
     live_chats: HashSet<String>,
-    /// The workspace whose terminal drawer has a shell open.
-    terminal_workspace: Option<String>,
+    /// The workspaces with a terminal open.
+    terminal_workspaces: HashSet<String>,
     /// Workspaces a removal is running for (`workspaceMutationGate.isChanging`).
     changing: HashSet<String>,
 }
@@ -233,7 +233,7 @@ impl StorageServiceDependencies for DesktopStorageDeps {
     }
 
     fn has_open_terminal(&self, workspace_id: &str) -> bool {
-        lock(&self.facts).terminal_workspace.as_deref() == Some(workspace_id)
+        lock(&self.facts).terminal_workspaces.contains(workspace_id)
     }
 
     async fn pinned_chat_ids(&self) -> Result<HashSet<String>, String> {
@@ -442,8 +442,7 @@ fn scope(request: &StorageCleanupRequest) -> StorageCleanupScope {
 fn refresh_facts(app: &App) {
     let mut facts = lock(&app.storage.facts);
     facts.live_chats = app.turns.live.keys().chain(app.turns.manual_compacting.keys()).cloned().collect();
-    facts.terminal_workspace =
-        if app.terminal.panes.is_empty() { None } else { app.composer_snap.active_workspace_id.clone() };
+    facts.terminal_workspaces = app.terminal.all_panes().map(|pane| pane.workspace_id.clone()).collect();
 }
 
 /// `AppSpec::poll` hook: mounts the page when Settings shows Storage, unmounts it when it leaves,
@@ -525,7 +524,7 @@ fn run_on_ui(app: &mut App, request: UiRequest) -> Result<(), StorageServiceErro
             if live_chat {
                 return Err(in_use(StorageItemInUseError::new(StorageProtectionReason::Active)));
             }
-            if lock(&app.storage.facts).terminal_workspace.as_deref() == Some(workspace_id.as_str()) {
+            if lock(&app.storage.facts).terminal_workspaces.contains(&workspace_id) {
                 return Err(in_use(StorageItemInUseError::new(StorageProtectionReason::Terminal)));
             }
             lock(&app.storage.facts).changing.insert(workspace_id.clone());

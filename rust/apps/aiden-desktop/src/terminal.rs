@@ -22,12 +22,12 @@ use aiden_feature_terminal::{
     TerminalSelectDrag, context_menu_entries, retained::PaneDrawing,
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
-use aiden_terminal::sessions::{WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
+use aiden_terminal::sessions::WorkspaceSessions;
 use aiden_terminal::{
     CURSOR_BLINK_MS, KeyPress, LocalPty, PtySpec, SelectionDrag, TerminalFindState, TerminalLinkWithRange,
-    TerminalPhase, admit_terminal_session, is_terminal_copy_shortcut, is_terminal_host_reserved_shortcut,
-    is_terminal_link_pointer_gesture, is_terminal_paste_shortcut, is_terminal_url, should_blink_terminal_cursor,
-    terminal_context_filename, terminal_context_text, terminal_link_at_viewport_position,
+    is_terminal_copy_shortcut, is_terminal_host_reserved_shortcut, is_terminal_link_pointer_gesture,
+    is_terminal_paste_shortcut, is_terminal_url, should_blink_terminal_cursor, terminal_context_filename,
+    terminal_context_text, terminal_link_at_viewport_position,
 };
 pub use aiden_terminal::{default_shell_candidates, history_file_path};
 use aiden_ui::components::overlay::{DialogState, MenuKey, MenuNav, MenuState};
@@ -37,9 +37,12 @@ use crate::app::{App, WakeSlot};
 use crate::hosts::kit;
 use crate::quick_view::active_workspace_info;
 
+pub(crate) mod agent;
 mod panes;
+mod workspaces;
 
 pub use panes::on_ime;
+pub(crate) use workspaces::shutdown;
 
 /// The top bar's terminal toggle (`data-terminal-toggle`).
 pub const TERMINAL_TOGGLE_KEY: &str = aiden_shell::top_bar::TERMINAL_TOGGLE_KEY;
@@ -66,7 +69,10 @@ pub struct TerminalState {
     pub placement: TerminalPlacement,
     pub height: f32,
     pub resize_drag: Option<ResizeDrag>,
+    /// The terminals of the workspace the drawer shows.
     pub panes: Vec<LocalPty>,
+    /// The other workspaces' terminals: their shells run on until the person comes back to them.
+    parked: Vec<LocalPty>,
     /// The shells every workspace has run, for the audit before its worktree goes.
     sessions: WorkspaceSessions,
     pub layout_ids: Vec<usize>,
@@ -161,7 +167,11 @@ pub fn terminal_context_attachment(
 
 fn spawn_ctx(s: &App) -> Option<SpawnCtx> {
     let (workspace_id, _name, cwd) = active_workspace_info(s)?;
-    Some(SpawnCtx {
+    Some(spawn_ctx_in(s, workspace_id, cwd))
+}
+
+fn spawn_ctx_in(s: &App, workspace_id: String, cwd: PathBuf) -> SpawnCtx {
+    SpawnCtx {
         workspace_id,
         cwd,
         platform: s.env.platform,
@@ -169,7 +179,7 @@ fn spawn_ctx(s: &App) -> Option<SpawnCtx> {
         env: s.env.child_env.clone(),
         user_data: s.paths.user_data.clone(),
         wake: s.services.wake.clone(),
-    })
+    }
 }
 
 impl Default for TerminalState {
@@ -180,6 +190,7 @@ impl Default for TerminalState {
             height: DEFAULT_DRAWER_HEIGHT,
             resize_drag: None,
             panes: Vec::new(),
+            parked: Vec::new(),
             sessions: WorkspaceSessions::new(Arc::new(|shell_pid| {
                 aiden_worktrees::managed_worktree_session_has_members(i64::from(shell_pid))
                     .map_err(|error| error.to_string())
@@ -210,19 +221,6 @@ impl Default for TerminalState {
             drawn: panes::DrawnPanes::default(),
         }
     }
-}
-
-/// The quit step (`terminalService.shutdown()`): every shell is hung up as closing its window does,
-/// and one that ignores that is killed before the app goes.
-pub(crate) fn shutdown(s: &mut App) -> Option<aiden_kernel::TeardownWork> {
-    let panes = std::mem::take(&mut s.terminal.panes);
-    let sessions = s.terminal.sessions.clone();
-    Some(Box::new(move || {
-        drop(panes);
-        if !sessions.wait_for_exits(WORKSPACE_EXIT_TIMEOUT) {
-            eprintln!("aiden: a terminal did not close before Aiden quit");
-        }
-    }))
 }
 
 impl TerminalState {
@@ -262,42 +260,16 @@ impl TerminalState {
         matches!(self.phase, DrawerPhase::Closing { .. })
     }
 
-    /// `closeWorkspaceTerminals(id)`: a deleted workspace's shells end with it.
-    pub fn close_workspace(&mut self, workspace_id: &str) {
-        if self.workspace_id.as_deref() == Some(workspace_id) {
-            self.reset_if_workspace_changed("");
-            self.workspace_id = None;
-        }
-    }
-
-    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
-    /// while one is still exiting or left a job behind.
-    pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.close_workspace(workspace_id);
-        self.sessions.wait_for_workspace(workspace_id, WORKSPACE_EXIT_TIMEOUT)
-    }
-
-    /// Whether one more shell may start beside the ones still running.
-    fn admit_session(&self) -> Result<(), String> {
-        admit_terminal_session(self.panes.iter().filter(|pane| pane.phase() != TerminalPhase::Exited).count())
-    }
-
-    fn reset_if_workspace_changed(&mut self, workspace_id: &str) {
-        if self.workspace_id.as_deref() != Some(workspace_id) {
-            self.panes.clear();
-            self.row_caches.take();
-            self.drawn = panes::DrawnPanes::default();
-            self.layout_ids.clear();
-            self.split_direction = SplitDirection::Single;
-            self.active_pane_id = None;
-            self.context_menu = None;
-            self.pending_close = None;
-            self.next_id = 1;
-            self.workspace_id = Some(workspace_id.to_owned());
-        }
-    }
-
     fn spawn_pane(&mut self, ctx: &SpawnCtx) -> usize {
+        let pane = self.new_session(ctx);
+        let id = pane.id;
+        self.panes.push(pane);
+        self.active_pane_id = Some(id);
+        id
+    }
+
+    /// One more terminal, shown nowhere yet.
+    fn new_session(&mut self, ctx: &SpawnCtx) -> LocalPty {
         let id = self.next_id;
         self.next_id += 1;
         let history = history_file_path(&ctx.user_data, &ctx.workspace_id);
@@ -321,9 +293,7 @@ impl TerminalState {
             on_wake,
         );
         pty.track_in(self.sessions.clone());
-        self.panes.push(pty);
-        self.active_pane_id = Some(id);
-        id
+        pty
     }
 
     fn ensure_pane(&mut self, ctx: &SpawnCtx) {
@@ -620,7 +590,7 @@ fn sync_find_query(s: &mut App) -> bool {
 /// redraws that screen, and an idle terminal never re-renders. Each session wakes the app on output, on a changed foreground program, and at an
 /// open synchronized redraw's timeout.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = workspaces::follow(s, tx);
     // Changes only the panes' screens show, which are redrawn alone.
     let mut screens = false;
     // A menu closed by hiding, moving or closing its terminal gives back its layer.
@@ -635,7 +605,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
 
     let mut fallback_shells = Vec::new();
-    for pane in &mut s.terminal.panes {
+    for pane in s.terminal.panes.iter_mut().chain(&mut s.terminal.parked) {
         if pane.take_opened() {
             aiden_analytics::report::report_analytics_event("terminal_opened", None);
             if pane.preferred_shell_skipped {
@@ -1039,7 +1009,7 @@ impl TerminalHost for App {
 
     fn terminal_new_tab(&mut self, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
-        if let Err(error) = self.terminal.admit_session() {
+        if let Err(error) = self.terminal.admit_session(&ctx.workspace_id) {
             self.toast_error_now(&error, None);
             return;
         }
@@ -1080,7 +1050,7 @@ impl TerminalHost for App {
 
     fn terminal_split(&mut self, direction: SplitDirection, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
-        if let Err(error) = self.terminal.admit_session() {
+        if let Err(error) = self.terminal.admit_session(&ctx.workspace_id) {
             self.toast_error_now(&error, None);
             return;
         }

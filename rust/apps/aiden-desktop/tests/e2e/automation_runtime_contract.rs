@@ -100,7 +100,7 @@ fn reachable_tools(app: &AppHarness, prompt: &str) -> Vec<String> {
 /// (`usageSource === "chat"`) or that need a window, while a chat there may use them all.
 #[test]
 fn a_read_only_run_in_a_full_access_workspace_cannot_change_git_pull_requests_or_aiden() {
-    const CHAT_TOOLS: [&str; 14] = [
+    const CHAT_TOOLS: [&str; 18] = [
         "aiden_git",
         "pull_request",
         "aiden_manage_chats",
@@ -115,6 +115,10 @@ fn a_read_only_run_in_a_full_access_workspace_cannot_change_git_pull_requests_or
         "workspace_artifact",
         "browser",
         "remember_fact",
+        "terminal_panel",
+        "aiden_window",
+        "aiden_voice",
+        "create_images_studio",
     ];
     let offered = |app: &AppHarness, prompt: &str| -> Vec<&'static str> {
         let reachable = reachable_tools(app, prompt);
