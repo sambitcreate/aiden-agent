@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod session;
+
 /// A service that kept itself this way kept the app's stores too, for each time Aiden closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shut_down_service_is_freed_after_its_tools_ran() {

@@ -943,9 +943,7 @@ fn pi_watchdog_caller(
     Arc::new(move |req, signal| {
         let runtime = Arc::clone(&runtime);
         Box::pin(async move {
-            let Some(pi) = runtime.pi_runtime.get() else {
-                return Err("Model runtime is not ready.".to_owned());
-            };
+            let pi = runtime.pi_runtime.get().ok_or("Model runtime is not ready.")?;
             let messages = vec![Message::User(UserMessage {
                 content: MessageContent::Text(req.user_prompt),
                 timestamp: runtime.subagent_tools.now_ms() as f64,

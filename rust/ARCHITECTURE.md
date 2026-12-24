@@ -105,6 +105,10 @@ SQLite stores and stops the worker threads. Rules that keep a closed app from le
 - A Bot's tool registry owns the extension installed in it, so the extension and the execution
   service hold the registry and the conversation weakly.
 - Dropping an unsubscribe closure does not unsubscribe; whoever keeps one calls it.
+- A listener that uses the service it listens to holds it weakly, and a process-wide table holds
+  parts of an app weakly: neither may be the last thing that keeps a closed app's services.
+- A card waiting for an answer and the window that shows it hold each other, so closing the app
+  invalidates its window owner.
 - `quit::release` also runs after a crash in tests, where no service was shut down first, so it may
   not rely on the quit steps before it or on an entered tokio runtime.
 - A kept `tokio::runtime::Handle` keeps that runtime's kqueue and socket descriptors open after the
