@@ -48,8 +48,6 @@ use crate::bot_tool_assembly::{
 use crate::bot_tool_policy::{
     BOT_BROWSER_GATEWAY_TOOL, bot_ingress_allows_tool_with_peer, bot_ingress_refusal_with_peer,
 };
-use crate::context_read::conversation_outside_input;
-pub use crate::context_read::{ContextToolEntry, ContextToolNamesMark, ContextToolScanPage, scan_context_tool_names};
 use crate::contracts::{
     BotHandoffAnswer, BotHandoffKind, BotHandoffOutcome, BotHandoffResultDetails, BotHandoffRule, HandoffOpenUrl,
     handoff_skipped_text, is_bot_handoff_open_url, rule_handoff_done_block, rule_unattended_block,
@@ -60,6 +58,10 @@ use crate::durable_harness::{
     TOOL_RESULT_ENTRY_KIND, TOOL_STARTED_MEMO, ToolExecutionApi, ToolExecutionResult, ToolReplay,
 };
 use crate::error::{BotError, BotResult, BotSignal};
+use crate::proactive::context_read::conversation_outside_input;
+pub use crate::proactive::context_read::{
+    ContextToolEntry, ContextToolNamesMark, ContextToolScanPage, scan_context_tool_names,
+};
 use crate::tools::{
     BotLiveApproval, BotToolCall, BotToolCallCheck, BotToolCandidate, to_aiden, to_aiden_object, to_serde,
 };

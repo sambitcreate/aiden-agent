@@ -277,12 +277,12 @@ use crate::bot_approvals::{
 use crate::bot_execution_scope::bot_execution_scope;
 use crate::bot_tool_policy::{BotToolAuthority, BotTurnFacts};
 use crate::connector_calendar_policy::calendar_watch_call_allowed;
-use crate::context_read::run_read_outside;
 use crate::contracts::{
     BOT_HANDOFF_ACTION_MAX_CHARS, BOT_HANDOFF_WHY_MAX_CHARS, BotHandoffRule, HandoffOpenUrl, is_bot_handoff_open_url,
     normalize_bot_handoff_action, rule_ask_unattended_block, rule_unattended_block, without_bot_handoff_controls,
 };
 use crate::error::BotSignal;
+use crate::proactive::context_read::run_read_outside;
 use crate::tools::{BotLiveApproval, BotToolCall, arguments_to_serde};
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
