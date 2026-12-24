@@ -1041,6 +1041,16 @@ impl EffectStore {
         }
     }
 
+    /// `close()`: checkpoint the journal, give freed pages back and close its files. Later writes
+    /// are refused until [`Self::initialize`] runs again.
+    pub fn close(&self) {
+        self.settle_verification_receipts();
+        // Refuse new work first. A quarantined store stays refused.
+        lock(&self.startup).initialized = false;
+        let journal = lock(&self.journal).take();
+        drop(journal);
+    }
+
     fn publish_operation_verification(verification: &PiVerificationStore, finished: &Operation) {
         let scope = verification::verification_run_scope(&finished.run_id, &finished.session_id);
         // The bytes `JSON.stringify(finished)` hashes, so either app publishes the same receipt.

@@ -338,7 +338,8 @@ impl FileFrameState {
         if self.probe_reg.is_none() {
             let port_post = Rc::clone(&self.port);
             let (point_place, rect_place) = (Rc::clone(&self.probe_place), Rc::clone(&self.probe_place));
-            let probes_for_scroll = Rc::clone(&self.probes);
+            // The registry owns this probe, so the probe only borrows the registry.
+            let probes_for_scroll = Rc::downgrade(&self.probes);
             let fid_for_scroll = self.frame.id.clone();
             let probe = FrameProbe::new(self.frame.id.clone(), FrameProbeKind::File, page_key, move |cmd| {
                 let design_cmd = match cmd {
@@ -358,7 +359,7 @@ impl FileFrameState {
             })
             .with_screen_rect(move |page_rect| {
                 let (box_rect, page_width) = rect_place.get();
-                let scroll = probes_for_scroll.borrow().frame_scroll(&fid_for_scroll);
+                let scroll = probes_for_scroll.upgrade()?.borrow().frame_scroll(&fid_for_scroll);
                 let mapped = PageGeometry::new(screen_rect_to_measure_box(box_rect?), page_width)?
                     .screen_rect(&page_rect, scroll)?;
                 Some(measure_box_to_screen_rect(mapped))

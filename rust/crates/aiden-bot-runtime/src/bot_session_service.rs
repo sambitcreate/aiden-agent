@@ -9,7 +9,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
@@ -478,6 +478,16 @@ struct ServiceInner {
 #[derive(Clone)]
 pub struct BotSessionService {
     inner: Arc<ServiceInner>,
+}
+
+/// The way back from the execution to the service that owns it: an owning reference would keep both,
+/// and every session file they opened, for as long as the process lives.
+pub(crate) struct WeakBotSessionService(Weak<ServiceInner>);
+
+impl WeakBotSessionService {
+    pub(crate) fn upgrade(&self) -> Option<BotSessionService> {
+        Some(BotSessionService { inner: self.0.upgrade()? })
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2084,6 +2094,15 @@ impl BotSessionService {
     /// Shares the app's [`QuitFence`]. The first one stays.
     pub fn attach_quit_fence(&self, quit: QuitFence) {
         self.inner.quit.set(quit).ok();
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakBotSessionService {
+        WeakBotSessionService(Arc::downgrade(&self.inner))
+    }
+
+    /// Lets go of every open harness without closing it, as a crash would.
+    pub fn abandon(&self) {
+        self.inner.host.abandon();
     }
 
     /// Shut down all harnesses and release the profile lock.

@@ -1240,7 +1240,7 @@ pub struct DesktopDesignRuntime {
     pub mode_consent: DesignModeConsent,
     /// `heldCanvasTools`: what a turn started with design mode off needs to declare the canvas
     /// tools once design mode comes on during it, by chat.
-    held_canvas_tools: Mutex<HashMap<String, crate::design::DesignTurnToolsInput>>,
+    pub(super) held_canvas_tools: Mutex<HashMap<String, crate::design::DesignTurnToolsInput>>,
     /// The DESIGN.md glue of the turns under way.
     pub(crate) design_md_turns: super::design_md_turn::ChatDesignMdTurns,
     /// What the open canvas shows, with the chat it belongs to.
@@ -1276,8 +1276,8 @@ pub struct DesktopDesignRuntime {
     next_owner_id: AtomicU64,
     notify_fn: Arc<dyn Fn(DesignRuntimeNotification) + Send + Sync>,
     subscribers: Arc<Mutex<Vec<mpsc::Sender<DesignRuntimeNotification>>>>,
-    _unsub_app_status: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    _unsub_board_status: Mutex<Option<BoardUnsubscribeFn>>,
+    pub(super) _unsub_app_status: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(super) _unsub_board_status: Mutex<Option<BoardUnsubscribeFn>>,
 }
 
 impl DesktopDesignRuntime {
@@ -2985,18 +2985,7 @@ impl DesktopDesignRuntime {
     /// background design jobs, clears native file/DESIGN.md watchers, revokes grants, and closes
     /// the Studio asset store.
     pub fn shutdown(&self) {
-        if let Some(unsub) = lock_unpoisoned(&self._unsub_app_status).take() {
-            unsub();
-        }
-        if let Some(unsub) = lock_unpoisoned(&self._unsub_board_status).take() {
-            unsub();
-        }
-        self.page_broker.dispose();
-        self.file_watcher.clear_all();
-        self.design_md_watcher.close_all();
-        self.app_save_watcher.close_all();
-        self.grants.revoke_all();
-        self.component_snapshots.dispose();
+        self.close_pages();
 
         let loader = Arc::clone(&self.loader);
         let views = self.views.clone();

@@ -258,6 +258,27 @@ impl DesktopSubagentCore {
         self.runtime.lock().ok().and_then(|g| g.as_ref().cloned())
     }
 
+    /// `subagentRunStore.close()` on quit, after [`Self::flush_persistence`]: the run folders'
+    /// descriptors close and the attached runtime is let go. A simulated crash (`graceful` false)
+    /// skips the store's own last flush.
+    pub fn close(&self, graceful: bool) {
+        drop(self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+        self.control.detach_host();
+        let Some(store) = self.run_store.clone() else { return };
+        let closed = crate::quit::off_runtime(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            Some(runtime.block_on(async move {
+                if graceful {
+                    store.flush().await?;
+                }
+                store.close().await
+            }))
+        });
+        if let Some(Some(Err(error))) = closed {
+            eprintln!("aiden: the subagent runs did not close cleanly: {error}");
+        }
+    }
+
     /// Runs an async future on the attached runtime or a short-lived current-thread runtime when
     /// invoked synchronously (e.g. from UI chat deletion or headless tests).
     fn block_on<F, T>(&self, fut: F) -> Result<T, String>

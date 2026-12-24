@@ -61,6 +61,11 @@ use crate::retry::PI_RUNTIME_MAX_ATTEMPTS;
 use crate::session::{ProjectedSession, SessionPort};
 use crate::side_by_side::SideBySideTools;
 
+mod observers;
+
+pub use observers::WeakRuntimeHarness;
+use observers::{PassiveObserver, SubscriberGuard};
+
 /// `MAX_ACCEPTED_QUEUE_MESSAGES`.
 pub const MAX_ACCEPTED_QUEUE_MESSAGES: usize = 32;
 /// Blocked-call text when host preparation throws.
@@ -987,86 +992,6 @@ fn closed_failure_message(message: &AssistantMessage, text: &str) -> AssistantMe
 /// The managed harness. Cheap to clone.
 #[derive(Clone)]
 pub struct RuntimeHarness(Arc<Inner>);
-
-/// Wrapper for `harness.subscribe(...)` that turns subscriber errors into critical lifecycle faults.
-struct SubscriberGuard {
-    harness: Weak<Inner>,
-    inner: Arc<dyn AgentListener>,
-}
-
-#[async_trait]
-impl AgentListener for SubscriberGuard {
-    async fn on_event(&self, event: &AgentEvent, signal: &CancelSignal) -> Result<(), AgentError> {
-        if let Err(error) = self.inner.on_event(event, signal).await
-            && let Some(inner) = self.harness.upgrade()
-        {
-            let h = RuntimeHarness(inner);
-            let mut critical = lock(&h.0.critical_fault);
-            if critical.is_none() {
-                *critical = Some(error.0.clone());
-            }
-            drop(critical);
-            if lock(&h.0.run_state).running {
-                lock(&h.0.scratch).host_fault.get_or_insert(HostFaultKind::Lifecycle);
-            }
-            h.report_fault(HarnessFault {
-                source: FaultSource::LifecycleSubscriber,
-                extension_id: None,
-                message: error.0,
-            });
-            h.0.agent.abort();
-        }
-        Ok(())
-    }
-}
-
-/// At most this many passive observations run at once; later events are dropped for that
-/// observer set (`passiveAgentObservers.size >= 128`).
-const MAX_PASSIVE_OBSERVATIONS: usize = 128;
-
-/// One extension's `onEvent`: never part of Pi's serial lifecycle. Each event is snapshotted
-/// (the observer cannot reach the objects the next model turn is built from), the observation is
-/// spawned so it cannot delay settlement, and a failure is an `extension_observer` fault.
-struct PassiveObserver {
-    harness: Weak<Inner>,
-    extension: Arc<dyn RuntimeExtension>,
-    in_flight: Arc<AtomicUsize>,
-    signal: CancelSignal,
-}
-
-#[async_trait]
-impl AgentListener for PassiveObserver {
-    async fn on_event(&self, event: &AgentEvent, _signal: &CancelSignal) -> Result<(), AgentError> {
-        if self.in_flight.load(Ordering::SeqCst) >= MAX_PASSIVE_OBSERVATIONS {
-            return Ok(());
-        }
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
-        let snapshot = event.clone();
-        let extension = self.extension.clone();
-        let harness = self.harness.clone();
-        let in_flight = self.in_flight.clone();
-        let signal = self.signal.clone();
-        let mut observation: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-            if let Err(error) = extension.on_event(snapshot, signal).await
-                && let Some(inner) = harness.upgrade()
-            {
-                RuntimeHarness(inner).report_fault(HarnessFault {
-                    source: FaultSource::ExtensionObserver,
-                    extension_id: Some(extension.id().to_owned()),
-                    message: error.0,
-                });
-            }
-            in_flight.fetch_sub(1, Ordering::SeqCst);
-        });
-        // Like Pi's `Promise.resolve().then(observer)`: the observer's synchronous part runs now;
-        // whatever is still pending continues on its own task and never holds up the run.
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        if observation.as_mut().poll(&mut context).is_pending() {
-            tokio::spawn(observation);
-        }
-        Ok(())
-    }
-}
 
 struct TokioRuntimeEventSpawner;
 

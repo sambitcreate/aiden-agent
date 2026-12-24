@@ -1498,7 +1498,7 @@ impl App {
             extensions: Arc::clone(&self.services.extensions),
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: std::sync::Mutex::default(),
-            titles: self.services.titles.get().cloned(),
+            titles: self.services.titles.get(),
             stores: Arc::clone(&self.services.stores),
         };
         let start_params = ChatGenerationStartParams {
@@ -1871,7 +1871,7 @@ impl App {
             extensions: Arc::clone(&self.services.extensions),
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: std::sync::Mutex::default(),
-            titles: self.services.titles.get().cloned(),
+            titles: self.services.titles.get(),
             stores: Arc::clone(&self.services.stores),
         };
         let start_params = ChatGenerationStartParams {

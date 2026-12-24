@@ -293,12 +293,6 @@ pub(crate) fn load_scheduled_settings(app: &mut App) {
     // Wire the real Bot routine events, connector watches and Bot routines at launch, and keep
     // the remote task-link webhook port pointed at the running scheduler's trigger book.
     let _ = crate::bots::routine_events::ensure_desktop_bot_routines(app);
-    if let Some(scheduler) = app.scheduled.runtime.scheduler.as_ref() {
-        crate::bots::routine_events::register_task_webhook_triggers(
-            &app.paths.user_data,
-            Arc::clone(&scheduler.triggers),
-        );
-    }
 }
 
 /// `configStore.setSettings(scheduledSettingsPatch(input))`: `Some` sets the key, `None` clears it.

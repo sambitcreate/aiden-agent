@@ -287,12 +287,16 @@ pub struct Background {
     pub context_lifecycle: Arc<crate::turns::context_lifecycle::DesktopContextLifecycle>,
     /// `notifyWorkspaceFilesTouched`: tells the window that a tool may have changed its files.
     pub files_touched: aiden_skills::workspace_files_touched::WorkspaceFilesTouched,
+    pub subagents_core: Arc<crate::subagents_core::DesktopSubagentCore>,
 }
 
 /// How long quitting waits for live replies (`SHUTDOWN_GENERATION_GRACE_MS`): longer than a stopped
 /// child may take, so the child can report before its parent's deadline.
 pub const SHUTDOWN_GENERATION_GRACE_MS: u64 =
     aiden_subagents::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS + 1_000;
+
+/// How long quitting waits for the subagent run writer (`SHUTDOWN_BUDGET_MS.subagentRunStore`).
+const SUBAGENT_FLUSH: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl Drop for Background {
     fn drop(&mut self) {
@@ -316,6 +320,11 @@ impl Drop for Background {
         self.computer_use.shutdown();
         self.remote.stop_and_settle(&self.runtime);
         self.foundation_models.settle_stops();
+        // `loadedRunStore.flush()`: the writer task ends with the runtime, and a helper that just
+        // stopped has only now queued its last snapshot.
+        if !self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            self.subagents_core.flush_persistence(SUBAGENT_FLUSH);
+        }
     }
 }
 
@@ -402,7 +411,7 @@ pub struct Services {
     pub background: Option<Background>,
     pub pi_runtime: Option<PiRuntime>,
     /// `forkSummaryService`: summarizes a fork's source after the cut (set in `start`).
-    pub fork_summaries: Arc<std::sync::OnceLock<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
+    pub fork_summaries: Arc<crate::quit::LateSlot<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
     /// `interruptedWaits`: approvals and questions a reply was waiting on when Aiden quit or
     /// crashed (`interrupted-waits-main.ts`).
     pub interrupted_waits: Arc<InterruptedWaits>,
@@ -421,7 +430,7 @@ pub struct Services {
     /// `detachedPrompts`: prompts a window left behind, kept for the Inbox's Unavailable rows.
     pub detached_prompts: Arc<aiden_chat_orchestration::pending_attention::DetachedPromptLog>,
     /// `chatTitleService`: a first turn's model-generated title (set in `start`).
-    pub titles: Arc<std::sync::OnceLock<aiden_chat_orchestration::title::ChatTitleService>>,
+    pub titles: Arc<crate::quit::LateSlot<aiden_chat_orchestration::title::ChatTitleService>>,
     pub limits: Limits,
     pub web_tools: Arc<crate::turns::tools::WebToolsRuntime>,
     /// The bounded local diagnostics journal (`diagnostic-journal.ts`).
@@ -1518,7 +1527,7 @@ impl App {
                 design: Arc::clone(&services.design),
                 folder_memory_moves: services.folder_memory_moves.clone(),
                 analytics: Arc::clone(&services.analytics),
-                chat_application: std::sync::OnceLock::new(),
+                chat_application: crate::quit::LateSlot::default(),
             },
         ));
         let mut app = Self {
@@ -1762,7 +1771,7 @@ impl App {
         }
         app.reload_providers();
         app.reconcile_mcp_credential_cleanup();
-        drop(app.workspace_changes.runtime.chat_application.set(app.chat_application()));
+        app.workspace_changes.runtime.chat_application.set(app.chat_application());
         crate::workspaces::prepare_no_workspace_chats(&app);
         app.reload_workspaces();
         // main/index.ts: recover staged artifacts, then the one-time legacy empty-chat cleanup,
@@ -2133,14 +2142,10 @@ impl App {
             self.services.sessions.pi_store(),
             runtime.handle().clone(),
         );
-        drop(self.services.fork_summaries.set(fork_summaries));
+        self.services.fork_summaries.set(fork_summaries);
         // `chatTitleService`: a first turn's title comes from the chat's model.
         if crate::turns::titles::chat_titles_enabled(&self.env) {
-            drop(self.services.titles.set(crate::turns::titles::desktop_chat_titles(
-                &self.services,
-                &self.env,
-                &pi_runtime,
-            )));
+            self.services.titles.set(crate::turns::titles::desktop_chat_titles(&self.services, &self.env, &pi_runtime));
         }
         self.services.remote.attach_runtime(remote_runtime);
         // NOTE R-sched-B: the MCP server starts only when it was left on (`runtime.mcp.initialize()`).
@@ -2189,6 +2194,7 @@ impl App {
             foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
             stream_shutdown,
+            subagents_core: Arc::clone(&self.services.subagents_core),
         });
         // The window's chat service is bound to the replies and hooks that just started.
         self.quick_chat_bridge.attach_runtime(self.quick_chat_runtime());
@@ -4714,6 +4720,7 @@ impl Drop for App {
         // A simulated hard crash (`relaunch_after_crash`) skips every graceful step, including the
         // analytics run marker, so the next launch reports the unclean exit.
         if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            self.release_services(false);
             return;
         }
         // A clean quit flushes what analytics queued, then clears the run marker so the next
@@ -4765,6 +4772,7 @@ impl Drop for App {
         {
             self.post_exit_update.arm_install_only(service);
         }
+        self.release_services(true);
     }
 }
 

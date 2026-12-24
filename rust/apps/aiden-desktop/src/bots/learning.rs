@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_bot_runtime::bot_execution::BotExecutionToolDeclaration;
@@ -43,6 +43,7 @@ use serde_json::{Value, json};
 
 use super::execution_port::{BotProviderRequest, DESKTOP_AUDIENCE_ID, canonical_chat_id, stream_bot_request};
 use super::tools::{DesktopBotToolContext, admit_memory_work, memory_text_from_view, restore_memory_fenced};
+use crate::quit::LateSlot;
 use crate::turns::generation::PiRuntime;
 
 /// How many suggestion cards may wait on the person at once (`BOT_ROUTINE_PROPOSAL_PENDING_LIMIT`).
@@ -270,7 +271,7 @@ pub struct BotLearning {
     pub history: Arc<BotLearningHistory>,
     pub commitments: Arc<BotCommitmentStore>,
     pub budget: BotLearningBudget,
-    proposals: OnceLock<Arc<BotRoutineProposalService>>,
+    proposals: LateSlot<Arc<BotRoutineProposalService>>,
     reflection: RoutineReflection,
     last_tidy: Mutex<HashMap<String, i64>>,
     tidying: Mutex<HashSet<String>>,
@@ -341,7 +342,7 @@ impl BotLearning {
             history,
             commitments,
             budget,
-            proposals: OnceLock::new(),
+            proposals: LateSlot::default(),
             reflection,
             last_tidy: Mutex::default(),
             tidying: Mutex::default(),
@@ -350,7 +351,12 @@ impl BotLearning {
 
     /// The proposal service is built after this one, whose settlements it reports.
     pub fn set_proposals(&self, proposals: Arc<BotRoutineProposalService>) {
-        drop(self.proposals.set(proposals));
+        self.proposals.set(proposals);
+    }
+
+    /// Lets go of the proposal service, which holds this one (`crate::quit`).
+    pub fn detach(&self) {
+        self.proposals.clear();
     }
 
     /// Runs `work` on its own thread: the callers hold a store's lock or a model's turn.
@@ -376,7 +382,7 @@ impl BotLearning {
         work: impl FnOnce(&BotCommitmentProposer<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         let proposals = self.proposals.get().ok_or_else(|| "Routines are still starting. Try again.".to_owned())?;
-        let port = FollowUpProposals(proposals);
+        let port = FollowUpProposals(&proposals);
         let clock = Arc::clone(&self.ctx.clock);
         work(&BotCommitmentProposer::new(
             &self.commitments,

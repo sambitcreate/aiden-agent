@@ -2,6 +2,8 @@
 //! and production child tool assembly (1:1 port of `child-agent-runtime.ts`,
 //! `subagent-child-runner.ts`, and `subagent-tool-assembly.ts`).
 
+mod live_child;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -2162,9 +2164,9 @@ async fn run_subagent_child_session_inner(
     // Track changed files for write_file / edit_file wrappers.
     let changed_files: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let write_hook = input.prepare_workspace_write_approval.clone();
-    // Shared slot to access child session messages from inside the nested subagent tool.
-    let child_session_slot: Arc<std::sync::Mutex<Option<Arc<dyn SubagentChildSession>>>> =
-        Arc::new(std::sync::Mutex::new(None));
+    // Shared slot for the tools, hooks and listener that need the child; empty once this run ends.
+    let live_child = live_child::LiveChild::default();
+    let child_session_slot = live_child.slot();
     let cancel_called = Arc::new(AtomicBool::new(false));
     // `partialReports` the watchdog sees as recent work.
     let watchdog_recent_work: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
@@ -2592,11 +2594,8 @@ async fn run_subagent_child_session_inner(
             }
             // `cancel_called` also marks later transcript events as cancelling (TS
             // `transcript.cancelling()`).
-            let child = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            if let Some(child) = child
-                && !cancel_called.swap(true, Ordering::AcqRel)
-            {
-                child.cancel_with_reason(warning);
+            if !cancel_called.swap(true, Ordering::AcqRel) {
+                live_child::cancel(&slot, Some(warning));
             }
         })
     };
@@ -2721,7 +2720,7 @@ async fn run_subagent_child_session_inner(
     }
 
     let acc = Arc::new(std::sync::Mutex::new(EventAcc::default()));
-    let child_for_listener = child.clone();
+    let child_for_listener = child_session_slot.clone();
     let acc_for_listener = acc.clone();
     let cancel_called_for_listener = cancel_called.clone();
     let policy_for_listener = input.policy.clone();
@@ -2750,7 +2749,7 @@ async fn run_subagent_child_session_inner(
                 if st.events > policy_for_listener.max_events && st.limit_violation.is_none() {
                     st.limit_violation = Some(LimitViolation::Event);
                     if !cancel_called_for_listener.swap(true, Ordering::AcqRel) {
-                        child_for_listener.cancel();
+                        live_child::cancel(&child_for_listener, None);
                     }
                 }
             }
@@ -2763,7 +2762,7 @@ async fn run_subagent_child_session_inner(
                 if st.turns > policy_for_listener.max_turns && st.limit_violation.is_none() {
                     st.limit_violation = Some(LimitViolation::Turn);
                     if !cancel_called_for_listener.swap(true, Ordering::AcqRel) {
-                        child_for_listener.cancel();
+                        live_child::cancel(&child_for_listener, None);
                     }
                 }
             }
@@ -2795,7 +2794,7 @@ async fn run_subagent_child_session_inner(
                         {
                             st.limit_violation = Some(LimitViolation::Output);
                             if !cancel_called_for_listener.swap(true, Ordering::AcqRel) {
-                                child_for_listener.cancel();
+                                live_child::cancel(&child_for_listener, None);
                             }
                         }
                     }
@@ -2810,7 +2809,7 @@ async fn run_subagent_child_session_inner(
                         {
                             st.limit_violation = Some(LimitViolation::Protocol);
                             if !cancel_called_for_listener.swap(true, Ordering::AcqRel) {
-                                child_for_listener.cancel();
+                                live_child::cancel(&child_for_listener, None);
                             }
                         }
                     }
@@ -2837,7 +2836,7 @@ async fn run_subagent_child_session_inner(
                         .model_verification_failure
                         .get_or_insert(reason.clone());
                     if !cancel_called_for_listener.swap(true, Ordering::AcqRel) {
-                        child_for_listener.cancel_with_reason(&reason);
+                        live_child::cancel(&child_for_listener, Some(&reason));
                     }
                     return;
                 }
@@ -2880,7 +2879,7 @@ async fn run_subagent_child_session_inner(
                     {
                         st.limit_violation = Some(LimitViolation::Protocol);
                         if !cancel_called_for_listener.swap(true, Ordering::AcqRel) {
-                            child_for_listener.cancel();
+                            live_child::cancel(&child_for_listener, None);
                         }
                     }
                 }
