@@ -390,6 +390,11 @@ struct ChatBatchCoordinator {
     deferred: tokio::sync::Mutex<Vec<DeferredBatchReport>>,
 }
 
+/// `backgroundSubagentMain.shutdown(2_000)` (main/index.ts:897).
+const BACKGROUND_RUN_GRACE_MS: u64 = 2_000;
+/// `SHUTDOWN_BUDGET_MS.backgroundSubagents`.
+const BACKGROUND_RUN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Shared service owned by `Services` driving live `subagent` tool execution, cancellation,
 /// `previousRunId` conversation memory, `SubagentChatBatch` parent-steer handoff, and persisted
 /// `extra["subagents"]` references.
@@ -653,6 +658,18 @@ impl DesktopSubagentRuntime {
                 }
             }
         });
+    }
+
+    /// Quit, before [`Self::abort_background_children_for_shutdown`]: `backgroundSubagentMain.
+    /// shutdown(2_000)` saves every live background run as interrupted. A run whose child is
+    /// aborted first would be saved as failed.
+    pub fn interrupt_background_runs(&self, handle: &tokio::runtime::Handle) {
+        let Some(host) = supervisor_bridge::background_host::existing_host(self) else { return };
+        let (done, settled) = std::sync::mpsc::channel();
+        handle.spawn(async move { done.send(host.shutdown(BACKGROUND_RUN_GRACE_MS).await).unwrap_or_default() });
+        if settled.recv_timeout(BACKGROUND_RUN_BUDGET) != Ok(true) {
+            eprintln!("aiden: background subagents did not settle before Aiden quit");
+        }
     }
 
     /// Quit: aborts live background subagent children so no child stream outlives the app, and
@@ -1126,10 +1143,8 @@ impl DesktopSubagentRuntime {
             }
         }
         control_plane::forward_snapshot(self, &snap);
-        self.ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::Snapshot {
-            chat_id: chat_id.to_owned(),
-            snapshot: snap,
-        })));
+        let manifest = self.manifest_for_run(snapshot_fields(&snap).run_id);
+        self.publish_saved(SubagentsEvent::Snapshot { chat_id: chat_id.to_owned(), snapshot: snap }, manifest);
     }
 
     fn emit_transcript(&self, chat_id: &str, transcript: SubagentTranscriptV1) {
@@ -1137,10 +1152,16 @@ impl DesktopSubagentRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(transcript.run_id.clone(), transcript.clone());
-        self.ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::SavedTranscript {
-            chat_id: chat_id.to_owned(),
-            transcript,
-        })));
+        self.publish_saved(SubagentsEvent::SavedTranscript { chat_id: chat_id.to_owned(), transcript }, None);
+    }
+
+    /// Queues the write an event stands for, then tells the window. Not the other way round: a
+    /// quitting app stops handling window events before its helpers have reported their end.
+    fn publish_saved(&self, event: SubagentsEvent, manifest: Option<SubagentPrivateRunManifestV2>) {
+        if let Some(writer) = self.run_writer() {
+            writer.on_subagents_event(&event, manifest);
+        }
+        self.ui.send(UiEvent::App(AppEvent::Subagents(event)));
     }
 
     /// The projector's `publish_context_usage` sink for a chat's runs (`onContextUsage` in

@@ -1620,14 +1620,14 @@ impl ClientInner {
         self.socket = Some(SocketState { id: ws_id, handle: ws.clone() });
         let opened = Rc::new(Cell::new(false));
         let on_open = {
-            let ws = ws.clone();
             let opened = opened.clone();
-            self.repeat0(move |inner| inner.on_ios_open(ws_id, &ws, &opened))
+            self.repeat0(move |inner| inner.on_ios_open(ws_id, &opened))
         };
         let on_message = self.repeat1(move |inner, message| inner.on_ios_message(ws_id, message));
         let on_close = self.repeat2(move |inner, code, reason| inner.on_ios_socket_close(ws_id, code, reason));
         let on_error = {
-            let ws = ws.clone();
+            // The socket keeps this handler, so a strong reference would keep both for good.
+            let ws = Rc::downgrade(&ws);
             let opened = opened.clone();
             self.repeat0(move |inner| inner.on_socket_error(ws_id, &ws, &opened))
         };
@@ -1640,7 +1640,7 @@ impl ClientInner {
         }
     }
 
-    fn on_ios_open(&mut self, ws_id: u64, _ws: &Rc<RefCell<dyn StreamSocket>>, opened: &Rc<Cell<bool>>) {
+    fn on_ios_open(&mut self, ws_id: u64, opened: &Rc<Cell<bool>>) {
         opened.set(true);
         if self.stopped || self.socket.as_ref().map(|state| state.id) != Some(ws_id) {
             return;
@@ -1712,9 +1712,11 @@ impl ClientInner {
         self.schedule_retry(RetryChannel::Input, RetryAction::ConnectInput);
     }
 
-    fn on_socket_error(&mut self, ws_id: u64, ws: &Rc<RefCell<dyn StreamSocket>>, opened: &Rc<Cell<bool>>) {
-        (ws.borrow_mut()).set_on_error(None);
-        (ws.borrow_mut()).close();
+    fn on_socket_error(&mut self, ws_id: u64, ws: &Weak<RefCell<dyn StreamSocket>>, opened: &Rc<Cell<bool>>) {
+        if let Some(ws) = ws.upgrade() {
+            (ws.borrow_mut()).set_on_error(None);
+            (ws.borrow_mut()).close();
+        }
         if !opened.get() {
             if self.android {
                 self.on_android_socket_close(ws_id, 1006, String::new());
@@ -1746,7 +1748,8 @@ impl ClientInner {
         let on_message = self.repeat1(move |inner, message| inner.on_android_message(ws_id, message));
         let on_close = self.repeat2(move |inner, code, reason| inner.on_android_socket_close(ws_id, code, reason));
         let on_error = {
-            let ws = ws.clone();
+            // The socket keeps this handler, so a strong reference would keep both for good.
+            let ws = Rc::downgrade(&ws);
             let opened = opened.clone();
             self.repeat0(move |inner| inner.on_socket_error(ws_id, &ws, &opened))
         };

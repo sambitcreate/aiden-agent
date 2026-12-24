@@ -9,8 +9,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use aiden_core::Platform;
 use aiden_desktop::bots::routine_events::host_for_profile;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, Stopwatch, pause};
+use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
+
+use crate::environment_devices_support::{FakeDeviceBackend, IOS_NAME, TestPortsGuard, click_in_view, pointer_click};
 
 const CHILD_MARKER: &str = ".aiden-open-files-child";
 
@@ -94,13 +98,21 @@ fn growth(before: &BTreeMap<String, usize>) -> String {
 
 /// One use of the app that opens each of its databases and listeners: an answered message, a Bot
 /// that replied (its own session file), the scheduled tasks and their run history, Remote Access serving
-/// phones, and a running search for other computers. The last two stay on loopback.
+/// phones, a running search for other computers, and an iPhone simulator's live screen whose input
+/// socket the hub drops once. The last three stay on loopback.
 fn use_app() -> AppHarness {
-    let options = Options::default().with_workspace("files").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1");
+    let hub = FakeDeviceBackend::new();
+    let _ports = TestPortsGuard::install(hub.clone());
+    let options = Options::default()
+        .with_platform(Platform::MacOs)
+        .with_workspace("files")
+        .with_env("AIDEN_EXPERIMENTAL_DEVICES", "1")
+        .with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1");
     let mut app = AppHarness::launch(options);
     app.finish_lm_studio_onboarding();
     app.send("hello");
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    watch_a_simulator(&mut app, &hub);
 
     app.click_button("Scheduled");
     app.wait_until("the Scheduled page", |a| host_for_profile(&a.paths().user_data).is_some());
@@ -129,6 +141,22 @@ fn use_app() -> AppHarness {
         assert!(state.peers.discovery.running());
     });
     app
+}
+
+/// Opens the simulator's viewer and touches it, after which the fake hub drops the input socket and
+/// the viewer connects a second one.
+fn watch_a_simulator(app: &mut AppHarness, hub: &FakeDeviceBackend) {
+    app.click_key(ENVIRONMENT_TOGGLE_KEY);
+    app.wait_until("the environment panel", |a| a.h.by_key("env-launch-devices").is_some());
+    app.click_key("env-launch-devices");
+    app.wait_until("the devices panel", |a| a.h.by_key("environment-devices-panel").is_some());
+    click_in_view(app, "devices-enable-consent");
+    let open = format!("Open {IOS_NAME}");
+    app.wait_until("the simulator row", |a| a.role("button", &open).is_some());
+    app.click_role("button", &open);
+    app.wait_until("the live frame", |a| a.state().devices.ui.frame.is_some() && hub.hub_input_opens() >= 1);
+    pointer_click(app, "devices-viewer-screen");
+    app.wait_until("the second input socket", |_| hub.hub_input_opens() >= 2);
 }
 
 fn run_child(test: &str) {

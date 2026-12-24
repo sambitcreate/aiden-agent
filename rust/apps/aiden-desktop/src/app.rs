@@ -298,8 +298,6 @@ pub struct Background {
 pub const SHUTDOWN_GENERATION_GRACE_MS: u64 =
     aiden_subagents::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS + 1_000;
 
-/// How long quitting waits for the subagent run writer (`SHUTDOWN_BUDGET_MS.subagentRunStore`).
-const SUBAGENT_FLUSH: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long quitting waits for connectors to close (`SHUTDOWN_BUDGET_MS.mcpServers`).
 const MCP_SHUTDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -329,11 +327,11 @@ impl Drop for Background {
             eprintln!("aiden: MCP servers did not close within the shutdown budget");
         }
         self.foundation_models.settle_stops();
-        // `loadedRunStore.flush()`: the writer task ends with the runtime, and a helper that just
-        // stopped has only now queued its last snapshot.
+        // The run writer ends with the runtime.
         if !self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
-            self.subagents_core.flush_persistence(SUBAGENT_FLUSH);
+            self.subagents_core.save_stopped_helpers(self.runtime.handle());
         }
+        crate::quit::end_runtime(&mut self.runtime);
     }
 }
 
@@ -3855,20 +3853,7 @@ impl App {
                         return false;
                     }
                 }
-                AppEvent::Subagents(event) => {
-                    let manifest = match &event {
-                        crate::subagents_ui::SubagentsEvent::Snapshot { snapshot, .. } => {
-                            let run_id = match snapshot {
-                                aiden_subagents::wire::SubagentRunSnapshot::V1(s) => s.run_id.as_str(),
-                                aiden_subagents::wire::SubagentRunSnapshot::V2(s) => s.run_id.as_str(),
-                            };
-                            self.services.subagents.manifest_for_run(run_id)
-                        }
-                        _ => None,
-                    };
-                    self.services.subagents_core.on_subagents_event_with_manifest(&event, manifest);
-                    self.handle_subagents_event(event);
-                }
+                AppEvent::Subagents(event) => self.handle_subagents_event(event),
                 AppEvent::Scheduled(event) => crate::schedule_runtime::apply_ui_event(self, event),
                 AppEvent::KeepAwakeChanged => crate::keep_awake::refresh_view(self),
                 AppEvent::CloseWorkspacePanes { workspace_id } => self.close_workspace_panes(&workspace_id),
@@ -4688,8 +4673,15 @@ pub use crate::turns::{LiveTurn, stored_message};
 
 impl Drop for App {
     fn drop(&mut self) {
+        let crashed = self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst);
+        if crashed {
+            self.services.subagents_core.stop_writing();
+        }
         // Before anything below withdraws a question a reply is waiting on.
         self.services.extensions.begin_quit();
+        if !crashed && let Some(runtime) = self.services.subagents_core.runtime_handle() {
+            self.services.subagents.interrupt_background_runs(&runtime);
+        }
         // NOTE O-subcore6: no background subagent child outlives the app (TS quit shutdown).
         self.services.subagents.abort_background_children_for_shutdown();
         // Electron's guest pages die with the app; the CEF engine is a separate process, so the
@@ -4698,7 +4690,7 @@ impl Drop for App {
         self.services.bots.bubbles.close_all_overlays();
         // A simulated hard crash (`relaunch_after_crash`) skips every graceful step, including the
         // analytics run marker, so the next launch reports the unclean exit.
-        if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+        if crashed {
             self.release_services(false);
             return;
         }

@@ -14,13 +14,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use aiden_analytics::subagent_diagnostics::{
     SubagentRuntimeFailureRecord, SubagentRuntimeJournal, create_subagent_diagnostic_id,
 };
 use aiden_chats::application::{AppResult, ChatDeletionJournal};
-use aiden_core::{Clock, EnvSnapshot};
+use aiden_core::{Clock, EnvSnapshot, SystemClock};
 use aiden_subagents::child_runtime::SubagentRuntimeRegistry;
 use aiden_subagents::control_v2::SubagentControlMainV2;
 use aiden_subagents::escalation_v2::SubagentEscalationRegistryV2;
@@ -37,7 +39,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::subagents_ui::{DesktopSubagentRuntime, SubagentsEvent};
 
-/// One durable write queued by [`DesktopSubagentCore::on_subagents_event`]; a single worker
+/// One durable write queued by the runtime that made the change; a single worker
 /// applies them in arrival order so revisions reach the store monotonically.
 enum PersistJob {
     Snapshot {
@@ -54,8 +56,8 @@ enum PersistJob {
 }
 
 /// TS `onSnapshot: await subagentPersistence.upsert(snapshot)` (llm-client.ts:2766) for a run's
-/// first snapshot, which the projector's `flush` holds every launch for. Later states reach the
-/// store through their UI event, in order after this one.
+/// first snapshot, which the projector's `flush` holds every launch for. Later states are queued
+/// by the runtime as it publishes them, in order after this one.
 pub(crate) fn new_run_persister(
     runtime: &Arc<DesktopSubagentRuntime>,
     published: impl Fn(SubagentRunSnapshotV1, &DesktopSubagentRuntime) -> SubagentRunSnapshot + Send + Sync + 'static,
@@ -84,6 +86,13 @@ pub struct RestoredSubagentChat {
     pub transcripts: Vec<aiden_transcript_core::subagent_transcript::SubagentTranscriptV1>,
 }
 
+/// How long quitting waits for stopped helpers to return, within `SHUTDOWN_BUDGET_MS.subagentRuntime`.
+const HELPER_STOP_MS: u64 = 6_000;
+/// `SHUTDOWN_BUDGET_MS.subagentConversations`.
+const CONVERSATION_SAVES: Duration = Duration::from_secs(1);
+/// `SHUTDOWN_BUDGET_MS.subagentRunStore`: the run store's last flush and its close together.
+const RUN_STORE_BUDGET: Duration = Duration::from_secs(3);
+
 /// Real non-test desktop holder for all durable subagent core services.
 pub struct DesktopSubagentCore {
     /// Production V1/V2 run-store dispatcher (honors `AIDEN_SUBAGENT_RUN_STORE_V2_ENABLED` /
@@ -109,6 +118,10 @@ pub struct DesktopSubagentCore {
     persisted_states: Mutex<HashMap<String, String>>,
     /// Chat whose persisted history was last restored into the UI.
     restored_chat: Mutex<Option<String>>,
+    /// Set for a simulated crash: a killed process writes nothing more.
+    crashed: AtomicBool,
+    /// What is left of [`RUN_STORE_BUDGET`].
+    quit_budget: Mutex<Duration>,
 }
 
 async fn ensure_store_initialized(
@@ -205,6 +218,8 @@ impl DesktopSubagentCore {
             persist_rx: Mutex::new(Some(persist_rx)),
             persisted_states: Mutex::new(HashMap::new()),
             restored_chat: Mutex::new(None),
+            crashed: AtomicBool::new(false),
+            quit_budget: Mutex::new(RUN_STORE_BUDGET),
         }
     }
 
@@ -295,23 +310,63 @@ impl DesktopSubagentCore {
         self.runtime.lock().ok().and_then(|g| g.as_ref().cloned())
     }
 
-    /// `subagentRunStore.close()` on quit, after [`Self::flush_persistence`]: the run folders'
-    /// descriptors close and the attached runtime is let go. A simulated crash (`graceful` false)
-    /// skips the store's own last flush.
+    /// Refuses every later write. A simulated crash winds the app down in this process, where a real
+    /// one would have ended before its helpers could report anything.
+    pub fn stop_writing(&self) {
+        self.crashed.store(true, Ordering::SeqCst);
+    }
+
+    /// The quit's part while the background `runtime` still runs, once the replies have settled:
+    /// waits for the stopped helpers (`subagentRuntimeRegistry.shutdown()`), for the last save of
+    /// their conversations (`flushPendingSubagentTranscripts()`), and for the writer to put all of
+    /// that on disk.
+    pub fn save_stopped_helpers(&self, runtime: &tokio::runtime::Handle) {
+        let settled = runtime.block_on(async {
+            let stopped = self.runtime_registry.shutdown_with_timeout(HELPER_STOP_MS).await;
+            let saves = aiden_subagents::transcript_store::flush_pending_subagent_transcripts();
+            stopped && tokio::time::timeout(CONVERSATION_SAVES, saves).await.is_ok()
+        });
+        if !settled {
+            eprintln!("aiden: a subagent did not settle before Aiden quit");
+        }
+        let mut left = self.quit_budget.lock().unwrap_or_else(PoisonError::into_inner);
+        let clock = SystemClock::new();
+        let began = clock.monotonic();
+        if !self.flush_persistence(*left) {
+            eprintln!("aiden: the last subagent changes were not saved before Aiden quit");
+        }
+        *left = left.saturating_sub(clock.monotonic().saturating_sub(began));
+    }
+
+    /// `subagentRunStore.close()` on quit, after [`Self::save_stopped_helpers`] and within what that
+    /// left of the budget: the run folders' descriptors close and the attached runtime is let go. A
+    /// simulated crash (`graceful` false) skips the store's own last flush.
     pub fn close(&self, graceful: bool) {
-        drop(self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+        drop(self.runtime.lock().unwrap_or_else(PoisonError::into_inner).take());
         self.control.detach_host();
         let Some(store) = self.run_store.clone() else { return };
-        let closed = crate::quit::off_runtime(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-            Some(runtime.block_on(async move {
-                if graceful {
-                    store.flush().await?;
-                }
-                store.close().await
-            }))
+        let left = *self.quit_budget.lock().unwrap_or_else(PoisonError::into_inner);
+        let (done, closed) = std::sync::mpsc::channel();
+        // A thread of its own: a file write that hangs cannot be cancelled, only left behind.
+        let closing = std::thread::Builder::new().name("aiden-subagent-close".to_owned()).spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let outcome = runtime.map_err(|error| error.to_string()).and_then(|runtime| {
+                let close = async {
+                    if graceful {
+                        store.flush().await?;
+                    }
+                    store.close().await
+                };
+                runtime.block_on(close).map_err(|error| error.to_string())
+            });
+            drop((store, done.send(outcome)));
         });
-        if let Some(Some(Err(error))) = closed {
+        let outcome = closing.map_err(|error| error.to_string()).and_then(|closing| {
+            let outcome = closed.recv_timeout(left).map_err(|_| "it did not finish in time".to_owned())?;
+            drop(closing.join());
+            outcome
+        });
+        if let Err(error) = outcome {
             eprintln!("aiden: the subagent runs did not close cleanly: {error}");
         }
     }
@@ -346,8 +401,9 @@ impl DesktopSubagentCore {
             .unwrap_or(true)
     }
 
-    /// Queues a new run's first row at once, instead of when the UI thread gets to its event, and
-    /// returns the wait for it. The supervisor awaits it before any child launches (TS
+    /// Queues a new run's first row and returns the wait for it. Publishing the run queued the same
+    /// row a moment ago; the store takes it twice as one, and this one answers whether it was
+    /// saved. The supervisor awaits it before any child launches (TS
     /// `await this.input.projector?.flush()`, subagent-supervisor-core.ts:4790): a child's first
     /// connector change is journaled against this row and is refused without it.
     pub fn persist_new_run(
@@ -357,9 +413,10 @@ impl DesktopSubagentCore {
     ) -> impl Future<Output = Result<(), String>> + Send + use<> {
         let (run_id, state_key) = snapshot_state_key(&snapshot);
         // No writer runs before `start`, so there is nothing to wait for.
-        let queued =
-            self.run_store.is_some() && self.runtime_handle().is_some() && self.note_persisted_state(run_id, state_key);
-        let wait = queued.then(|| {
+        let writes =
+            self.run_store.is_some() && self.runtime_handle().is_some() && !self.crashed.load(Ordering::SeqCst);
+        let wait = writes.then(|| {
+            self.note_persisted_state(run_id, state_key);
             let (saved, wait) = tokio::sync::oneshot::channel();
             drop(self.persist_tx.send(PersistJob::Snapshot {
                 snapshot,
@@ -376,18 +433,14 @@ impl DesktopSubagentCore {
         }
     }
 
-    /// Observes live subagent UI events to persist durable snapshots and record runtime failures
-    /// into the subagent diagnostic journal.
-    pub fn on_subagents_event(&self, event: &SubagentsEvent) {
-        self.on_subagents_event_with_manifest(event, None);
-    }
-
-    /// Same as [`Self::on_subagents_event`] with an optional minted V2 private run manifest.
-    pub fn on_subagents_event_with_manifest(
-        &self,
-        event: &SubagentsEvent,
-        manifest: Option<SubagentPrivateRunManifestV2>,
-    ) {
+    /// Persists what a live subagent event reports, and records runtime failures in the subagent
+    /// diagnostic journal. The runtime calls this as it publishes the event, so a helper that is
+    /// stopped by the quit is still written once no window handles events. `manifest` is the run's
+    /// minted V2 private manifest, if it has one.
+    pub fn on_subagents_event(&self, event: &SubagentsEvent, manifest: Option<SubagentPrivateRunManifestV2>) {
+        if self.crashed.load(Ordering::SeqCst) {
+            return;
+        }
         if let SubagentsEvent::Snapshot { snapshot, .. } = event {
             let (run_id, generation_id, child_id, provider_id, model_id, is_failure, is_timeout, error_msg) =
                 match snapshot {
@@ -622,6 +675,9 @@ impl ChatDeletionJournal for DesktopSubagentDeletionJournal {
 mod tests {
     use super::*;
     use aiden_core::FakeClock;
+    use aiden_subagents::run_store_io::{
+        BoxStorageFuture, NativeSubagentRunStoreStorage, SubagentRunStoreReadResult, SubagentRunStoreStorage,
+    };
     use aiden_subagents::wire::{
         SubagentContextModeV2, SubagentExecutionModeV2, SubagentRole, SubagentRunSnapshotV2, SubagentTranscriptEntry,
     };
@@ -751,12 +807,96 @@ mod tests {
         });
         assert_eq!(rows.iter().map(state_of).collect::<Vec<_>>(), vec![state_of(&first)]);
         // The UI event for the same state is not queued again; the next state still is.
-        core.on_subagents_event(&event(first));
+        core.on_subagents_event(&event(first), None);
         let done = snapshot("run-1", 2, SubagentRunStateV2::Completed, Some("Fine."));
-        core.on_subagents_event(&event(done.clone()));
+        core.on_subagents_event(&event(done.clone()), None);
         assert!(core.flush_persistence(std::time::Duration::from_secs(10)));
         let rows = runtime.block_on(store.list_by_chat("chat-1")).expect("rows");
         assert_eq!(rows.iter().map(state_of).collect::<Vec<_>>(), vec![state_of(&done)]);
+    }
+
+    /// rust-only: publishing the run queues its first row before the launch barrier asks for it, and
+    /// the barrier must still wait for that row.
+    #[test]
+    fn the_launch_barrier_waits_for_a_row_the_published_event_already_queued() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let env = EnvSnapshot::from_pairs(Vec::<(&str, &str)>::new());
+        // One thread, so the writer cannot get ahead of a barrier that does not wait.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let core = DesktopSubagentCore::open(tmp.path(), &env, Arc::new(FakeClock::new(5_000)));
+        core.start(runtime.handle().clone());
+        let first = snapshot("run-1", 1, SubagentRunStateV2::Running, None);
+        let store = Arc::clone(core.run_store.as_ref().expect("run store"));
+        core.on_subagents_event(&event(first.clone()), None);
+        let rows = runtime.block_on(async {
+            core.persist_new_run(first.clone(), None).await.expect("saved");
+            store.list_by_chat("chat-1").await.expect("rows")
+        });
+        assert_eq!(rows.iter().map(state_of).collect::<Vec<_>>(), vec![state_of(&first)]);
+    }
+
+    /// The real storage of a run folder whose close hangs until the test ends.
+    struct HangingFolder {
+        folder: NativeSubagentRunStoreStorage,
+        held: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+        reached: std::sync::mpsc::Sender<()>,
+    }
+
+    impl SubagentRunStoreStorage for HangingFolder {
+        fn cleanup(&self) -> BoxStorageFuture<'_, bool> {
+            self.folder.cleanup()
+        }
+        fn read(&self) -> BoxStorageFuture<'_, SubagentRunStoreReadResult> {
+            self.folder.read()
+        }
+        fn write<'a>(&'a self, expected: &'a str, contents: &'a str) -> BoxStorageFuture<'a, String> {
+            self.folder.write(expected, contents)
+        }
+        fn sync_directory(&self) -> BoxStorageFuture<'_, ()> {
+            self.folder.sync_directory()
+        }
+        fn close(&self) -> BoxStorageFuture<'_, ()> {
+            let _: Result<(), _> = self.reached.send(());
+            let _: Result<(), _> = self.held.lock().expect("the gate").recv();
+            self.folder.close()
+        }
+    }
+
+    /// rust-only: the quit waited for the run folder however long it took; main allows 3 s
+    /// (main/shutdown-budgets.ts:49).
+    #[test]
+    fn closing_leaves_a_run_folder_that_hangs_behind() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let env = EnvSnapshot::from_pairs(Vec::<(&str, &str)>::new());
+        let mut core = DesktopSubagentCore::open(tmp.path(), &env, Arc::new(FakeClock::new(5_000)));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (held, (reached, closing)) = (Arc::new(Mutex::new(held)), std::sync::mpsc::channel());
+        let store = create_production_subagent_run_store(ProductionSubagentRunStoreOptions {
+            environment: HashMap::new(),
+            user_data_directory: tmp.path().to_path_buf(),
+            storage_factory: Some(Arc::new(move |folder| {
+                Arc::new(HangingFolder {
+                    folder: NativeSubagentRunStoreStorage::new(folder),
+                    held: Arc::clone(&held),
+                    reached: reached.clone(),
+                })
+            })),
+            now: None,
+            delete_chat_transcripts: None,
+            delete_chat_fork_overflows: None,
+        });
+        core.run_store = Some(Arc::new(store.expect("run store")));
+
+        let (closed, wait) = std::sync::mpsc::channel();
+        let quitting = std::thread::spawn(move || {
+            core.close(true);
+            closed.send(()).expect("the test waits");
+        });
+        let returned = wait.recv_timeout(RUN_STORE_BUDGET * 5);
+        assert!(closing.try_recv().is_ok(), "the close reached the folder");
+        drop(release);
+        quitting.join().expect("the quit ends");
+        assert!(returned.is_ok(), "the quit waited for the hanging folder");
     }
 
     #[test]
@@ -769,11 +909,14 @@ mod tests {
             core.start(runtime.handle().clone());
             // run-1 streams two running revisions then completes; run-2 is still running when
             // the app goes away.
-            core.on_subagents_event(&event(snapshot("run-1", 1, SubagentRunStateV2::Running, None)));
-            core.on_subagents_event(&event(snapshot("run-1", 2, SubagentRunStateV2::Running, Some("Look"))));
-            core.on_subagents_event(&event(snapshot("run-1", 3, SubagentRunStateV2::Completed, Some("Looks fine."))));
-            core.on_subagents_event(&event(snapshot("run-2", 1, SubagentRunStateV2::Running, None)));
-            core.on_subagents_event(&SubagentsEvent::SavedTranscript {
+            core.on_subagents_event(&event(snapshot("run-1", 1, SubagentRunStateV2::Running, None)), None);
+            core.on_subagents_event(&event(snapshot("run-1", 2, SubagentRunStateV2::Running, Some("Look"))), None);
+            core.on_subagents_event(
+                &event(snapshot("run-1", 3, SubagentRunStateV2::Completed, Some("Looks fine."))),
+                None,
+            );
+            core.on_subagents_event(&event(snapshot("run-2", 1, SubagentRunStateV2::Running, None)), None);
+            let saved = SubagentsEvent::SavedTranscript {
                 chat_id: "chat-1".to_owned(),
                 transcript: ui::SubagentTranscriptV1 {
                     version: 1,
@@ -793,7 +936,8 @@ mod tests {
                         },
                     ],
                 },
-            });
+            };
+            core.on_subagents_event(&saved, None);
             assert!(core.flush_persistence(std::time::Duration::from_secs(10)));
         }
 

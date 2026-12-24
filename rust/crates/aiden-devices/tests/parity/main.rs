@@ -48,6 +48,7 @@ mod lib_device_grant;
 mod lib_device_mini_player_layout;
 mod lib_device_multitouch;
 mod lib_device_stream;
+mod lib_device_stream_descriptors;
 mod lib_device_stream_mobile_fixture;
 mod lib_device_tabs;
 mod local_device_host;
