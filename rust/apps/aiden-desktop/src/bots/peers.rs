@@ -33,9 +33,10 @@ use aiden_bots::peers::service::{
     BotPeerRuntimeEvidence, BotPeerRuntimePort, BotPeerRuntimeReceipt, BotPeerService, BotPeerServiceOptions,
     BotPeerStopMutation, BotPeerStopResult, BotPeerWakeScheduler, BotPeerWakeSchedulerOptions, BotPeerWakeTimers,
 };
-use aiden_bots::routine_models::BotRoutineModelService;
+use aiden_bots::routine_models::{BotExecutionClaim, BotRoutineModelService};
 use aiden_core::Clock;
 use aiden_json::Value;
+use aiden_pi_ai::types::{AssistantMessage, Content};
 use aiden_remote_host::HostError;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::bots::{RemoteBotPeersHost, RemoteBotRequestLifetime};
@@ -197,7 +198,7 @@ impl BotPeerRuntimePort for DesktopPeerRuntime {
                 let response_digest = answer
                     .and_then(|id| conversation.entry_by_id(id).ok().flatten())
                     .and_then(|entry| entry.model.into_iter().next())
-                    .and_then(|message| serde_json::from_value::<aiden_pi_ai::types::AssistantMessage>(message).ok())
+                    .and_then(|message| serde_json::from_value::<AssistantMessage>(message).ok())
                     .map(|message| bot_response_digest(&message));
                 BotPeerRuntimeReceipt {
                     state: "completed".to_owned(),
@@ -664,9 +665,25 @@ impl DesktopBotPeersService {
         self.service.reconcile()
     }
 
-    /// Record a provider reply observed for a live Bot turn and wake reconciliation.
-    pub fn observe_reply(&self, input: BotPeerObserveReplyInput) -> Result<(), String> {
-        self.service.observe_reply(input)?;
+    /// Keep a Bot's answer for the Bot that asked for it (`observeBotPeerReply`).
+    pub(super) fn observe_reply(
+        &self,
+        claim: &BotExecutionClaim,
+        task_id: String,
+        message: &AssistantMessage,
+    ) -> Result<(), String> {
+        let text = message.content.iter().filter_map(|part| match part {
+            Content::Text(part) => Some(part.text.as_str()),
+            _ => None,
+        });
+        self.service.observe_reply(BotPeerObserveReplyInput {
+            bot_id: claim.bot_id.clone(),
+            claim_id: claim.id.clone(),
+            request_id: claim.request_id.clone(),
+            task_id,
+            response_digest: bot_response_digest(message),
+            text: text.collect::<Vec<_>>().join("\n"),
+        })?;
         self.wake();
         Ok(())
     }

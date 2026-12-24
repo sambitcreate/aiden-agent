@@ -61,18 +61,11 @@ fn approvals_copy_matches_the_react_page() {
     let rel = "renderer/components/settings/approval-mode-settings.tsx";
     assert_all_in(
         rel,
-        &[
-            WHAT_CHANGED,
-            GOT_IT,
-            GOT_IT_FAILED,
-            CHANGE_FAILED,
-            WHEN_AIDEN_ASKS,
-            HINT_TOPIC,
-            HINT,
-            MODE_GROUP,
-            AUTO_NEEDS_MODEL,
-        ],
+        &[WHAT_CHANGED, GOT_IT, CHANGE_FAILED, WHEN_AIDEN_ASKS, HINT_TOPIC, HINT, MODE_GROUP, AUTO_NEEDS_MODEL],
     );
+    // Main names the setting when the save fails (v0.74 `approval-mode-settings.tsx:143`); the
+    // checkout is v0.72, which did not.
+    assert_eq!(GOT_IT_FAILED, "Couldn’t dismiss the approval changes note.");
     let src = source(rel);
     for line in changes("{computer}", "{APPROVAL_MODE_LABELS[mode]}") {
         assert!(src.contains(&line), "{rel} lacks {line}");

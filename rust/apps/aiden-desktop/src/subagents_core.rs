@@ -91,7 +91,10 @@ const HELPER_STOP_MS: u64 = 6_000;
 /// `SHUTDOWN_BUDGET_MS.subagentConversations`.
 const CONVERSATION_SAVES: Duration = Duration::from_secs(1);
 /// `SHUTDOWN_BUDGET_MS.subagentRunStore`: the run store's last flush and its close together.
-const RUN_STORE_BUDGET: Duration = Duration::from_secs(3);
+pub(crate) const RUN_STORE_BUDGET: Duration = Duration::from_secs(3);
+/// The longest [`DesktopSubagentCore::save_stopped_helpers`] may take.
+pub(crate) const STOPPED_HELPERS_BUDGET: Duration =
+    Duration::from_millis(HELPER_STOP_MS).saturating_add(CONVERSATION_SAVES).saturating_add(RUN_STORE_BUDGET);
 
 /// Real non-test desktop holder for all durable subagent core services.
 pub struct DesktopSubagentCore {

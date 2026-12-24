@@ -237,6 +237,8 @@ use crate::bot_computers::DesktopBotComputers;
 use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
+mod closing;
+
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -3182,34 +3184,6 @@ impl DesktopBotServices {
     pub fn adapt_tool(tool: AdaptedAgentTool, opts: AdaptOptions) -> DurableTool {
         adapt_aiden_tool(tool, opts)
     }
-
-    /// Stops the background timers and lets go of the runtime they ran on.
-    pub fn detach(&self) {
-        self.watchdog_slot.clear();
-        self.timers.clear();
-        self.learning.detach();
-        // A run the quit cut short still watches the live view, which keeps these services.
-        let cut_short = std::mem::take(&mut *locked(&self.active_runs));
-        drop(cut_short);
-        if let Some(stop) = locked(&self.handoff_unsub).take() {
-            stop.call();
-        }
-        if let Some(stop) = locked(&self.access_unsub).take() {
-            stop.call();
-        }
-    }
-
-    /// Stop background watchers cleanly on shutdown.
-    pub fn shutdown(&self) {
-        self.message_lifecycle.dispose();
-        self.timers.clear();
-        self.routine_preflight.dispose();
-        self.run_watchdog.dispose();
-        self.memory_review.shutdown();
-        if let Some(stop) = locked(&self.attention_stop).take() {
-            stop.stop();
-        }
-    }
 }
 
 fn local_document(stores: &PortableConfigStores) -> Value {
@@ -4491,7 +4465,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 profile_dir: self.ctx.profile_dir.clone(),
                 schedule_store: Arc::clone(&self.ctx.schedule_store),
             }),
-            None,
+            self.services.peer_host(),
         ));
         tools.push(update_bot_candidate(bot_id, &self.services.settings_changes));
 
@@ -5294,6 +5268,14 @@ pub(super) mod tests {
                 kind: request.kind,
                 at: 42,
             })
+        }
+
+        async fn open_work_origin(
+            &self,
+            _: &str,
+            _: &aiden_bot_runtime::tools::BotToolCall,
+        ) -> Result<aiden_bots::open_work::store::BotOpenWorkOrigin, String> {
+            Err("No peer started this run.".to_owned())
         }
     }
 

@@ -177,6 +177,22 @@ impl CodemodeWatches {
     }
 }
 
+/// What a check looks at and may do about it. A run changes the rest of a task's record, so
+/// `updatedAt` can't say whether a person edited the task while it was checked.
+pub fn watch_definition(task: &ScheduledTask) -> serde_json::Value {
+    serde_json::json!([
+        task.trigger,
+        task.codemode_binding.as_ref().map(|binding| &binding.digest),
+        task.prompt,
+        task.expires_at,
+        task.workspace_id,
+        task.permission,
+        task.provider_id,
+        task.model,
+        task.mcp_server_ids,
+    ])
+}
+
 /// How a wake went (`deliverTransactionalWake`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct WakeDelivery {
@@ -187,6 +203,8 @@ pub(crate) struct WakeDelivery {
 
 /// A check that went well, to be written down.
 pub(crate) struct SettledCheck {
+    /// [`watch_definition`] of the task as it was checked.
+    pub checked: serde_json::Value,
     pub revision: u64,
     pub epoch: u64,
     pub checked_at: u64,
@@ -217,10 +235,15 @@ impl Inner {
         )
     }
 
-    /// `completeTask(..).catch(onError)`, then tell the task list.
-    pub(crate) async fn complete(&self, task_id: &str, reason: TaskCompletion) {
-        if let Err(error) = self.deps.complete_task(task_id, reason).await {
-            self.deps.on_error(&error);
+    /// `completeTask(..).catch(onError)`, for the task as it was at `updated_at`: an edit made since
+    /// then keeps the task on. Answers whether the task is over.
+    pub(crate) async fn complete(&self, task_id: &str, reason: TaskCompletion, updated_at: i64) -> bool {
+        match self.deps.complete_task(task_id, reason, updated_at).await {
+            Ok(over) => over,
+            Err(error) => {
+                self.deps.on_error(&error);
+                false
+            }
         }
     }
 
@@ -265,7 +288,7 @@ impl Inner {
         let mut wanted = HashMap::new();
         for routine in active {
             if routine.task.expires_at.is_some_and(|at| i64::try_from(now).unwrap_or(i64::MAX) >= at) {
-                self.complete(&routine.id, TaskCompletion::Expired).await;
+                self.complete(&routine.id, TaskCompletion::Expired, routine.task.updated_at).await;
                 self.deps.changed(&routine.id);
                 continue;
             }
@@ -326,7 +349,7 @@ impl Inner {
         }
         let now = i64::try_from(self.deps.now_ms()).unwrap_or(i64::MAX);
         if fresh.task.expires_at.is_some_and(|at| now >= at) {
-            self.complete(task_id, TaskCompletion::Expired).await;
+            self.complete(task_id, TaskCompletion::Expired, fresh.task.updated_at).await;
             self.deps.changed(task_id);
         } else {
             self.arm_codemode_watch(&fresh);
@@ -362,8 +385,7 @@ impl Inner {
         }
         // The task's deadline comes before any check.
         if routine.task.expires_at.is_some_and(|at| i64::try_from(checked_at).unwrap_or(i64::MAX) >= at) {
-            *over = true;
-            self.complete(task_id, TaskCompletion::Expired).await;
+            *over = self.complete(task_id, TaskCompletion::Expired, routine.task.updated_at).await;
             self.deps.changed(task_id);
             return Ok(WatchCheckOutcome::Skipped);
         }
@@ -409,6 +431,7 @@ impl Inner {
             }
         };
         let settled = SettledCheck {
+            checked: watch_definition(&routine.task),
             revision,
             epoch,
             checked_at,
@@ -463,14 +486,21 @@ impl Inner {
 
     /// A check that went well: the row's health, then the state, the run count and the logs, then
     /// `done`. Answers whether the task is over.
+    ///
+    /// `done` counts only for the task that was checked. The revision knows its trigger, prompt and
+    /// switch; `updatedAt` guards the rest, read here because the check's own run changed it. main
+    /// passes no `updatedAt`, so there it can turn off a task that was just edited
+    /// (`main/services/scheduled-task-triggers-main.ts:130`).
     pub(crate) async fn settle_codemode(&self, task_id: &str, check: SettledCheck) -> Result<bool, String> {
-        let SettledCheck { revision, epoch, checked_at, next_check_at, woke, done, commit } = check;
+        let SettledCheck { checked, revision, epoch, checked_at, next_check_at, woke, done, commit } = check;
         let settled = self
             .store
             .mutate(task_id, |fresh| {
                 if !self.is_live(epoch) || !fresh.enabled || fresh.revision != revision {
-                    return Mutation::quiet(false);
+                    return Mutation::quiet(None);
                 }
+                let unedited = watch_definition(&fresh.task) == checked;
+                let updated_at = unedited.then_some(fresh.task.updated_at);
                 let watch = fresh.watch.get_or_insert_with(WatchState::default);
                 watch.last_error = None;
                 watch.unsettled_failure = false;
@@ -483,17 +513,18 @@ impl Inner {
                 if woke {
                     watch.same_since = Some(checked_at);
                 }
-                Mutation::persist(true)
+                Mutation::persist(Some(updated_at))
             })
             .await?;
-        if settled != Some(true) || !self.is_live(epoch) {
+        let Some(Some(updated_at)) = settled else { return Ok(false) };
+        if !self.is_live(epoch) {
             return Ok(false);
         }
         let committed = self.store.commit_codemode_state(task_id, commit).await?;
-        let over = committed && done;
-        if over {
-            self.complete(task_id, TaskCompletion::Done).await;
-        }
+        let over = match updated_at {
+            Some(updated_at) if committed && done => self.complete(task_id, TaskCompletion::Done, updated_at).await,
+            _ => false,
+        };
         self.deps.changed(task_id);
         Ok(over)
     }

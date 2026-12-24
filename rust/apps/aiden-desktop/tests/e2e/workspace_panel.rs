@@ -1775,7 +1775,7 @@ fn browser_settings_dialog_and_appearance_link_preference_work_through_app() {
         if let Some(dir) = &snap_dir {
             app.h.snap_to(format!("{dir}/desktop-appearance-links-{tag}.png"));
         }
-        app.click_role("menuitemradio", "Aiden browser");
+        app.click_role("option", "Aiden browser");
         assert_eq!(
             app.h.state().services.browser.defaults().link_opening,
             aiden_browser::link_routing::BrowserLinkOpening::Browser

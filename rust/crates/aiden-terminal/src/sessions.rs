@@ -117,6 +117,14 @@ impl WorkspaceSessions {
         guard(&self.ledger).exiting.entry(workspace_id.to_owned()).or_default().push(Arc::clone(exit));
     }
 
+    /// Waits for every closed shell, whatever its workspace. Returns whether all of them exited.
+    pub fn wait_for_exits(&self, timeout: Duration) -> bool {
+        let exiting: Vec<_> = guard(&self.ledger).exiting.values().flatten().cloned().collect();
+        let clock = SystemClock::new();
+        let deadline = clock.monotonic() + timeout;
+        exiting.iter().all(|exit| exit.wait(deadline.saturating_sub(clock.monotonic())))
+    }
+
     /// Waits for the workspace's closed shells and checks that none of their jobs survives. Close
     /// the sessions first.
     pub fn wait_for_workspace(&self, workspace_id: &str, timeout: Duration) -> Result<(), String> {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use aiden_icons::{Icon, lucide};
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::{COMMANDS, CommandId, CommandSurface};
-use aiden_settings_core::{NARROW_YOUR_SEARCH, SettingsSearchEntry, SettingsSearchIndex, SettingsSection};
+use aiden_settings_core::{NARROW_YOUR_SEARCH, SettingsSearchEntry, SettingsSearchIndex, SettingsSection, section};
 use aiden_shared::chat_row_state::ChatRowState;
 use aiden_shared::text_match::{MatchRange, title_ranges};
 use aiden_shell::host::SidebarChat;
@@ -881,24 +881,25 @@ fn items_for_inner(
             (items, None)
         }
         PaletteMode::Settings => {
-            let sections = [
-                ("general", "General"),
-                ("providers", "Providers"),
-                ("approvals", "Approvals"),
-                ("appearance", "Appearance"),
-                ("shortcuts", "Keyboard Shortcuts"),
-                ("memory", "Memory"),
-                ("about", "About"),
-            ];
+            let caps = aiden_feature_settings::SettingsHost::settings_capabilities(s);
+            let pages = section::available_settings_pages(&caps);
             let mut rows = appearance_rows(s, busy);
-            rows.extend(sections.into_iter().map(|(id, label)| {
+            rows.extend(section::available_settings_destinations(&caps).into_iter().map(|destination| {
+                let page = section::page_for(destination.id).id;
+                let page_title = pages.iter().find(|p| p.id == page).map_or("", |p| p.title);
+                let id = destination.id.id();
                 let mut item = PaletteItem::new(
                     format!("settings:{id}"),
-                    label,
+                    section::settings_palette_title(destination.id),
                     PaletteAction::OpenSettingsSection(id.to_owned()),
                 );
                 item.glyph = Some(&lucide::SETTINGS);
-                Candidate::new(item, &[])
+                item.secondary = Some(page_title.to_owned());
+                item.chevron = true;
+                let mut keywords = vec![destination.title];
+                keywords.extend(destination.keywords);
+                keywords.push(page_title);
+                Candidate::new(item, &keywords)
             }));
             let mut items = rank(rows, query, ranges);
             let (found, truncated) = settings_rows(s, state, usize::MAX, |_, _| true, ranges);

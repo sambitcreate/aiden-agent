@@ -4,7 +4,10 @@
 //! declares itself there (`crate::workspace_remove::WorkspaceRemove`); this module holds the
 //! list, the layers and the window-wide ones.
 
+#[cfg(unix)]
+pub mod quit_signals;
 mod stages;
+pub mod teardown;
 
 use std::cell::Cell;
 
@@ -16,6 +19,7 @@ use aiden_keymap::CommandSurface;
 use crate::app::App;
 
 pub use stages::{Stages, TITLE_REVEAL_UNTIL};
+pub use teardown::{QUIT_CEILING, QuitCeiling, Teardown};
 
 /// Modal confirmations and dialogs.
 pub const DIALOG_LAYER: LayerId = LayerId("dialog");
@@ -116,6 +120,7 @@ pub const FEATURES: &[&dyn Feature<App>] = &[
     &crate::hosts::transcript::OpenedTranscripts,
     &crate::hosts::transcript::PricedContext,
     &Stages,
+    &Teardown,
 ];
 
 /// A builder over the desktop command surface with every feature registered.

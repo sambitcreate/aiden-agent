@@ -571,22 +571,23 @@ impl ScheduleServiceCore {
     }
 
     /// TS `completeTask(taskId, reason, expectedUpdatedAt)`: a check that returned `done` (or
-    /// reached its expiry) turns its own task off, unless the task was edited meanwhile.
+    /// reached its expiry) turns its own task off, unless the task was edited meanwhile. Answers
+    /// whether the task is over.
     pub async fn complete_task(
         &self,
         task_id: &str,
         reason: Option<&str>,
         expected_updated_at: Option<i64>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let lock = self.task_lock(task_id).await;
         let _guard = lock.lock().await;
-        let Some(current) = self.store_ref().get_checked(task_id).await? else { return Ok(()) };
+        let Some(current) = self.store_ref().get_checked(task_id).await? else { return Ok(true) };
         if expected_updated_at.is_some_and(|expected| expected != current.updated_at) {
-            return Ok(());
+            return Ok(false);
         }
         self.stop_job_by_id(task_id);
         if !current.enabled && current.completed_at.is_some() {
-            return Ok(());
+            return Ok(true);
         }
         let now = self.store_ref().now_ms();
         self.store_ref().update_runtime_if(task_id, Self::finished_patch(now), &|| true).await?;
@@ -595,7 +596,7 @@ impl ScheduleServiceCore {
             payload["reason"] = reason.into();
         }
         self.events_ref().broadcast(payload);
-        Ok(())
+        Ok(true)
     }
 
     /// Record a too-late skip after claiming the fire (logging and continuing on `record_run_if` error).

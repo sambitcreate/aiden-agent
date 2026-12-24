@@ -116,11 +116,11 @@ pub fn badge(s: impl Into<String>, color: BadgeColor, compact: bool, p: &Pal, t:
     badge_icon(s, None, color, compact, p, t)
 }
 
-/// The fill and ink a `Badge` colour draws: `bg-control`, or `bg-status-{tone}-surface
-/// text-status-{tone}`.
+/// The fill and ink a `Badge` colour draws: `bg-control` in the page's own ink, or
+/// `bg-status-{tone}-surface text-status-{tone}`.
 pub fn badge_colors(color: BadgeColor, p: &Pal) -> (Color, Color) {
     match color {
-        BadgeColor::Gray => (p.control, p.text2),
+        BadgeColor::Gray => (p.control, p.text),
         BadgeColor::Green => (p.status(Tone::Green).surface, p.status(Tone::Green).ink),
         BadgeColor::Red => (p.status(Tone::Red).surface, p.status(Tone::Red).ink),
         BadgeColor::Blue => (p.status(Tone::Accent).surface, p.status(Tone::Accent).ink),
@@ -142,7 +142,8 @@ pub fn badge_icon(
     let (min_h, px, gap, font, icon_size) = if compact {
         (18.0, 6.0, 4.0, TextStyle { weight: weight::MEDIUM, ..t.mini }, 12.0)
     } else {
-        (24.0, 8.0, 6.0, t.small_strong, 14.0)
+        // `text-small-strong` sets a size only (`Badge`, renderer/components/ui-core.tsx:308).
+        (24.0, 8.0, 6.0, t.small, 14.0)
     };
     let mut pill = row().items_center().min_h(min_h).px(px).py(2.0).gap(gap).circle().fill(surface);
     if let Some(glyph) = glyph {
@@ -154,7 +155,7 @@ pub fn badge_icon(
 /// `Status`: a pill; `error` takes the red surface.
 pub fn status(s: impl Into<String>, error: bool, p: &Pal, t: &Type) -> El {
     let (surface, ink) =
-        if error { (p.status(Tone::Red).surface, p.status(Tone::Red).ink) } else { (p.control, p.text2) };
+        if error { (p.status(Tone::Red).surface, p.status(Tone::Red).ink) } else { (p.control, p.text) };
     row()
         .role("status")
         .items_center()
@@ -162,7 +163,7 @@ pub fn status(s: impl Into<String>, error: bool, p: &Pal, t: &Type) -> El {
         .px(8.0)
         .circle()
         .fill(surface)
-        .child(text(s.into()).font(t.small_strong).color(ink))
+        .child(text(s.into()).font(t.small).color(ink))
 }
 
 /// `Callout`: radius card, fill well (or a status surface), p 12, gap 4; `role=alert` on error.

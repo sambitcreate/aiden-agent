@@ -393,7 +393,7 @@ struct ChatBatchCoordinator {
 /// `backgroundSubagentMain.shutdown(2_000)` (main/index.ts:897).
 const BACKGROUND_RUN_GRACE_MS: u64 = 2_000;
 /// `SHUTDOWN_BUDGET_MS.backgroundSubagents`.
-const BACKGROUND_RUN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const BACKGROUND_RUN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Shared service owned by `Services` driving live `subagent` tool execution, cancellation,
 /// `previousRunId` conversation memory, `SubagentChatBatch` parent-steer handoff, and persisted

@@ -21,6 +21,7 @@ mod learning;
 mod linked_work;
 pub mod live;
 pub mod panel;
+mod peer_tool_host;
 pub mod peers;
 pub mod pending_changes;
 pub mod remote;
@@ -31,6 +32,7 @@ pub mod sidebar;
 mod spending;
 mod started_chats;
 pub mod starter;
+mod startup;
 pub mod tools;
 pub mod ui;
 

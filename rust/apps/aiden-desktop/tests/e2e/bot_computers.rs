@@ -1,6 +1,6 @@
 //! End-to-end tests for Bot computers Settings & manual-only invariants (Plan §10, AGENTS.md).
 //!
-//! Exercises the real desktop `AppHarness` + `DesktopBotComputers` + Settings → Computers & VMs →
+//! Exercises the real desktop `AppHarness` + `DesktopBotComputers` + Settings → Devices & Bots →
 //! Bot computers through the real host, wired with fake Lume/SSH/fetch/secrets edges (never
 //! spawning real VMs, downloading images, touching Keychain, or reaching the network).
 

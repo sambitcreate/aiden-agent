@@ -583,6 +583,16 @@ pub enum SavedChatRequest {
     Fork { input: HostChatForkInput, signature: String },
 }
 
+/// `SkillInvocationV1` as a host takes it. A host refuses one without its version.
+pub(crate) fn skill_invocation_json(skill: &SkillInvocationV1) -> Value {
+    serde_json::json!({
+        "version": 1,
+        "invocationId": skill.invocation_id,
+        "displayName": skill.display_name,
+        "source": skill.source,
+    })
+}
+
 impl SavedChatRequest {
     pub fn kind_str(&self) -> &'static str {
         match self {
@@ -621,14 +631,7 @@ impl SavedChatRequest {
                     obj.insert("attachmentIds".into(), serde_json::json!(ids));
                 }
                 if let Some(skill) = &input.skill {
-                    obj.insert(
-                        "skill".into(),
-                        serde_json::json!({
-                            "invocationId": skill.invocation_id,
-                            "displayName": skill.display_name,
-                            "source": skill.source,
-                        }),
-                    );
+                    obj.insert("skill".into(), skill_invocation_json(skill));
                 }
                 if let Some(model) = &input.model {
                     obj.insert("model".into(), serde_json::json!(model));

@@ -25,6 +25,8 @@ use aiden_updater::{
     AppUpdateSnapshot, DesktopRuntimeProbe, LAST_SEEN_WHATS_NEW_VERSION_KEY, UpdateToastStage, UpdateWatchPhase,
 };
 
+mod restart_asks;
+
 fn launched() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();

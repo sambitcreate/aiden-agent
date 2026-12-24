@@ -282,6 +282,25 @@ async fn renderer_invalidation_cancels_only_the_ephemeral_operation() {
     assert_eq!(terminal, Some(BtwTerminalStatus::Cancelled));
 }
 
+/// Rust-only: `llmClient.abortAll()` shuts the side questions down at quit
+/// (main/services/llm-client.ts:11970). None may start behind it while the app winds down.
+#[tokio::test]
+async fn quitting_ends_the_side_question_and_starts_no_other() {
+    let app = Fixture::new(false, true, Some(10_000));
+    app.service.start("chat-a", "Question", app.owner(false, false)).await.unwrap();
+    app.service.shutdown();
+    for _ in 0..400 {
+        if !app.registry.has("chat-a") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!app.registry.has("chat-a"), "the side question ended with the quit");
+    let refused = app.service.start("chat-a", "Asked again", app.owner(false, false)).await;
+    assert_eq!(refused.unwrap_err(), "Aiden is quitting.");
+    assert!(!app.registry.has("chat-a"));
+}
+
 /// ts: startup that fails twice still frees the slot and reports the first failure
 #[tokio::test]
 async fn startup_that_fails_twice_still_frees_the_slot_and_reports_the_first_failure() {

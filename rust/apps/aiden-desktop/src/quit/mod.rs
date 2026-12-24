@@ -14,12 +14,11 @@ use std::time::Duration;
 
 use crate::app::{App, Services};
 
-/// `flushSubagentRuntimeDiagnostics(1_000)`, `flushDiagnosticJournal(1_000)` and
-/// `flushDiagnosticHealth(1_000)`.
-const DIAGNOSTIC_FLUSH: Duration = Duration::from_secs(1);
-
 /// How long the background runtime's last work may hold up the quit (`SHUTDOWN_CEILING_SLACK_MS`).
 const RUNTIME_END: Duration = Duration::from_secs(5);
+
+/// The longest the release may wait: for the background runtime, then for the subagent runs to close.
+pub(crate) const RELEASE_BUDGET: Duration = RUNTIME_END.saturating_add(crate::subagents_core::RUN_STORE_BUDGET);
 
 /// A part filled in after its owner is built, because the two refer to each other. Quitting empties
 /// it, which a `OnceLock` cannot do.
@@ -67,10 +66,11 @@ impl App {
 }
 
 /// Ends the background runtime, unties what `App::start` tied together, then closes the stores and
-/// stops the workers. The last thing a closing app does; `graceful` is false for a simulated crash,
-/// which skips what a killed process could not have written.
+/// stops the workers. The last thing a closing app does, after every quit step
+/// (`kernel_features::teardown`) has ended and saved its part; `graceful` is false for a simulated
+/// crash, which ran none of them and writes nothing here either.
 fn release(services: &mut Services, graceful: bool) {
-    // Live replies settle here (`SHUTDOWN_GENERATION_GRACE_MS`), so nothing below is still in use.
+    // Ends what a reply that outlived its grace still did, so nothing below is in use.
     drop(services.background.take());
     drop(services.pi_runtime.take());
     // Both are done already, unless this is a crash: neither writes anything.
@@ -92,11 +92,6 @@ fn release(services: &mut Services, graceful: bool) {
     services.subagents_core.close(graceful);
     services.effects.close();
     services.memory.close();
-    if graceful {
-        services.subagents_core.runtime_diagnostics.flush(Some(DIAGNOSTIC_FLUSH));
-        services.diagnostics.flush(Some(DIAGNOSTIC_FLUSH));
-        services.diagnostic_health.flush(Some(DIAGNOSTIC_FLUSH));
-    }
 }
 
 /// Ends the background runtime. Dropping a runtime waits for the work its threads are in, however

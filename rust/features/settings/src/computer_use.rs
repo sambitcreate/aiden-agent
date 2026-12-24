@@ -10,8 +10,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer, info_hint_content,
-    info_hint_trigger,
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge, callout};
@@ -21,7 +20,7 @@ use rune::{El, LiveRegion, Tx, col, icon, row, text};
 use crate::Look;
 use crate::host::SettingsHost;
 use crate::save_banner::{SaveOptions, save_banner, save_patch};
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 
 const SAVE_SCOPE: &str = "computer-use";
 
@@ -57,8 +56,6 @@ pub struct ComputerUseSettingsUi {
     pub removing_form_fill: bool,
     /// Manual readiness refresh state (reusing `aiden-computer-use`'s reducer).
     pub refresh: ComputerUseRefreshState,
-    /// Whether the privacy `InfoHint` popover is open.
-    pub privacy_hint_open: bool,
 }
 
 fn open_enable_dialog(host: &mut dyn SettingsHost) {
@@ -147,7 +144,13 @@ fn request_mac_permissions(host: &mut dyn SettingsHost) {
 
 fn set_always_allow(host: &mut dyn SettingsHost, next: bool) {
     let patch = json!({ "computerUseAlwaysAllow": next });
-    let _ = save_patch(host, SAVE_SCOPE, patch, "Couldn’t change Always allow.", SaveOptions::non_optimistic());
+    let _ = save_patch(
+        host,
+        SAVE_SCOPE,
+        patch,
+        "Couldn’t change Always allow Computer Use.",
+        SaveOptions::non_optimistic(),
+    );
 }
 
 fn reset_chat_grants(host: &mut dyn SettingsHost) {
@@ -441,11 +444,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let group =
         settings_group(GROUP_KEY, "Desktop control", Some(badge("Beta", BadgeColor::Blue, false, p, t)), rows, look);
 
-    let hint_trigger = info_hint_trigger(PRIVACY_HINT_KEY, "how Computer Use behaves", cu_ui.privacy_hint_open, p)
-        .on_press(|s: &mut H| {
-            let ui = &mut s.settings_ui_mut().computer_use;
-            ui.privacy_hint_open = !ui.privacy_hint_open;
-        });
+    let hint = info_hint(
+        host,
+        PRIVACY_HINT_KEY,
+        "how Computer Use behaves",
+        "Aiden asks once in each chat unless you turn on Always allow.",
+        look,
+    );
 
     let footer = row()
         .w_full()
@@ -462,26 +467,15 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .min_w(0.0)
                 .shrink(),
         )
-        .child(hint_trigger);
+        .child(hint);
 
-    let mut page = col()
+    col()
         .key(PAGE_KEY)
         .w_full()
         .gap(16.0)
         .children(save_banner::<H>(host, SAVE_SCOPE, 0.0, look))
         .child(group)
-        .child(footer);
-    if cu_ui.privacy_hint_open {
-        page = page.child(info_hint_content(
-            "computer-use-privacy-hint-tip",
-            PRIVACY_HINT_KEY,
-            "Aiden asks once in each chat unless you turn on Always allow.",
-            &look.m,
-            p,
-            t,
-        ));
-    }
-    page
+        .child(footer)
 }
 
 /// Modal overlays owned by the Computer Use settings page (the beta enable confirmation dialog).

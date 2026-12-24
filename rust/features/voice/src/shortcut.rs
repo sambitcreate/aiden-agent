@@ -1,16 +1,16 @@
 //! Dictation shortcut, switches, and Linux paste settings
 //! (`renderer/components/settings/dictation-shortcut-settings.tsx`).
 
-use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
 use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Motion, Pal, Type};
 use aiden_voice::preferences::{DictationActivationMode, DictationLinuxPasteMethod};
-use rune::{El, col, icon, row, text};
+use rune::{El, col, row, text};
+
+use crate::select::{OpenSelect, SelectProps, select};
 
 /// Host desktop capabilities relevant to dictation shortcuts & Linux paste.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -135,14 +135,10 @@ pub struct DictationShortcutState {
     pub accessibility: AccessibilityPermission,
     /// Whether a Grant access request is in flight.
     pub accessibility_requesting: bool,
-    /// Whether a behavior save is currently in flight (blocks a second choice).
+    /// Whether a behavior save is currently in flight (`aria-busy`; a newer choice supersedes it).
     pub behavior_busy: bool,
-    /// Whether behavior dropdown is open.
-    pub behavior_open: bool,
-    /// Whether paste method dropdown is open.
-    pub paste_open: bool,
-    /// Error toast/banner message from a failed save.
-    pub error: Option<String>,
+    /// The open dropdown.
+    pub open_select: OpenSelect,
     /// Disclosure fold for "Capture options" (`#1136`).
     pub capture_fold: DisclosureOpenState,
 }
@@ -163,37 +159,37 @@ impl Default for DictationShortcutState {
             accessibility: AccessibilityPermission::Checking,
             accessibility_requesting: false,
             behavior_busy: false,
-            behavior_open: false,
-            paste_open: false,
-            error: None,
+            open_select: OpenSelect::default(),
             capture_fold: DisclosureOpenState::default(),
         }
     }
 }
 
-/// The failed behavior change (`toast.error`).
-pub const BEHAVIOR_SAVE_FAILED: &str = "Aiden couldn’t change dictation settings. Your desktop may not support hold shortcuts or the request was cancelled.";
-/// The failed switch save.
-pub const SWITCH_SAVE_FAILED: &str = "Couldn’t change dictation settings.";
-/// The failed paste method save.
-pub const PASTE_METHOD_SAVE_FAILED: &str = "Couldn’t change the paste method.";
+/// The section's save banners, drawn by the host from its settings saves.
+#[derive(Default)]
+pub struct DictationShortcutBanners {
+    /// Over the Dictation shortcut group.
+    pub section: Option<El>,
+    /// Over the Linux paste rows.
+    pub linux_paste: Option<El>,
+}
 
-impl DictationShortcutState {
-    /// Record a failed behavior change.
-    pub fn fail_behavior_save(&mut self) {
-        self.behavior_busy = false;
-        self.error = Some(BEHAVIOR_SAVE_FAILED.to_owned());
-    }
-
-    /// Record a failed switch save.
-    pub fn fail_switch_save(&mut self) {
-        self.error = Some(SWITCH_SAVE_FAILED.to_owned());
-    }
-
-    /// Record a failed paste method save.
-    pub fn fail_paste_method_save(&mut self) {
-        self.paste_busy = false;
-        self.error = Some(PASTE_METHOD_SAVE_FAILED.to_owned());
+/// The failed-save copy of `patch`, or `None` when it saves no setting.
+#[must_use]
+pub fn save_failure(patch: &DictationShortcutPatch) -> Option<&'static str> {
+    match patch {
+        DictationShortcutPatch::ActivationMode(_) => Some(
+            "Aiden couldn’t change the dictation shortcut behavior. Your desktop may not support hold shortcuts or the request was cancelled.",
+        ),
+        DictationShortcutPatch::SilenceStop(_) => Some("Couldn’t change Stop after silence."),
+        DictationShortcutPatch::Cleanup(_) => Some("Couldn’t change transcript cleanup."),
+        DictationShortcutPatch::Sounds(_) => Some("Couldn’t change dictation sounds."),
+        DictationShortcutPatch::LinuxPasteMethod(_) => Some("Couldn’t change the dictation paste method."),
+        DictationShortcutPatch::ManageShortcuts
+        | DictationShortcutPatch::RetryShortcuts
+        | DictationShortcutPatch::GrantAccessibility
+        | DictationShortcutPatch::OpenAccessibilitySettings
+        | DictationShortcutPatch::CheckAccessibility => None,
     }
 }
 
@@ -487,84 +483,45 @@ fn linux_paste_rows<S: 'static>(
     state: &DictationShortcutState,
     access: impl Fn(&mut S) -> &mut DictationShortcutState + Copy + 'static,
     on_patch: impl Fn(&mut S, DictationShortcutPatch) + Clone + 'static,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> Vec<El> {
     let method = state.linux_paste_method;
-    let mut ctrl = col().gap(4.0).child(
-        select_trigger(
-            "linux-paste-trigger",
-            "Dictation paste method",
-            paste_method_label(method),
-            state.paste_open,
-            (SelectSize::Small, false),
-            move |s: &mut S| {
-                let st = access(s);
-                st.paste_open = !st.paste_open;
-                st.behavior_open = false;
-            },
-            p,
-            t,
-        )
-        .busy(state.paste_busy),
+    let ctrl = select(
+        SelectProps {
+            key: "linux-paste-trigger",
+            list: "paste-opt",
+            label: "Dictation paste method",
+            value: paste_method_label(method),
+            width: None,
+            disabled: false,
+            busy: state.paste_busy,
+            options: [
+                DictationLinuxPasteMethod::Auto,
+                DictationLinuxPasteMethod::CtrlShiftV,
+                DictationLinuxPasteMethod::ShiftInsert,
+                DictationLinuxPasteMethod::SuperV,
+                DictationLinuxPasteMethod::Type,
+                DictationLinuxPasteMethod::Copy,
+            ]
+            .into_iter()
+            .map(|m| (m.as_str().to_owned(), paste_method_label(m).to_owned(), m == method))
+            .collect(),
+        },
+        state.open_select,
+        move |s: &mut S| &mut access(s).open_select,
+        move |s: &mut S, value: &str| {
+            let Some(method) = DictationLinuxPasteMethod::parse(value) else { return };
+            let st = access(s);
+            st.linux_paste_method = method;
+            st.paste_busy = true;
+            on_patch(s, DictationShortcutPatch::LinuxPasteMethod(method));
+        },
+        m,
+        p,
+        t,
     );
-    if state.paste_open {
-        let mut menu = crate::with_shadows(
-            col()
-                .key("linux-paste-menu")
-                .role("listbox")
-                .label("Dictation paste method")
-                .gap(2.0)
-                .padding(4.0)
-                .min_w(180.0)
-                .radius(aiden_theme::generated::RADII.popover)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .anchored("linux-paste-trigger".to_owned(), rune::Side::Bottom, rune::Align::End, 4.0)
-                .raise(),
-            p.elevation.popover,
-        );
-        for opt in [
-            DictationLinuxPasteMethod::Auto,
-            DictationLinuxPasteMethod::CtrlShiftV,
-            DictationLinuxPasteMethod::ShiftInsert,
-            DictationLinuxPasteMethod::SuperV,
-            DictationLinuxPasteMethod::Type,
-            DictationLinuxPasteMethod::Copy,
-        ] {
-            let cb = on_patch.clone();
-            let selected = opt == method;
-            let mut item = row()
-                .key(format!("paste-opt-{}", opt.as_str()))
-                .role("option")
-                .label(paste_method_label(opt))
-                .checked(selected)
-                .focusable(true)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .hover_fill(p.list_hover)
-                .on_press(move |s: &mut S| {
-                    let st = access(s);
-                    st.paste_open = false;
-                    if st.paste_busy || st.linux_paste_method == opt {
-                        return;
-                    }
-                    st.paste_busy = true;
-                    st.error = None;
-                    cb(s, DictationShortcutPatch::LinuxPasteMethod(opt));
-                })
-                .child(text(paste_method_label(opt)).font(t.small).color(p.text));
-            if selected {
-                item = item.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
-            }
-            menu = menu.child(item);
-        }
-        ctrl = ctrl.child(menu);
-    }
     let mut rows = vec![field(
         "linux-paste-method-field",
         "Paste method",
@@ -586,7 +543,7 @@ fn linux_paste_rows<S: 'static>(
             "linux-paste-tool-field",
             "Paste tool",
             Some(&tool_description(status, state.linux_paste_status_loading)),
-            text(tool).font(t.small_strong).color(p.text),
+            text(tool).font(t.small).color(p.text2),
             FieldLayout::Trailing,
             Chrome::Settings,
             p,
@@ -602,21 +559,18 @@ pub fn dictation_shortcut_view<S: 'static>(
     state: &DictationShortcutState,
     access: impl Fn(&mut S) -> &mut DictationShortcutState + Copy + 'static,
     on_patch: impl Fn(&mut S, DictationShortcutPatch) + Clone + 'static,
+    banners: DictationShortcutBanners,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
     let caps = &state.capabilities;
-    let mut rows = Vec::new();
-    if let Some(err) = &state.error {
-        rows.push(col().px(16.0).py(8.0).child(
-            text(err.clone()).key("shortcut-error").role("alert").font(t.small).color(p.status(Tone::Red).ink).wrap(),
-        ));
-    }
-    rows.push(hotkey_row(state, on_patch.clone(), p, t));
+    let mut rows = vec![hotkey_row(state, on_patch.clone(), p, t)];
     if caps.accessibility_paste {
         rows.push(accessibility_row(state, on_patch.clone(), p, t));
     } else if caps.linux_paste {
-        rows.extend(linux_paste_rows(state, access, on_patch.clone(), p, t));
+        rows.extend(crate::inset_banner(banners.linux_paste));
+        rows.extend(linux_paste_rows(state, access, on_patch.clone(), m, p, t));
     } else {
         rows.push(col().key("dictation-copy-only").px(16.0).py(12.0).child(callout(
             "Completed transcripts are copied to the clipboard so you can paste them into any app.",
@@ -636,77 +590,39 @@ pub fn dictation_shortcut_view<S: 'static>(
             description
                 .push_str(" Choose Hold to dictate to let your desktop assign a hold shortcut for this session.");
         }
-        let mut ctrl = col().gap(4.0).child(
-            select_trigger(
-                "shortcut-behavior-trigger",
-                "Dictation shortcut behavior",
-                mode_label(mode),
-                state.behavior_open,
-                (SelectSize::Small, false),
-                move |s: &mut S| {
-                    let st = access(s);
-                    st.behavior_open = !st.behavior_open;
-                    st.paste_open = false;
-                },
-                p,
-                t,
-            )
-            .busy(state.behavior_busy),
+        let cb = on_patch.clone();
+        let ctrl = select(
+            SelectProps {
+                key: "shortcut-behavior-trigger",
+                list: "mode-opt",
+                label: "Dictation shortcut behavior",
+                value: mode_label(mode),
+                width: None,
+                // Not disabled while it saves: the trigger keeps focus, and the newest choice wins.
+                disabled: false,
+                busy: state.behavior_busy,
+                options: [
+                    DictationActivationMode::Hold,
+                    DictationActivationMode::Hybrid,
+                    DictationActivationMode::Toggle,
+                ]
+                .into_iter()
+                .map(|m| (m.as_str().to_owned(), mode_label(m).to_owned(), m == mode))
+                .collect(),
+            },
+            state.open_select,
+            move |s: &mut S| &mut access(s).open_select,
+            move |s: &mut S, value: &str| {
+                let Some(mode) = DictationActivationMode::parse(value) else { return };
+                let st = access(s);
+                st.activation_mode = mode;
+                st.behavior_busy = true;
+                cb(s, DictationShortcutPatch::ActivationMode(mode));
+            },
+            m,
+            p,
+            t,
         );
-        if state.behavior_open {
-            let mut menu = crate::with_shadows(
-                col()
-                    .key("shortcut-behavior-menu")
-                    .role("listbox")
-                    .label("Dictation shortcut behavior")
-                    .gap(2.0)
-                    .padding(4.0)
-                    .min_w(180.0)
-                    .radius(aiden_theme::generated::RADII.popover)
-                    .fill(p.popover)
-                    .border(1.0, p.border_field)
-                    .anchored("shortcut-behavior-trigger".to_owned(), rune::Side::Bottom, rune::Align::End, 4.0)
-                    .raise(),
-                p.elevation.popover,
-            );
-            for opt in [DictationActivationMode::Hold, DictationActivationMode::Hybrid, DictationActivationMode::Toggle]
-            {
-                let cb = on_patch.clone();
-                let selected = opt == mode;
-                let mut item = row()
-                    .key(format!("mode-opt-{}", opt.as_str()))
-                    .role("option")
-                    .label(mode_label(opt))
-                    .checked(selected)
-                    .focusable(true)
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(aiden_theme::generated::RADII.control)
-                    .hover_fill(p.list_hover)
-                    .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                        let st = access(s);
-                        st.behavior_open = false;
-                        // Not disabled while it saves: the trigger keeps focus, and a
-                        // second choice waits for the first to land.
-                        tx.focus("shortcut-behavior-trigger", false);
-                        if st.behavior_busy || st.activation_mode == opt {
-                            return;
-                        }
-                        st.behavior_busy = true;
-                        st.error = None;
-                        cb(s, DictationShortcutPatch::ActivationMode(opt));
-                    })
-                    .child(text(mode_label(opt)).font(t.small).color(p.text));
-                if selected {
-                    item = item.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
-                }
-                menu = menu.child(item);
-            }
-            ctrl = ctrl.child(menu);
-        }
         rows.push(field(
             "shortcut-behavior-field",
             "Shortcut behavior",
@@ -740,16 +656,7 @@ pub fn dictation_shortcut_view<S: 'static>(
             key,
             label,
             Some(description),
-            switch(
-                &format!("switch-{key}"),
-                label,
-                checked,
-                move |s: &mut S| {
-                    access(s).error = None;
-                    cb(s, patch(!checked));
-                },
-                p,
-            ),
+            switch(&format!("switch-{key}"), label, checked, move |s: &mut S| cb(s, patch(!checked)), p),
             FieldLayout::Trailing,
             Chrome::Settings,
             p,
@@ -795,6 +702,7 @@ pub fn dictation_shortcut_view<S: 'static>(
     col()
         .key("dictation-shortcut-root")
         .w_full()
+        .children(banners.section)
         .child(field_set("dictation-shortcut-settings", "Dictation shortcut", None, rows, Chrome::Settings, p, t))
         .child(settings_disclosure(
             "dictation-capture-options-fold",

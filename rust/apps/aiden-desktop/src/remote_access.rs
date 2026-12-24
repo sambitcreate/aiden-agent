@@ -558,7 +558,7 @@ impl DesktopRemoteHost {
     }
 
     /// Stops listeners and Bonjour cleanly on quit.
-    pub fn stop_and_settle(&self, runtime: &tokio::runtime::Runtime) {
+    pub fn stop_and_settle(&self, runtime: &tokio::runtime::Handle) {
         // NOTE R-sched-B: the MCP server stops first, as TS `stopAidenRemoteServiceAndSettle`.
         let mcp = self.mcp_host.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(mcp) = mcp {
@@ -1372,7 +1372,7 @@ pub fn tick(s: &mut crate::app::App, tx: &mut rune::Tx, now: i64) -> bool {
         return changed;
     }
     let now_ms = u64::try_from(now).unwrap_or(0);
-    let (fetched, due) = aiden_feature_settings::remote_access::tick_live_poll(s, on_page, now_ms);
+    let (fetched, due) = aiden_feature_settings::remote_access::tick_live_poll(s, on_page, now_ms, tx);
     if let Some(due) = due {
         tx.wake_after(std::time::Duration::from_millis(due.saturating_sub(now_ms).clamp(1, 1_000)));
     }

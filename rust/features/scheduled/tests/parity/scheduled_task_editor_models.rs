@@ -1,7 +1,7 @@
 //! port-of: renderer/components/scheduled-task-editor-models.test.tsx
 //!
 //! Provider logos are keyed `provider-icon-<id>` (React's `data-provider-icon`); Select options are
-//! `menuitemradio` rows carrying the logo glyph.
+//! `option` rows carrying the logo glyph.
 
 use std::collections::HashMap;
 
@@ -75,12 +75,11 @@ fn the_provider_and_model_choices_show_each_providers_logo_and_models_read_by_th
     assert!(subtree_texts(&h, model.key()).iter().any(|t| t == "GLM-5.3"));
 
     click_named(&mut h, "combobox", "Scheduled task model");
-    let labels: Vec<String> =
-        h.all_by_role("menuitemradio").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    let labels: Vec<String> = h.all_by_role("option").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
     assert_eq!(labels, ["GLM-5.3", "GLM 5.3 Flash"]);
     h.press("Escape");
     h.settle();
 
     click_named(&mut h, "combobox", "Scheduled task provider");
-    assert!(h.all_by_role("menuitemradio").iter().any(|n| n.name() == Some("Anthropic")));
+    assert!(h.all_by_role("option").iter().any(|n| n.name() == Some("Anthropic")));
 }

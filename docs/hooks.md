@@ -258,6 +258,8 @@ This protects file tools only. `run_command` isn't blocked: a workspace hook who
 
 Phones and paired Macs don't configure hooks; hooks run on the host that runs the chat. A phone routine step for hooks is a planned follow-up.
 
+**Rust app:** a Bot's routines run RoutineRun and RoutineFailed hooks on the desktop and on `aiden serve`. A Bot's other hooks don't run yet on the desktop, so a PreToolUse hook doesn't block a Bot's tools there. On `aiden serve`, only global PreToolUse and PostToolUse hooks run for a Bot, not the ones set for that Bot.
+
 ## Differences from Claude Code
 
 - Only `command` hooks run, including `async` ones. `http`, `prompt` and `agent` hooks, unknown fields and unknown events are listed as **Not supported in Aiden** with the reason, and never run.

@@ -22,7 +22,7 @@ use aiden_ui::components::controls::Choice;
 use aiden_ui::components::field::hover_border;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    alert_dialog, dialog, dialog_footer, menu,
 };
 use aiden_ui::components::settings::{
     Chrome, DisclosureOpenState, FieldLayout, FieldSetHead, SettingsDisclosureExtras, field_set_with,
@@ -34,6 +34,7 @@ use rune::{El, TextEdit, Tx, col, icon, row, text, text_input};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
+use crate::widgets::info_hint;
 
 /// Element keys.
 pub const RULES_LOADING_KEY: &str = "approval-rules-loading";
@@ -44,7 +45,6 @@ pub const RULES_REFRESH_KEY: &str = "approval-rules-refresh";
 pub const RULES_SET_ASIDE_KEY: &str = "approval-rules-set-aside";
 pub const RULES_NEVER_NOTE_KEY: &str = "approval-rules-never-note";
 pub const RULES_MAC_HINT_KEY: &str = "approval-rules-mac-hint";
-pub const RULES_MAC_HINT_TIP_KEY: &str = "approval-rules-mac-hint-tip";
 pub const RULES_SECURITY_NOTE_KEY: &str = "approvals-security-note";
 pub const WIDENING_DIALOG_KEY: &str = "approval-rules-widening-dialog";
 pub const ADD_DIALOG_KEY: &str = "approval-rules-add-dialog";
@@ -74,8 +74,6 @@ pub struct ApprovalRulesUi {
     pub open_row_menu: Option<String>,
     /// Highlighted row in the open row menu.
     pub row_menu_highlight: Option<usize>,
-    /// Whether the "About what you allowed" InfoHint tooltip is open.
-    pub mac_hint_open: bool,
     /// Disclosure fold states (`#1134`).
     pub empty_rules_fold: DisclosureOpenState,
     pub other_groups_fold: DisclosureOpenState,
@@ -98,7 +96,6 @@ impl Default for ApprovalRulesUi {
             add_decision: ApprovalRuleDecision::Allow,
             open_row_menu: None,
             row_menu_highlight: None,
-            mac_hint_open: false,
             empty_rules_fold: DisclosureOpenState::default(),
             other_groups_fold: DisclosureOpenState::default(),
             inert_allow_fold: DisclosureOpenState::default(),
@@ -232,37 +229,13 @@ fn scope_text(row: &ApprovalRuleRow) -> String {
     }
 }
 
-fn added_text(created_at: Option<&str>) -> String {
-    let Some(raw) = created_at else {
+/// `addedText(createdAt)`: the day the rule was added, on this computer's calendar.
+fn added_text<H: SettingsHost>(host: &H, created_at: Option<&str>) -> String {
+    let Some(at) = created_at.and_then(aiden_limits::usage_limit_core::parse_date) else {
         return String::new();
     };
-    let date_part = raw.split('T').next().unwrap_or("");
-    let mut parts = date_part.split('-');
-    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
-        return String::new();
-    };
-    let (Ok(year), Ok(month), Ok(day)) = (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>()) else {
-        return String::new();
-    };
-    let month_name = match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        12 => "Dec",
-        _ => return String::new(),
-    };
-    if !(1..=31).contains(&day) {
-        return String::new();
-    }
-    format!(" · Added {month_name} {day}, {year}")
+    let at = at as i64;
+    format!(" · Added {}", aiden_limits::dates::medium_date(at, host.settings_utc_offset_ms(at)))
 }
 
 /// The picker's options for what the person typed: a site, or a Bot rule in their words.
@@ -349,7 +322,7 @@ fn rule_row<H: SettingsHost + 'static>(
         item.kind,
         scope_text(item),
         if item.hand_off == Some(true) { " · You do it yourself" } else { "" },
-        added_text(item.created_at.as_deref()),
+        added_text(host, item.created_at.as_deref()),
     );
     let mut controls = row().items_center().justify_end().gap(8.0);
     if let Some(current) = decision
@@ -751,7 +724,12 @@ fn section_with<H: SettingsHost + 'static>(host: &H, show_locked_note: bool, loo
                             spec.title,
                             Some(&summary),
                             None,
-                            SettingsDisclosureExtras { action: Some(add_btn), ..Default::default() },
+                            SettingsDisclosureExtras {
+                                action: Some(add_btn),
+                                // The button sits in the fold's `<summary>`, so its name joins the fold's.
+                                trailing_label: Some(format!("Add a rule to {}", spec.title)),
+                                ..Default::default()
+                            },
                             open,
                             body,
                             move |s: &mut H| {
@@ -788,7 +766,12 @@ fn section_with<H: SettingsHost + 'static>(host: &H, show_locked_note: bool, loo
                             "Rules",
                             Some("No standing rules yet · Add allow, ask, or block rules"),
                             None,
-                            SettingsDisclosureExtras { action: Some(header_add), ..Default::default() },
+                            SettingsDisclosureExtras {
+                                action: Some(header_add),
+                                // The button sits in the fold's `<summary>`, so its name joins the fold's.
+                                trailing_label: Some("Add rule".to_owned()),
+                                ..Default::default()
+                            },
                             open,
                             body,
                             |s: &mut H| {
@@ -851,28 +834,12 @@ fn section_with<H: SettingsHost + 'static>(host: &H, show_locked_note: bool, loo
             let mac_rows: Vec<&ApprovalRuleRow> =
                 rows.iter().filter(|r| r.group == ApprovalRuleRowGroup::Mac).collect();
             if !mac_rows.is_empty() {
-                let hint_open = host.settings_ui().approval_rules.mac_hint_open;
                 let hint_body = if host.approval_rules_computer_use() {
                     "Commands, file changes and Computer Use you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them."
                 } else {
                     "Commands and file changes you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them."
                 };
-                let trigger =
-                    info_hint_trigger(RULES_MAC_HINT_KEY, "what you allowed", hint_open, p).on_press(|s: &mut H| {
-                        let open = &mut s.settings_ui_mut().approval_rules.mac_hint_open;
-                        *open = !*open;
-                    });
-                let mut hint_slot = row().items_center().child(trigger);
-                if hint_open {
-                    hint_slot = hint_slot.child(info_hint_content(
-                        RULES_MAC_HINT_TIP_KEY,
-                        RULES_MAC_HINT_KEY,
-                        hint_body,
-                        &look.m,
-                        p,
-                        t,
-                    ));
-                }
+                let hint = info_hint(host, RULES_MAC_HINT_KEY, "what you allowed", hint_body, look);
                 let rendered: Vec<El> = mac_rows
                     .into_iter()
                     .map(|item| {
@@ -884,7 +851,7 @@ fn section_with<H: SettingsHost + 'static>(host: &H, show_locked_note: bool, loo
                 root = root.child(field_set_with(
                     "approval-rules-group-mac",
                     &mac_title,
-                    FieldSetHead { hint: Some(hint_slot), action: None },
+                    FieldSetHead { hint: Some(hint), action: None },
                     None,
                     rendered,
                     Chrome::Settings,
@@ -1173,7 +1140,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
                 confirm_hidden: false,
                 confirm_disabled: ui.add_chosen.is_none(),
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| s.settings_ui_mut().approval_rules.close_add()),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
+                on_confirm: Box::new(move |s: &mut H, tx: &mut Tx| {
                     let Some(chosen) = chosen_for_confirm.clone() else {
                         return;
                     };
@@ -1191,7 +1158,14 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
                         label,
                     };
                     match s.approval_rules_add(input) {
-                        Ok(()) => s.settings_ui_mut().approval_rules.close_add(),
+                        Ok(()) => {
+                            s.settings_ui_mut().approval_rules.close_add();
+                            // The rules list re-renders around the new rule: focus goes to its
+                            // group's Add rule (`returnFocus` in `approval-rules-settings.tsx`).
+                            if let Some(group) = GROUPS.iter().find(|g| g.decision == effective) {
+                                tx.return_focus(format!("{}-add", group.key), tx.focus_visible());
+                            }
+                        }
                         Err(msg) => {
                             let message = if msg.is_empty() { "Couldn’t add that rule." } else { &msg };
                             s.toast_error(message, None);

@@ -72,9 +72,8 @@ use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 mod codemode_host;
 mod run_input_store;
+mod settling;
 mod stop;
-
-use codemode_host::TurnCodemodeHost;
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -1090,6 +1089,8 @@ struct Inner {
     /// Settled turns whose warmer waits for the host to save the reply.
     settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Runs that left `live` whose end the host has not been told yet. Raised under `live`'s lock.
+    settling: settling::Unreported,
     /// Settled turns whose host has not yet committed or rolled back their visible-turn lease.
     pending_pi_turns: Mutex<HashMap<String, PendingPiTurn>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
@@ -1162,6 +1163,7 @@ impl GenerationService {
             prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
             settling_caches: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
+            settling: settling::Unreported::default(),
             pending_pi_turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             thinking: Mutex::new(HashMap::new()),
@@ -1343,16 +1345,24 @@ impl GenerationService {
         }
     }
 
-    /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`).
+    /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`), except
+    /// one the person had already stopped: that one stays theirs and is not offered for resume.
     /// Shuts down owed turns before aborting live harnesses so no queued/owed turn starts during
     /// teardown, stops idle cache warmers, and closes pending approval waits. No reply starts
     /// afterwards.
     pub fn abort_all_for_shutdown(&self) {
         lock(&self.0.quit).commit();
         self.shut_down_owed_turns();
-        let harnesses: Vec<_> = lock(&self.0.live).values().map(|entry| entry.harness.clone()).collect();
-        for harness in harnesses {
-            harness.abort_for_shutdown();
+        let stops: Vec<_> = lock(&self.0.live)
+            .values()
+            .map(|entry| (entry.harness.clone(), entry.stop(GenerationCancellationOrigin::ApplicationShutdown)))
+            .collect();
+        for (harness, first) in stops {
+            if first {
+                harness.abort_for_shutdown();
+            } else {
+                harness.abort();
+            }
         }
         aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
         let pending: Vec<_> = lock(&self.0.approvals).drain().collect();
@@ -1360,11 +1370,11 @@ impl GenerationService {
     }
 
     /// `shutdown()`: stop every live run, then wait up to `grace` for them to settle. Returns
-    /// whether all of them did.
+    /// whether all of them did: the end of each one has been handed to the sink.
     pub async fn shutdown(&self, grace: std::time::Duration) -> bool {
         self.abort_all_for_shutdown();
         let settled = async {
-            while !lock(&self.0.live).is_empty() {
+            while self.has_unsettled_runs() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
@@ -1379,13 +1389,19 @@ impl GenerationService {
     /// Stops `stream_id` because its workspace's access, folder or record is changing
     /// (`cancelGeneration(id, "workspace-authority-change")`), whoever owns it.
     pub fn cancel_for_workspace_change(&self, stream_id: &str) {
+        self.cancel_as_host(stream_id, GenerationCancellationOrigin::WorkspaceAuthorityChange);
+    }
+
+    /// Stops a scheduled run's `stream_id` because its task was cancelled, or its scheduler stopped
+    /// (`cancelGeneration(id, "scheduled_task_cancel")`).
+    pub fn cancel_for_scheduled_task(&self, stream_id: &str) {
+        self.cancel_as_host(stream_id, GenerationCancellationOrigin::ScheduledTaskCancel);
+    }
+
+    fn cancel_as_host(&self, stream_id: &str, origin: GenerationCancellationOrigin) {
         let owner = lock(&self.0.live).get(stream_id).map(|live| live.owner.clone());
         if let Some(owner) = owner {
-            self.cancel(
-                stream_id,
-                &owner,
-                CancelOrigin::Lifecycle(GenerationCancellationOrigin::WorkspaceAuthorityChange),
-            );
+            self.cancel(stream_id, &owner, CancelOrigin::Lifecycle(origin));
         }
     }
 
@@ -1634,7 +1650,7 @@ impl GenerationService {
         let codemode_lane = deps.tools.codemode_lane(&params.chat_id, &turn_tools);
         let deferred_mcp_tools = if codemode_lane || has_deferred_mcp {
             let inventory: Vec<Arc<dyn AgentTool>> = tools.clone();
-            let cm_host = Arc::new(TurnCodemodeHost {
+            let cm_host = Arc::new(codemode_host::TurnCodemodeHost {
                 tools: inventory,
                 harness: Arc::clone(&codemode_harness_slot),
                 late: mcp_turn.late.clone(),
@@ -1752,7 +1768,19 @@ impl GenerationService {
                 }
             }
         }
-        let context_tools: Vec<ContextTool> = all_turn_tools
+        // `assembleChatPrompt({ allowOnDemandTools })`: rarely used tools are declared only once the
+        // model loads them. Design mode (its everyday canvas tools are here) and /visualize declare
+        // the drawing tools from the start (`preloadedVisualToolNames`).
+        let on_demand = crate::prompt::on_demand_turn::TurnOnDemandTools::of_turn(
+            &all_turn_tools,
+            aiden_extensions::chat_turn_tool_policy::preloaded_visual_tool_names(
+                params.extra.get("visualize").and_then(Value::as_bool) == Some(true),
+                all_turn_tools.iter().any(|tool| tool.name() == "canvas_read"),
+                aiden_goals::core::is_acp_harness_provider(&params.provider_id),
+            ),
+        );
+        let first_tools = on_demand.as_ref().map_or_else(|| all_turn_tools.clone(), |held| held.first_tools());
+        let context_tools: Vec<ContextTool> = first_tools
             .iter()
             .map(|t| mcp_context_tool(ContextTool::from_agent_tool(t.as_ref()), &mcp_turn.metadata))
             .collect();
@@ -1807,6 +1835,7 @@ impl GenerationService {
             return Err(AgentCommandError::Failed(message));
         }
         let context_transform = create_generation_context_transform(context_options, None);
+        let measured_options = context_transform.options_handle();
         // `createPiTurnContextPreparation({ generationOptions, attended: params.mode === "assistant" })`:
         // publishes every between-steps context change into the options the transform measures,
         // and in the attended Aiden mode turns repeated tool failures into one text-only reply.
@@ -1824,8 +1853,10 @@ impl GenerationService {
                 move |tool: &dyn AgentTool| mcp_context_tool(ContextTool::from_agent_tool(tool), &metadata)
             })),
         });
-        let declared_tools: Vec<aiden_pi_ai::Tool> =
-            all_turn_tools.iter().map(|t| tool_declaration(t.as_ref())).collect();
+        // The head declares the chat's fixed tools; loaded tools are declared by the system
+        // messages the journal kept, or appended before this prompt.
+        let head_tools = on_demand.as_ref().map_or_else(|| all_turn_tools.clone(), |held| held.head_tools());
+        let declared_tools: Vec<aiden_pi_ai::Tool> = head_tools.iter().map(|t| tool_declaration(t.as_ref())).collect();
         let system = AgentMessage::System(SystemMessage {
             content: MessageContent::Text(system_prompt_text),
             sections: system_sections,
@@ -1864,7 +1895,7 @@ impl GenerationService {
                 String::new()
             } else {
                 let declared: std::collections::HashSet<String> =
-                    all_turn_tools.iter().map(|tool| tool.name().to_owned()).collect();
+                    first_tools.iter().map(|tool| tool.name().to_owned()).collect();
                 // `latePending`: servers still discovering when the turn starts are named as maybe
                 // still connecting; they join the section at the next turn, so this prefix holds.
                 let connecting = mcp_turn.late.as_ref().is_some_and(|late| late.pending() > 0);
@@ -1901,6 +1932,7 @@ impl GenerationService {
             context_transform: context_transform.clone(),
             agents_refresher: agents_refresher.map(|r| Arc::new(Mutex::new(r))),
             turn_prep,
+            on_demand: on_demand.clone(),
             tool_recovery_requested,
             run_approval: build_run_approval(
                 &self.0,
@@ -1929,7 +1961,7 @@ impl GenerationService {
                 model: params.model.clone(),
             }) as Arc<dyn BeforeQueuedUser>
         });
-        let pi_turn = PiTurnSlot::new(params.visible_message_id.clone());
+        let pi_turn = PiTurnSlot::new(params.visible_message_id.clone(), on_demand.clone());
         let extras = HarnessExtras {
             before_queued_user,
             input_visible_id: params.visible_message_id.clone(),
@@ -1943,12 +1975,16 @@ impl GenerationService {
             }),
             deferred_tools: deferred_mcp_tools,
             // Servers that finished discovery after the turn started stay behind codemode /
-            // tool_search too (`lateDeferredTools`).
-            late_deferred_tools: mcp_turn
-                .late
-                .clone()
-                .filter(|_| all_turn_tools.iter().any(|tool| tool.name() == "codemode"))
-                .map(|late| Arc::new(move || late.tools()) as aiden_agent_runtime::harness::LateDeferredToolsFn),
+            // tool_search too (`lateDeferredTools`), and a script can call a held-back tool.
+            late_deferred_tools: all_turn_tools.iter().any(|tool| tool.name() == "codemode").then(|| {
+                let late = mcp_turn.late.clone();
+                let callable = on_demand.as_ref().map(|held| held.callable()).unwrap_or_default();
+                Arc::new(move || {
+                    let mut tools = late.as_ref().map(|late| late.tools()).unwrap_or_default();
+                    tools.extend(callable.iter().cloned());
+                    tools
+                }) as aiden_agent_runtime::harness::LateDeferredToolsFn
+            }),
             retry_wait_on_clock: self.0.retry_wait_on_clock.load(std::sync::atomic::Ordering::SeqCst),
             ..HarnessExtras::default()
         };
@@ -2009,6 +2045,9 @@ impl GenerationService {
         // Also refreshes the harness's context projection so the preflight pressure check
         // measures the prompt with the patches folded in (TS `getCurrentSystemPrompt(initialMessages)`).
         harness.append_system_section_patches(section_patches);
+        if on_demand.is_some() {
+            harness.set_declared_tools(first_tools);
+        }
         *lock(&codemode_harness_slot) = Some(harness.downgrade());
         let accepts_images = model.accepts_images();
         let show_local =
@@ -2135,6 +2174,7 @@ impl GenerationService {
         let receipt_stream = stream_id.clone();
         let chat_for_lease = params.chat_id.clone();
         let stop_hooks = chat_hooks.clone();
+        let mcp_metadata = mcp_turn.metadata.clone();
         tokio::spawn(async move {
             // A settled turn whose host never committed (an event the window did not apply, a
             // host bug) must not leave an open envelope under this turn: TS quarantines, Rust
@@ -2248,6 +2288,16 @@ impl GenerationService {
                 // `mcp_servers` patches stay at the tail so a mid-chat `AGENTS.md` edit changes
                 // only the suffix of the cached prefix.
                 if let Ok(context) = journal.build_context().await {
+                    // Tools this chat already loaded, called or was given stay declared from the
+                    // start, in the place an earlier run declared them.
+                    if let Some(held) = &on_demand {
+                        let tools = held.start(journal.as_ref(), &context.messages).await;
+                        lock(&measured_options).tools = tools
+                            .iter()
+                            .map(|t| mcp_context_tool(ContextTool::from_agent_tool(t.as_ref()), &mcp_metadata))
+                            .collect();
+                        harness.set_declared_tools(tools);
+                    }
                     framed = Some(crate::generation::pi_turn::replayed_messages(
                         harness.agent().state().messages,
                         context.messages,
@@ -2353,7 +2403,7 @@ impl GenerationService {
         outcome: &TerminalOutcome,
         context_transform: &GenerationContextTransform,
     ) {
-        let live = lock(&self.0.live).remove(stream_id);
+        let (_settling, live) = self.begin_settling(stream_id);
         // The host's sink saves the visible assistant while it handles the terminal event below;
         // the turn's visible-turn lease stays here until the host commits or rolls it back.
         if let Some(entry) = live.as_ref()
@@ -2373,15 +2423,21 @@ impl GenerationService {
         let late_guidance = undelivered.as_mut().and_then(|u| u.late.take());
         let undelivered_guidance = undelivered.as_ref().and_then(|u| queued_guidance_text(&u.messages));
         let accumulated = projector.accumulated();
-        let cancelled = outcome.kind == OutcomeKind::AppCancelled;
+        let emergency_error = (outcome.kind == OutcomeKind::Completed)
+            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
+            .flatten();
         let recorded_origin = live.as_ref().and_then(|l| *lock(&l.cancellation));
+        // `wasCancelled`: a Stop accepted after the model finished, but before the turn settled,
+        // still stopped the turn. A failure is reported as one either way.
+        let stopped_late = outcome.kind == OutcomeKind::Completed && emergency_error.is_none();
+        let cancelled = outcome.kind == OutcomeKind::AppCancelled || (stopped_late && recorded_origin.is_some());
         let origin = cancelled.then(|| recorded_origin.unwrap_or(GenerationCancellationOrigin::UserStop));
         let origin_wire =
             origin.and_then(|o| aiden_json::to_value(&o).ok()).and_then(|v| v.as_str().map(str::to_owned));
         let status = match outcome.kind {
-            OutcomeKind::Completed => "completed",
-            OutcomeKind::AppCancelled => "cancelled",
-            OutcomeKind::ProviderFailed(_) | OutcomeKind::HostFailed(_) => "failed",
+            _ if cancelled => "cancelled",
+            OutcomeKind::Completed if emergency_error.is_none() => "completed",
+            _ => "failed",
         };
         let (timeline, snapshot, steps) = projector.finish_timeline(status, origin_wire.as_deref());
         let empty_output = live.as_ref().is_some_and(|entry| {
@@ -2407,16 +2463,13 @@ impl GenerationService {
             public_tool_call_ids: Some(public_tool_call_ids),
             ..GenerationEnd::default()
         };
-        let emergency_error = (outcome.kind == OutcomeKind::Completed)
-            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
-            .flatten();
         // `decideGenerationTerminal`: the closed copy, never the provider's raw error body (that
         // stays in diagnostics); a completed run with nothing visible is an empty response.
         let body = match outcome.kind {
             OutcomeKind::Completed if emergency_error.is_some() => {
                 GenerationEventBody::Error { message: emergency_error.unwrap_or_default().to_owned(), end }
             }
-            OutcomeKind::Completed if accumulated.full.trim().is_empty() && steps == 0 => {
+            OutcomeKind::Completed if !cancelled && accumulated.full.trim().is_empty() && steps == 0 => {
                 GenerationEventBody::Error { message: EMPTY_RESPONSE.to_owned(), end }
             }
             OutcomeKind::Completed | OutcomeKind::AppCancelled => GenerationEventBody::Done(end),
@@ -2474,7 +2527,8 @@ impl GenerationService {
     /// A turn the person's `SessionStart` or `UserPromptSubmit` hooks refused before any model
     /// call: the run ends with the hook's message as its error and nothing to save.
     fn settle_refused(&self, stream_id: &str, owner: &GenerationOwner, projector: &Projector, message: String) {
-        if let Some(entry) = lock(&self.0.live).remove(stream_id) {
+        let (_settling, live) = self.begin_settling(stream_id);
+        if let Some(entry) = live {
             entry.cache.stop();
             entry.harness.abort();
         }
@@ -2606,6 +2660,8 @@ struct ServiceHooks {
     agents_refresher: Option<Arc<Mutex<crate::prompt::AgentsInstructionRefresher>>>,
     /// `createPiTurnContextPreparation`: publication plus the attended tool-loop guard.
     turn_prep: PiTurnContextPreparation,
+    /// The turn's held-back tools, declared as the model loads them.
+    on_demand: Option<Arc<crate::prompt::on_demand_turn::TurnOnDemandTools>>,
     /// Set once the guard asked for its text-only recovery turn (`attendedToolRecoveryRequested`).
     tool_recovery_requested: Arc<AtomicBool>,
     /// The run's Auto judge, taint and request (`runApprovalJudge`, `runTaint`, `approvalRequestText`).
@@ -2674,6 +2730,7 @@ impl AgentHooks for ServiceHooks {
         let refresher = self.agents_refresher.clone();
         let catalog = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools));
         let chat_id = self.chat_id.clone();
+        let on_demand = self.on_demand.clone();
         let next = self.turn_prep.prepare(turn, Some(signal), &mut |context, _| {
             let refreshed = match &refresher {
                 None => context.clone(),
@@ -2688,9 +2745,14 @@ impl AgentHooks for ServiceHooks {
                     }
                 }
             };
-            Ok(match &catalog {
+            let prepared = match &catalog {
                 Some(catalog) => catalog.prepare_turn_context(&chat_id, refreshed),
                 None => refreshed,
+            };
+            // `onDemandTools.prepare`: what the model loaded or called is declared from this step.
+            Ok(match &on_demand {
+                Some(held) => held.prepare(prepared),
+                None => prepared,
             })
         })?;
         Ok(next.map(|context| aiden_agent_core::TurnUpdate {

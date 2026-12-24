@@ -93,9 +93,10 @@ goes through `KernelHost`, which copies the handler out before calling it.
 
 ### Quitting
 
-`Drop for App` runs main's quit steps in order, then `apps/aiden-desktop/src/quit/mod.rs` takes the
-services apart: it ends the background runtime, unties the parts that hold each other, closes the
-SQLite stores and stops the worker threads. Rules that keep a closed app from leaving anything open:
+`Drop for App` runs main's quit steps in order (`kernel_features/teardown.rs`), then
+`apps/aiden-desktop/src/quit/mod.rs` takes the services apart, last of all: it ends the background
+runtime, unties the parts that hold each other, closes the SQLite stores and stops the worker
+threads. Rules that keep a closed app from leaving anything open:
 
 - A service that is given a part built after it, which reaches back to it, holds that part in a
   `quit::LateSlot` or a `Weak`, never in a `OnceLock`, and the slot is cleared in `quit::release`.
@@ -117,7 +118,8 @@ SQLite stores and stops the worker threads. Rules that keep a closed app from le
   handles the event, because a closing app handles no more events.
 - Every wait in the quit has main's budget (`main/shutdown-budgets.ts`). Work that can hang in a file
   or a lock runs on its own thread, which is left behind when the budget is spent. The last subagent
-  flush and the store's close share one 3 s budget.
+  flush and the store's close share one 3 s budget. The hard ceiling adds up every step, the release
+  (8 s) and 5 s of slack, so a new wait belongs in a step's budget or in `quit::RELEASE_BUDGET`.
 - A kept `tokio::runtime::Handle` keeps that runtime's kqueue and socket descriptors open after the
   runtime itself is dropped.
 

@@ -37,7 +37,9 @@ fn a_conflicting_chord_is_refused_and_can_replace_the_owner_then_reset() {
     record(&mut h, CommandId::ChatSearch, "n", rune::Mods { cmd: true, logo: true, ..rune::Mods::default() });
     assert!(has_text(&h, copy::NOT_CHANGED));
     assert!(has_text(&h, "⌘N is already used by New chat."));
-    assert_eq!(h.state().errors(), ["⌘N is already used by New chat."]);
+    // The alert says it; main no longer toasts it too (v0.74 `shortcut-settings.tsx:334-376`).
+    assert!(h.state().errors().is_empty());
+    assert!(has_text(&h, "⌘N is already used by New chat."));
     assert!(h.by_role("button", "Recording shortcut for Search chats").is_none(), "recording ended");
     assert!(h.by_role("button", "Reset").is_none(), "nothing was overridden");
 
@@ -288,4 +290,23 @@ fn _4c_with_design_live_find_a_frame_is_rebindable_and_tidy_up_and_copy_as_image
     assert!(has_text(&h, "Copy as image"));
     assert!(h.by_role("button", "Change shortcut for Tidy up").is_none(), "they can't be changed");
     assert!(h.by_role("button", "Change shortcut for Copy as image").is_none(), "they can't be changed");
+}
+
+/// rust-only: a failed shortcut update renders one dismissible inline alert without firing a duplicate toast
+#[test]
+fn a_failed_shortcut_update_renders_one_dismissible_inline_alert_without_firing_a_duplicate_toast() {
+    let mut host = FakeSettingsHost::new(SettingsSection::Shortcut);
+    host.hold_shortcut_saves = true;
+    let mut h = mount_shortcuts(host);
+    assert!(h.click(&switch_key(CommandId::ComposerFocus)));
+    h.update(|s, _tx| finish_mutation(s, Err("The shortcut could not be registered.".to_owned())));
+    h.settle();
+
+    assert_eq!(h.all_by_role("alert").len(), 1);
+    assert!(has_text(&h, "The shortcut could not be registered."));
+    assert!(h.state().errors().is_empty(), "the alert must not also toast");
+    let dismiss = h.by_role("button", "Dismiss error").expect("Dismiss error");
+    assert!(h.click(dismiss.key()));
+    h.settle();
+    assert!(h.all_by_role("alert").is_empty());
 }

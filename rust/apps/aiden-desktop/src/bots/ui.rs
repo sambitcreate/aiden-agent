@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aiden_bot_runtime::bot_handoffs::BotHandoffAnswerOutcome;
 use aiden_bot_runtime::bot_questions::BotQuestionAnswerOutcome;
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
-use aiden_bot_runtime::bot_session_service::BotInputAttachment;
+use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotRoutineRepairInput, BotSendInput};
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::capability::shared::{BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption};
 use aiden_bots::plans::model::BotPlanDecision;
@@ -592,6 +592,8 @@ pub struct BotsUiState {
     pub computer_tab_grants_seen: usize,
     pub routines: Vec<BotScheduledRoutine>,
     pub routines_load_error: bool,
+    /// Routines whose "Fix with Aiden" request is on its way.
+    pub fixing_routines: HashSet<String>,
     pub routine_editor: Option<RoutineEditorDraft>,
     pub routine_editor_edits: RoutineEditorEdits,
     pub event_routines: Vec<BotEventRoutineView>,
@@ -668,6 +670,7 @@ fn default_advanced_state() -> BotAdvancedState {
         global_bot_messaging_enabled: false,
         accepts_bot_messages: false,
         messages_other_bots: false,
+        global_schedules_enabled: true,
         chat_places_summary: bot_chat_places_summary(None),
         avatar: BotAvatarSpec::default(),
         renaming: false,
@@ -881,6 +884,7 @@ impl BotsUiState {
             computer_tab_grants_seen: 0,
             routines: Vec::new(),
             routines_load_error: false,
+            fixing_routines: HashSet::new(),
             routine_editor: None,
             routine_editor_edits: RoutineEditorEdits::default(),
             event_routines: Vec::new(),
@@ -1801,6 +1805,7 @@ fn bot_side_panel_view(
                     bot_name,
                     Some(&s.bots_ui.routines),
                     s.bots_ui.routines_load_error,
+                    &s.bots_ui.fixing_routines,
                     s.bots_ui.routine_editor.as_ref(),
                     &s.bots_ui.routine_editor_edits,
                     |app: &mut App| &mut app.bots_ui.routine_editor_edits,
@@ -1862,7 +1867,8 @@ fn bot_side_panel_view(
                         if let Some(routine) =
                             app.bots_ui.routines.iter().find(|routine| routine.id == routine_id).cloned()
                         {
-                            app.bots_ui.routine_editor = Some(RoutineEditorDraft::from_existing(&routine));
+                            app.bots_ui.routine_editor =
+                                Some(RoutineEditorDraft::from_existing(&routine, local_today(app)));
                             app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
                         }
                         app.sync();
@@ -2228,6 +2234,8 @@ fn handle_routine_editor_change(app: &mut App, change: RoutineEditorChange) {
             RoutineEditorChange::Time(value) => draft.time = value,
             RoutineEditorChange::Date(value) => draft.date = value,
             RoutineEditorChange::Timezone(value) => draft.timezone = value,
+            RoutineEditorChange::MonthDay(value) => draft.month_day = value,
+            RoutineEditorChange::ApprovedReads(value) => draft.approved_reads = value,
             RoutineEditorChange::Kind(kind) => {
                 draft.kind = kind;
                 draft.error = None;
@@ -2238,8 +2246,16 @@ fn handle_routine_editor_change(app: &mut App, change: RoutineEditorChange) {
     app.sync();
 }
 
-fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, &'static str> {
+/// Today in the person's own time zone (`YYYY-MM-DD`).
+fn local_today(app: &App) -> String {
+    let zone = aiden_schedule::tz::system_timezone();
+    let now = app.env.clock.now_ms().div_euclid(1_000);
+    aiden_schedule::tz::to_local_datetime(&zone, now).map(|now| now.date().to_string()).unwrap_or_default()
+}
+
+fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
     let schedule = draft.validate()?;
+    let reads = draft.approved_read_actions()?;
     let mut payload = serde_json::json!({
         "botId": bot_id,
         "name": draft.name.trim(),
@@ -2249,41 +2265,35 @@ fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<se
     let timezone = draft.timezone.trim();
     if !timezone.is_empty() {
         payload["timezone"] = serde_json::json!(timezone);
+    }
+    if draft.had_approved_reads || !reads.is_empty() {
+        payload["approvedReadActions"] = serde_json::json!(reads);
     }
     Ok(payload)
 }
 
-fn routine_update_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, &'static str> {
-    let schedule = draft.validate()?;
-    let id = draft.editing_id.clone().ok_or("This routine is not saved yet.")?;
-    let mut payload = serde_json::json!({
-        "botId": bot_id,
-        "id": id,
-        "expectedUpdatedAt": draft.expected_updated_at.unwrap_or(0),
-        "name": draft.name.trim(),
-        "schedule": schedule,
-        "prompt": draft.prompt.trim(),
-    });
-    let timezone = draft.timezone.trim();
-    if !timezone.is_empty() {
-        payload["timezone"] = serde_json::json!(timezone);
-    }
+fn routine_update_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
+    let mut payload = routine_create_payload(bot_id, draft)?;
+    payload["id"] = serde_json::json!(draft.editing_id.as_deref().ok_or("This routine is not saved yet.")?);
+    payload["expectedUpdatedAt"] = serde_json::json!(draft.expected_updated_at.unwrap_or(0));
     Ok(payload)
 }
 
 fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
     match action {
         BotRoutinesAction::OpenAdd => {
-            app.bots_ui.routine_editor = Some(RoutineEditorDraft::blank(aiden_schedule::tz::system_timezone()));
+            app.bots_ui.routine_editor =
+                Some(RoutineEditorDraft::blank(aiden_schedule::tz::system_timezone(), local_today(app)));
             app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
         }
         BotRoutinesAction::OpenDailyCheckIn => {
-            app.bots_ui.routine_editor = Some(RoutineEditorDraft::daily_checkin(aiden_schedule::tz::system_timezone()));
+            app.bots_ui.routine_editor =
+                Some(RoutineEditorDraft::daily_checkin(aiden_schedule::tz::system_timezone(), local_today(app)));
             app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
         }
         BotRoutinesAction::OpenEdit(id) => {
             if let Some(routine) = app.bots_ui.routines.iter().find(|routine| routine.id == id).cloned() {
-                app.bots_ui.routine_editor = Some(RoutineEditorDraft::from_existing(&routine));
+                app.bots_ui.routine_editor = Some(RoutineEditorDraft::from_existing(&routine, local_today(app)));
                 app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
             }
         }
@@ -2295,6 +2305,22 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
         BotRoutinesAction::ToggleEnabled { id, enabled } => {
             if let Some((bot_id, updated_at)) = shown_routine(app, &id) {
                 app.services.bots.set_routine_enabled_async(&bot_id, id, updated_at, enabled);
+            }
+        }
+        BotRoutinesAction::FixWithAiden(id) => {
+            let routine = app.bots_ui.routines.iter().find(|routine| routine.id == id).cloned();
+            if let Some(routine) = routine.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
+                let done = format!("Asked {} to fix {}.", app.bots_ui.chat_pane.bot_name, routine.name);
+                let error = routine.last_error.as_deref();
+                let prompt =
+                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &routine.name, error);
+                // The routine's name and error are not the person's words, so the Bot can't act on them
+                // as if they were.
+                let repair = BotRoutineRepairInput { routine_id: id.clone() };
+                let mut request = BotSendInput::new(prompt);
+                request.request_id = Some(repair.request_id(&app.env.ids.uuid()));
+                request.routine_repair = Some(repair);
+                app.services.bots.fix_routine_async(&routine.bot_id, id, request, done);
             }
         }
         BotRoutinesAction::Delete(id) => {
@@ -2320,7 +2346,7 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
                 }
                 Err(message) => {
                     if let Some(editor) = &mut app.bots_ui.routine_editor {
-                        editor.error = Some(message.to_owned());
+                        editor.error = Some(message);
                     }
                 }
             }
@@ -3783,6 +3809,7 @@ fn load_bot_settings(app: &mut App) {
     show_bot_settings(app, &bot);
     let runtime = Arc::clone(&app.services.bots.runtime);
     app.bots_ui.advanced.global_bot_messaging_enabled = super::tools::bots_may_message(&app.services.stores);
+    app.bots_ui.advanced.global_schedules_enabled = app.scheduled.settings_state.settings.enabled;
     let choice = runtime.app_service.model_selection(DESKTOP_AUDIENCE_ID, &bot_id).ok().flatten();
     app.bots_ui.photo_model_choice = runtime
         .capability_store
@@ -3915,6 +3942,13 @@ fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedAction) {
         BotAdvancedAction::EnableTool(tool) => {
             app.bots_ui.advanced.draft.disabled_tools.retain(|t| t != &tool);
             app.bots_ui.advanced_saved_notice = false;
+        }
+        BotAdvancedAction::EnableGlobalSchedules => {
+            aiden_feature_scheduled::ScheduledSettingsHost::scheduled_settings_set_enabled(app, true);
+            app.bots_ui.advanced.global_schedules_enabled = app.scheduled.settings_state.settings.enabled;
+            if app.bots_ui.advanced.global_schedules_enabled {
+                app.toast_now(aiden_ui::toast::ToastKind::Success, "Scheduled tasks turned on", None);
+            }
         }
         BotAdvancedAction::Revert => {
             app.bots_ui.advanced.revert();

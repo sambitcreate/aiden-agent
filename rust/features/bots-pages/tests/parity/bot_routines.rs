@@ -1,10 +1,11 @@
 //! port-of: renderer/main/bots/bot-routines.test.tsx
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use aiden_feature_bots_pages::routines::{
     BotRoutineSchedule, BotRoutinesAction, BotScheduledRoutine, DAILY_CHECKIN_NAME, RoutineEditorDraft,
-    bot_routines_view, format_routine_schedule_label,
+    RoutineEditorEdits, bot_routines_view_with_edits,
 };
 use rune::{Cx, El};
 
@@ -16,13 +17,16 @@ fn sample_routine(id: &str, name: &str, schedule: BotRoutineSchedule, label: &st
         bot_id: "bot-1".to_owned(),
         name: name.to_owned(),
         prompt: "Plan this week's meals.".to_owned(),
-        schedule,
+        schedule: Some(schedule),
         timezone: "UTC".to_owned(),
         label: label.to_owned(),
         enabled: true,
         updated_at: 10,
         pending_fire_count: 0,
         overdue_since: None,
+        approved_read_actions: Vec::new(),
+        last_result: None,
+        last_error: None,
     }
 }
 
@@ -30,6 +34,7 @@ struct State {
     routines: Option<Vec<BotScheduledRoutine>>,
     load_error: bool,
     editor: Option<RoutineEditorDraft>,
+    edits: RoutineEditorEdits,
     created: Vec<(String, String, BotRoutineSchedule)>,
     updated: Vec<(String, i64, Option<bool>, Option<String>)>,
     deleted: Vec<(String, i64)>,
@@ -40,17 +45,22 @@ struct State {
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
     let (p, t, _) = kit();
-    bot_routines_view(
+    bot_routines_view_with_edits(
         "Planner",
         s.routines.as_deref(),
         s.load_error,
+        &HashSet::new(),
         s.editor.as_ref(),
+        &s.edits,
+        |st: &mut State| &mut st.edits,
         Rc::new(|st: &mut State, action: BotRoutinesAction| match action {
-            BotRoutinesAction::OpenAdd => st.editor = Some(RoutineEditorDraft::blank("UTC")),
-            BotRoutinesAction::OpenDailyCheckIn => st.editor = Some(RoutineEditorDraft::daily_checkin("UTC")),
+            BotRoutinesAction::OpenAdd => st.editor = Some(RoutineEditorDraft::blank("UTC", "2026-10-30")),
+            BotRoutinesAction::OpenDailyCheckIn => {
+                st.editor = Some(RoutineEditorDraft::daily_checkin("UTC", "2026-10-30"))
+            }
             BotRoutinesAction::OpenEdit(id) => {
                 if let Some(r) = st.routines.as_ref().and_then(|l| l.iter().find(|r| r.id == id)) {
-                    st.editor = Some(RoutineEditorDraft::from_existing(r));
+                    st.editor = Some(RoutineEditorDraft::from_existing(r, "2026-10-30"));
                 }
             }
             BotRoutinesAction::CancelEditor => st.editor = None,
@@ -71,7 +81,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     }
                     return;
                 }
-                let label = format_routine_schedule_label(&sched);
+                let label = ed.preview_label().unwrap_or_default();
                 if let Some(id) = ed.editing_id {
                     st.updated.push((id.clone(), ed.expected_updated_at.unwrap_or(0), None, Some(ed.name.clone())));
                     if let Some(list) = st.routines.as_mut()
@@ -79,7 +89,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     {
                         r.name = ed.name;
                         r.prompt = ed.prompt;
-                        r.schedule = sched;
+                        r.schedule = Some(sched);
                         r.label = label;
                     }
                 } else {
@@ -111,6 +121,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     r.updated_at += 1;
                 }
             }
+            BotRoutinesAction::FixWithAiden(_) => {}
             BotRoutinesAction::RetryLoad => {
                 if let Some(list) = st.retry_routines.take() {
                     st.routines = Some(list);
@@ -118,6 +129,8 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 }
             }
         }),
+        Rc::new(|_, _| {}),
+        Rc::new(|_, _| {}),
         &p,
         &t,
     )
@@ -137,6 +150,7 @@ fn make_state(routines: Option<Vec<BotScheduledRoutine>>) -> State {
         routines,
         load_error: false,
         editor: None,
+        edits: RoutineEditorEdits::default(),
         created: Vec::new(),
         updated: Vec::new(),
         deleted: Vec::new(),
@@ -399,4 +413,112 @@ fn a_failed_inline_routine_toggle_rolls_back_to_its_saved_state() {
     h.click("routine-switch-task-1");
     h.settle();
     assert!(states(&h, "switch", "Enable Weekly meal prep").iter().any(|s| s == "checked"));
+}
+
+/// rust-only: a weekday, monthly or unreadable schedule made elsewhere is listed and opens with what it has
+#[test]
+fn every_kind_of_saved_schedule_opens_in_the_editor() {
+    let weekdays = BotRoutineSchedule::Weekdays { time: "07:30".to_owned() };
+    let monthly = BotRoutineSchedule::Monthly { day: 12, time: "18:00".to_owned() };
+    let mut broken = sample_routine("task-3", "Old brief", weekdays.clone(), "Needs attention");
+    broken.schedule = None;
+    let routines = vec![
+        sample_routine("task-1", "Workday brief", weekdays.clone(), "Weekdays at 7:30 AM"),
+        sample_routine("task-2", "Rent", monthly.clone(), "Day 12 of each month at 6:00 PM"),
+        broken,
+    ];
+    let mut h = mount_with(make_state(Some(routines)), view);
+    for (task, schedule) in [("task-1", weekdays), ("task-2", monthly)] {
+        h.click(&format!("routine-btn-{task}"));
+        h.settle();
+        assert_eq!(h.state().editor.as_ref().unwrap().schedule(), Ok(schedule));
+        assert_eq!(all_text(&h).contains("Day of the month"), task == "task-2");
+        h.click("re-cancel");
+        h.settle();
+    }
+    assert!(all_text(&h).contains("Needs attention"));
+    h.click("routine-btn-task-3");
+    h.settle();
+    assert_eq!(h.state().editor.as_ref().unwrap().name, "Old brief");
+}
+
+/// rust-only: a monthly routine needs a day every month has (main offers 1 to 28 in a list)
+#[test]
+fn a_monthly_routine_needs_a_day_from_1_to_28() {
+    let mut draft = RoutineEditorDraft::blank("UTC", "2026-10-30");
+    "monthly".clone_into(&mut draft.kind);
+    for (typed, right) in [("0", false), ("1", true), ("28", true), ("29", false), ("", false), ("first", false)] {
+        typed.clone_into(&mut draft.month_day);
+        assert_eq!(draft.schedule().is_ok(), right, "{typed:?}");
+    }
+}
+
+/// rust-only: the editor turns typed approved reads into a list, shows a saved one, and refuses an
+/// action that is not only a read (`bot-routine-editor.tsx:192-197`)
+#[test]
+fn approved_reads_are_a_list_of_actions_that_only_read() {
+    let mut routine = default_weekly();
+    routine.approved_read_actions = vec!["gmail_fetch_emails".to_owned(), "calendar_list_events".to_owned()];
+    let mut draft = RoutineEditorDraft::from_existing(&routine, "2026-10-30");
+    assert_eq!(draft.approved_reads, "gmail_fetch_emails, calendar_list_events");
+    assert_eq!(draft.approved_read_actions(), Ok(routine.approved_read_actions));
+
+    " gmail_fetch_emails ,, imcp:mail_search\n".clone_into(&mut draft.approved_reads);
+    assert_eq!(draft.approved_read_actions(), Ok(vec!["gmail_fetch_emails".to_owned(), "imcp:mail_search".to_owned()]));
+    "gmail_send_email".clone_into(&mut draft.approved_reads);
+    assert!(draft.approved_read_actions().is_err_and(|error| error.contains("\"gmail_send_email\"")));
+    draft.approved_reads.clear();
+    assert_eq!(draft.approved_read_actions(), Ok(Vec::new()));
+}
+
+#[derive(Default)]
+struct Failed {
+    routine: Vec<BotScheduledRoutine>,
+    fixing: HashSet<String>,
+    asked: Vec<String>,
+    edits: RoutineEditorEdits,
+}
+
+fn failed_view(s: &Failed, _: &mut Cx<Failed>) -> El {
+    let (p, t, _) = kit();
+    let act = Rc::new(|st: &mut Failed, action: BotRoutinesAction| {
+        if let BotRoutinesAction::FixWithAiden(id) = action {
+            st.fixing.insert(id.clone());
+            st.asked.push(id);
+        }
+    });
+    let routines = Some(s.routine.as_slice());
+    bot_routines_view_with_edits(
+        "Planner",
+        routines,
+        false,
+        &s.fixing,
+        None,
+        &s.edits,
+        |st: &mut Failed| &mut st.edits,
+        act,
+        Rc::new(|_, _| {}),
+        Rc::new(|_, _| {}),
+        &p,
+        &t,
+    )
+}
+
+/// main: failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight
+#[test]
+fn only_a_failed_routine_offers_fix_with_aiden_and_asks_once() {
+    let mut failed = default_weekly();
+    failed.last_error = Some("The menu site did not answer".to_owned());
+    let mut fine = default_weekly();
+    fine.id = "task-2".to_owned();
+    fine.name = "Morning brief".to_owned();
+    fine.last_result = Some("success".to_owned());
+    let mut h = mount_with(Failed { routine: vec![failed, fine], ..Failed::default() }, failed_view);
+    assert!(all_text(&h).contains("The menu site did not answer"));
+    assert!(!has_role_name(&h, "button", "Fix Morning brief with Aiden"));
+    for _ in 0..2 {
+        h.click("routine-fix-task-1");
+        h.settle();
+    }
+    assert_eq!(h.state().asked, ["task-1"]);
 }

@@ -454,7 +454,7 @@ fn stored_task_names(app: &AppHarness) -> Vec<String> {
 }
 
 /// Offscreen review screenshot once motion has settled, when `AIDEN_SNAP_DIR` is set.
-fn scheduled_snap(app: &mut AppHarness, name: &str) {
+pub(crate) fn scheduled_snap(app: &mut AppHarness, name: &str) {
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
         // Let enter/exit motion finish so the picture shows the resting UI.
         for _ in 0..6 {
@@ -958,6 +958,9 @@ fn a_scheduled_run_whose_approved_mcp_server_changed_fails_before_it_starts() {
         )
     );
     assert!(!prompt_was_sent(&app, prompt), "the prompt never reached the model");
+    app.wait_until("the person to hear why", |a| {
+        a.has_text_containing("An approved MCP server changed after this automation was confirmed.")
+    });
 }
 
 /// rust-only: the task editor lists no connector that is limited to some workspaces.

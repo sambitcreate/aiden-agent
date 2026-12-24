@@ -295,6 +295,68 @@ fn stop_pauses_queued_messages_instead_of_erasing_them_and_resume_sends_them() {
     app.wait_until("the queue to close", |a| !queue_visible(a));
 }
 
+/// Saves a skill of this computer whose instructions are `instructions`.
+pub(crate) fn save_skill(app: &mut AppHarness, name: &str, instructions: &str) {
+    let skill = aiden_json::json!({
+        "id": name.to_lowercase().replace(' ', "-"),
+        "name": name,
+        "description": "A skill for the queue tests.",
+        "instructions": instructions,
+        "enabled": true,
+    });
+    app.h.update(|s, _| {
+        aiden_desktop::turns::skills::save_skill(s, &skill).expect("save the skill");
+        s.sync();
+    });
+}
+
+/// Picks `name` from the composer's `$` palette, once it lists it.
+pub(crate) fn pick_skill(app: &mut AppHarness, name: &str) {
+    let listed = |a: &AppHarness| {
+        let list = a.role("listbox", "Skills")?;
+        a.within(&list.info.path, "option").into_iter().find(|row| row.name().is_some_and(|row| row.contains(name)))
+    };
+    app.fill(COMPOSER_INPUT_KEY, "$");
+    app.wait_until("the skill in the palette", |a| listed(a).is_some());
+    let row = listed(app).expect("the skill's row");
+    app.h.click_node(&row);
+    app.pump();
+}
+
+/// The model calls that carry `text`.
+fn requests_containing(app: &AppHarness, text: &str) -> usize {
+    app.provider.requests().iter().filter(|request| aiden_json::to_string(&request.body).contains(text)).count()
+}
+
+/// rust-only (`queueMessage` keeps `skillInvocation`, `deliverQueuedMessage` sends it,
+/// renderer/main/chat-pane.tsx:3517 and 3587): a queued message runs with the skill it was written with.
+#[test]
+fn a_queued_message_is_sent_with_its_skill_and_stays_when_the_skill_is_gone() {
+    let mut app = launched();
+    save_skill(&mut app, "Release notes", "Write it as release notes, newest first.");
+    save_skill(&mut app, "Short answers", "Answer in five words.");
+    hold(&app);
+    send_and_hold(&mut app, "A response in the way");
+    pick_skill(&mut app, "Release notes");
+    queue_from_composer(&mut app, "Describe the parser fix");
+    assert_eq!(requests_containing(&app, "newest first"), 0);
+    release(&app);
+    app.wait_until("the queued message with its skill", |a| requests_containing(a, "newest first") > 0);
+    app.wait_until("its reply", |a| !queue_visible(a) && a.button(STOP).is_none());
+
+    hold(&app);
+    send_and_hold(&mut app, "Another response in the way");
+    pick_skill(&mut app, "Short answers");
+    queue_from_composer(&mut app, "Explain the lexer");
+    app.h.update(|s, _| {
+        aiden_desktop::turns::skills::remove_skill(s, "short-answers").expect("remove the skill");
+    });
+    release(&app);
+    app.wait_until("the message to be refused", |a| a.has_text_containing("Paused"));
+    assert_eq!(queued(&app), ["Explain the lexer"], "a message is never sent without its skill");
+    assert_eq!(requests_containing(&app, "Explain the lexer"), 0);
+}
+
 /// ts: Steer queues text guidance without stopping the active response
 #[test]
 fn steer_queues_text_guidance_without_stopping_the_active_response() {

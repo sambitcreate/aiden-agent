@@ -659,7 +659,7 @@ fn model_scoreboard<H: ProfileHost>(host: &H, summary: &UsageSummary, look: &Loo
     if st.metric_open {
         let entries: Vec<MenuEntry> = ScoreMetric::ALL
             .iter()
-            .map(|(id, label, value)| MenuEntry::Radio { item: MenuItem::new(id, label), checked: *value == metric })
+            .map(|(id, label, value)| MenuEntry::Option { item: MenuItem::new(id, label), checked: *value == metric })
             .collect();
         choose = choose.child(menu::<H>(
             &format!("{PROFILE_METRIC_KEY}-menu"),
@@ -908,7 +908,7 @@ fn toolbar<H: ProfileHost>(host: &H, frame: ProfileFrame, look: &Look) -> El {
     if st.range_open {
         let entries: Vec<MenuEntry> = USAGE_RANGE_LABELS
             .iter()
-            .map(|(id, label)| MenuEntry::Radio { item: MenuItem::new(id, label), checked: *id == st.range() })
+            .map(|(id, label)| MenuEntry::Option { item: MenuItem::new(id, label), checked: *id == st.range() })
             .collect();
         range = range.child(menu::<H>(
             &format!("{PROFILE_RANGE_KEY}-menu"),

@@ -6,6 +6,7 @@
 pub(crate) mod codemode_tools;
 pub(crate) mod mcp_push_driver;
 pub(crate) mod triggers;
+pub(crate) mod view;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -146,7 +147,8 @@ pub async fn drive_timers_with_sleep_and_digest(
 
         let now_after = clock.now_ms();
         let digest_delay = next_digest_delay_ms(&user_data, now_after);
-        if digest_delay == Some(0) {
+        // Every pass asks: quiet hours that were turned off let go of what they held before its time.
+        if digest_delay.is_some() {
             let _ = ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::FlushDeferredNotifications)));
         }
 

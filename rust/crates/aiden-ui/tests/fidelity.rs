@@ -49,7 +49,7 @@ fn menu_arrows_skip_labels_separators_and_disabled_rows_and_stop_at_the_ends() {
     let entries = sink_entries();
     let rows = MenuNav::of(&entries);
     let (mut menu, mut layers) = open_menu();
-    let mut down = |menu: &mut MenuState| menu.key(&mut layers, &Key::Down, &rows);
+    let mut down = |menu: &mut MenuState| menu.key(&mut layers, &Key::Down, &rows, 0.0);
     down(&mut menu);
     assert_eq!(menu.highlighted, Some(1), "first enabled row (the label is skipped)");
     down(&mut menu);
@@ -61,7 +61,7 @@ fn menu_arrows_skip_labels_separators_and_disabled_rows_and_stop_at_the_ends() {
     let (mut looping, mut layers) = open_menu();
     looping.loop_ = true;
     looping.highlighted = Some(9);
-    looping.key(&mut layers, &Key::Down, &rows);
+    looping.key(&mut layers, &Key::Down, &rows, 0.0);
     assert_eq!(looping.highlighted, Some(1), "with `loop` Down wraps to the first enabled row");
 }
 
@@ -70,15 +70,27 @@ fn menu_keeps_tab_and_moves_by_typeahead() {
     let entries = sink_entries();
     let rows = MenuNav::of(&entries);
     let (mut menu, mut layers) = open_menu();
-    assert_eq!(menu.key(&mut layers, &Key::Tab, &rows), MenuKey::Kept, "Tab is consumed");
+    assert_eq!(menu.key(&mut layers, &Key::Tab, &rows, 0.0), MenuKey::Kept, "Tab is consumed");
     assert!(menu.open, "and the menu stays open");
-    assert_eq!(menu.key(&mut layers, &Key::Text("b".into()), &rows), MenuKey::Moved);
+    assert_eq!(menu.key(&mut layers, &Key::Text("b".into()), &rows, 0.0), MenuKey::Moved);
     assert_eq!(menu.highlighted, Some(6), "typeahead: “By name”");
-    menu.key(&mut layers, &Key::Text("r".into()), &rows);
+    menu.key(&mut layers, &Key::Text("r".into()), &rows, 1000.0);
     assert_eq!(menu.highlighted, Some(1), "searches on from the highlight and wraps: Rename");
-    menu.key(&mut layers, &Key::Text("r".into()), &rows);
+    menu.key(&mut layers, &Key::Text("r".into()), &rows, 1100.0);
     assert_eq!(menu.highlighted, Some(5), "the next row starting with r: Recent first");
-    assert_eq!(menu.key(&mut layers, &Key::Text("s".into()), &rows), MenuKey::Ignored, "the only s row is disabled");
+    let mut letter = |text: &str, now: f64| menu.key(&mut layers, &Key::Text(text.into()), &rows, now);
+    assert_eq!(letter("s", 3000.0), MenuKey::Ignored, "the only s row is disabled");
+}
+
+#[test]
+fn menu_typeahead_joins_letters_typed_within_a_second() {
+    let entries = sink_entries();
+    let rows = MenuNav::of(&entries);
+    let (mut menu, mut layers) = open_menu();
+    for (letter, now) in [("r", 0.0), ("e", 200.0), ("c", 400.0)] {
+        menu.key(&mut layers, &Key::Text(letter.into()), &rows, now);
+    }
+    assert_eq!(menu.highlighted, Some(5), "“rec” is Recent first, not Rename");
 }
 
 #[test]
@@ -86,10 +98,10 @@ fn menu_pointer_and_keys_share_one_highlight() {
     let entries = sink_entries();
     let rows = MenuNav::of(&entries);
     let (mut menu, mut layers) = open_menu();
-    menu.hover(Some(6));
-    menu.key(&mut layers, &Key::Up, &rows);
-    assert_eq!(menu.highlighted, Some(5), "keys move on from the hovered row");
-    assert_eq!(menu.key(&mut layers, &Key::Enter, &rows), MenuKey::Activate(5));
+    menu.hover(Some(7));
+    menu.key(&mut layers, &Key::Up, &rows, 0.0);
+    assert_eq!(menu.highlighted, Some(6), "keys move on from the hovered row");
+    assert_eq!(menu.key(&mut layers, &Key::Enter, &rows, 0.0), MenuKey::Activate(6));
     assert!(!menu.open, "activating closes the menu");
 }
 

@@ -180,6 +180,14 @@ pub fn analytics_run_trigger(kind: &str) -> &'static str {
     }
 }
 
+/// `bot_routine_ran` for a routine run that finished (scheduled-bot-routines.ts:788).
+pub fn report_bot_routine_ran(trigger: &str, result: &str) {
+    let mut props = Object::new();
+    props.insert("trigger", analytics_run_trigger(trigger).into());
+    props.insert("result", result.into());
+    report_analytics_event("bot_routine_ran", Some(&props));
+}
+
 /// The count bucket as a JSON value (for callers building props).
 pub fn count_bucket_value(count: f64) -> Value {
     count_bucket(count).into()

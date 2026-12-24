@@ -118,6 +118,81 @@ async fn a_run_left_alone_turns_its_task_off_for_good() {
     assert!(core.job(&task.id).is_none(), "it doesn't fire again");
 }
 
+/// A watch's `done` answers the task it checked: one edited meanwhile stays on and armed
+/// (`completeTask(taskId, reason, expectedUpdatedAt)`).
+#[tokio::test]
+async fn a_check_that_is_done_finishes_only_the_task_it_checked() {
+    let store = Arc::new(ScheduleStore::in_memory(Some(Arc::new(|| NOW))));
+    let exec = Arc::new(Finishing {
+        core: OnceLock::new(),
+        started: Semaphore::new(0),
+        gate: Semaphore::new(0),
+        completed: Mutex::default(),
+    });
+    let core = Arc::new(ScheduleServiceCore::new(store.clone(), exec, Arc::new(NoopScheduleEvents)));
+    let input = ScheduledTaskInput {
+        name: "Daily".into(),
+        mode: Some(ScheduledTaskMode::Llm),
+        cron: "0 9 * * *".into(),
+        timezone: Some("UTC".into()),
+        prompt: Some("Summarize.".into()),
+        ..ScheduledTaskInput::default()
+    };
+    let checked = store.save(&input).await.unwrap();
+    core.start().await.unwrap();
+    let edit = ScheduledTaskInput { id: Some(checked.id.clone()), name: "Daily digest".into(), ..input };
+    let edited = core.save(edit, ServiceMutationOptions::default()).await.unwrap();
+    assert_ne!(edited.updated_at, checked.updated_at);
+
+    assert_eq!(core.complete_task(&checked.id, Some("done"), Some(checked.updated_at)).await, Ok(false));
+    let kept = store.get(&checked.id).await.unwrap();
+    assert!(kept.enabled && kept.completed_at.is_none(), "{kept:?}");
+    assert!(core.job(&checked.id).is_some() && core.next_wall_clock_delay_ms(NOW).is_some(), "it still fires");
+
+    assert_eq!(core.complete_task(&checked.id, Some("done"), Some(edited.updated_at)).await, Ok(true));
+    let finished = store.get(&checked.id).await.unwrap();
+    assert!(!finished.enabled && finished.completed_at == Some(NOW), "{finished:?}");
+    assert!(core.job(&checked.id).is_none(), "it doesn't fire again");
+}
+
+/// Main's quit aborts the replies first (`llmClient.abortAll()`, main/index.ts:830) and stops the
+/// scheduler only in `cleanupApplication` (main/index.ts:632), so a run whose reply the quit cut
+/// off records that itself instead of being cancelled.
+#[tokio::test]
+async fn quitting_lets_a_run_record_its_end_and_starts_no_other() {
+    let (store, core, exec, task) = running().await;
+    let another = ScheduledTaskInput {
+        name: "Another".into(),
+        mode: Some(ScheduledTaskMode::Llm),
+        cron: "0 9 * * *".into(),
+        timezone: Some("UTC".into()),
+        prompt: Some("Summarize.".into()),
+        ..ScheduledTaskInput::default()
+    };
+    let another = store.save(&another).await.unwrap();
+
+    core.stop_starting_runs(|id| id == task.id);
+    assert!(!core.try_is_active());
+    let refused = core.run_now(&another.id, ServiceMutationOptions::default()).await;
+    assert_eq!(refused.unwrap_err(), "Aiden is quitting.");
+    assert_eq!(core.replay_claimed(&another.id, async {}).await, None, "a fire claimed before stays claimed");
+    assert!(core.try_is_running(&task.id));
+    assert_eq!(exec.gate.available_permits(), 0, "the run was not cancelled");
+
+    exec.gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), core.runs_settled()).await.expect("the run ends by itself");
+    assert!(!core.try_is_running(&task.id));
+    assert!(store.get(&task.id).await.unwrap().completed_at.is_some(), "what the run decided is kept");
+}
+
+#[tokio::test]
+async fn quitting_cancels_a_run_that_waits_for_no_reply() {
+    let (_store, core, _exec, task) = running().await;
+    core.stop_starting_runs(|_| false);
+    tokio::time::timeout(Duration::from_secs(5), core.runs_settled()).await.expect("the run was cancelled");
+    assert!(!core.try_is_running(&task.id));
+}
+
 /// Main arms no timer while catch-up is deferred (`pump` returns on `shouldDefer`); a wake time in
 /// the past would make the timer loop scan ten times a second for as long as the screen is locked.
 #[test]

@@ -3,6 +3,8 @@
 // the variant.
 import * as React from "react";
 import { AppearanceSettings } from "../../../../../renderer/components/settings/appearance-settings";
+// `settings-view.tsx`'s tree loads this sheet; the page alone does not.
+import "../../../../../renderer/main/settings/settings.css";
 import { SettingsPage } from "../../../../../renderer/components/settings/settings-page";
 
 // The page sits where `settings-view.tsx` puts it: in `.settings-responsive px-5 py-6`, inside

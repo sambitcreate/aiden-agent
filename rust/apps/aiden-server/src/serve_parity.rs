@@ -4884,6 +4884,7 @@ pub mod bots_and_subagents {
         SpendingPersistence, SpendingService, SpendingServiceDependencies, spend_counts,
     };
     use aiden_limits::zone::FixedOffset;
+    use std::sync::PoisonError;
 
     // --- Real Pure-Rust PNG Decoder, 512x512 Resampler & Canonical PNG Encoder --------------------
 
@@ -5525,6 +5526,8 @@ pub mod bots_and_subagents {
     pub struct CliBotSpending {
         service: Arc<SpendingService>,
         agent_dir: PathBuf,
+        /// Held while a charge is written, which until then looks like one of unknown cost.
+        recording: Arc<Mutex<()>>,
     }
 
     impl CliBotSpending {
@@ -5547,7 +5550,7 @@ pub mod bots_and_subagents {
                 zone: Arc::new(FixedOffset(0)),
                 on_error: None,
             }));
-            Self { service, agent_dir: agent_dir.to_path_buf() }
+            Self { service, agent_dir: agent_dir.to_path_buf(), recording: Arc::default() }
         }
 
         /// Checks whether `bot_id` (and optional routine `run_id`) is currently blocked by spending limits.
@@ -5560,11 +5563,9 @@ pub mod bots_and_subagents {
             bot_name: Option<&str>,
             run_id: Option<&str>,
         ) -> Result<Option<String>, String> {
+            let _recorded = self.recording.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = (CliSpendingPersistence { file: self.spending_file() }).load()?;
-            let owner = match run_id {
-                Some(r) => SpendingOwner::bot_run(bot_id, r),
-                None => SpendingOwner::bot(bot_id),
-            };
+            let owner = run_id.map_or_else(|| SpendingOwner::bot(bot_id), |r| SpendingOwner::bot_run(bot_id, r));
             self.service.refusal(&owner, bot_name).map_err(|e| e.to_string())
         }
 
@@ -5582,10 +5583,7 @@ pub mod bots_and_subagents {
             auth_type: Option<&str>,
         ) -> Result<(), String> {
             let counts = spend_counts(local, || Ok(auth_type.map(ToOwned::to_owned)));
-            let owner = match run_id {
-                Some(r) => SpendingOwner::bot_run(bot_id, r),
-                None => SpendingOwner::bot(bot_id),
-            };
+            let owner = run_id.map_or_else(|| SpendingOwner::bot(bot_id), |r| SpendingOwner::bot_run(bot_id, r));
             let dispatch_id = format!("dsp_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
             let input = SpendingDispatchInput {
                 dispatch_id,
@@ -5594,6 +5592,7 @@ pub mod bots_and_subagents {
                 model_id: "default".to_owned(),
                 counts,
             };
+            let _recording = self.recording.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = self.service.before_dispatch(&input).map_err(|e| e.to_string())?;
             self.service.after_dispatch(&input, Some(cost_usd)).map_err(|e| e.to_string())
         }

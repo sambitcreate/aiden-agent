@@ -210,7 +210,7 @@ impl ImagesUi {
         let entries = self.menu_entries();
         let rows = MenuNav::of(&entries);
         let Some(open) = &mut self.menu else { return false };
-        match open.state.key(cx.layers, key, &rows) {
+        match open.state.key(cx.layers, key, &rows, cx.now as f64) {
             MenuKey::Ignored => false,
             MenuKey::Moved => {
                 self.focus_menu();

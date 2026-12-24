@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use aiden_bot_computers::types::BotComputerStopReason;
 use aiden_bot_handlers::ipc::RendererDocumentOwner;
+use aiden_bot_runtime::bot_session_service::BotSendInput;
 use aiden_bots::scheduled_routines::{BotRoutineDeleteInput, BotRoutineRunNowInput, BotRoutineUpdateInput};
 use aiden_bots::types::{BotDefinition, BotUpdateInput};
 use aiden_feature_bots_pages::browser_tab::{BotBrowserTabInfo, BrowserTabHold};
@@ -643,7 +644,7 @@ impl DesktopBots {
         self.run(|bots| async move {
             let result = match &card {
                 BotCard::WakeUp { wake_up_id } => bots.cancel_wake_up(&bot_id, wake_up_id).await,
-                BotCard::SkippedRoutine { routine_id } => bots.run_routine(&bot_id, routine_id).await,
+                BotCard::SkippedRoutine { routine_id } => bots.run_routine(&bot_id, routine_id, None).await,
                 BotCard::Settings { change_id } => bots.answer_settings(&bot_id, change_id, &decision).await,
                 BotCard::Skill { proposal_id } => {
                     let input = json!({
@@ -692,12 +693,15 @@ impl DesktopBots {
         .await
     }
 
-    async fn run_routine(&self, bot_id: &str, routine_id: &str) -> Result<String, String> {
-        let input = BotRoutineRunNowInput {
-            bot_id: bot_id.to_owned(),
-            routine_id: routine_id.to_owned(),
-            expected_updated_at: None,
-        };
+    /// Starts a routine now; with `expected_updated_at`, only if it is still that revision.
+    pub(crate) async fn run_routine(
+        &self,
+        bot_id: &str,
+        routine_id: &str,
+        expected_updated_at: Option<i64>,
+    ) -> Result<String, String> {
+        let input =
+            BotRoutineRunNowInput { bot_id: bot_id.to_owned(), routine_id: routine_id.to_owned(), expected_updated_at };
         self.on_routines(move |host| host.routines().run_now(input).map(|_| "run_now".to_owned())).await
     }
 
@@ -721,7 +725,7 @@ impl DesktopBots {
     pub fn run_skipped_async(self: &Arc<Self>, bot_id: &str, routine_id: String) {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
-            let result = bots.run_routine(&bot_id, &routine_id).await;
+            let result = bots.run_routine(&bot_id, &routine_id, None).await;
             let card = BotCard::SkippedRoutine { routine_id };
             bots.live.report(BotUiOutcome::Card { bot_id, card, result });
         });
@@ -737,7 +741,14 @@ impl DesktopBots {
         });
     }
 
-    pub fn set_routine_enabled_async(self: &Arc<Self>, bot_id: &str, id: String, updated_at: i64, enabled: bool) {
+    /// Pauses or resumes a routine; an open Routines tab follows.
+    pub(crate) async fn set_routine_enabled(
+        self: &Arc<Self>,
+        bot_id: &str,
+        id: String,
+        updated_at: i64,
+        enabled: bool,
+    ) -> Result<(), String> {
         let input = BotRoutineUpdateInput {
             bot_id: bot_id.to_owned(),
             id,
@@ -748,7 +759,26 @@ impl DesktopBots {
             timezone: None,
             enabled: Some(enabled),
         };
-        self.change_routines(bot_id, move |host| host.routines().update(input).map(drop));
+        let result = self.on_routines(move |host| host.routines().update(input).map(drop)).await;
+        self.report_part(bot_id, BotPanelPart::Routines).await;
+        result
+    }
+
+    pub fn set_routine_enabled_async(self: &Arc<Self>, bot_id: &str, id: String, updated_at: i64, enabled: bool) {
+        let bot_id = bot_id.to_owned();
+        self.run(|bots| async move {
+            let result = bots.set_routine_enabled(&bot_id, id, updated_at, enabled).await;
+            bots.live.report(BotUiOutcome::Stop { result });
+        });
+    }
+
+    /// `fixRoutine`: asks the Bot, in its chat, to find out why a routine failed and repair it.
+    pub fn fix_routine_async(self: &Arc<Self>, bot_id: &str, routine_id: String, request: BotSendInput, done: String) {
+        let bot_id = bot_id.to_owned();
+        self.run(|bots| async move {
+            let result = bots.runtime.sessions.send(&bot_id, request).await.map(|_| done);
+            bots.live.report(BotUiOutcome::FixRoutine { routine_id, result });
+        });
     }
 
     pub fn delete_routine_async(self: &Arc<Self>, bot_id: &str, id: String, updated_at: i64) {
@@ -943,7 +973,7 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
         BotPanelPart::PeerCatalog => app.bots_ui.peers_manager.catalog = Some(read(&value)?),
         BotPanelPart::EventRoutines => app.bots_ui.event_routines = read(&value)?,
         BotPanelPart::Routines => {
-            // A routine whose schedule could not be read has nothing to show here.
+            // One record this app can't read leaves the rest on screen.
             app.bots_ui.routines = read_list::<Value>(value.get("routines"))?
                 .into_iter()
                 .filter_map(|routine| serde_json::from_value(routine).ok())

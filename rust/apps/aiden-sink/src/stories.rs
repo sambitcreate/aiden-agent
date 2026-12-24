@@ -8,6 +8,7 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::DISABLED_OPACITY;
+use aiden_ui::components::banner_stack::BannerNoticeDetailsUi;
 use aiden_ui::components::button::{BUTTON_CORNER, Button, Size, Variant as ButtonVariant, control_shadows};
 use aiden_ui::components::command::{self, CommandHandlers, CommandItem, CommandState};
 use aiden_ui::components::controls::{self, Choice, ChoiceCard};
@@ -30,6 +31,8 @@ use rune::{Cx, El, TextEdit, Tx, col, el, row};
 
 use crate::page::{PageOverlay, PageState, WORST};
 use crate::variant::Variant;
+
+mod banners;
 
 /// The case card's width in points; the reference shots pin the React case to the same width.
 pub const CASE_WIDTH: f32 = 560.0;
@@ -92,6 +95,12 @@ pub static STORIES: &[Story] = &[
     case("badge-compact", "Badge: compact size", 120.0, badges_compact),
     case("status", "Status: default, error", 120.0, statuses),
     case("callout", "Callout: neutral and status fills", 460.0, callouts),
+    case(
+        "composer-banners",
+        "ComposerBannerStack: attached seam-joined & detached priority groups",
+        320.0,
+        banners::composer_banners,
+    ),
     case("empty-state-stat", "EmptyState, Stat", 300.0, empty_state_stat),
     case("marks", "AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback", 180.0, marks_case),
     case("error-view", "ErrorBoundaryView (full-window crash screen, clipped)", 320.0, error_view),
@@ -165,6 +174,7 @@ pub struct SinkState {
     pub choice_card: String,
     pub slider: f64,
     pub disclosure_open: bool,
+    pub banner_details: BannerNoticeDetailsUi,
     pub folds: [bool; 2],
     pub toasts: ToastStack,
     pub split: SplitView,
@@ -220,6 +230,7 @@ impl SinkState {
             choice_card: "ask".into(),
             slider: 40.0,
             disclosure_open: false,
+            banner_details: BannerNoticeDetailsUi::default(),
             folds: [false, true],
             toasts,
             // The React fallback limits (no `sidebarSize`) in the 960 pt window the story opens.

@@ -226,6 +226,11 @@ impl RoutinesTool {
         }
     }
 
+    /// Whether the calling conversation has read outside content, when the tool can tell.
+    fn read_outside(&self) -> Option<bool> {
+        self.direct.as_ref().zip(self.call.as_ref()).map(|(policy, call)| (policy.read_outside)(call))
+    }
+
     fn check_direct_allowed(&self) -> Option<Value> {
         let (Some(policy), Some(call)) = (&self.direct, &self.call) else {
             return Some(json!({
@@ -399,7 +404,14 @@ impl RoutinesTool {
                 "pendingSuggestions": proposals
                     .pending(&bot_id)?
                     .into_iter()
-                    .map(|card| json!({ "proposalId": card.proposal_id, "name": card.name, "label": card.label }))
+                    .map(|card| {
+                        let mut shown =
+                            json!({ "proposalId": card.proposal_id, "name": card.name, "label": card.label });
+                        if let Some(read_outside) = card.read_outside {
+                            shown["readOutside"] = json!(read_outside);
+                        }
+                        shown
+                    })
                     .collect::<Vec<_>>(),
                 "recentDecisions": proposals.recent_decisions(&bot_id)?,
             });
@@ -436,6 +448,7 @@ impl RoutinesTool {
             }),
             requested: fields.get("requested") == Some(&Value::Bool(true)),
             host_follow_up: false,
+            read_outside: self.read_outside(),
             schedule: fields.remove("schedule"),
             trigger: fields.remove("trigger"),
         })

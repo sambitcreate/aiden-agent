@@ -29,7 +29,7 @@ use rune::{Color, El, Tx, col, el, icon, row, text};
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost, SidebarView};
 use crate::widgets::SelectValue;
-use crate::widgets::{choice_ink, hex_color, option_key, roving, section_heading, with_shadows};
+use crate::widgets::{choice_ink, hex_color, on_change, option_key, roving, section_heading, with_shadows};
 
 /// `scheduleSave`'s quiet period.
 pub const SAVE_DEBOUNCE_MS: i64 = 220;
@@ -341,7 +341,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if let Some(error) = &host.settings_ui().appearance.save_error {
         page = page.child(banner::<H>(error, look));
     }
-    page = page.children(crate::save_banner::save_banner::<H>(host, "appearance", 18.0, look));
     // `<QuickChatSettings />` sits between the chat group and the Linux Window group.
     page = page
         .child(theme_section(host, &config, look))
@@ -461,7 +460,7 @@ fn mode_picker<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, l
     let shown = shown_mode(host).unwrap_or(config.mode);
     let disabled = has_safety_issues(config);
     let values: Rc<[String]> = mode_options().iter().map(|(m, _, _)| m.as_str().to_owned()).collect();
-    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+    let select = on_change(shown.as_str(), |s: &mut H, value: &str| {
         if let Some(mode) = AppearanceMode::parse(value) {
             change_mode(s, mode);
         }
@@ -647,7 +646,7 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
     let (p, t) = (&look.p, &look.t);
     let scheme = tile_scheme(host);
     let values: Rc<[String]> = PRESETS.iter().map(|preset| preset.id.as_str().to_owned()).collect();
-    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+    let select = on_change(selected.map_or("", |id| id.as_str()), |s: &mut H, value: &str| {
         if let Some(id) = PresetId::parse(value) {
             change_theme(s, id);
         }
@@ -1014,9 +1013,13 @@ fn select_field<H: SettingsHost + 'static>(
         t,
     );
     // `SelectTrigger` is `w-full`: it fills the field's control column; Inline visuals' trigger
-    // is `w-44 max-w-full` (176 px) at the column's end.
-    let trigger =
-        if which == OpenSelect::InlineVisuals { trigger.w(176.0).min_w(0.0).shrink() } else { trigger.w_full() };
+    // is `w-44 max-w-full` (176 px) at the column's end, and the links row wraps its own in a
+    // `<div>`, which is as wide as the value (links-settings.tsx:79).
+    let trigger = match which {
+        OpenSelect::InlineVisuals => trigger.w(176.0).min_w(0.0).shrink(),
+        OpenSelect::BrowserLinkOpening => trigger,
+        _ => trigger.w_full(),
+    };
     let mut control = row().w_full().justify_end().child(trigger);
     if which == OpenSelect::BrowserLinkOpening {
         let reduced = look.m.reduced;
@@ -1029,7 +1032,7 @@ fn select_field<H: SettingsHost + 'static>(
     if is_open {
         let entries: Vec<MenuEntry> = select_options(which)
             .into_iter()
-            .map(|(id, text)| MenuEntry::Radio { item: MenuItem::new(id, text), checked: text == value })
+            .map(|(id, text)| MenuEntry::Option { item: MenuItem::new(id, text), checked: text == value })
             .collect();
         control = control.child(menu(
             &format!("{key}-menu"),
@@ -1181,7 +1184,7 @@ fn chat_width_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceCo
     let (p, t) = (&look.p, &look.t);
     let narrow = crate::host::is_narrow_content(host);
     let values: Rc<[String]> = ChatWidth::ALL.iter().map(|w| w.as_str().to_owned()).collect();
-    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+    let select = on_change(config.chat_width.as_str(), |s: &mut H, value: &str| {
         if let Some(width) = ChatWidth::parse(value) {
             change_chat_width(s, width);
         }
@@ -1261,7 +1264,7 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let offered: &[(SidebarView, &str)] =
         if host.sidebar_inbox_enabled() { &SIDEBAR_VIEWS_V02 } else { &SIDEBAR_VIEWS };
     let values: Rc<[String]> = offered.iter().map(|(v, _)| v.as_str().to_owned()).collect();
-    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+    let select = on_change(current.as_str(), |s: &mut H, value: &str| {
         if let Some((view, _)) = SIDEBAR_VIEWS_V02.iter().find(|(v, _)| v.as_str() == value) {
             s.set_sidebar_view(*view);
         }
@@ -1289,17 +1292,16 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 vec![group_label(true), indented(), indented(), group_label(false), indented()]
             }
             // `<b/> <i data-waiting/> <b/> <i/> <i/>`: a section led by the waiting row, tinted
-            // amber (`--support-warning` at 80 %, 7 tall, 112 % wide from -6 %), then a quieter one.
-            // `i:nth-of-type(even)` counts the waiting bar, so the last plain row is the even one.
+            // amber ([`crate::widgets::waiting_amber`], 7 tall, 112 % wide from -6 %), then a quieter one.
+            // `i:nth-of-type(even)` counts the waiting bar, so the first plain row is the even one.
             SidebarView::Inbox => vec![
                 group_label(true),
-                row()
-                    .w_full()
-                    .justify_center()
-                    .child(el().h(7.0).w_frac(1.12).radius(99.0).fill(p.support[2].fill.alpha(0.8))),
+                row().w_full().justify_center().child(
+                    el().h(7.0).w_frac(1.12).radius(99.0).fill(crate::widgets::waiting_amber(p.support[2].fill)),
+                ),
                 group_label(false),
-                item(0.88),
                 item(0.72),
+                item(0.88),
             ],
             SidebarView::Recent => vec![item(0.88), item(0.72), item(0.88), item(0.72), item(0.88)],
         };
@@ -1371,7 +1373,7 @@ fn experimental_text_renderer_section<H: SettingsHost + 'static>(
     use aiden_ui::platform::TextRendererPref;
     let (p, t) = (&look.p, &look.t);
     let values: Rc<[String]> = TextRendererPref::ALL.iter().map(|v| v.as_str().to_owned()).collect();
-    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+    let select = on_change(current.as_str(), |s: &mut H, value: &str| {
         if let Some(pref) = TextRendererPref::parse(value) {
             s.set_experimental_text_renderer(pref);
         }

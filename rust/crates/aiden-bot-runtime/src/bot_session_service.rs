@@ -58,7 +58,7 @@ use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 mod input_origin;
 mod stop;
 
-pub use input_origin::BotChatBridgeInput;
+pub use input_origin::{BotChatBridgeInput, BotRoutineRepairInput};
 use input_origin::{check_provenance, input_entry, is_quiet_request, verified_peer};
 pub use stop::{BotStopOutcome, BotStopTarget};
 
@@ -220,6 +220,8 @@ pub struct BotSendInput {
     pub peer_origin: Option<BotPeerInputOrigin>,
     /// The desktop chat that sent this text; must match `request_id`.
     pub chat_bridge: Option<BotChatBridgeInput>,
+    /// The failed routine this text asks about; must match `request_id`.
+    pub routine_repair: Option<BotRoutineRepairInput>,
 }
 
 impl BotSendInput {
@@ -241,6 +243,7 @@ impl BotSendInput {
             bot_message: None,
             peer_origin: None,
             chat_bridge: None,
+            routine_repair: None,
         }
     }
 

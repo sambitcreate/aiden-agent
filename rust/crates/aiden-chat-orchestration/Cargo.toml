@@ -42,6 +42,8 @@ aiden-goals.workspace = true
 aiden-hooks.workspace = true
 # NOTE Gate-misc: `chatTurnToolRefusal` / `chatTurnArgsToolRefusal` for unattended turns.
 aiden-extensions.workspace = true
+# The guide parts a `load_tools` answer carries with the drawing tools.
+aiden-genui-core.workspace = true
 # NOTE S-final3: `connector_added` from the save service (`mcp-server-save.ts` reportConnectorAdded).
 aiden-analytics.workspace = true
 serde.workspace = true
@@ -62,7 +64,6 @@ rustix.workspace = true
 [dev-dependencies]
 aiden-agent-testkit.workspace = true
 aiden-extensions.workspace = true
-aiden-genui-core.workspace = true
 aiden-memory.workspace = true
 aiden-testkit.workspace = true
 aiden-composer-core.workspace = true

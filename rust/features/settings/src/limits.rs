@@ -18,7 +18,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
 use aiden_ui::components::field::{SelectSize, hover_border, select_trigger};
-use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_content, info_hint_trigger, menu};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::{Chrome, FieldLayout, settings_disclosure};
 use aiden_ui::components::text::callout;
 use aiden_ui::pal::Tone;
@@ -26,7 +26,7 @@ use rune::{El, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 
 /// The page body's key.
 pub const PAGE_KEY: &str = "settings-limits-page";
@@ -122,8 +122,6 @@ pub struct LimitsUi {
     pub open_menu: Option<&'static str>,
     /// Highlighted row inside the open select dropdown menu.
     pub menu_highlight: Option<usize>,
-    /// Which InfoHint tooltip on the page is open (`COMPACTION_HINT_KEY`, `USAGE_HINT_KEY`, `SPENDING_HINT_KEY`).
-    pub open_hint: Option<&'static str>,
     /// Serialized limits save queue: `(patch, failure_message)` waiting after the active save.
     pub limits_queue: Vec<(Value, String)>,
     /// Whether a `Limits` lane save is currently in flight.
@@ -407,26 +405,6 @@ pub fn sync_disclosure(host: &mut dyn SettingsHost) {
     }
 }
 
-fn hint_button<H: SettingsHost + 'static>(
-    host: &H,
-    key: &'static str,
-    topic: &'static str,
-    body: &'static str,
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let open = host.settings_ui().limits.open_hint == Some(key);
-    let trigger = info_hint_trigger(key, topic, open, p).on_press(move |s: &mut H| {
-        let slot = &mut s.settings_ui_mut().limits.open_hint;
-        *slot = if *slot == Some(key) { None } else { Some(key) };
-    });
-    let mut wrap = row().items_center().child(trigger);
-    if open {
-        wrap = wrap.child(info_hint_content(&format!("{key}-tip"), key, body, &look.m, p, t));
-    }
-    wrap
-}
-
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 fn budget_input<H: SettingsHost + 'static>(
     key: &'static str,
@@ -509,13 +487,13 @@ fn automatic_compaction_group<H: SettingsHost + 'static>(host: &H, settings: &Ob
                 s,
                 LimitsSaveLane::CompactionEngine,
                 aiden_json::json!({ "compactionEngine": next.as_str() }),
-                "Couldn't update automatic compaction.",
+                "Couldn’t change the automatic compaction engine.",
             );
         },
         p,
         t,
     ));
-    let hint = hint_button(
+    let hint = info_hint(
         host,
         COMPACTION_HINT_KEY,
         "automatic compaction",
@@ -561,7 +539,7 @@ fn prompt_cache_groups<H: SettingsHost + 'static>(host: &H, settings: &Object, l
                 s,
                 LimitsSaveLane::CacheWarming,
                 aiden_json::json!({ "cacheWarmingEnabled": !warming }),
-                "Couldn’t update cache warming.",
+                "Couldn’t change prompt cache warming.",
             );
         },
         p,
@@ -608,7 +586,7 @@ fn prompt_cache_groups<H: SettingsHost + 'static>(host: &H, settings: &Object, l
                 s,
                 LimitsSaveLane::CacheHour,
                 aiden_json::json!({ "longPromptCacheRetention": !keeps_hour }),
-                "Couldn’t update how long caches are kept.",
+                "Couldn’t change cache retention.",
             );
         },
         p,
@@ -920,7 +898,7 @@ fn usage_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object, lo
     };
     let entries: Vec<MenuEntry> = USAGE_LIMIT_WAIT_HOURS
         .iter()
-        .map(|&hours| MenuEntry::Radio {
+        .map(|&hours| MenuEntry::Option {
             item: MenuItem::new(&hours.to_string(), wait_label(hours)),
             checked: hours == wait_hours,
         })
@@ -951,7 +929,7 @@ fn usage_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object, lo
         }),
         look,
     );
-    let hint = hint_button(
+    let hint = info_hint(
         host,
         USAGE_HINT_KEY,
         "usage limits",
@@ -1005,9 +983,9 @@ fn spending_amount_select<H: SettingsHost + 'static>(
     }
     let current_label = amount.map_or_else(|| "No limit".to_owned(), format_usd);
     let mut entries = Vec::with_capacity(amounts.len() + 1);
-    entries.push(MenuEntry::Radio { item: MenuItem::new("none", "No limit"), checked: amount.is_none() });
+    entries.push(MenuEntry::Option { item: MenuItem::new("none", "No limit"), checked: amount.is_none() });
     for preset in amounts {
-        entries.push(MenuEntry::Radio {
+        entries.push(MenuEntry::Option {
             item: MenuItem::new(&format!("{preset}"), &format_usd(preset)),
             checked: amount.is_some_and(|a| (a - preset).abs() < f64::EPSILON),
         });
@@ -1026,17 +1004,21 @@ fn spending_amount_select<H: SettingsHost + 'static>(
             tx.focus(key, true);
             let mut next = limits;
             let parsed = if id == "none" { None } else { id.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0) };
-            match which {
-                SpendingField::Chat => next.chat_usd = parsed,
-                SpendingField::BotMonth => next.bot_month_usd = parsed,
-                SpendingField::RoutineRun => next.routine_run_usd = parsed,
-            }
-            start_save(
-                s,
-                LimitsSaveLane::Limits,
-                aiden_json::json!({ "spendingLimits": next.to_value() }),
-                "Couldn’t change the spending limit.",
-            );
+            let failure = match which {
+                SpendingField::Chat => {
+                    next.chat_usd = parsed;
+                    "Couldn’t change the spending limit for each chat."
+                }
+                SpendingField::BotMonth => {
+                    next.bot_month_usd = parsed;
+                    "Couldn’t change the spending limit for each Bot per month."
+                }
+                SpendingField::RoutineRun => {
+                    next.routine_run_usd = parsed;
+                    "Couldn’t change the spending limit for each routine run."
+                }
+            };
+            start_save(s, LimitsSaveLane::Limits, aiden_json::json!({ "spendingLimits": next.to_value() }), failure);
         }),
         look,
     )
@@ -1066,7 +1048,7 @@ fn spending_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object,
 
     if show_spending {
         let day_entries: Vec<MenuEntry> = (1..=SPENDING_MONTH_START_DAY_MAX)
-            .map(|day| MenuEntry::Radio {
+            .map(|day| MenuEntry::Option {
                 item: MenuItem::new(&day.to_string(), &format!("The {}", ordinal_day(day))),
                 checked: day == month_start_day,
             })
@@ -1098,7 +1080,7 @@ fn spending_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object,
             }),
             look,
         );
-        let hint = hint_button(
+        let hint = info_hint(
             host,
             SPENDING_HINT_KEY,
             "spending limits",

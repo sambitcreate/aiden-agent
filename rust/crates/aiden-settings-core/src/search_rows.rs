@@ -77,8 +77,20 @@ const REMOTE_CONNECTION: &str = "remote-connection-disclosure";
 const REMOTE_WORKSPACE: &str = "remote-workspace-disclosure";
 const SIM_TOOLS: &str = "sim-helper-tools-summary";
 const TTS_DELIVERY_FOLD: &str = "tts-delivery-code-fold";
+/// Holds these rows while Read aloud is off.
+const TTS_OPTIONS_FOLD: &str = "tts-disabled-options-fold";
 const VOICE_VOCABULARY_FOLD: &str = "dictation-vocabulary-group";
 const LIVE_AUDIO_FOLD: &str = "live-audio-group";
+const SUBAGENTS_ROLES: &str = "subagent-models-roles";
+const SUBAGENTS_ALLOWED: &str = "subagent-models-allowed";
+const VOICE_ENGINE_FOLD: &str = "local-voice-performance-fold";
+const VOICE_CAPTURE_FOLD: &str = "dictation-capture-options-fold";
+const LIVE_READINESS_FOLD: &str = "aiden-live-readiness";
+const LIVE_LOOK_FOLD: &str = "live-voice-and-look";
+const APPROVALS_ADVANCED: &str = "approvals-advanced";
+const APPROVALS_TRUST: &str = "approval-rules-trust-links";
+/// The Rules groups with nothing in them yet, whichever fold holds them.
+const APPROVALS_RULES: &str = "approval-rules-empty-fold";
 
 /// Every row of every ported page.
 #[rustfmt::skip]
@@ -109,11 +121,11 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::SubagentModels, "subagent-default-model", "Default model", "Defaults", "Model used when a subagent role or custom agent does not pick its own.", &["helpers", "inherit"]),
     r(S::SubagentModels, "subagent-default-effort", "Default effort", "Defaults", "Reasoning effort used when a subagent role does not override it.", &["thinking", "reasoning"]),
     r(S::SubagentModels, "subagent-allow-costlier", "Allow costlier models", "Defaults", "Let the parent chat ask a subagent to use a more expensive model than the chat\u{2019}s own model.", &["cost", "expensive"]),
-    r(S::SubagentModels, "subagent-role-scout", "Scout", "Roles", "Model and effort for the scout role.", &["role", "explore", "lock"]),
-    r(S::SubagentModels, "subagent-role-planner", "Planner", "Roles", "Model and effort for the planner role.", &["role", "plan", "lock"]),
-    r(S::SubagentModels, "subagent-role-reviewer", "Reviewer", "Roles", "Model and effort for the reviewer role.", &["role", "review", "lock"]),
-    r(S::SubagentModels, "subagent-role-implementer", "Implementer", "Roles", "Model and effort for the implementer role.", &["role", "implement", "lock"]),
-    r(S::SubagentModels, "subagent-strict-mode", "Strict mode", "Allowed models", "Fail closed whenever a subagent\u{2019}s resolved model falls outside the allowed models.", &["scope", "glob", "allowed models"]),
+    r(S::SubagentModels, "subagent-role-scout", "Scout", "Roles", "Model and effort for the scout role.", &["role", "explore", "lock"]).under(SUBAGENTS_ROLES),
+    r(S::SubagentModels, "subagent-role-planner", "Planner", "Roles", "Model and effort for the planner role.", &["role", "plan", "lock"]).under(SUBAGENTS_ROLES),
+    r(S::SubagentModels, "subagent-role-reviewer", "Reviewer", "Roles", "Model and effort for the reviewer role.", &["role", "review", "lock"]).under(SUBAGENTS_ROLES),
+    r(S::SubagentModels, "subagent-role-implementer", "Implementer", "Roles", "Model and effort for the implementer role.", &["role", "implement", "lock"]).under(SUBAGENTS_ROLES),
+    r(S::SubagentModels, "subagent-strict-mode", "Strict mode", "Allowed models", "Fail closed when a subagent\u{2019}s resolved model is outside the allowed list.", &["scope", "glob", "allowed models"]).under(SUBAGENTS_ALLOWED),
     r(S::SubagentModels, "subagent-auto-resume", "Auto-resume interrupted workflows on reopen", "Advanced", "Resume workflows interrupted in the last 24 hours when Aiden opens again.", &["restart", "continue"]).under(SUBAGENTS_ADVANCED),
     r(S::SubagentModels, "subagent-verify-response", "Verify response model IDs", "Advanced", "Stop a subagent before any tool runs if the provider reports a different model than requested.", &["check", "model id"]).under(SUBAGENTS_ADVANCED),
     r(S::SubagentModels, "subagent-alias-key", "Response model aliases", "Advanced", "Accept a different response model ID for a requested model.", &["add alias", "requested model", "expected response"]).under(SUBAGENTS_ADVANCED),
@@ -150,14 +162,14 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Memory, "settings-memory-workspace-row", "Saved memories", "Memories", "Read and delete what Aiden saved in a workspace.", &["forget", "delete memory", "facts"]).or("settings-memory-workspaces"),
     // Approvals
     r(S::Approvals, "approval-mode", "Approval mode", "When Aiden asks", "Choose whether Aiden asks first, decides with a model, or never asks.", &["ask", "auto", "never ask", "permissions", "stop asking me"]),
-    r(S::Approvals, "approval-rules-group-allow", "Always allow", "Rules", "What Aiden may do without asking.", &["allow rule", "whitelist", "stop asking me", "commands"]).or("approval-rules-section"),
-    r(S::Approvals, "approval-rules-group-ask", "Always ask", "Rules", "What Aiden asks about every time.", &["ask rule", "confirm"]).or("approval-rules-section"),
-    r(S::Approvals, "approval-rules-group-block", "Blocked", "Rules", "What Aiden may never do, in every mode.", &["block rule", "deny", "forbid", "never"]).or("approval-rules-section"),
-    r(S::Approvals, "approval-rules-trust-hooks", "Hooks that decide", "Also decides what runs", "Commands you approved that can allow, ask or block before a tool runs.", &["pretooluse"]).or("approval-rules-section"),
-    r(S::Approvals, "approval-rules-trust-folders", "Approved folders for paired devices", "Also decides what runs", "Folders paired phones and Macs may start work in.", &["workspace access"]).or("approval-rules-section"),
-    r(S::Approvals, "approval-rules-trust-devices", "Paired devices", "Also decides what runs", "Phones and Macs that can answer approvals from afar.", &["remote", "phone"]).or("approval-rules-section"),
-    r(S::Approvals, "approvals-model-field", "Approval model", "Advanced", "The model Auto asks before an action runs.", &["auto", "reviewer model"]),
-    r(S::Approvals, "approvals-child-chats-field", "Chats can start other chats", "Advanced", "A chat can hand parts of a task to new chats in its workspace and follow them.", &["child chats", "started chats", "delegate"]),
+    r(S::Approvals, "approval-rules-group-allow", "Always allow", "Rules", "What Aiden may do without asking.", &["allow rule", "whitelist", "stop asking me", "commands"]).under(APPROVALS_RULES).or("approval-rules-section"),
+    r(S::Approvals, "approval-rules-group-ask", "Always ask", "Rules", "What Aiden asks about every time.", &["ask rule", "confirm"]).under(APPROVALS_RULES).or("approval-rules-section"),
+    r(S::Approvals, "approval-rules-group-block", "Blocked", "Rules", "What Aiden may never do, in every mode.", &["block rule", "deny", "forbid", "never"]).under(APPROVALS_RULES).or("approval-rules-section"),
+    r(S::Approvals, "approval-rules-trust-hooks", "Hooks that decide", "Also decides what runs", "Commands you approved that can allow, ask or block before a tool runs.", &["pretooluse"]).under(APPROVALS_TRUST).or("approval-rules-section"),
+    r(S::Approvals, "approval-rules-trust-folders", "Approved folders for paired devices", "Also decides what runs", "Folders paired phones and Macs may start work in.", &["workspace access"]).under(APPROVALS_TRUST).or("approval-rules-section"),
+    r(S::Approvals, "approval-rules-trust-devices", "Paired devices", "Also decides what runs", "Phones and Macs that can answer approvals from afar.", &["remote", "phone"]).under(APPROVALS_TRUST).or("approval-rules-section"),
+    r(S::Approvals, "approvals-model-field", "Approval model", "Advanced", "The model Auto asks before an action runs.", &["auto", "reviewer model"]).under(APPROVALS_ADVANCED),
+    r(S::Approvals, "approvals-child-chats-field", "Chats can start other chats", "Advanced", "A chat can hand parts of a task to new chats in its workspace and follow them.", &["child chats", "started chats", "delegate"]).under(APPROVALS_ADVANCED),
     r(S::AppControls, "app-controls-policy-row", "Agent app actions", "Controls in chat", "What Aiden may change in the app when you ask it in a chat.", &["change settings from chat", "safe controls"]),
     r(S::AppControls, "app-controls-remote-row", "Paired-device chat controls", "Controls in chat", "Let paired devices use app controls in chats.", &["phone", "remote"]),
     // Scheduled tasks
@@ -198,24 +210,24 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Voice, "voice-provider-field", "Where should your voice be processed?", "Use your voice", "Transcribe on this computer or with a connected provider.", &["microphone", "transcription", "on-device", "whisper", "speech to text"]),
     r(S::Voice, "voice-language-field", "Language", "Use your voice", "The language you speak.", &["microphone", "translate"]),
     r(S::Voice, "local-models-field", "Models", "On-device engine", "Download, remove, and choose your on-device transcription model.", &["whisper", "parakeet", "speech to text", "download"]).or("voice-provider-field"),
-    r(S::Voice, "local-preload-field", "Load in advance", "On-device engine", "Load the model when Aiden starts, so the first dictation starts instantly.", &["preload", "startup"]).or("voice-provider-field"),
-    r(S::Voice, "local-idle-unload-field", "Free memory when idle", "On-device engine", "Unload the model after a while without dictation.", &["unload", "ram"]).or("voice-provider-field"),
-    r(S::Voice, "local-trim-silence-field", "Trim silence", "On-device engine", "Skip silence and split long recordings so every model can transcribe them.", &["quiet", "vad"]).or("voice-provider-field"),
+    r(S::Voice, "local-preload-field", "Load in advance", "On-device engine", "Load the model when Aiden starts, so the first dictation starts instantly.", &["preload", "startup"]).under(VOICE_ENGINE_FOLD).or("voice-provider-field"),
+    r(S::Voice, "local-idle-unload-field", "Free memory when idle", "On-device engine", "Unload the model after a while without dictation.", &["unload", "ram"]).under(VOICE_ENGINE_FOLD).or("voice-provider-field"),
+    r(S::Voice, "local-trim-silence-field", "Trim silence", "On-device engine", "Skip silence and split long recordings so every model can transcribe them.", &["quiet", "vad"]).under(VOICE_ENGINE_FOLD).or("voice-provider-field"),
     r(S::Voice, "dictation-hotkey-field", "Dictation hotkey", "Dictation shortcut", "The shortcut that starts dictation from any app.", &["global shortcut", "keyboard"]),
     r(S::Voice, "accessibility-field", "Accessibility access", "Dictation shortcut", "Lets Aiden paste dictated text into the focused text field.", &["permission", "paste"]).only(Platform::MacOs),
     r(S::Voice, "shortcut-behavior-field", "Shortcut behavior", "Dictation shortcut", "Press to start and stop, or hold to talk.", &["push to talk", "hold", "toggle"]),
-    r(S::Voice, "silence-stop", "Stop after silence", "Dictation shortcut", "End a dictation when you stop talking.", &["automatic", "quiet"]),
+    r(S::Voice, "silence-stop", "Stop after silence", "Dictation shortcut", "End a dictation when you stop talking.", &["automatic", "quiet"]).under(VOICE_CAPTURE_FOLD),
     r(S::Voice, "cleanup", "Clean up transcript", "Dictation", "Fix punctuation and filler words after dictation.", &["polish", "um", "grammar"]),
-    r(S::Voice, "sounds", "Play sounds", "Dictation", "Play a sound when dictation starts and stops.", &["audio cue", "chime", "mute"]),
+    r(S::Voice, "sounds", "Play sounds", "Dictation", "Play a sound when dictation starts and stops.", &["audio cue", "chime", "mute"]).under(VOICE_CAPTURE_FOLD),
     r(S::Voice, "dictation-vocabulary", "Custom words", "Vocabulary", "Names and terms dictation should listen for.", &["dictionary", "spelling"]).under(VOICE_VOCABULARY_FOLD),
     r(S::Voice, "dictation-dictionary", "Replacements", "Vocabulary", "Rewrites words dictation gets wrong in every transcript.", &["dictionary", "autocorrect", "spelling"]).under(VOICE_VOCABULARY_FOLD),
     r(S::Voice, "history-retention-field", "Keep dictations", "Dictation history", "How long dictations stay on this device.", &["retention", "delete", "privacy"]),
     r(S::Voice, "history-audio-field", "Keep recordings", "Dictation history", "Keep the audio of dictations so you can retry them.", &["audio", "retention", "privacy"]),
     r(S::Voice, "history-open-field", "Dictation history", "Dictation history", "Copy, retry, play, star or delete recent dictations.", &["transcripts", "recent"]),
     r(S::Tts, "tts-field-enabled", "Read aloud", "Text to Speech", "Hear the latest response when you press the speaker.", &["speech", "listen", "tts"]),
-    r(S::Tts, "tts-field-credential-source", "Google API key", "Text to Speech", "Reuse your saved Google key, or save one used only for speech.", &["gemini", "credentials"]),
-    r(S::Tts, "tts-field-model", "Speech model", "Text to Speech", "Flash is quality-oriented; Flash-Lite is the lower-cost alternative.", &["gemini", "read aloud"]),
-    r(S::Tts, "tts-field-voice", "Voice", "Text to Speech", "The Gemini voice that reads replies.", &["read aloud", "speaker", "preview sample"]),
+    r(S::Tts, "tts-field-credential-source", "Google API key", "Text to Speech", "Reuse your saved Google key, or save one used only for speech.", &["gemini", "credentials"]).under(TTS_OPTIONS_FOLD),
+    r(S::Tts, "tts-field-model", "Speech model", "Text to Speech", "Flash is quality-oriented; Flash-Lite is the lower-cost alternative.", &["gemini", "read aloud"]).under(TTS_OPTIONS_FOLD),
+    r(S::Tts, "tts-field-voice", "Voice", "Text to Speech", "The Gemini voice that reads replies.", &["read aloud", "speaker", "preview sample"]).under(TTS_OPTIONS_FOLD),
     r(S::Tts, "tts-field-delivery-style", "Delivery style", "Text to Speech", "A short preset applied as the speech style instruction.", &["read aloud", "tone"]).under(TTS_DELIVERY_FOLD),
     r(S::Tts, "tts-field-delivery-note", "Optional delivery note", "Text to Speech", "Your own instruction for how speech is delivered.", &["read aloud", "tone", "style"]).under(TTS_DELIVERY_FOLD),
     r(S::Tts, "tts-field-inline-code", "Read inline code", "Text to Speech", "Speak short inline names, commands, and flags literally.", &["read aloud"]).under(TTS_DELIVERY_FOLD),
@@ -223,15 +235,15 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Tts, "tts-field-audio-retention", "Audio retention", "Text to Speech", "Generated speech is kept in a bounded session cache.", &["clear generated audio", "delete", "privacy"]),
     r(S::GeminiLive, "aiden-live-enabled-row", "Aiden Live", "Aiden Live", "Turns voice and on-screen actions on or off.", &["voice assistant", "real-time", "beta"]),
     r(S::GeminiLive, "aiden-live-button-row", "Show Live in the send button", "Aiden Live", "When the message box is empty, the send button starts Live.", &["composer", "orb"]),
-    r(S::GeminiLive, "aiden-live-model-row", "Google Live model", "Aiden Live", "The model Live talks with.", &["gemini", "provider"]),
-    r(S::GeminiLive, "aiden-live-microphone-row", "Microphone", "Aiden Live", "Used only while a Live session is open.", &["permission", "microphone not working", "audio"]),
-    r(S::GeminiLive, "aiden-live-screen-accessibility-row", "Screen and Accessibility", "Aiden Live", "What lets Live see and act on your screen.", &["permission", "computer use", "screen recording"]).or("aiden-live-microphone-row"),
+    r(S::GeminiLive, "aiden-live-model-row", "Google Live model", "Aiden Live", "The model Live talks with.", &["gemini", "provider"]).under(LIVE_READINESS_FOLD),
+    r(S::GeminiLive, "aiden-live-microphone-row", "Microphone", "Aiden Live", "Used only while a Live session is open.", &["permission", "microphone not working", "audio"]).under(LIVE_READINESS_FOLD),
+    r(S::GeminiLive, "aiden-live-screen-accessibility-row", "Screen and Accessibility", "Aiden Live", "What lets Live see and act on your screen.", &["permission", "computer use", "screen recording"]).under(LIVE_READINESS_FOLD).or("aiden-live-microphone-row"),
     r(S::GeminiLive, "live-audio-input-row", "Input device", "Audio", "The microphone Live listens to.", &["microphone", "headset"]).under(LIVE_AUDIO_FOLD),
     r(S::GeminiLive, "live-audio-output-row", "Output device", "Audio", "Where Live's voice plays.", &["speaker", "headphones", "sound"]).under(LIVE_AUDIO_FOLD),
     r(S::GeminiLive, "live-audio-check-row", "Check audio", "Audio", "Test the speaker and look for new devices.", &["test speaker", "refresh devices", "sound"]).under(LIVE_AUDIO_FOLD),
-    r(S::GeminiLive, "live-voice-row", "Voice", "Voice and look", "How Live sounds.", &["speaker", "accent"]),
-    r(S::GeminiLive, "live-speed-row", "Speaking speed", "Voice and look", "How fast Live talks.", &["faster", "slower", "rate"]),
-    r(S::GeminiLive, "live-colors-row", "Ribbon colours", "Voice and look", "The colours of the moving ribbon while Live runs.", &["colors", "theme"]),
+    r(S::GeminiLive, "live-voice-row", "Voice", "Voice and look", "How Live sounds.", &["speaker", "accent"]).under(LIVE_LOOK_FOLD),
+    r(S::GeminiLive, "live-speed-row", "Speaking speed", "Voice and look", "How fast Live talks.", &["faster", "slower", "rate"]).under(LIVE_LOOK_FOLD),
+    r(S::GeminiLive, "live-colors-row", "Ribbon colours", "Voice and look", "The colours of the moving ribbon while Live runs.", &["colors", "theme"]).under(LIVE_LOOK_FOLD),
     r(S::GeminiLive, "live-chat-access-row", "Let Live use the open chat", "Access", "Live can read and write in the chat you have open.", &["context", "privacy"]),
     r(S::GeminiLive, "live-voice-approval-row", "Answer approvals by voice", "Access", "Say a phrase to allow or deny what Aiden asks.", &["allow", "deny", "phrases"]),
     r(S::GeminiLive, "aiden-live-app-control-row", "Let Live move through Aiden", "Access", "Live can open chats, pages and settings for you.", &["navigate", "app control"]),
@@ -239,10 +251,10 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::GeminiLive, "aiden-live-shortcut-row", "Global shortcut", "Access", "The Aiden shortcut starts Live or shows its controls.", &["hotkey", "keyboard"]),
     // Connections
     r(S::RemoteAccess, "remote-step-1", "Connect your phone", "Set up", "Choose where you'll use Aiden, then connect a device.", &["pair", "iphone", "android", "qr code", "aiden on the go", "tailscale", "local network"]).or("remote-add-device-row"),
-    r(S::RemoteAccess, "remote-enable-row", "Enable Aiden Remote Access", "This computer", "Let paired devices use Aiden on this computer.", &["phone", "turn off", "aiden on the go"]).under(REMOTE_COMPUTER),
+    r(S::RemoteAccess, "remote-enable-row", "Enable Aiden Remote Access", "This computer", "Let paired devices use Aiden on this computer.", &["phone", "turn off", "aiden on the go"]),
     r(S::RemoteAccess, "remote-accept-requests-row", "Accept connection requests", "This computer", "Let nearby devices ask to pair with this computer.", &["pairing", "phone"]).under(REMOTE_COMPUTER),
     r(S::RemoteAccess, "remote-computer-name-row", "Computer name", "This computer", "The name paired devices see.", &["rename", "display name"]).under(REMOTE_COMPUTER),
-    r(S::RemoteAccess, "remote-connection-mode-row", "Connection method", "Connection", "Choose local Wi-Fi, Tailscale, or both.", &["local network", "away from home"]).under(REMOTE_CONNECTION),
+    r(S::RemoteAccess, "remote-connection-mode-row", "Connection method", "Connection", "Choose local Wi-Fi, Tailscale, or both.", &["local network", "away from home"]),
     r(S::RemoteAccess, "remote-technical-details-row", "Technical details", "Connection", "The private API port and address.", &["port", "ip address", "url"]).under(REMOTE_CONNECTION),
     r(S::RemoteAccess, "remote-approved-folders-row", "Approved folders", "Workspace access", "The only folders paired devices can explore.", &["add folder", "roots", "phone"]).under(REMOTE_WORKSPACE),
     r(S::PeerHosts, "peer-add-computer-field", "Add a computer", "Control other devices", "Pair another computer you control from here.", &["add device", "pairing", "mac", "remote"]),

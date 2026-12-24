@@ -87,3 +87,65 @@ fn bots_tab_shows_messaging_related_links_and_inline_save_banner_with_retry() {
     assert!(h.by_key("settings-save-banner-bots").is_none());
     assert_eq!(h.state().settings_saves.last(), Some(&json!({ "botBubblesEnabled": false })));
 }
+
+/// rust-only: Bot messaging starts on, saves botMessaging, and rolls back on failure
+#[test]
+fn bot_messaging_starts_on_saves_bot_messaging_and_rolls_back_on_failure() {
+    let checked = |h: &Harness<FakeSettingsHost>| {
+        let node = h.by_role("switch", "Bot messaging").expect("Bot messaging");
+        states(h, node.key()).iter().any(|s| s == "checked")
+    };
+    let mut h = mount(Object::new(), true);
+    assert!(checked(&h));
+    let toggle = h.by_role("switch", "Bot messaging").expect("Bot messaging");
+    assert!(h.click(toggle.key()));
+    h.settle();
+    assert_eq!(h.state().settings_saves, [json!({ "botMessaging": false })]);
+    assert!(!checked(&h));
+
+    let mut h = mount(Object::new(), true);
+    h.update(|s, _| s.fail_settings_save = true);
+    let toggle = h.by_role("switch", "Bot messaging").expect("Bot messaging");
+    assert!(h.click(toggle.key()));
+    h.settle();
+    assert_eq!(h.state().settings_save_attempts, [json!({ "botMessaging": false })]);
+    assert!(checked(&h), "a refused change goes back");
+}
+
+/// rust-only: Related settings shows live monthly Bot spending cap and active approval mode and links to both pages
+#[test]
+fn related_settings_shows_the_cap_and_approval_mode_and_links_to_both_pages() {
+    let mut saved = Object::new();
+    saved.insert("spendingLimits", json!({ "botMonthUsd": 25 }));
+    saved.insert("approvalMode", "ask".into());
+    let button = |h: &Harness<FakeSettingsHost>, starts: &str| {
+        h.all_by_role("button")
+            .into_iter()
+            .find(|n| n.name().is_some_and(|name| name.starts_with(starts)))
+            .unwrap_or_else(|| panic!("{starts}"))
+            .key()
+            .to_owned()
+    };
+    for (starts, says, opens) in
+        [("Bot spending limits", "$25 / mo", SettingsSection::Limits), ("Approvals", "Ask", SettingsSection::Approvals)]
+    {
+        let mut h = mount(saved.clone(), true);
+        assert!(has_text(&h, says), "{says}");
+        let link = button(&h, starts);
+        assert!(h.click(&link));
+        h.settle();
+        assert_eq!(h.state().settings_ui().section, opens, "{starts}");
+    }
+}
+
+/// rust-only: Bot spending limits is hidden when nothing costs money and no limit is set
+#[test]
+fn bot_spending_limits_is_hidden_when_nothing_costs_money_and_no_limit_is_set() {
+    let h = mount(Object::new(), true);
+    assert!(!has_text(&h, "Bot spending limits"));
+    assert!(has_text(&h, "Approvals"));
+    let mut saved = Object::new();
+    saved.insert("spendingLimits", json!({ "botMonthUsd": 10 }));
+    let h = mount(saved, true);
+    assert!(has_text(&h, "$10 / mo"));
+}

@@ -1352,6 +1352,7 @@ impl App {
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: Mutex::default(),
             titles: self.services.titles.get(),
+            quit: self.services.quit.clone(),
             stores: Arc::clone(&self.services.stores),
         };
         let start_params = ChatGenerationStartParams {

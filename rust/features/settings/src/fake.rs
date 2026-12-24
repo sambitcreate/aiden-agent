@@ -122,6 +122,8 @@ pub struct FakeSettingsHost {
     pub approval_rules_calls: Vec<String>,
     /// Recorded `ApprovalRuleAddInput` values.
     pub approval_rules_added: Vec<aiden_approvals::approval_rules::ApprovalRuleAddInput>,
+    /// The row the list gains once a rule is added.
+    pub approval_rules_added_row: Option<aiden_approvals::rules_page::ApprovalRuleRow>,
     /// Optional error returned by `approval_rules_add`.
     pub approval_rules_add_error: Option<String>,
     /// Providers for Context & Limits (`None` while loading).
@@ -146,6 +148,9 @@ pub struct FakeSettingsHost {
     pub peer_discovery: aiden_peer::types::PeerDiscoveryState,
     /// How often the paired computers were read again.
     pub peer_refreshes: usize,
+    /// What changing a paired computer answers, and what was asked.
+    pub peer_change: Result<(), String>,
+    pub peer_changes: Vec<String>,
     /// Settings → Hooks overview (`None` while loading).
     pub hooks_overview: Option<aiden_hooks::HooksOverview>,
     /// Settings → Hooks run logs per hook id (`None` value means still loading).
@@ -154,8 +159,21 @@ pub struct FakeSettingsHost {
     pub hooks_pause_error: Option<String>,
     /// Optional error returned by `hooks_save`.
     pub hooks_save_error: Option<String>,
+    /// Optional error returned by `hooks_set_enabled`.
+    pub hooks_enabled_error: Option<String>,
+    /// Optional error returned by `hooks_approve_digest`, the two proposal answers and `hooks_delete`.
+    pub hooks_decision_error: Option<String>,
+    /// Why `hooks_overview` has nothing.
+    pub hooks_overview_error: Option<String>,
+    /// Optional error returned by `hooks_run_log`.
+    pub hooks_run_log_error: Option<String>,
     /// Optional result returned by `hooks_test`.
     pub hooks_test_result: Option<aiden_hooks::HookTestResult>,
+    /// Optional error returned by `hooks_test`.
+    pub hooks_test_error: Option<String>,
+    /// Keeps `hooks_test` running; the test finishes the slot it finds in `hooks_test_held`.
+    pub hooks_test_hold: bool,
+    pub hooks_test_held: Vec<crate::hooks::HookTestSlot>,
     /// Recorded hooks calls (`"paused true"`, `"enabled id false"`, `"approve id digest"`, etc.).
     pub hooks_calls: Vec<String>,
     /// Recorded `SaveHookInput` payloads.
@@ -289,6 +307,7 @@ impl FakeSettingsHost {
             approval_rules_computer_use: None,
             approval_rules_calls: Vec::new(),
             approval_rules_added: Vec::new(),
+            approval_rules_added_row: None,
             approval_rules_add_error: None,
             limits_providers: Some(Vec::new()),
             limits_settings_error: false,
@@ -302,11 +321,20 @@ impl FakeSettingsHost {
             peer_statuses: Vec::new(),
             peer_discovery: aiden_peer::types::PeerDiscoveryState::default(),
             peer_refreshes: 0,
+            peer_change: Ok(()),
+            peer_changes: Vec::new(),
             hooks_overview: None,
             hooks_run_logs: std::collections::BTreeMap::new(),
             hooks_pause_error: None,
             hooks_save_error: None,
+            hooks_enabled_error: None,
+            hooks_decision_error: None,
+            hooks_overview_error: None,
+            hooks_run_log_error: None,
             hooks_test_result: None,
+            hooks_test_error: None,
+            hooks_test_hold: false,
+            hooks_test_held: Vec::new(),
             hooks_calls: Vec::new(),
             hooks_saved: Vec::new(),
             computer_use_status: None,
@@ -454,6 +482,13 @@ impl AppFeedback for FakeSettingsHost {
 }
 
 impl AppOverlays for FakeSettingsHost {}
+
+impl FakeSettingsHost {
+    fn change_peer(&mut self, change: String) -> Result<(), String> {
+        self.peer_changes.push(change);
+        self.peer_change.clone()
+    }
+}
 
 impl SettingsHost for FakeSettingsHost {
     fn settings_ui(&self) -> &SettingsUi {
@@ -618,6 +653,24 @@ impl SettingsHost for FakeSettingsHost {
     }
     fn peer_hosts_refresh(&mut self) {
         self.peer_refreshes += 1;
+    }
+    fn peer_host_set_enabled(&mut self, host_id: &str, enabled: bool) -> Result<(), String> {
+        self.change_peer(format!("enabled {host_id} {enabled}"))
+    }
+    fn peer_host_reconnect(&mut self, host_id: &str) -> Result<(), String> {
+        self.change_peer(format!("reconnect {host_id}"))
+    }
+    fn peer_host_rename(&mut self, host_id: &str, name: &str) -> Result<(), String> {
+        self.change_peer(format!("rename {host_id} {name}"))
+    }
+    fn peer_host_remove(&mut self, host_id: &str) -> Result<(), String> {
+        self.change_peer(format!("remove {host_id}"))
+    }
+    fn peer_host_remove_route(&mut self, host_id: &str, route_id: &str) -> Result<(), String> {
+        self.change_peer(format!("remove route {host_id} {route_id}"))
+    }
+    fn peer_host_restore_routes(&mut self, host_id: &str) -> Result<(), String> {
+        self.change_peer(format!("restore routes {host_id}"))
     }
 
     fn usable_model(&self) -> Option<bool> {
@@ -787,6 +840,9 @@ impl SettingsHost for FakeSettingsHost {
             return Err(err.clone());
         }
         self.approval_rules_added.push(input);
+        if let Some(row) = self.approval_rules_added_row.take() {
+            self.approval_rules_rows.get_or_insert_default().push(row);
+        }
         Ok(())
     }
 
@@ -850,10 +906,17 @@ impl SettingsHost for FakeSettingsHost {
         self.hooks_overview.clone()
     }
 
-    fn hooks_run_log(&self, hook_id: &str) -> Option<Vec<aiden_hooks::HookRunRecord>> {
+    fn hooks_overview_error(&self) -> Option<String> {
+        self.hooks_overview_error.clone()
+    }
+
+    fn hooks_run_log(&self, hook_id: &str) -> Option<Result<Vec<aiden_hooks::HookRunRecord>, String>> {
+        if let Some(error) = &self.hooks_run_log_error {
+            return Some(Err(error.clone()));
+        }
         match self.hooks_run_logs.get(hook_id) {
-            Some(entry) => entry.clone(),
-            None => Some(Vec::new()),
+            Some(entry) => entry.clone().map(Ok),
+            None => Some(Ok(Vec::new())),
         }
     }
 
@@ -870,6 +933,9 @@ impl SettingsHost for FakeSettingsHost {
 
     fn hooks_set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         self.hooks_calls.push(format!("enabled {id} {enabled}"));
+        if let Some(err) = &self.hooks_enabled_error {
+            return Err(err.clone());
+        }
         if let Some(ov) = &mut self.hooks_overview
             && let Some(h) = ov.hooks.iter_mut().find(|h| h.id == id)
         {
@@ -880,6 +946,9 @@ impl SettingsHost for FakeSettingsHost {
 
     fn hooks_approve_digest(&mut self, id: &str, digest: &str) -> Result<(), String> {
         self.hooks_calls.push(format!("approve {id} {digest}"));
+        if let Some(err) = &self.hooks_decision_error {
+            return Err(err.clone());
+        }
         if let Some(ov) = &mut self.hooks_overview
             && let Some(h) = ov.hooks.iter_mut().find(|h| h.id == id)
         {
@@ -890,6 +959,9 @@ impl SettingsHost for FakeSettingsHost {
 
     fn hooks_approve_proposal(&mut self, id: &str) -> Result<(), String> {
         self.hooks_calls.push(format!("approve-proposal {id}"));
+        if let Some(err) = &self.hooks_decision_error {
+            return Err(err.clone());
+        }
         if let Some(ov) = &mut self.hooks_overview {
             ov.proposals.retain(|p| p.id != id);
         }
@@ -898,24 +970,36 @@ impl SettingsHost for FakeSettingsHost {
 
     fn hooks_reject_proposal(&mut self, id: &str) -> Result<(), String> {
         self.hooks_calls.push(format!("reject-proposal {id}"));
+        if let Some(err) = &self.hooks_decision_error {
+            return Err(err.clone());
+        }
         if let Some(ov) = &mut self.hooks_overview {
             ov.proposals.retain(|p| p.id != id);
         }
         Ok(())
     }
 
-    fn hooks_save(&mut self, input: crate::hooks::SaveHookInput) -> Result<(), String> {
+    fn hooks_save(&mut self, input: crate::hooks::SaveHookInput) -> Result<Option<String>, String> {
         self.hooks_calls.push(format!("save {}", input.event.as_str()));
         if let Some(err) = &self.hooks_save_error {
             return Err(err.clone());
         }
+        let name = input.name.clone().unwrap_or_else(|| input.command.clone());
         self.hooks_saved.push(input);
-        Ok(())
+        Ok(Some(name))
     }
 
-    fn hooks_test(&mut self, id: &str, digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
+    fn hooks_test(&mut self, id: &str, digest: &str, result: crate::hooks::HookTestSlot) {
         self.hooks_calls.push(format!("test {id} {digest}"));
-        Ok(self.hooks_test_result.clone().unwrap_or(aiden_hooks::HookTestResult {
+        if self.hooks_test_hold {
+            self.hooks_test_held.push(result);
+            return;
+        }
+        if let Some(error) = &self.hooks_test_error {
+            result.finish(Err(error.clone()));
+            return;
+        }
+        result.finish(Ok(self.hooks_test_result.clone().unwrap_or(aiden_hooks::HookTestResult {
             hook_id: Some(id.to_owned()),
             matched: true,
             payload: aiden_hooks::types::HookPayload::new(aiden_hooks::HookEvent::PreToolUse, "settings-test", "/"),
@@ -926,11 +1010,14 @@ impl SettingsHost for FakeSettingsHost {
             stderr: String::new(),
             result: aiden_hooks::HookHandlerResult::default(),
             outcome: aiden_hooks::types::HookOutcome::default(),
-        }))
+        })));
     }
 
     fn hooks_delete(&mut self, id: &str) -> Result<(), String> {
         self.hooks_calls.push(format!("delete {id}"));
+        if let Some(err) = &self.hooks_decision_error {
+            return Err(err.clone());
+        }
         if let Some(ov) = &mut self.hooks_overview {
             ov.hooks.retain(|h| h.id != id);
         }

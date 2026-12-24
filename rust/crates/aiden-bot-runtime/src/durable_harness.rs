@@ -47,7 +47,7 @@ pub const INBOX_DOC_KEY: &str = "pi.inbox";
 /// Saved on a call's task right before its tool runs: an unsafe call that has it never runs again.
 pub(crate) const TOOL_STARTED_MEMO: &str = "pi.tool-started";
 /// The result of an unsafe call that may have had its effect when its process stopped.
-pub(crate) const TOOL_INTERRUPTED: &str = "The tool call was interrupted before it finished.";
+pub const TOOL_INTERRUPTED: &str = "The tool call was interrupted before it finished.";
 
 /// Errors returned by the durable harness.
 #[derive(Debug, Clone, thiserror::Error)]

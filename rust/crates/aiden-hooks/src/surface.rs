@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::aliases::{claude_tool_input, claude_tool_name};
 use crate::config::hook_scopes_for;
+use crate::service::HookService;
 use crate::types::{
     HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookScope, fence_as_data,
 };
@@ -119,6 +120,32 @@ pub fn bot_surface_hooks(
         dispatcher,
         report,
     )
+}
+
+/// Runs the hooks a person set for a Bot's routines (`RoutineRun`, `RoutineFailed`) in the Bot's
+/// folder (`observeRoutineHooks`, scheduled-bot-routines.ts:214). The caller never waits for them.
+pub fn observe_bot_routine_hooks(
+    service: &HookService,
+    event: &str,
+    bot_folder: &str,
+    fields: &Value,
+    report: impl Fn(&str, Vec<String>) + Send + Sync + 'static,
+) {
+    let (Some(event), Value::Object(fields)) = (HookEvent::parse(event), fields) else { return };
+    let text = |key: &str| fields.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let bot_id = text("bot_id");
+    let mut payload = HookPayload::new(event, bot_id.clone(), bot_folder);
+    payload.extra = fields.clone().into_iter().collect();
+    let key = format!("{}:{}:{}", event.as_str(), text("routine_id"), text("run_id"));
+    let dispatcher: Arc<dyn HookDispatcher> = Arc::new(service.dispatcher().clone());
+    let reported = bot_id.clone();
+    let report: HookLinesReporter = Arc::new(move |lines| report(&reported, lines));
+    bot_surface_hooks(&bot_id, bot_folder, Arc::new(move || Arc::clone(&dispatcher)), Some(report)).observe(
+        event,
+        payload,
+        Some(key),
+        None,
+    );
 }
 
 struct UnavailableBotDispatcher {

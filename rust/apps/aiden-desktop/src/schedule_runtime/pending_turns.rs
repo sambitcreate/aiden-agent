@@ -8,7 +8,7 @@ use crate::app::App;
 /// A scheduled turn in flight, by the chat it runs in.
 pub(super) struct PendingTurn {
     pub(super) task_id: String,
-    stream_id: String,
+    pub(super) stream_id: String,
     finished: oneshot::Sender<TurnFinish>,
 }
 
@@ -22,6 +22,12 @@ impl ScheduleRuntime {
         finished: oneshot::Sender<TurnFinish>,
     ) {
         self.pending.insert(chat_id.to_owned(), PendingTurn { task_id, stream_id, finished });
+    }
+
+    /// The chat and stream of each turn `task_id`'s runs wait for.
+    pub(super) fn turns_of(&self, task_id: &str) -> Vec<(String, String)> {
+        let of_task = self.pending.iter().filter(|(_, pending)| pending.task_id == task_id);
+        of_task.map(|(chat, pending)| (chat.clone(), pending.stream_id.clone())).collect()
     }
 }
 
