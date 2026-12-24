@@ -1149,6 +1149,8 @@ pub struct TranscriptChrome {
     pub toolbar: Option<El>,
     /// The composer dock (and anything docked above it).
     pub footer: Option<El>,
+    /// Above the first message and scrolled with it: a remote chat's "Load older messages".
+    pub lead: Option<El>,
 }
 
 /// The toolbar layer's key.
@@ -1275,6 +1277,9 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                 .child(crate::chat_find_bar::painted(find.as_ref(), empty)),
         );
     } else {
+        if let Some(lead) = chrome.lead {
+            stack = stack.child(lead);
+        }
         stack = stack.child(rows);
     }
     for card in background_subagent_cards(host, &plan, &theme) {

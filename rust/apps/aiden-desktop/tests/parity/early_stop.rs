@@ -69,7 +69,7 @@ fn draft(app: &AppHarness) -> &str {
 #[test]
 fn early_stop_takes_the_prompt_out_of_the_chat_and_back_into_the_composer() {
     let mut app = launched();
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     app.send("Explain quantum tunneling");
     let chat = running(&mut app);
     assert_eq!(draft(&app), "");
@@ -93,7 +93,7 @@ fn early_stop_takes_the_prompt_out_of_the_chat_and_back_into_the_composer() {
 #[test]
 fn stop_after_a_committed_steer_takes_nothing_back() {
     let mut app = launched();
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     app.send("Original prompt");
     let chat = running(&mut app);
     app.fill(COMPOSER_INPUT_KEY, "Focus on performance");
@@ -116,7 +116,7 @@ fn stop_after_a_committed_steer_takes_nothing_back() {
 #[test]
 fn typing_before_stop_or_before_the_reply_settles_keeps_the_prompt_in_the_chat() {
     let mut app = launched();
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     app.send("First question");
     let chat = running(&mut app);
     app.fill(COMPOSER_INPUT_KEY, "Already typing next draft");
@@ -204,7 +204,7 @@ fn skill(app: &mut AppHarness) -> SelectedSkillInvocation {
 #[test]
 fn an_image_and_a_grabbed_element_come_back_with_their_prompt() {
     let mut app = launched();
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     let image = attachment("shot", "shot.png", AttachmentKind::Image, PNG);
     app.h.update(|s, _| s.send_message_with_grabbed("Look at this", vec![image], None, &[grabbed()]).expect("sent"));
     app.pump();
@@ -225,7 +225,7 @@ fn an_image_and_a_grabbed_element_come_back_with_their_prompt() {
 #[test]
 fn a_skill_chip_and_a_voice_source_come_back_with_their_prompt() {
     let mut app = launched();
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     let chosen = skill(&mut app);
     let sent = chosen.clone();
     app.h.update(|s, _| s.send_message_with_skill("Use it here", Vec::new(), Some(sent)).expect("sent"));
@@ -260,7 +260,7 @@ fn a_skill_chip_and_a_voice_source_come_back_with_their_prompt() {
 #[test]
 fn design_context_goal_objectives_and_left_chats_keep_their_prompt() {
     let mut app = launched();
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     let comments = attachment("comments", "Design comments.txt", AttachmentKind::Text, "1. Calmer");
     app.h.update(|s, _| s.send_message_with("Apply these", vec![comments]).expect("sent"));
     app.pump();
@@ -300,9 +300,10 @@ fn a_failed_start_shows_its_error_under_an_early_stop() {
         s.providers.selection.provider_id = "removed-provider".to_owned();
         s.send_message("Explain quantum tunneling").expect("sent");
         s.stop();
+        // Asked here: the frame that ends this update may already read the failure.
+        assert!(s.turns.live.contains_key(&s.composer_chat_id()), "the failure was read before the Stop");
     });
     let chat = app.state().composer_chat_id();
-    assert!(app.state().turns.live.contains_key(&chat), "the failure was read before the Stop");
     settled(&mut app, &chat);
 
     let error = app.state().turns.turn_errors.get(&chat).cloned();
@@ -317,7 +318,7 @@ fn a_failed_start_shows_its_error_under_an_early_stop() {
 #[test]
 fn a_delivered_queued_follow_up_comes_back_too() {
     let mut app = launched();
-    app.provider.hold_completions();
+    app.provider.hold_completions_silently();
     app.send("First");
     let chat = running(&mut app);
     app.fill(COMPOSER_INPUT_KEY, "Queued next");

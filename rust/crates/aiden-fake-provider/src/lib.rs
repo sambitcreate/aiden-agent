@@ -148,6 +148,8 @@ struct ScenarioSlot {
 struct Inner {
     requests: Vec<CapturedRequest>,
     holding: bool,
+    /// Held completions wait before their first chunk instead of after it.
+    silent: bool,
     release_generation: u64,
     streamed: Vec<StreamedReply>,
     tool_free: Vec<ToolFreeAnswer>,
@@ -280,10 +282,19 @@ impl FakeProvider {
         self.shared.lock().holding = true;
     }
 
+    /// [`FakeProvider::hold_completions`] with nothing sent: the model accepted the request and has
+    /// not answered yet, so the run has no output until the release.
+    pub fn hold_completions_silently(&self) {
+        let mut inner = self.shared.lock();
+        inner.holding = true;
+        inner.silent = true;
+    }
+
     /// `releaseCompletions`: finish every held completion and stop holding.
     pub fn release_completions(&self) {
         let mut inner = self.shared.lock();
         inner.holding = false;
+        inner.silent = false;
         inner.release_generation += 1;
         drop(inner);
         self.shared.changed.notify_all();
@@ -817,7 +828,15 @@ fn send_completion(
     reply: Reply,
 ) -> io::Result<()> {
     let holding = inner.holding.then_some(inner.release_generation);
+    let silent = inner.silent;
     drop(inner);
+    let wait_for_release = || {
+        let Some(generation) = holding else { return };
+        let mut inner = shared.lock();
+        while inner.release_generation == generation && !inner.shutting_down {
+            inner = shared.wait(inner);
+        }
+    };
     let (delta, reason) = match &reply {
         Reply::Text(text) => (json!({ "role": "assistant", "content": text }), "stop"),
         Reply::Tool { id, name, arguments } => (
@@ -834,13 +853,14 @@ fn send_completion(
         ),
     };
     http::write_head(stream, 200, &sse_headers())?;
+    stream.flush()?;
+    if silent {
+        wait_for_release();
+    }
     stream.write_all(chunk(COMPLETION_ID, delta, None).as_bytes())?;
     stream.flush()?;
-    if let Some(generation) = holding {
-        let mut inner = shared.lock();
-        while inner.release_generation == generation && !inner.shutting_down {
-            inner = shared.wait(inner);
-        }
+    if !silent {
+        wait_for_release();
     }
     stream.write_all(chunk(COMPLETION_ID, json!({}), Some(reason)).as_bytes())?;
     stream.write_all(DONE.as_bytes())?;

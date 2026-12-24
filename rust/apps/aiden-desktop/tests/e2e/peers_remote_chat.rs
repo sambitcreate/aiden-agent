@@ -9,6 +9,8 @@
 //! the draft), and the host's model picker in the composer. No fakes in the app path; never the
 //! real network or Keychain.
 
+mod queue;
+
 use aiden_core::Clock as _;
 use aiden_core::SystemClock;
 use aiden_e2e::{AppHarness, Options};
@@ -18,7 +20,7 @@ use aiden_feature_settings::remote_access::{
     RemotePairingTransport,
 };
 
-fn launch(workspace: &str) -> AppHarness {
+pub(super) fn launch(workspace: &str) -> AppHarness {
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace(workspace)
@@ -33,7 +35,12 @@ fn launch(workspace: &str) -> AppHarness {
     app
 }
 
-fn wait_both(a: &mut AppHarness, b: &mut AppHarness, what: &str, pred: impl Fn(&AppHarness, &AppHarness) -> bool) {
+pub(super) fn wait_both(
+    a: &mut AppHarness,
+    b: &mut AppHarness,
+    what: &str,
+    pred: impl Fn(&AppHarness, &AppHarness) -> bool,
+) {
     for _ in 0..3000 {
         a.pump();
         b.pump();
@@ -49,13 +56,13 @@ fn buttons_named(app: &AppHarness, name: &str) -> Vec<aiden_e2e::Node> {
     app.all("button").into_iter().filter(|n| n.name() == Some(name)).collect()
 }
 
-fn remote_chat_id(app: &AppHarness) -> String {
+pub(super) fn remote_chat_id(app: &AppHarness) -> String {
     let route = app.state().route().path();
     route.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
 /// Pairs Mac A with Mac B and starts a two-prompt chat that runs on Mac B. Returns the host id.
-fn paired_chat(mac_a: &mut AppHarness, mac_b: &mut AppHarness) -> String {
+pub(super) fn paired_chat(mac_a: &mut AppHarness, mac_b: &mut AppHarness) -> String {
     let (endpoint, manual_code) = {
         let mut out = (String::new(), String::new());
         mac_b.h.update(|state, _| {
@@ -282,14 +289,70 @@ fn a_remote_chat_is_renamed_forked_edited_in_a_fork_and_deleted_on_its_host_from
         a.has_text("Answer 24") && a.state().peers.remote_ui.pane.as_ref().is_some_and(|p| p.transcript.has_older)
     });
     assert!(!mac_a.has_text("Plan the release from the laptop"), "the chat's first prompt is above the window");
-    assert_eq!(
-        buttons_named(&mac_a, "Edit in fork").len(),
-        buttons_named(&mac_a, "Fork from here").len(),
-        "every prompt in the window, the oldest included, offers Edit in fork"
-    );
-    assert!(!buttons_named(&mac_a, "Edit in fork").is_empty());
+    // Scrolled up to the oldest loaded prompt: it is the first of the window, not of the chat.
+    let oldest = mac_a
+        .state()
+        .peers
+        .remote_ui
+        .pane
+        .as_ref()
+        .and_then(|p| p.transcript.messages.iter().find(|m| m.role == aiden_protocol::ChatRole::User))
+        .map(|m| m.content.to_string())
+        .expect("a loaded prompt");
+    assert!(oldest.starts_with("Prompt "), "{oldest}");
+    scroll_up_to(&mut mac_a, &mut mac_b, &oldest);
+    assert!(mac_a.state().peers.remote_ui.pane.as_ref().is_some_and(|p| p.transcript.has_older));
+    assert!(offers_edit_in_fork(&mac_a, &oldest), "{oldest} is not the chat's first prompt");
+
+    // With every message loaded, the chat's first prompt is on screen and does not offer it.
+    for _ in 0..10 {
+        if mac_a.state().peers.remote_ui.pane.as_ref().is_some_and(|p| !p.transcript.has_older) {
+            break;
+        }
+        let loaded = mac_a.state().peers.remote_ui.pane.as_ref().map_or(0, |p| p.transcript.messages.len());
+        scroll_up_until(&mut mac_a, &mut mac_b, "Load older messages", |a| {
+            a.button("Load older messages").is_some_and(|button| a.hittable(&button))
+        });
+        mac_a.click_button("Load older messages");
+        wait_both(&mut mac_a, &mut mac_b, "older messages", |a, _| {
+            a.state().peers.remote_ui.pane.as_ref().is_some_and(|p| p.transcript.messages.len() > loaded)
+        });
+    }
+    scroll_up_to(&mut mac_a, &mut mac_b, "Plan the release from the laptop");
+    assert!(mac_a.button("Load older messages").is_none(), "nothing older is left");
+    assert!(!offers_edit_in_fork(&mac_a, "Plan the release from the laptop"), "the host refuses to fork before it");
+    scroll_up_to(&mut mac_a, &mut mac_b, "Prompt 0");
+    assert!(offers_edit_in_fork(&mac_a, "Prompt 0"));
     let fork_key = buttons_named(&mac_a, "Fork from here").remove(0).info.key.clone().expect("Fork from here key");
     assert!(!states_of(&mac_a, &fork_key).iter().any(|state| state == "disabled"), "a settled reply forks");
+}
+
+/// Scrolls the transcript up until `found` holds.
+fn scroll_up_until(a: &mut AppHarness, b: &mut AppHarness, what: &str, found: impl Fn(&AppHarness) -> bool) {
+    for _ in 0..200 {
+        a.pump();
+        b.pump();
+        if found(a) {
+            return;
+        }
+        a.h.wheel(aiden_feature_transcript::list::SCROLL_KEY, 200.0);
+    }
+    panic!("scrolled to the top without finding {what}\nMac A tree: {}", a.h.tree());
+}
+
+/// Scrolls up until the prompt `text` is drawn, clear of the top bar.
+fn scroll_up_to(a: &mut AppHarness, b: &mut AppHarness, text: &str) {
+    scroll_up_until(a, b, text, |a| {
+        a.all("text").iter().any(|n| n.name() == Some(text) && n.info.rect[1] > 80.0)
+            && buttons_named(a, "Fork from here").iter().any(|n| n.info.rect[1] > 80.0)
+    });
+}
+
+/// Whether the prompt `text` offers "Edit in fork" (its actions sit right below it).
+fn offers_edit_in_fork(app: &AppHarness, text: &str) -> bool {
+    let prompt = app.all("text").into_iter().find(|n| n.name() == Some(text)).expect("the prompt is drawn");
+    let bottom = prompt.info.rect[1] + prompt.info.rect[3];
+    buttons_named(app, "Edit in fork").iter().any(|n| (bottom - 1.0..bottom + 48.0).contains(&n.info.rect[1]))
 }
 
 /// A live button's AccessKit states, by key.

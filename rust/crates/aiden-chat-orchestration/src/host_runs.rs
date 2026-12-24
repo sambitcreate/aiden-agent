@@ -290,6 +290,13 @@ impl std::fmt::Debug for HostRunRegistry {
     }
 }
 
+/// `cancelledProjection`: a terminal event of a stopped run says so itself or in its timeline.
+fn is_cancelled(payload: &Object) -> bool {
+    payload.get("cancelled").and_then(Value::as_bool) == Some(true)
+        || payload.get("timeline").and_then(|timeline| timeline.get("status")).and_then(Value::as_str)
+            == Some("cancelled")
+}
+
 impl HostRunRegistry {
     /// A registry reading time from `now`.
     pub fn new(now: Arc<dyn Fn() -> f64 + Send + Sync>) -> Self {
@@ -392,9 +399,9 @@ impl HostRunRegistry {
             }
             outcome => {
                 let terminal = match outcome {
+                    "chat:done" | "chat:error" if is_cancelled(&payload) => Some(HostRunState::Cancelled),
                     "chat:done" => Some(HostRunState::Done),
                     "chat:error" => Some(HostRunState::Failed),
-                    "chat:cancelled" => Some(HostRunState::Cancelled),
                     _ => None,
                 };
                 let mut attention_changed = false;

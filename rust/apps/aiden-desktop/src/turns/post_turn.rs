@@ -12,16 +12,19 @@ use aiden_chat_orchestration::{
     DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS, DEFAULT_POST_TURN_SHUTDOWN_TIMEOUT_MS, PostTurnSettlementQueue,
     PostTurnSettlementQueueOptions, PostTurnSettlementTaskOptions,
 };
+use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
 use aiden_json::{Object, Value};
 use aiden_shell::host::LoadState;
 use aiden_subagents::supervisor::SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS;
 
 use crate::app::{App, AppEvent, Services, UiEvent};
 use crate::app_proposals::WindowTask;
-use crate::turns::extensions::{PendingHtmlVisual, PendingImage};
+use crate::turns::reply_visuals::TurnVisuals;
 
 /// Queue task label for staged display-image artifact cleanup after a reply persists.
 pub(crate) const DISPLAY_IMAGE_CLEANUP_LABEL: &str = "display-image-artifact-cleanup";
+/// Queue task label for committing a saved reply's staged HTML visuals.
+pub(crate) const HTML_ARTIFACT_COMMIT_LABEL: &str = "generative-ui-artifact-commit";
 
 /// Creates the desktop's [`PostTurnSettlementQueue`] with retry and abandonment logging matching
 /// `main/services/post-turn-settlement-queue.ts` (`#1165`).
@@ -43,9 +46,23 @@ pub(crate) fn new_queue() -> Arc<PostTurnSettlementQueue> {
     })
 }
 
-/// Publishes the terminal `chat:done` / `chat:error` / `chat:cancelled` event to `run_records`
-/// with a constant-size delta `settlement` payload when a turn persisted a chat update, then
-/// settles `run_records` and `progress_events`.
+/// The settlement of the reply a chat write just saved. It carries the message as the store holds
+/// it: its images are references to stored files, not the bytes the reply was written with.
+pub(super) fn saved_reply_settlement(
+    chat: &Object,
+    message_id: &str,
+    previous_summary_revision: Option<&str>,
+) -> aiden_chats::ChatTurnSettlement {
+    let saved = chat.get("messages").and_then(Value::as_array).and_then(|messages| {
+        let mut newest_first = messages.iter().rev().filter_map(Value::as_object);
+        newest_first.find(|message| message.get("id").and_then(Value::as_str) == Some(message_id))
+    });
+    aiden_chats::chat_turn_settlement_for_renderer(chat, saved, previous_summary_revision)
+}
+
+/// Publishes the terminal `chat:done` / `chat:error` event to `run_records` (`cancelled: true` on
+/// a stopped turn's) with a constant-size delta `settlement` payload when a turn persisted a chat
+/// update, then settles `run_records` and `progress_events`.
 pub(super) fn publish_terminal_run_event(
     services: &Services,
     chat_id: &str,
@@ -55,14 +72,11 @@ pub(super) fn publish_terminal_run_event(
     settlement: Option<&aiden_chats::ChatTurnSettlement>,
 ) {
     let Some(stream_id) = stream_id else { return };
-    let channel = if has_error {
-        "chat:error"
-    } else if cancelled {
-        "chat:cancelled"
-    } else {
-        "chat:done"
-    };
+    let channel = if has_error { "chat:error" } else { "chat:done" };
     let mut payload = Object::new();
+    if cancelled {
+        payload.insert("cancelled", true.into());
+    }
     if let Some(delta) = settlement {
         payload.insert("settlement", Value::Object(delta.to_object()));
     }
@@ -74,57 +88,13 @@ pub(super) fn publish_terminal_run_event(
 /// Enqueues non-critical post-turn side effects onto the per-chat FIFO
 /// [`Services::post_turn_settlement`] queue so turn settlement is not blocked by disk cleanup,
 /// HTML artifact commit, design-canvas placement, or subagent transcript flushing.
-///
-/// The window waits for the artifact tasks in [`image_recovery_state`], so a small task behind them
-/// wakes it once they settled, also when one was given up on.
-///
-/// [`image_recovery_state`]: super::recovery::image_recovery_state
-pub(super) fn enqueue_post_turn_side_effects(
-    app: &App,
-    chat_id: &str,
-    persisted_chat: &Object,
-    displayed_images: Vec<PendingImage>,
-    presented_html_visuals: Vec<PendingHtmlVisual>,
-) {
+pub(super) fn enqueue_post_turn_side_effects(app: &App, chat_id: &str, persisted_chat: &Object, visuals: TurnVisuals) {
     let queue = Arc::clone(&app.services.post_turn_settlement);
     let opts = PostTurnSettlementTaskOptions::default();
-
-    if !displayed_images.is_empty() {
-        let store = Arc::clone(&app.services.display_image_artifacts);
-        let cid = chat_id.to_owned();
-        let ids: Vec<String> = displayed_images.iter().map(|img| img.artifact.attachment.id.clone()).collect();
-        queue.enqueue_sync(
-            chat_id,
-            DISPLAY_IMAGE_CLEANUP_LABEL,
-            move || store.remove(&cid, &ids).map_err(|error| error.to_string()),
-            opts,
-        );
-        let wake = app.services.wake.clone();
-        queue.enqueue_sync(
-            chat_id,
-            "wake-window",
-            move || {
-                wake.wake();
-                Ok(())
-            },
-            opts,
-        );
-    }
-
-    if !presented_html_visuals.is_empty() {
-        let store = Arc::clone(app.services.extensions.generative_ui_artifacts());
-        let cid = chat_id.to_owned();
-        let media_ids: Vec<String> = presented_html_visuals.iter().map(|item| item.artifact.media_id.clone()).collect();
-        queue.enqueue_sync(
-            chat_id,
-            "generative-ui-artifact-commit",
-            move || {
-                let refs: Vec<&str> = media_ids.iter().map(String::as_str).collect();
-                store.commit(&cid, &refs).map_err(|error| error.to_string())
-            },
-            opts,
-        );
-    }
+    let (staged_images, staged_html) =
+        (&app.services.display_image_artifacts, app.services.extensions.generative_ui_artifacts());
+    visuals.settle_staged(&queue, staged_images, staged_html, &app.services.ui, chat_id);
+    let TurnVisuals { images: displayed_images, html: presented_html_visuals, .. } = visuals;
 
     let chat_design_on = app.services.design.is_chat_design_mode_on(chat_id)
         || persisted_chat.get("designMode") == Some(&Value::Bool(true));
@@ -308,17 +278,13 @@ pub(crate) fn drain_blocking(queue: &PostTurnSettlementQueue, chat_id: &str) {
     note_drain(chat_id, queue.drain_chat_blocking(chat_id, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS)));
 }
 
-/// Drains queued display-image artifact cleanup for `chat_id` without waiting behind slower
-/// post-turn tasks (such as subagent transcript flushes) queued afterwards.
-pub(crate) fn drain_image_cleanup(services: &Services, chat_id: &str) {
-    note_drain(
-        chat_id,
-        services.post_turn_settlement.drain_label_blocking(
-            chat_id,
-            DISPLAY_IMAGE_CLEANUP_LABEL,
-            Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS),
-        ),
-    );
+/// Drains the queued cleanup of `chat_id`'s staged images and HTML visuals without waiting behind
+/// slower post-turn tasks (such as subagent transcript flushes) queued afterwards.
+pub(crate) fn drain_artifact_cleanup(services: &Services, chat_id: &str) {
+    for label in [DISPLAY_IMAGE_CLEANUP_LABEL, HTML_ARTIFACT_COMMIT_LABEL] {
+        let timeout = Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS);
+        note_drain(chat_id, services.post_turn_settlement.drain_label_blocking(chat_id, label, timeout));
+    }
 }
 
 /// Offloads draining queued post-turn work for `chat_id` onto the background Tokio runtime when
@@ -359,29 +325,58 @@ pub(crate) fn delete_chat_entry(app: &mut App, id: &str) -> Result<(), String> {
         app.sync();
         return Ok(());
     }
-    if app.services.deleting_chats.is_deleting(id) {
-        return Err("This chat is already being deleted.".to_owned());
-    }
-    let chat_id = id.to_owned();
-    if run_after_drain(app, id, move |app| {
-        if let Err(error) = finish_delete_chat_entry(app, &chat_id) {
-            app.toast_error_now(&error, None);
+    if app.services.post_turn_settlement.has_pending(id) {
+        // Refused before the chat closes, as `remove` does: a feature's own run never sees its chat
+        // being deleted.
+        if let Some(chat) = app.services.chats.get(id).ok().flatten() {
+            aiden_chats::title::assert_rename_allowed_from_chat(&chat, true)?;
         }
-    }) {
-        return Ok(());
+        // Closed before the wait: a message or a second delete must not slip in while the queued
+        // work still runs. Every way out of here, a drain nobody finishes included, opens it again.
+        let held = HeldChatDeletion::begin(&app.services.deleting_chats, id)?;
+        let chat_id = id.to_owned();
+        if run_after_drain(app, id, move |app| {
+            if let Err(error) = finish_delete_chat_entry(app, &chat_id, Some(held)) {
+                app.toast_error_now(&error, None);
+            }
+        }) {
+            return Ok(());
+        }
     }
-    finish_delete_chat_entry(app, id)
+    finish_delete_chat_entry(app, id, None)
 }
 
-fn finish_delete_chat_entry(app: &mut App, id: &str) -> Result<(), String> {
+/// A chat closed to new turns before the service that deletes it runs. Dropping it opens the chat.
+pub(crate) struct HeldChatDeletion(Option<OwnedChatDeletionRelease>);
+
+impl HeldChatDeletion {
+    fn begin(gate: &Arc<ChatDeletionGate>, chat_id: &str) -> Result<Self, String> {
+        gate.begin_owned(chat_id).map(|release| Self(Some(release)))
+    }
+
+    /// Hands the release to the deletion itself, which may keep the chat closed for good.
+    pub fn into_release(mut self) -> Option<OwnedChatDeletionRelease> {
+        self.0.take()
+    }
+}
+
+impl Drop for HeldChatDeletion {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            release.release();
+        }
+    }
+}
+
+fn finish_delete_chat_entry(app: &mut App, id: &str, held: Option<HeldChatDeletion>) -> Result<(), String> {
     if app.turns.live.contains_key(id) || app.turns.manual_compacting.contains_key(id) {
         return Err("Finish or stop the current run before deleting this chat.".to_owned());
     }
-    if app.services.deleting_chats.is_deleting(id) {
+    if held.is_none() && app.services.deleting_chats.is_deleting(id) {
         return Err("This chat is already being deleted.".to_owned());
     }
     let deleted_workspace = crate::workspaces::chat_workspace_id(app, id);
-    let service = app.chat_application();
+    let service = app.chat_application_holding(held);
     service.remove(
         id,
         &aiden_chats::application::ChatMutationOptions { reject_feature_owned: true, ..Default::default() },

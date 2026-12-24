@@ -803,9 +803,6 @@ impl DesktopPeersHost {
 
     /// SettingsHost: current discovery snapshot (as the running scan last published it).
     pub fn discovery_state(&self) -> PeerDiscoveryState {
-        if self.discovery.running() {
-            return lock(&self.discovery_state).clone();
-        }
         self.cached_discovery.clone()
     }
 
@@ -2012,7 +2009,8 @@ pub fn poll_background(s: &mut App) -> bool {
     // The models query turns on once the new chat's host is online.
     s.peers.ensure_new_chat_models();
     let events = s.peers.take_background_events();
-    let changed = rows_changed || !events.is_empty();
+    let published = s.peers.apply_published();
+    let changed = published || rows_changed || !events.is_empty();
     for event in events {
         match event {
             PeerBackgroundEvent::Pairing(event) => {

@@ -4,6 +4,8 @@
 //! The paired computer is a fake on `PeerTestFaults::override_transport`: it answers a chat's
 //! messages when the test lets it, so the 120 ms hold runs on the fake clock.
 
+mod across_launches;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -445,4 +447,22 @@ fn each_area_says_how_to_leave_it_and_f6_visits_a_paired_computers_chat() {
     }
     assert!(seen.iter().any(|key| key.ends_with("conversation")), "{seen:?}");
     assert!(seen.last().is_some_and(|key| key.ends_with("composer-input")), "{seen:?}");
+}
+
+/// Settings → Connections redraws when a paired computer's connection moves, with nothing pressed
+/// (`onHostState` in `peer-hosts-settings.tsx:62`).
+#[test]
+fn settings_follows_a_paired_computers_connection_while_it_is_open() {
+    let (mut app, _studio) = paired(connected(), None);
+    app.click_button("Settings");
+    app.wait_until("Settings nav", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Connections");
+    app.wait_until("Control other devices tab", |a| a.role("tab", "Control other devices").is_some());
+    app.click_role("tab", "Control other devices");
+    app.wait_until("Studio is ready", |a| a.has_text("Ready"));
+
+    if let Some(statuses) = app.state().peers.faults.lock().unwrap().override_statuses.as_mut() {
+        statuses[0].state = PeerSupervisorState::Blocked { reason: PeerBlockedReason::Auth };
+    }
+    app.wait_until("Studio asks to pair again", |a| a.has_text("Re-pair needed"));
 }

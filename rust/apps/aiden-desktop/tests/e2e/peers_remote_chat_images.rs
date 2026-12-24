@@ -6,7 +6,7 @@
 //! loopback; never the real network or Keychain.
 
 use aiden_chats::AppendMeta;
-use aiden_e2e::AppHarness;
+use aiden_e2e::{AppHarness, ScriptedCall, ToolScenario};
 use aiden_fake_provider::E2E_ASSISTANT_RESPONSE;
 use aiden_json::{Value, json};
 
@@ -112,6 +112,50 @@ fn images_in_another_macs_chat_draw_here_once_their_bytes_are_read_from_that_mac
     assert!(mac_a.button("Copy").is_none(), "no Copy on another Mac's image");
     assert_eq!(mac_a.state().peers.remote_ui.image_reads().0, 2, "each picture is read from Mac B once");
     snap_pair(&mut mac_a, "peers-remote-chat-images");
+}
+
+/// rust-only: a turn that another device starts saves its visuals with the reply, as the window's own
+/// turns do (`persistAssistant` serves both, main/services/llm-client.ts). Left staged, they would
+/// block the chat's next message or land in the next reply.
+#[test]
+fn visuals_from_a_turn_another_mac_started_are_saved_with_its_reply() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut mac_b = launch("Studio project");
+    let mut mac_a = launch("Laptop project");
+    let (_, chat_id) = chat_on_mac_b(&mut mac_a, &mut mac_b);
+
+    let prompt = "Show my plan and the weekly total";
+    let args = |fields: Value| fields.as_object().cloned().expect("arguments");
+    let markup = r#"<Visual title="Plan"><Stat label="Price" value={12} format="currency" /></Visual>"#;
+    let scenario = mac_b
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![
+                ScriptedCall {
+                    name: "render_ui".to_owned(),
+                    arguments: args(json!({ "title": "Plan", "markup": markup })),
+                },
+                ScriptedCall {
+                    name: "render_artifact".to_owned(),
+                    arguments: args(json!({ "title": "Weekly total", "html": "<p>1,460 users</p>" })),
+                },
+            ],
+            final_text: "Here are both.".to_owned(),
+        })
+        .expect("script Mac B's model");
+    mac_a.send(prompt);
+    wait_both(&mut mac_a, &mut mac_b, "the reply", |a, _| a.has_text("Here are both."));
+    assert_eq!(scenario.state().error, None);
+    assert_eq!(scenario.state().issued_tool_names, ["render_ui", "render_artifact"]);
+
+    let chat = mac_b.state().services.chats.get(&chat_id).unwrap().expect("the chat on Mac B");
+    let reply = chat.get("messages").and_then(Value::as_array).and_then(|all| all.last()).cloned().expect("the reply");
+    let count = |key: &str| reply.get(key).and_then(Value::as_array).map_or(0, |items| items.len());
+    assert_eq!((count("uiVisuals"), count("htmlArtifacts"), count("htmlArtifactPlacements")), (1, 1, 1), "{reply:?}");
+    let pages = std::sync::Arc::clone(mac_b.state().services.extensions.generative_ui_artifacts());
+    wait_both(&mut mac_a, &mut mac_b, "nothing stays staged on Mac B", |_, _| !pages.has_pending(&chat_id).unwrap());
+    assert!(!aiden_desktop::turns::recovery::image_recovery_state(mac_b.state(), &chat_id).pending);
 }
 
 /// ts: an image the other Mac cannot hand over, or hands over changed, stays a named file

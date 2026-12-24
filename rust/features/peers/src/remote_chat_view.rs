@@ -623,6 +623,25 @@ pub fn remote_composer_line(key: &str, line: &str, p: &Pal, t: &Type) -> El {
         .child(text(line.to_owned()).font(t.small).color(p.text2).px(4.0).align(rune::Align::Center).wrap())
 }
 
+/// "Load older messages" above the first message, while the host has older ones.
+pub fn remote_load_older<S: 'static>(
+    snap: &RemoteChatViewSnapshot,
+    on_load_older: RemoteChatActionFn<S>,
+    p: &Pal,
+    t: &Type,
+) -> Option<El> {
+    let disabled = snap.loading_older || snap.host.availability != HostAvailability::Online;
+    let button = || {
+        Button::<S>::new("remote-load-older", "Load older messages")
+            .variant(Variant::Muted)
+            .size(Size::Small)
+            .disabled(disabled)
+            .on_press(on_load_older)
+            .build(p, t)
+    };
+    snap.transcript.has_older.then(|| row().key("remote-load-older-row").w_full().justify_center().child(button()))
+}
+
 /// The transcript as the standalone pane draws it (the app draws the shared transcript list).
 fn remote_chat_body<S: 'static>(
     snap: &RemoteChatViewSnapshot,
@@ -631,18 +650,8 @@ fn remote_chat_body<S: 'static>(
     t: &Type,
 ) -> El {
     let mut body = col().key(REMOTE_CHAT_MESSAGES_KEY).w_full().grow(1.0).min_h(0.0).gap(12.0).px(24.0).py(16.0);
-    if snap.transcript.has_older {
-        let older_disabled = snap.loading_older || snap.host.availability != HostAvailability::Online;
-        body = body.child(
-            row().w_full().justify_center().child(
-                Button::<S>::new("remote-load-older", "Load older messages")
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .disabled(older_disabled)
-                    .on_press(on_load_older)
-                    .build(p, t),
-            ),
-        );
+    if let Some(older) = remote_load_older(snap, on_load_older, p, t) {
+        body = body.child(older);
     }
     let live = remote_run_transcript(&snap.run, &snap.transcript.messages);
     let has_live = live.streaming_text.as_deref().is_some_and(|s| !s.is_empty())
