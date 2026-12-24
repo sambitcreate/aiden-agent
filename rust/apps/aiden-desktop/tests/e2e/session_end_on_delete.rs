@@ -87,14 +87,16 @@ fn wait_for_session_end(app: &mut AppHarness, marker: &PathBuf, chat_id: &str) {
 fn queue_slow_work(app: &AppHarness, chat_id: &str) -> Arc<OnceLock<bool>> {
     let found = Arc::new(OnceLock::new());
     let (seen, chats, id) = (Arc::clone(&found), Arc::clone(&app.state().services.chats), chat_id.to_owned());
-    app.state().services.post_turn_settlement.enqueue_sync(
+    app.state().services.post_turn_settlement.enqueue(
         chat_id,
         "slow-after-reply-work",
-        move || {
-            std::thread::sleep(Duration::from_millis(400));
-            let _ = seen.set(chats.get(&id).is_ok_and(|chat| chat.is_some()));
-            Ok(())
-        },
+        Arc::new(move || {
+            let (seen, chats, id) = (Arc::clone(&seen), Arc::clone(&chats), id.clone());
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                seen.set(chats.get(&id).is_ok_and(|chat| chat.is_some())).map_err(|_| "it ran twice".to_owned())
+            })
+        }),
         aiden_chat_orchestration::PostTurnSettlementTaskOptions::default(),
     );
     found

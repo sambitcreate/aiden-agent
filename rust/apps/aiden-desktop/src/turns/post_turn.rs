@@ -502,14 +502,17 @@ mod tests {
         let ran = Arc::new(AtomicUsize::new(0));
         let queue_work = |app: &App| {
             let ran = Arc::clone(&ran);
-            app.services.post_turn_settlement.enqueue_sync(
+            app.services.post_turn_settlement.enqueue(
                 chat_id.as_str(),
                 "test-deferred-cleanup",
-                move || {
-                    std::thread::sleep(Duration::from_millis(20));
-                    ran.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
+                Arc::new(move || {
+                    let ran = Arc::clone(&ran);
+                    Box::pin(async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                }),
                 PostTurnSettlementTaskOptions::default(),
             );
         };

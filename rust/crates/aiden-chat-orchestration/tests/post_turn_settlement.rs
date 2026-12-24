@@ -2,7 +2,7 @@
 //! (`main/services/post-turn-settlement-queue.test.ts`, origin/main `#1165`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_chat_orchestration::{
@@ -94,7 +94,7 @@ fn noted_sleep() -> (Slept, PostTurnSleepFn) {
     let slept = Slept::default();
     let noted = Arc::clone(&slept);
     let sleep: PostTurnSleepFn = Arc::new(move |ms, _| {
-        noted.lock().unwrap().push(ms);
+        noted.lock().unwrap_or_else(PoisonError::into_inner).push(ms);
         Box::pin(async {})
     });
     (slept, sleep)

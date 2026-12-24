@@ -145,8 +145,8 @@ impl ControlledStream {
     }
 
     async fn finish(&self, end: Result<PeerStreamEndReason, PeerTransportError>) {
-        let sender = lock(&self.end).take().expect("the stream is still open");
-        assert!(sender.send(end).is_ok(), "the manager still waits on this stream");
+        let sent = lock(&self.end).take().is_some_and(|sender| sender.send(end).is_ok());
+        assert!(sent, "the manager still waits on this stream");
         settle().await;
     }
 
@@ -192,7 +192,7 @@ impl ControlledRegistry {
     }
 
     fn last(&self, path: &str) -> Arc<ControlledStream> {
-        self.streams(path).pop().expect("a stream was requested")
+        self.streams(path).pop().unwrap_or_else(|| panic!("no stream was requested for {path}"))
     }
 }
 
@@ -330,7 +330,7 @@ impl Harness {
     }
 
     fn status(&self) -> PeerHostStatus {
-        self.manager.statuses().pop().expect("one host")
+        self.manager.statuses().pop().unwrap_or_else(|| panic!("the manager follows no host"))
     }
 
     fn connected(&self) -> bool {
@@ -347,8 +347,10 @@ impl Harness {
     }
 
     async fn open_run_and_bot(&self, host_id: &str) {
-        self.manager.run_subscribe(host_id, &json!({ "runId": "run-1" }), Some(0), "win-1").await.unwrap();
-        self.manager.bot_session_subscribe(host_id, "bot-1", "win-1").await.unwrap();
+        let run = self.manager.run_subscribe(host_id, &json!({ "runId": "run-1" }), Some(0), "win-1").await;
+        assert!(run.is_ok(), "the run is followed");
+        let bot = self.manager.bot_session_subscribe(host_id, "bot-1", "win-1").await;
+        assert!(bot.is_ok(), "the Bot's chat is followed");
         settle().await;
     }
 }
