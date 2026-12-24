@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use aiden_json::{Object, Value};
 use async_trait::async_trait;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::manager::ConnectionStateLookup;
@@ -14,8 +15,25 @@ use crate::operation::{
 };
 use crate::registry::{PeerHostRegistry, PeerRegistryError, PeerRegistryRequestOptions, PeerRegistryResponse};
 use crate::route_policy::PeerRoutePolicy;
+use crate::run_subscriptions::PeerRunTimers;
 use crate::transport::{PeerRequest, PeerTransportErrorCode};
 use crate::types::{PeerBlockedReason, PeerHostView, PeerOperationError, PeerOperationOutcome, PeerRunState};
+
+/// A feed or run stream that waits to be woken, at the latest when its timer fires.
+pub(crate) struct StreamWaiter {
+    pub timer: Option<u64>,
+    pub tx: oneshot::Sender<()>,
+}
+
+impl StreamWaiter {
+    /// Ends the wait: the stream goes on.
+    pub fn finish(self, timers: &dyn PeerRunTimers) {
+        if let Some(timer) = self.timer {
+            timers.clear(timer);
+        }
+        self.tx.send(()).ok();
+    }
+}
 
 /// Registry surface driven by [`crate::manager::PeerHostManager`] (`PeerManagerRegistry`).
 #[async_trait]

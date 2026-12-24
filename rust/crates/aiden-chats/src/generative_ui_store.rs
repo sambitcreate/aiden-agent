@@ -209,6 +209,22 @@ pub struct RecoveryChat {
     pub messages: Vec<RecoveryMessage>,
 }
 
+impl RecoveryChat {
+    /// The recovery view of a stored chat. An artifact record that does not parse is left out.
+    pub fn of(id: &str, chat: &Object) -> Self {
+        let messages = chat.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let messages = messages.iter().map(|message| RecoveryMessage {
+            role: message.get("role").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            html_artifacts: message
+                .get("htmlArtifacts")
+                .and_then(Value::as_array)
+                .map(|artifacts| artifacts.iter().filter_map(parse_chat_html_artifact_v1).collect())
+                .unwrap_or_default(),
+        });
+        Self { id: id.to_owned(), messages: messages.collect() }
+    }
+}
+
 /// Minimal message view for recovery.
 #[derive(Debug, Clone)]
 pub struct RecoveryMessage {
@@ -666,6 +682,17 @@ impl GenerativeUiArtifactStore {
                 })
             })
             .collect())
+    }
+
+    /// `pendingChatIds()`: the chats that hold uncommitted artifacts, readable or not.
+    pub fn pending_chat_ids(&self) -> Result<Vec<String>, GenerativeUiStoreError> {
+        let mut ids: Vec<String> = Vec::new();
+        for row in self.uncommitted()? {
+            if !ids.contains(&row.chat_id) {
+                ids.push(row.chat_id);
+            }
+        }
+        Ok(ids)
     }
 
     /// `hasPending(chatId)`.

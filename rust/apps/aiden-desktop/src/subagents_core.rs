@@ -592,8 +592,7 @@ impl crate::app::App {
     }
 }
 
-/// Real [`ChatDeletionJournal`] implementation backed by [`DesktopSubagentCore`], replacing
-/// the pre-v0.4 `NoSubagentRuns` stub.
+/// [`ChatDeletionJournal`] backed by [`DesktopSubagentCore`].
 #[derive(Clone)]
 pub struct DesktopSubagentDeletionJournal {
     core: Arc<DesktopSubagentCore>,

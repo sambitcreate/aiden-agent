@@ -1977,6 +1977,11 @@ impl App {
                 chat_workspaces: s.chat_workspaces.clone(),
                 skills: s.skills.clone(),
                 home: self.paths.home.clone(),
+                inbox: crate::remote_api::window_inbox::WindowInbox {
+                    markers: Arc::clone(&self.read_marks.store),
+                    triage: Arc::clone(&self.inbox.triage_store),
+                    ui: s.ui.clone(),
+                },
                 user_data: self.paths.user_data.clone(),
                 // NOTE V7-6: the host feed's repository identities come from the window's Git reads.
                 git: Arc::clone(&s.git),
@@ -1986,6 +1991,8 @@ impl App {
                 ids: self.env.ids.clone(),
                 random: Arc::new(aiden_remote_crypto::OsRandom),
                 extensions: remote_extensions,
+                window_extensions: Arc::clone(&s.extensions),
+                display_image_artifacts: Arc::clone(&s.display_image_artifacts),
                 host_runs: Arc::clone(&s.host_runs),
                 run_records: s.run_records.clone(),
                 progress_events: Arc::clone(&s.progress_events),
@@ -3524,7 +3531,7 @@ impl App {
             crate::hosts::scheduled::forget_revealed_link(self);
         }
         crate::profile_page::sync_route(self);
-        crate::remote_chat::hold::ensure_open(self);
+        crate::remote_chat::hold::follow_route(self);
         self.sync();
     }
 
@@ -4108,47 +4115,6 @@ impl App {
             menu.set_open(&mut self.shell.layers, false, false);
             tx.return_focus(aiden_shell::top_bar_presence::CHOOSE_EDITOR_KEY, tx.focus_visible());
         }
-    }
-
-    /// The chat application service over this window's stores (`createChatApplicationService`).
-    pub fn chat_application(
-        &self,
-    ) -> aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps> {
-        let deps = Arc::new(crate::chat_application::DesktopChatApplicationDeps {
-            store: Arc::clone(&self.services.chats),
-            home: self.paths.home.clone(),
-            stores: Arc::clone(&self.services.stores),
-            generation: crate::chat_application::DesktopGenerationControl {
-                service: self.services.background.as_ref().map(|background| background.service.clone()),
-                admission: self.services.admission.clone(),
-                deleting: Arc::clone(&self.services.deleting_chats),
-                moves: self.workspace_changes.chat_moves.clone(),
-                post_turn_settlement: Arc::clone(&self.services.post_turn_settlement),
-            },
-            display_images: Arc::clone(&self.services.display_image_artifacts),
-            effects: Arc::clone(&self.services.effects),
-            sessions: Arc::clone(&self.services.sessions),
-            memory: Arc::clone(&self.services.memory),
-            tool_outputs: Arc::clone(&self.services.tool_outputs),
-            interrupted_waits: Arc::clone(&self.services.interrupted_waits),
-            read_markers: Arc::clone(&self.read_marks.store),
-            triage: Arc::clone(&self.inbox.triage_store),
-            workspace_operations: Arc::clone(&self.workspace_changes.operations),
-            workspaces: Arc::clone(&self.workspace_changes.service),
-            empty_artifacts: crate::chat_application::EmptyStagedArtifacts,
-            subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal::new(Arc::clone(
-                &self.services.subagents_core,
-            )),
-            workspace_gate: crate::chat_application::DesktopWorkspaceMutationGate(Arc::clone(
-                &self.workspace_changes.mutations,
-            )),
-            hooks: self.hooks.clone(),
-            acp_scratch: Arc::clone(&self.services.provider_services.acp_scratch),
-            hook_runtime: self.services.background.as_ref().map(|background| background.runtime.handle().clone()),
-            ambient_profiles: Arc::clone(&self.ambient_profiles),
-            design: Arc::clone(&self.services.design),
-        });
-        deps.service()
     }
 
     /// Closes what the window itself shows of a workspace whose access or record is changing: its

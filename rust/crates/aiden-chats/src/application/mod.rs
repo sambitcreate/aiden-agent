@@ -15,6 +15,7 @@ pub mod chat_workspace_gate;
 pub mod design;
 pub mod operations;
 pub mod scratch;
+mod staged_stores;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -351,26 +352,6 @@ pub trait ChatAttachmentFence: Send + Sync {
 pub trait ChatInboxStateStore: Send + Sync {
     /// `remove(chatId)`.
     fn remove(&self, chat_id: &str) -> AppResult<()>;
-}
-
-impl StagedArtifactStore for crate::display_image_store::DisplayImageArtifactStore {
-    fn availability(&self) -> Result<(), String> {
-        match crate::display_image_store::DisplayImageArtifactStore::availability(self) {
-            Ok(crate::display_image_store::DisplayImageAvailability::Available) => Ok(()),
-            Ok(_) => Err("Visual artifact staging is unavailable.".to_owned()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    fn has_pending(&self, chat_id: &str) -> AppResult<bool> {
-        crate::display_image_store::DisplayImageArtifactStore::has_pending(self, chat_id)
-            .map_err(|error| error.to_string())
-    }
-
-    fn delete_chat(&self, chat_id: &str) -> AppResult<()> {
-        crate::display_image_store::DisplayImageArtifactStore::delete_chat(self, chat_id)
-            .map_err(|error| error.to_string())
-    }
 }
 
 impl ChatInboxStateStore for ChatTriageStore {

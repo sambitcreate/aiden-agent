@@ -413,8 +413,10 @@ fn a_refused_read_reads_as_gone() {
 /// ts: Try again after the stream could not be joined joins it again
 #[test]
 fn try_again_after_the_stream_could_not_be_joined_joins_it_again() {
-    let reads = vec![Err(unreachable_host()), Ok(session(json!({})))];
-    let mut fake = Fake { failing_joins: 1, ..Fake::new(reads) }.start();
+    // The first read comes with Try again: joining the stream is all `start` does
+    // (`remote-bot-session-follower.ts` `follow`), so the host answers it (main's test `:305`).
+    let mut fake = Fake { failing_joins: 1, ..Fake::new(vec![Ok(session(json!({})))]) }.start();
+    assert_eq!(fake.read_count, 0);
     assert_eq!(fake.follower.failed.as_deref(), Some("Studio isn't reachable."));
     fake.reload();
     assert_eq!(fake.joins, 2);

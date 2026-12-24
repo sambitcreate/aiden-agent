@@ -32,7 +32,7 @@ The library is split along the wave-2 ownership seams:
 | `src/core/` | the pure cores ported 1:1 from the Electron main process |
 | `src/turns/{extensions,btw,skills,fork,goals,interrupted,recovery}.rs` | per-turn extensions (`ask_user_question`, todo, advisor, `display_image`, `AGENTS.md` refresher), `/btw`, the Skills host, fork / Edit in fork / Duplicate chat, keep-going goals, interrupted-reply Resume, chat-transition recovery |
 | `src/hosts/{mcp_controls,web_search}.rs`, `src/limits_settings.rs` | Settings → Connectors (`McpManager`, field secrets as `mcp-fields:<id>` key-store items), Web Search / Web Pages, Context & Limits |
-| `src/remote_access.rs`, `src/remote_api.rs` | desktop-hosted Remote: `RemoteAccessService` (starts only when `aiden-remote-v1.json` says `enabled: true`), and the phone's `RemoteApi` over the desktop's own generation service |
+| `src/remote_access.rs`, `src/remote_api.rs` | desktop-hosted Remote: `RemoteAccessService` (starts only when `aiden-remote-v1.json` says `enabled: true`), and the phone's `RemoteApi` over the desktop's own generation service, with the window's own read markers and Inbox triage (`src/remote_api/window_inbox.rs`) |
 | `src/terminal.rs`, `src/environment_ui.rs`, `src/quick_view.rs`, `src/workspace_intake.rs`, `src/workspace_folder.rs` | terminal drawer, Environment surface (Quick View, Files, branch picker), workspace intake (inspect, create folder, explicit clone), missing-folder notice |
 | `src/dock_badge.rs`, `src/read_marks.rs` | Inbox state and triage writes (`chat-triage.json`), Dock badge (packaged builds only) and Dock icon, read markers (`chat-read-markers.json`) |
 | `src/quick_chat/` | Quick Chat: its own Rune window (`window.rs`), floating chat state and view, the global shortcut and the bridge to the main window's chat store and turn runner |
@@ -83,7 +83,11 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
   `startGenerationAndMaybeTitle`, with the shared `EffectStore`, `rust-runs/` session journals and workspace
   memory facts in the prompt. Busy chats support Queue (pause/resume, queued editor, reorder,
   queued image follow-ups) and Steer (`ChatRunInputAdmission`, async start-race retry, busy-pill
-  hold-drag). `"Responding…"` shows only while text deltas arrive within 2000 ms, else `"Thinking"`.
+  hold-drag). Messages queued for a paired computer's chat stay in the same per-chat queue
+  (`src/remote_chat/queue.rs`), so they survive showing another chat. A reply that cannot be saved
+  ends as a failed run for the window, goals, schedules and paired devices (`src/turns/settle.rs`).
+  Images and HTML visuals an interrupted turn staged become a reply at the next launch
+  (`src/startup_artifacts.rs`). `"Responding…"` shows only while text deltas arrive within 2000 ms, else `"Thinking"`.
 - **Limits.** `spending.json` and `usage-limits.json` load and persist; spending limits refuse at
   admission, a held provider usage limit waits in `PiRuntime` with Retry now; per-response
   `UsageRequestRecord`s go to `usage.json`. Fresh profiles default `web_search`/`web_fetch` on
