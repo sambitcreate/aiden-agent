@@ -186,8 +186,6 @@ pub struct AboutUi {
     pub diagnostics_delete: DialogState,
     /// "Enable local crash capture?" is open.
     pub diagnostics_crash: DialogState,
-    /// The Crash capture InfoHint is open.
-    pub crash_hint_open: bool,
     /// `confirmReset`: "Reset profile, providers and preferences?" is open.
     pub reset: DialogState,
     /// `resetting`: the data is cleared and the app is on its way to a restart.
@@ -258,6 +256,8 @@ pub struct SettingsUi {
     pub search_active_index: usize,
     /// Trimmed query that [`Self::search_active_index`] belongs to; index resets when query changes.
     pub search_active_query: String,
+    /// The sidebar list's roving focus and typeahead (`useRovingRows`).
+    pub nav_roving: aiden_shell::roving::RovingState,
     /// Per-page inline save queues and failure states (`UI-10`, #1141).
     pub saves: BTreeMap<String, crate::save_banner::SettingsSaveState>,
     /// Return bridge back to Workspace settings (`Back to <workspace>`, #1134).
@@ -277,8 +277,8 @@ pub struct SettingsUi {
     pub memory_workspace: Option<String>,
     pub memory_pending_delete: Option<MemoryDeleteTarget>,
     pub memory_workspace_menu_open: bool,
-    pub memory_global_hint_open: bool,
-    pub memory_workspaces_hint_open: bool,
+    /// The page's open `InfoHint`.
+    pub open_hint: aiden_ui::info_hint::OpenHint,
     pub approval_model_menu_open: bool,
     pub approval_model_menu_highlight: Option<usize>,
     /// Sub-page UI states.
@@ -313,6 +313,7 @@ impl SettingsUi {
             search_focused: false,
             search_active_index: 0,
             search_active_query: String::new(),
+            nav_roving: aiden_shell::roving::RovingState::new(),
             saves: BTreeMap::new(),
             workspace_return: None,
             split: SplitView::with_limits(SidebarLimits::APP, collapsed, width, viewport_w),
@@ -329,8 +330,7 @@ impl SettingsUi {
             memory_workspace: None,
             memory_pending_delete: None,
             memory_workspace_menu_open: false,
-            memory_global_hint_open: false,
-            memory_workspaces_hint_open: false,
+            open_hint: aiden_ui::info_hint::OpenHint::default(),
             approval_model_menu_open: false,
             approval_model_menu_highlight: None,
             approval_rules: crate::approval_rules::ApprovalRulesUi::default(),
@@ -1204,9 +1204,13 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn hooks_overview(&self) -> Option<aiden_hooks::HooksOverview> {
         None
     }
-    /// Recent run log entries for one hook (`None` while loading).
-    fn hooks_run_log(&self, _hook_id: &str) -> Option<Vec<aiden_hooks::HookRunRecord>> {
-        Some(Vec::new())
+    /// Why `hooks:list` could not be read, when there is no overview.
+    fn hooks_overview_error(&self) -> Option<String> {
+        None
+    }
+    /// Recent run log entries for one hook, oldest first (`None` while loading).
+    fn hooks_run_log(&self, _hook_id: &str) -> Option<Result<Vec<aiden_hooks::HookRunRecord>, String>> {
+        Some(Ok(Vec::new()))
     }
     /// `hooks:setPaused(paused)`.
     fn hooks_set_paused(&mut self, _paused: bool) -> Result<(), String> {
@@ -1228,17 +1232,22 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn hooks_reject_proposal(&mut self, _id: &str) -> Result<(), String> {
         Ok(())
     }
-    /// `hooks:save(input)`.
-    fn hooks_save(&mut self, _input: crate::hooks::SaveHookInput) -> Result<(), String> {
-        Ok(())
+    /// `hooks:save(input)`: the saved hook's name.
+    fn hooks_save(&mut self, _input: crate::hooks::SaveHookInput) -> Result<Option<String>, String> {
+        Ok(None)
     }
-    /// `hooks:test(id, digest)`.
-    fn hooks_test(&mut self, _id: &str, _digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
-        Err("Hook testing is not available on this host.".to_owned())
+    /// `hooks:test(id, digest)`. The command can take minutes, so the host answers into `result`.
+    fn hooks_test(&mut self, _id: &str, _digest: &str, result: crate::hooks::HookTestSlot) {
+        result.finish(Err("Hook testing is not available on this host.".to_owned()));
     }
     /// `hooks:delete(id)`.
     fn hooks_delete(&mut self, _id: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    /// This computer's local time minus UTC, in milliseconds, at `utc_ms`.
+    fn settings_utc_offset_ms(&self, _utc_ms: i64) -> i64 {
+        0
     }
 
     // -------------------------------------------------------------------------

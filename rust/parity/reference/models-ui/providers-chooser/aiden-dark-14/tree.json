@@ -5,12 +5,12 @@
   "children": [
     {
       "role": "heading",
-      "name": "Providers",
+      "name": "Connections",
       "states": [],
       "children": [
         {
           "role": "StaticText",
-          "name": "Providers",
+          "name": "Connections",
           "states": [],
           "children": []
         }
@@ -19,12 +19,6 @@
     {
       "role": "button",
       "name": "About provider connections",
-      "states": [],
-      "children": []
-    },
-    {
-      "role": "StaticText",
-      "name": "Choose which AI services Aiden can use for chat.",
       "states": [],
       "children": []
     },
@@ -48,7 +42,13 @@
       "children": [
         {
           "role": "StaticText",
-          "name": "Connect an account, use an API key or run a model on your ",
+          "name": "Connect an account, use an API key or run a model on your",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": " ",
           "states": [],
           "children": []
         },

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aiden_bot_runtime::bot_handoffs::BotHandoffAnswerOutcome;
 use aiden_bot_runtime::bot_questions::BotQuestionAnswerOutcome;
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
-use aiden_bot_runtime::bot_session_service::BotInputAttachment;
+use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotRoutineRepairInput, BotSendInput};
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::capability::shared::{BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption};
 use aiden_bots::plans::model::BotPlanDecision;
@@ -592,6 +592,8 @@ pub struct BotsUiState {
     pub computer_tab_grants_seen: usize,
     pub routines: Vec<BotScheduledRoutine>,
     pub routines_load_error: bool,
+    /// Routines whose "Fix with Aiden" request is on its way.
+    pub fixing_routines: HashSet<String>,
     pub routine_editor: Option<RoutineEditorDraft>,
     pub routine_editor_edits: RoutineEditorEdits,
     pub event_routines: Vec<BotEventRoutineView>,
@@ -668,6 +670,7 @@ fn default_advanced_state() -> BotAdvancedState {
         global_bot_messaging_enabled: false,
         accepts_bot_messages: false,
         messages_other_bots: false,
+        global_schedules_enabled: true,
         chat_places_summary: bot_chat_places_summary(None),
         avatar: BotAvatarSpec::default(),
         renaming: false,
@@ -881,6 +884,7 @@ impl BotsUiState {
             computer_tab_grants_seen: 0,
             routines: Vec::new(),
             routines_load_error: false,
+            fixing_routines: HashSet::new(),
             routine_editor: None,
             routine_editor_edits: RoutineEditorEdits::default(),
             event_routines: Vec::new(),
@@ -1801,6 +1805,7 @@ fn bot_side_panel_view(
                     bot_name,
                     Some(&s.bots_ui.routines),
                     s.bots_ui.routines_load_error,
+                    &s.bots_ui.fixing_routines,
                     s.bots_ui.routine_editor.as_ref(),
                     &s.bots_ui.routine_editor_edits,
                     |app: &mut App| &mut app.bots_ui.routine_editor_edits,
@@ -2300,6 +2305,22 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
         BotRoutinesAction::ToggleEnabled { id, enabled } => {
             if let Some((bot_id, updated_at)) = shown_routine(app, &id) {
                 app.services.bots.set_routine_enabled_async(&bot_id, id, updated_at, enabled);
+            }
+        }
+        BotRoutinesAction::FixWithAiden(id) => {
+            let routine = app.bots_ui.routines.iter().find(|routine| routine.id == id).cloned();
+            if let Some(routine) = routine.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
+                let done = format!("Asked {} to fix {}.", app.bots_ui.chat_pane.bot_name, routine.name);
+                let error = routine.last_error.as_deref();
+                let prompt =
+                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &routine.name, error);
+                // The routine's name and error are not the person's words, so the Bot can't act on them
+                // as if they were.
+                let repair = BotRoutineRepairInput { routine_id: id.clone() };
+                let mut request = BotSendInput::new(prompt);
+                request.request_id = Some(repair.request_id(&app.env.ids.uuid()));
+                request.routine_repair = Some(repair);
+                app.services.bots.fix_routine_async(&routine.bot_id, id, request, done);
             }
         }
         BotRoutinesAction::Delete(id) => {
@@ -3788,6 +3809,7 @@ fn load_bot_settings(app: &mut App) {
     show_bot_settings(app, &bot);
     let runtime = Arc::clone(&app.services.bots.runtime);
     app.bots_ui.advanced.global_bot_messaging_enabled = super::tools::bots_may_message(&app.services.stores);
+    app.bots_ui.advanced.global_schedules_enabled = app.scheduled.settings_state.settings.enabled;
     let choice = runtime.app_service.model_selection(DESKTOP_AUDIENCE_ID, &bot_id).ok().flatten();
     app.bots_ui.photo_model_choice = runtime
         .capability_store
@@ -3920,6 +3942,13 @@ fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedAction) {
         BotAdvancedAction::EnableTool(tool) => {
             app.bots_ui.advanced.draft.disabled_tools.retain(|t| t != &tool);
             app.bots_ui.advanced_saved_notice = false;
+        }
+        BotAdvancedAction::EnableGlobalSchedules => {
+            aiden_feature_scheduled::ScheduledSettingsHost::scheduled_settings_set_enabled(app, true);
+            app.bots_ui.advanced.global_schedules_enabled = app.scheduled.settings_state.settings.enabled;
+            if app.bots_ui.advanced.global_schedules_enabled {
+                app.toast_now(aiden_ui::toast::ToastKind::Success, "Scheduled tasks turned on", None);
+            }
         }
         BotAdvancedAction::Revert => {
             app.bots_ui.advanced.revert();

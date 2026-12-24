@@ -23,7 +23,7 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog_footer, info_hint_content, info_hint_trigger, menu,
+    dialog_footer, info_hint, menu,
 };
 use aiden_ui::components::settings::{Chrome, FieldSetHead, field_set_with};
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
@@ -109,7 +109,7 @@ pub struct StorageSettingsState {
     /// The load whose landing ends a refresh or a cleanup (`finally { setBusy(null) }`).
     pub busy_release_load: Option<u64>,
     /// The open `InfoHint`, by topic.
-    pub open_hint: Option<String>,
+    pub open_hint: aiden_ui::info_hint::OpenHint,
     /// The review's "Unused for" select is open.
     pub window_select_open: bool,
     pub window_select_highlight: Option<usize>,
@@ -364,11 +364,6 @@ fn set_preview(st: &mut StorageSettingsState, preview: Option<OpenPreview>) {
     }
 }
 
-fn toggle_hint<H: StoragePageHost>(host: &mut H, topic: &str) {
-    let st = host.storage_settings_mut();
-    st.open_hint = if st.open_hint.as_deref() == Some(topic) { None } else { Some(topic.to_owned()) };
-}
-
 // ── Copy ────────────────────────────────────────────────────────────────────────────────────────
 
 /// `scanCaption(scan)`.
@@ -563,10 +558,9 @@ fn hint_key(topic: &str) -> String {
     format!("storage-hint-{slug}")
 }
 
-fn hint_trigger<H: StoragePageHost>(host: &H, topic: &str, p: &Pal) -> El {
-    let open = host.storage_settings().open_hint.as_deref() == Some(topic);
-    let owned = topic.to_owned();
-    info_hint_trigger(&hint_key(topic), topic, open, p).on_press(move |s: &mut H| toggle_hint(s, &owned))
+fn hint<H: StoragePageHost>(host: &H, topic: &str, body: &str, m: &Motion, p: &Pal, t: &Type) -> El {
+    let open = &host.storage_settings().open_hint;
+    info_hint(&hint_key(topic), (topic, body), open, |s: &mut H| &mut s.storage_settings_mut().open_hint, m, p, t)
 }
 
 /// A settings `Field` whose label may carry more than text (the category dot, a truncating name).
@@ -813,8 +807,6 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
         t,
     ));
 
-    let mut hints: Vec<(String, String)> = Vec::new();
-
     // ── What's using space ──
     if let Some(report) = report.filter(|_| total > 0) {
         let rows: Vec<El> = used_categories(report)
@@ -822,7 +814,6 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
             .enumerate()
             .map(|(index, category)| {
                 let definition = storage_category(category.id);
-                hints.push((definition.label.to_owned(), definition.description.to_owned()));
                 let label = row()
                     .items_center()
                     .gap(12.0)
@@ -835,7 +826,7 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
                     &format!("storage-category-{}", category.id.as_str()),
                     definition.label,
                     label,
-                    Some(hint_trigger(host, definition.label, p)),
+                    Some(hint(host, definition.label, definition.description, &m, p, t)),
                     None,
                     size_and_action(&size, action, p, t),
                     p,
@@ -863,7 +854,6 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
         const TOPIC: &str = "worktree removal";
         const BODY: &str =
             "Aiden only removes worktrees it created, and never one with work that isn’t saved and pushed.";
-        hints.push((TOPIC.to_owned(), BODY.to_owned()));
         let rows = worktrees
             .iter()
             .map(|worktree| {
@@ -885,7 +875,7 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
         root = root.child(field_set_with(
             "storage-worktrees",
             "Largest worktrees",
-            FieldSetHead { hint: Some(hint_trigger(host, TOPIC, p)), action: None },
+            FieldSetHead { hint: Some(hint(host, TOPIC, BODY, &m, p, t)), action: None },
             None,
             rows,
             Chrome::Settings,
@@ -898,7 +888,6 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
     if !threads.is_empty() {
         const TOPIC: &str = "chat deletion";
         const BODY: &str = "Chats are deleted one at a time, and only when you ask.";
-        hints.push((TOPIC.to_owned(), BODY.to_owned()));
         let rows = threads
             .iter()
             .map(|thread| {
@@ -927,7 +916,7 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
         root = root.child(field_set_with(
             "storage-chats",
             "Largest chats",
-            FieldSetHead { hint: Some(hint_trigger(host, TOPIC, p)), action: None },
+            FieldSetHead { hint: Some(hint(host, TOPIC, BODY, &m, p, t)), action: None },
             None,
             rows,
             Chrome::Settings,
@@ -948,12 +937,6 @@ fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overla
             )
             .key("storage-empty"),
         );
-    }
-
-    if let Some(topic) = st.open_hint.as_deref()
-        && let Some((_, body)) = hints.iter().find(|(name, _)| name == topic)
-    {
-        root = root.child(info_hint_content(&format!("{}-content", hint_key(topic)), &hint_key(topic), body, &m, p, t));
     }
 
     if include_overlays && let Some(preview) = &st.preview {

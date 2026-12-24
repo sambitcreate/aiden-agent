@@ -241,6 +241,28 @@ async fn a_routine_cut_short_is_never_recorded_as_done() {
     }
 }
 
+/// rust-only: `aiden serve` stops only once a Bot's running turn is saved as one to resume, and takes no
+/// new one (bots.ts:878-887 `stop`)
+#[tokio::test]
+async fn stopping_waits_until_the_running_turn_can_be_resumed() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    host.script([Reply::Hold]);
+    let turn = {
+        let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
+        tokio::spawn(async move { bots.send_durable(&bot_id, "Hello", None, None).await })
+    };
+    host.wait_asked(1).await;
+    tokio::time::timeout(Duration::from_secs(5), host.bots.stop()).await.expect("the turn ends");
+    let session = host.bots.durable_session_snapshot(&host.bot_id).await.unwrap();
+    let message = session["runningInput"]["text"].as_str();
+    assert_eq!((session["status"].as_str(), message), (Some("interrupted"), Some("Hello")));
+    let refused = host.bots.resume_durable(&host.bot_id, None).await.unwrap_err();
+    assert_eq!(refused, "Aiden is stopping.");
+    assert_eq!(turn.await.unwrap().unwrap()["status"], "interrupted");
+    host.close().await;
+}
+
 /// rust-only: a routine's turn and a turn another Bot's message started can't rewrite the Bot's memory
 /// or start subagents, and the message's turn can't recall either; the person's own turn can save
 /// (bot-durable.ts:659, bot-memory/tool.ts:251-280, bot-tool-policy.ts:179-191)

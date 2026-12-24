@@ -212,6 +212,19 @@ impl Default for TerminalState {
     }
 }
 
+/// The quit step (`terminalService.shutdown()`): every shell is hung up as closing its window does,
+/// and one that ignores that is killed before the app goes.
+pub(crate) fn shutdown(s: &mut App) -> Option<aiden_kernel::TeardownWork> {
+    let panes = std::mem::take(&mut s.terminal.panes);
+    let sessions = s.terminal.sessions.clone();
+    Some(Box::new(move || {
+        drop(panes);
+        if !sessions.wait_for_exits(WORKSPACE_EXIT_TIMEOUT) {
+            eprintln!("aiden: a terminal did not close before Aiden quit");
+        }
+    }))
+}
+
 impl TerminalState {
     /// Restores the persisted bottom drawer height from `<userData>/rust-ui-state.json`
     /// (`aiden-agent.terminal-height-v2`), clamped to the window's bounds.
@@ -1136,7 +1149,7 @@ impl TerminalHost for App {
         let Some(menu) = self.terminal.context_menu else { return false };
         let entries = context_menu_entries(menu.has_selection);
         let rows = MenuNav::of(&entries);
-        match self.terminal.menu_state.key(&mut self.shell.layers, &ev.key, &rows) {
+        match self.terminal.menu_state.key(&mut self.shell.layers, &ev.key, &rows, tx.clock() * 1000.0) {
             MenuKey::Ignored => false,
             MenuKey::Moved | MenuKey::Kept => true,
             MenuKey::Activate(i) => {

@@ -567,3 +567,203 @@ fn a_focused_button_presses_on_return_and_space() {
     h.click("off");
     assert_eq!(*h.state(), 2);
 }
+
+#[derive(Default)]
+struct Pick {
+    open: bool,
+    highlighted: Option<usize>,
+    chosen: Option<String>,
+    on: bool,
+    unfolded: bool,
+}
+
+fn picker(s: &Pick, _: &mut rune::Cx<Pick>) -> El {
+    let (p, t) = kit();
+    let motion = Motion::new(true);
+    let toggle = |s: &mut Pick| s.open = !s.open;
+    let value = s.chosen.as_deref().unwrap_or("Weekly");
+    let mut kids = vec![
+        controls::switch("live", "Live", s.on, |s: &mut Pick| s.on = !s.on, &p),
+        settings::settings_disclosure(
+            "fold",
+            "More",
+            None,
+            None,
+            s.unfolded,
+            col(),
+            |s: &mut Pick| s.unfolded = !s.unfolded,
+            Chrome::Settings,
+            &p,
+            &t,
+        ),
+        field::select_trigger("every", "Every", value, s.open, (SelectSize::Small, false), toggle, &p, &t),
+    ];
+    if s.open {
+        let entries: Vec<_> = ["Daily", "Hourly", "Weekly", "Monthly", "Never"]
+            .into_iter()
+            .map(|name| overlay::MenuEntry::Option {
+                item: MenuItem::new(name, name).disabled(name == "Monthly"),
+                checked: name == value,
+            })
+            .collect();
+        let handlers = MenuHandlers {
+            select: std::rc::Rc::new(|s: &mut Pick, id: &str, _| (s.open, s.chosen) = (false, Some(id.to_owned()))),
+            highlight: std::rc::Rc::new(|s: &mut Pick, row| s.highlighted = row),
+            dismiss: Box::new(|s: &mut Pick, _| s.open = false),
+        };
+        kids.push(overlay::menu("every-list", "every", &entries, s.highlighted, handlers, &motion, &p, &t));
+    }
+    root(kids)
+}
+
+/// A switch, a fold and a select open and change on Return, as their `<button>`s do.
+#[test]
+fn switches_folds_and_selects_press_on_return() {
+    let mut h = Harness::mount(Pick::default(), picker, (400.0, 500.0), false);
+    for (role, name) in [("switch", "Live"), ("button", "More"), ("combobox", "Every")] {
+        let key = h.by_role(role, name).unwrap_or_else(|| panic!("{role} {name}")).key().to_owned();
+        h.focus(&key);
+        h.press("Enter");
+    }
+    assert!(h.state().on && h.state().unfolded && h.state().open);
+}
+
+/// A select's popup is a listbox of options; arrows start at the chosen one, skip disabled rows and
+/// stop at the ends, a letter jumps, and Return chooses.
+#[test]
+fn a_selects_list_is_a_listbox_the_keys_walk() {
+    let mut h = Harness::mount(Pick { open: true, ..Pick::default() }, picker, (400.0, 500.0), false);
+    assert_eq!(h.all_by_role("option").len(), 5);
+    assert_eq!(h.all_by_role("listbox").len(), 1);
+    let focused = |h: &Harness<Pick>| h.focused_node().and_then(|node| node.name().map(str::to_owned));
+    h.press("ArrowDown");
+    assert_eq!(focused(&h).as_deref(), Some("Never"), "from Weekly, past the disabled Monthly");
+    h.press("ArrowDown");
+    assert_eq!(focused(&h).as_deref(), Some("Never"));
+    h.press("Home");
+    assert_eq!(focused(&h).as_deref(), Some("Daily"));
+    h.type_text("h");
+    assert_eq!(focused(&h).as_deref(), Some("Hourly"));
+    h.press("Enter");
+    assert_eq!(h.state().chosen.as_deref(), Some("Hourly"));
+    assert!(!h.state().open);
+}
+
+/// Radix's `Select` calls `onValueChange` on a change only: choosing the option already shown closes
+/// the list and nothing else.
+#[test]
+fn choosing_the_option_already_shown_only_closes_the_list() {
+    for by_keys in [false, true] {
+        let mut h = Harness::mount(Pick { open: true, ..Pick::default() }, picker, (400.0, 500.0), false);
+        if by_keys {
+            h.focus("every-list-Weekly");
+            h.press("Enter");
+        } else {
+            assert!(h.click("every-list-Weekly"));
+        }
+        assert!(!h.state().open, "by keys: {by_keys}");
+        assert_eq!(h.state().chosen, None, "by keys: {by_keys}");
+    }
+}
+
+/// The same for a menu whose keys `MenuState` reads.
+#[test]
+fn return_on_the_menu_choice_already_made_only_closes_it() {
+    use aiden_ui::components::overlay::{MenuKey, MenuNav, MenuState};
+    let mut layers = aiden_ui::layers::LayerStack::new();
+    let entries = ["Phone", "Tablet"]
+        .map(|name| overlay::MenuEntry::Radio { item: MenuItem::new(name, name), checked: name == "Phone" });
+    for (row, expected) in [(0, MenuKey::Closed), (1, MenuKey::Activate(1))] {
+        let mut menu = MenuState::new();
+        menu.set_open(&mut layers, true, true);
+        menu.highlighted = Some(row);
+        assert_eq!(menu.key(&mut layers, &rune::Key::Enter, &MenuNav::of(&entries), 0.0), expected);
+        assert!(!menu.open);
+    }
+}
+
+/// Letters typed within a second make one prefix, so options that share a first letter are told apart.
+#[test]
+fn a_list_finds_the_option_whose_name_starts_with_every_letter_typed() {
+    let mut h = Harness::mount(
+        (),
+        |(): &(), _| {
+            let (p, t) = kit();
+            let entries: Vec<_> = ["Default", "Marin", "Maple", "Vale"]
+                .into_iter()
+                .map(|name| overlay::MenuEntry::Option { item: MenuItem::new(name, name), checked: name == "Default" })
+                .collect();
+            let handlers = MenuHandlers {
+                select: std::rc::Rc::new(|(): &mut (), _: &str, _| {}),
+                highlight: std::rc::Rc::new(|(): &mut (), _| {}),
+                dismiss: Box::new(|(): &mut (), _| {}),
+            };
+            let toggle = |(): &mut ()| {};
+            root(vec![
+                field::select_trigger("voice", "Voice", "Default", true, (SelectSize::Small, false), toggle, &p, &t),
+                overlay::menu("voices", "voice", &entries, None, handlers, &Motion::new(true), &p, &t),
+            ])
+        },
+        (400.0, 500.0),
+        false,
+    );
+    for letter in ["m", "a", "p"] {
+        h.type_text(letter);
+    }
+    assert_eq!(h.focused_node().and_then(|node| node.name().map(str::to_owned)).as_deref(), Some("Maple"));
+}
+
+/// A `RadioGroup` calls `onValueChange` on a change only: pressing the chosen card saves nothing.
+#[test]
+fn pressing_the_card_already_chosen_does_nothing() {
+    let mut h = Harness::mount(
+        Vec::<String>::new(),
+        |_: &Vec<String>, _| {
+            let (p, t) = kit();
+            let cards = ["one", "two"].map(|value| controls::ChoiceCard {
+                value: value.to_owned(),
+                title: value.to_owned(),
+                description: String::new(),
+                badge: None,
+            });
+            let select = |s: &mut Vec<String>, value: &str| s.push(value.to_owned());
+            root(vec![controls::radio_cards("cards", "Cards", &cards, "one", select, &p, &t)])
+        },
+        (400.0, 500.0),
+        false,
+    );
+    assert!(h.click("cards-one"));
+    assert!(h.state().is_empty());
+    assert!(h.click("cards-two"));
+    assert_eq!(h.state().as_slice(), ["two"]);
+}
+
+/// `BotPageSkeleton` (bot-page-shell.tsx:63-94): a named status whose bars breathe while the page
+/// loads, and hold still at full strength under Reduce Motion.
+#[test]
+fn a_page_skeleton_is_a_named_status_whose_bars_breathe_unless_motion_is_reduced() {
+    use aiden_ui::components::skeleton::{page_skeleton, pulsing};
+    let mut h = Harness::mount(
+        (),
+        |(): &(), _| {
+            let (p, _) = kit();
+            root(vec![
+                page_skeleton("sk", "Loading connections", &[2, 2], Chrome::Settings, &p),
+                pulsing(rune::el().key("bar").size(40.0, 10.0).fill(p.control)),
+            ])
+        },
+        (640.0, 480.0),
+        false,
+    );
+    assert!(h.by_role("status", "Loading connections").is_some());
+    // Two groups of two 64 pt rows, a 14 pt title bar 12 pt above each, 28 pt between them.
+    let height = h.by_key("sk").expect("skeleton").info.rect[3];
+    assert!((height - (2.0 * (14.0 + 12.0 + 128.0) + 28.0)).abs() < 0.5, "height {height}");
+
+    let strength = |h: &Harness<()>| h.by_key("bar").expect("bar").info.opacity;
+    h.advance(1000.0);
+    let low = strength(&h);
+    assert!((low - 0.5).abs() < 0.05, "half strength mid-breath: {low}");
+    h.advance(1000.0);
+    assert!(strength(&h) > 0.95, "full strength again");
+}

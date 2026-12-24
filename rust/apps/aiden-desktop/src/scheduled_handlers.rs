@@ -197,12 +197,13 @@ pub(crate) fn schedule_resume(app: &App, id: &str, updated_at: Option<i64>) -> R
     })
 }
 
-/// `schedule:runNow`: the run is admitted now and answers at once; the run lands in its chat.
-pub(crate) fn schedule_run_now(app: &App, id: &str, updated_at: Option<i64>) -> Result<(), String> {
+/// `schedule:runNow`: answers at once with the run's id; `ScheduleUiEvent::RunNowEnded` says how it
+/// ended.
+pub(crate) fn schedule_run_now(app: &App, id: &str, updated_at: Option<i64>) -> Result<ScheduledRun, String> {
     let id = id.to_owned();
     with_service(app, move |scheduler| async move {
         let revision = id_with_revision(&scheduler.app, &id, updated_at).await?;
-        scheduler.app.run_now(&id, None, Some(&revision)).await.map(|_: ScheduledRun| ())
+        scheduler.app.run_now(&id, None, Some(&revision)).await
     })
 }
 
@@ -227,27 +228,4 @@ pub(crate) fn schedule_prepare_script(
         app,
         move |scheduler| async move { scheduler.app.prepare_script(&script, workspace_id.as_deref()).await },
     )
-}
-
-/// `schedule:scripts`: the inventory a task in `workspace_id` may run.
-pub(crate) fn schedule_scripts(app: &App, workspace_id: Option<&str>) -> Result<Vec<String>, String> {
-    let workspace_id = workspace_id.map(str::to_owned);
-    with_service(app, move |scheduler| async move { scheduler.app.scripts(workspace_id.as_deref()).await })
-}
-
-/// `schedule:testCodemode`: a dry run with the draft's own folder or connectors.
-pub(crate) fn schedule_test_codemode(
-    app: &App,
-    input: aiden_schedule::application::AppTestCodemodeInput,
-) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
-    with_service(app, move |scheduler| async move { scheduler.app.test_codemode(input).await })
-}
-
-/// `schedule:mcpEvents`: what an already-connected server can push.
-pub(crate) fn schedule_mcp_events(
-    app: &App,
-    server_id: &str,
-) -> Result<Vec<aiden_schedule::mcp_push::McpPushEventDescriptor>, String> {
-    let server_id = server_id.to_owned();
-    with_service(app, move |scheduler| async move { scheduler.app.list_mcp_events(&server_id).await })
 }

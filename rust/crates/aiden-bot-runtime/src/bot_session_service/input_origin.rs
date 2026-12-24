@@ -3,7 +3,9 @@
 use aiden_bots::messages::shared::{
     BOT_CHAT_BRIDGE_REQUEST_PREFIX, BotMessageTurnKind, bot_message_turn_of, is_bot_message_request_id,
 };
-use aiden_bots::open_work::provenance::{BOT_CHAT_BRIDGE_INPUT_KEY, BOT_PEER_REQUEST_PREFIX};
+use aiden_bots::open_work::provenance::{
+    BOT_CHAT_BRIDGE_INPUT_KEY, BOT_PEER_REQUEST_PREFIX, BOT_ROUTINE_REPAIR_INPUT_KEY,
+};
 use aiden_bots::peers::authority::{BotPeerDeliveryAuthority, inspect_bot_peer_input_origin};
 use serde_json::{Value, json};
 
@@ -21,6 +23,20 @@ use crate::durable_harness::USER_ENTRY_KIND;
 pub struct BotChatBridgeInput {
     /// The desktop chat.
     pub chat_id: String,
+}
+
+/// **Fix with Aiden** on a failed routine: Aiden's own text around that routine's name and error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotRoutineRepairInput {
+    /// The routine.
+    pub routine_id: String,
+}
+
+impl BotRoutineRepairInput {
+    /// The request id one press sends with.
+    pub fn request_id(&self, unique: &str) -> String {
+        format!("fix-{}-{unique}", self.routine_id)
+    }
 }
 
 fn refuse<T>(message: &str) -> Outcome<T> {
@@ -49,6 +65,7 @@ pub(super) fn check_provenance(bot_id: &str, input: &BotSendInput) -> Outcome<()
         return refuse("The input origin could not be verified.");
     }
     check_chat_bridge(input)?;
+    check_routine_repair(input)?;
     let Some(message) = &input.bot_message else {
         return if is_bot_message_request_id(request_id) {
             refuse("Bot message provenance does not match the request.")
@@ -90,6 +107,20 @@ fn check_chat_bridge(input: &BotSendInput) -> Outcome<()> {
         _ => false,
     };
     if proven { Ok(()) } else { refuse("The desktop chat this message came from could not be verified.") }
+}
+
+/// A repair request comes with its own id and nobody else's provenance.
+fn check_routine_repair(input: &BotSendInput) -> Outcome<()> {
+    let Some(repair) = &input.routine_repair else { return Ok(()) };
+    let proven = !repair.routine_id.is_empty()
+        && input.request_id.as_deref().is_some_and(|id| id.starts_with(&repair.request_id("")))
+        && !input.hidden
+        && input.routine_origin.is_none()
+        && input.routine_label.is_none()
+        && input.bot_message.is_none()
+        && input.peer_origin.is_none()
+        && input.chat_bridge.is_none();
+    if proven { Ok(()) } else { refuse("The routine this request is about could not be verified.") }
 }
 
 /// The live proof behind a paired Bot's input. A `peer:` id without one is refused: it would be saved
@@ -139,6 +170,7 @@ pub(super) fn input_entry(
     } else if input.entry_kind.as_deref() == Some(BOT_PERSON_INPUT_KIND)
         || input.entry_data.is_some()
         || input.chat_bridge.is_some()
+        || input.routine_repair.is_some()
         || has_execution
     {
         BOT_PERSON_INPUT_KIND
@@ -153,6 +185,9 @@ pub(super) fn input_entry(
         if let Some(bridge) = &input.chat_bridge {
             // The Electron app has no kind for this, so the entry keeps one it shows and says so here.
             data.insert(BOT_CHAT_BRIDGE_INPUT_KEY.to_owned(), json!({ "chatId": bridge.chat_id }));
+        }
+        if let Some(repair) = &input.routine_repair {
+            data.insert(BOT_ROUTINE_REPAIR_INPUT_KEY.to_owned(), json!({ "routineId": repair.routine_id }));
         }
         if let Some(peer) = peer {
             let origin = serde_json::to_value(&peer.origin).map_err(BotSessionFailure::plain)?;

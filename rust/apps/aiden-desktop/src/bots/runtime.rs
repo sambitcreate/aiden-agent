@@ -34,6 +34,7 @@ use super::learning::{bot_can_schedule, memory_tool_options};
 use super::pending_changes::PendingChanges;
 use super::remote_lists::RemoteBotFeed;
 use super::starter::SharedBotStarter;
+use super::startup::BotStartup;
 use super::tools::RuntimeMemoryAccess;
 use aiden_approvals::rules::ToolApprovalRuleBook;
 use aiden_bot_computers::types::BotComputerStopReason;
@@ -844,6 +845,7 @@ pub struct DesktopBotRuntime {
     /// The Bots a paired computer lists, while Remote Access holds them.
     pub(super) remote_feed: OnceLock<Weak<RemoteBotFeed>>,
     live_intents_disposer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(super) startup: BotStartup,
     pub event_routines: BotEventRoutineStore,
     pub bot_computers: Arc<DesktopBotComputers>,
     pub services: Arc<DesktopBotServices>,
@@ -1737,6 +1739,7 @@ impl DesktopBotRuntime {
             live_run_starts,
             starter: OnceLock::new(),
             remote_feed: OnceLock::new(),
+            startup: BotStartup::default(),
             live_intents_disposer: Mutex::new(Some(Box::new(move || {
                 disposer();
                 live_card_stops.into_iter().for_each(|stop| stop());
@@ -1862,9 +1865,7 @@ impl DesktopBotRuntime {
     pub fn attach_host(&self, env: BotHostEnv, remote: Arc<DesktopRemoteHost>) {
         drop(self.remote.set(remote));
         if self.tool_ctx.host_env.set(env).is_ok() {
-            let lifecycle = Arc::clone(&self.services.message_lifecycle);
-            // Recovery reads every open delivery; it must not hold up launch.
-            drop(std::thread::Builder::new().name("aiden-bot-messages".to_owned()).spawn(move || lifecycle.start()));
+            self.startup.follow_messages(Arc::clone(&self.services.message_lifecycle));
         }
     }
 

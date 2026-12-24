@@ -96,6 +96,22 @@ pub struct CustomAgentCapabilitiesDeclaration {
     pub delegate: Option<bool>,
 }
 
+impl CustomAgentCapabilitiesDeclaration {
+    /// The flags the file sets, by front-matter name, in `CUSTOM_AGENT_CAPABILITY_KEYS` order.
+    pub fn declared(&self) -> Vec<(&'static str, bool)> {
+        [
+            ("workspaceRead", self.workspace_read),
+            ("workspaceWrite", self.workspace_write),
+            ("shell", self.shell),
+            ("web", self.web),
+            ("delegate", self.delegate),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|on| (name, on)))
+        .collect()
+    }
+}
+
 /// Parsed, validated custom Markdown subagent definition (`ParsedCustomSubagentDefinition`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

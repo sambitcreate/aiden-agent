@@ -21,6 +21,7 @@ use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTas
 
 mod claimed_run;
 mod own_run;
+mod quitting;
 mod run_slot;
 
 use run_slot::{RunningTask, differs_only_by_its_run};
@@ -382,6 +383,8 @@ pub(crate) struct MissedFire {
 
 struct ServiceState {
     started: bool,
+    /// The app is quitting ([`ScheduleServiceCore::stop_starting_runs`]).
+    quitting: bool,
     globally_enabled: bool,
     /// TS `startupRevision`: stop, restart and the kill switch make older startups (and the
     /// catch-up they queued) obsolete.
@@ -398,6 +401,7 @@ impl Default for ServiceState {
     fn default() -> Self {
         Self {
             started: false,
+            quitting: false,
             globally_enabled: true,
             startup_revision: 0,
             jobs: HashMap::new(),
@@ -591,7 +595,7 @@ impl ScheduleServiceCore {
     /// TS `isActive()` (synchronous, as TS): what a link or a check asks before it does anything.
     pub fn try_is_active(&self) -> bool {
         let st = self.st();
-        st.started && st.globally_enabled
+        st.started && st.globally_enabled && !st.quitting
     }
 
     /// Whether scheduled tasks are switched on (`isActive` without `started`).
@@ -800,15 +804,6 @@ impl ScheduleServiceCore {
         }
         lock_std(&self.missed_runs).clear();
         self.execution.cancel_all();
-    }
-
-    /// TS `stopAndSettle()`: stop, then wait (at most five seconds) for the cancelled runs.
-    pub async fn stop_and_settle(&self) {
-        self.stop_now();
-        if tokio::time::timeout(STOP_SETTLE_TIMEOUT, self.cancel_and_settle(None)).await.is_err() {
-            let left = self.st().running.len();
-            self.events.warn(&format!("Timed out waiting for {left} scheduled task run(s) during shutdown."));
-        }
     }
 
     /// TS `setGlobalEnabled(enabled)`: explicit settings changes own scheduling from here on
@@ -1272,6 +1267,9 @@ impl ScheduleServiceCore {
                 previous.cancel_requested.store(true, Ordering::SeqCst);
             }
             let mut st = self.st();
+            if st.quitting {
+                return Err(DispatchError::Failed("Aiden is quitting.".to_string()));
+            }
             let unchanged = match (st.running.get(task_id), previous.as_ref()) {
                 (Some(current), Some(previous)) => Arc::ptr_eq(current, previous),
                 (None, None) => true,

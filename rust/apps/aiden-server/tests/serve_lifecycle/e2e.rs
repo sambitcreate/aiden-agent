@@ -139,7 +139,8 @@ impl Drop for FakeOpenAiServer {
     }
 }
 
-async fn remote_https_request_with_headers(
+/// Sends the request and leaves the answer to the caller, who may read it as it arrives.
+pub async fn open_remote_https_request(
     agent_dir: &std::path::Path,
     port: u16,
     method: &str,
@@ -147,7 +148,7 @@ async fn remote_https_request_with_headers(
     bearer: Option<&str>,
     extra_headers: &[(&str, &str)],
     body: Option<&str>,
-) -> (u16, String) {
+) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
     let ca_pem = fs::read(agent_dir.join("remote-tls").join("ca-certificate.pem")).expect("read ca-certificate.pem");
     let mut certs = rustls::RootCertStore::empty();
     let mut cursor = std::io::Cursor::new(ca_pem);
@@ -181,6 +182,19 @@ async fn remote_https_request_with_headers(
         req.push_str(body_str);
     }
     tls.write_all(req.as_bytes()).await.unwrap();
+    tls
+}
+
+async fn remote_https_request_with_headers(
+    agent_dir: &std::path::Path,
+    port: u16,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut tls = open_remote_https_request(agent_dir, port, method, path, bearer, extra_headers, body).await;
     let mut response = Vec::new();
     tls.read_to_end(&mut response).await.unwrap();
     let text = String::from_utf8_lossy(&response);
@@ -199,7 +213,7 @@ async fn remote_https_request_with_headers(
     (status, decoded_body)
 }
 
-async fn remote_https_post_with_headers(
+pub async fn remote_https_post_with_headers(
     agent_dir: &std::path::Path,
     port: u16,
     path: &str,
@@ -291,6 +305,31 @@ async fn mcp_call(agent_dir: &std::path::Path, url: &url::Url, token: &str, name
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
 }
 
+/// Pairs a phone over HTTPS and returns its credential.
+pub async fn pair_phone(box_env: &Sandbox, lan_port: u16) -> String {
+    let pair = parse_cli_json(&box_env.run_cli(&["remote", "pair", "lan"], None));
+    let secret = pair["bootstrap"]["secret"].as_str().unwrap().to_owned();
+    let exchange_body = json!({
+        "secret": secret,
+        "deviceName": "E2E iPhone",
+        "deviceType": "iphone",
+        "clientVersion": "1.0.0"
+    })
+    .to_string();
+    let (ex_status, ex_resp) = remote_https_request(
+        &box_env.agent_dir,
+        lan_port,
+        "POST",
+        "/api/aiden/v1/pairing/exchange",
+        None,
+        Some(&exchange_body),
+    )
+    .await;
+    assert_eq!(ex_status, 200, "pairing exchange failed: {ex_resp}");
+    let paired: Value = serde_json::from_str(&ex_resp).unwrap();
+    paired["credential"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn real_binary_completes_phone_chat_mcp_chat_and_llm_schedule() {
     let fake_provider = FakeOpenAiServer::start(FAKE_REPLY).await;
@@ -337,27 +376,7 @@ async fn real_binary_completes_phone_chat_mcp_chat_and_llm_schedule() {
     // -------------------------------------------------------------------------
     // 1. Paired-phone HTTPS chat turn (receiving streamed assistant text)
     // -------------------------------------------------------------------------
-    let pair = parse_cli_json(&box_env.run_cli(&["remote", "pair", "lan"], None));
-    let secret = pair["bootstrap"]["secret"].as_str().unwrap().to_owned();
-    let exchange_body = json!({
-        "secret": secret,
-        "deviceName": "E2E iPhone",
-        "deviceType": "iphone",
-        "clientVersion": "1.0.0"
-    })
-    .to_string();
-    let (ex_status, ex_resp) = remote_https_request(
-        &box_env.agent_dir,
-        lan_port,
-        "POST",
-        "/api/aiden/v1/pairing/exchange",
-        None,
-        Some(&exchange_body),
-    )
-    .await;
-    assert_eq!(ex_status, 200, "pairing exchange failed: {ex_resp}");
-    let paired: Value = serde_json::from_str(&ex_resp).unwrap();
-    let phone_token = paired["credential"].as_str().unwrap().to_owned();
+    let phone_token = pair_phone(&box_env, lan_port).await;
 
     // Verify GET /api/aiden/v1/models returns { providers, defaults } from the real runtime.
     let (models_status, models_body) =

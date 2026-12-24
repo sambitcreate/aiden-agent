@@ -8,7 +8,8 @@ use aiden_bot_runtime::bot_input_entry::{
 };
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{
-    BotChatBridgeInput, BotExecutionAdmission, BotSendInput, BotSessionExecution, BotSessionFailure,
+    BotChatBridgeInput, BotExecutionAdmission, BotRoutineRepairInput, BotSendInput, BotSessionExecution,
+    BotSessionFailure,
 };
 use aiden_bot_runtime::durable_harness::{DurableConversation, DurableModelProvider, DurableModelRef, DurableRegistry};
 use aiden_bots::peers::authority::{
@@ -62,6 +63,41 @@ async fn a_peer_or_chat_request_id_without_its_proof_is_refused() {
     }
     assert_eq!(faux.calls(), 0);
     assert!(service.conversation("bot:a").await.unwrap().all_entries().unwrap().is_empty());
+    service.shutdown().await.unwrap();
+}
+
+/// rust-only: **Fix with Aiden** sends a routine's name and last error, which may be a web page's words.
+/// Electron saves the request as the person's own (bot-routines.tsx:155-180)
+#[tokio::test]
+async fn a_routine_repair_request_is_saved_as_one_and_only_with_its_own_id() {
+    let profile = tempfile::tempdir().unwrap();
+    let faux = Script::new(vec![say("Fixed.")]);
+    let service = Setup::new(&faux).open(profile.path());
+    let repair = |request_id: &str| BotSendInput {
+        routine_repair: Some(BotRoutineRepairInput { routine_id: "r1".to_owned() }),
+        ..input("Fix it.", request_id)
+    };
+    let mut hidden = repair("fix-r1-u1");
+    hidden.hidden = true;
+    let mut bridged = repair("fix-r1-u1");
+    bridged.chat_bridge = Some(BotChatBridgeInput { chat_id: "chat-1".to_owned() });
+    for (what, sent) in [
+        ("the person's id", repair("desk-1")),
+        ("another routine's id", repair("fix-r10-u1")),
+        ("a hidden one", hidden),
+        ("a desktop chat's", bridged),
+    ] {
+        let refused = service.send("bot:a", sent).await.expect_err(what);
+        assert!(refused.contains("could not be verified"), "{what}: {refused}");
+    }
+    assert_eq!(faux.calls(), 0);
+
+    let sent = service.send("bot:a", repair("fix-r1-u1")).await.unwrap();
+    reply(&service, "bot:a", &sent.submission_id).await;
+    let entries = service.conversation("bot:a").await.unwrap().all_entries().unwrap();
+    let saved = entries.iter().find(|entry| entry.model.iter().any(|m| m["role"] == "user")).unwrap();
+    assert_eq!(saved.kind, BOT_PERSON_INPUT_KIND);
+    assert_eq!(saved.data.as_ref().unwrap()["routineRepair"], json!({ "routineId": "r1" }));
     service.shutdown().await.unwrap();
 }
 

@@ -31,6 +31,7 @@ pub mod sidebar;
 mod spending;
 mod started_chats;
 pub mod starter;
+mod startup;
 pub mod tools;
 pub mod ui;
 

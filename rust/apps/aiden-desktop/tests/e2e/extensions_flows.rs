@@ -214,8 +214,12 @@ fn extension_turns_keep_the_prompt_prefix_byte_stable_across_turns_and_relaunch(
     assert_eq!(chat.len(), 3, "three chat turns reached the model");
     let tools = |body: &Value| aiden_json::to_string(body.get("tools").expect("tools declared"));
     let messages = |body: &Value| body.get("messages").and_then(Value::as_array).cloned().expect("messages");
-    for tool_name in ["ask_user_question", "todo", "display_image", "advisor"] {
+    // `display_image` and `advisor` are named by `load_tools` (main/services/on-demand-tools.ts:33,44).
+    for tool_name in ["ask_user_question", "todo", "load_tools"] {
         assert!(tools(chat[0]).contains(&format!("\"{tool_name}\"")), "{tool_name} is declared");
+    }
+    for tool_name in ["display_image", "advisor"] {
+        assert!(tools(chat[0]).contains(&format!("- {tool_name}:")), "{tool_name} is offered");
     }
     for pair in chat.windows(2) {
         assert_eq!(tools(pair[0]), tools(pair[1]), "tool declarations are byte-identical");
@@ -420,14 +424,16 @@ fn advisor_extension_is_declared_on_desktop_turns_with_candidates() {
     app.send("Check declared tools");
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
 
-    let has_advisor = app.provider.requests().into_iter().any(|r| {
+    // `advisor` waits behind `load_tools` until the model loads it (main/services/on-demand-tools.ts:33).
+    let listed = app.provider.requests().into_iter().any(|r| {
         r.body.get("tools").and_then(Value::as_array).is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|t| t.get("function").and_then(|f| f.get("name")).and_then(Value::as_str) == Some("advisor"))
+            tools.iter().filter_map(|t| t.get("function")).any(|f| {
+                f.get("name").and_then(Value::as_str) == Some("load_tools")
+                    && f.get("description").and_then(Value::as_str).is_some_and(|text| text.contains("- advisor:"))
+            })
         })
     });
-    assert!(has_advisor, "desktop turn with ready provider candidates must declare the advisor tool");
+    assert!(listed, "desktop turn with ready provider candidates must offer the advisor tool");
 }
 
 #[test]
@@ -451,7 +457,13 @@ fn advisor_consultation_records_usage_in_the_desktop_usage_ledger() {
     };
 
     app.provider
-        .answer_tool_free_completions("Review the rollout plan", "Proceed with a canary deployment first.", Some(1))
+        // The review's own request ends with this instruction; the chat's prompt is further back,
+        // behind the step that loaded `advisor` (main/services/on-demand-tools.ts:33).
+        .answer_tool_free_completions(
+            "Please advise on the executor's situation above.",
+            "Proceed with a canary deployment first.",
+            Some(1),
+        )
         .expect("script advisor completion");
 
     let mut args = Object::new();

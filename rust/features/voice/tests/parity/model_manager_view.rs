@@ -1,7 +1,9 @@
 //! port-of: renderer/components/settings/model-manager-view.test.tsx
 
+use aiden_feature_voice::dialogs::delete_model_dialog;
 use aiden_feature_voice::local_voice::{
-    LocalVoiceAction, LocalVoiceSettingsState, ModelDownloadPhase, ModelDownloadProgressView, local_voice_settings_view,
+    LocalVoiceAction, LocalVoiceBanners, LocalVoiceSettingsState, ModelDownloadPhase, ModelDownloadProgressView,
+    local_voice_settings_view,
 };
 use aiden_rune_test::Harness;
 use aiden_voice::local_speech::catalog::portable_speech_models;
@@ -9,6 +11,8 @@ use rune::{Cx, El};
 
 use crate::local_voice_settings::catalog;
 use crate::{click_key, test_look, text_content};
+
+const VIEWPORT: (f32, f32) = (900.0, 4000.0);
 
 #[derive(Default)]
 struct Host {
@@ -18,14 +22,21 @@ struct Host {
 
 fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (p, t) = test_look();
-    local_voice_settings_view(&s.state, |h: &mut Host| &mut h.state, |h: &mut Host, a| h.actions.push(a), &p, &t)
+    fn state(h: &mut Host) -> &mut LocalVoiceSettingsState {
+        &mut h.state
+    }
+    let (motion, act) = (crate::motion(), |h: &mut Host, a| h.actions.push(a));
+    let dialog = delete_model_dialog(&s.state, state, act, VIEWPORT, &motion, &p, &t);
+    rune::col()
+        .child(local_voice_settings_view(&s.state, state, act, LocalVoiceBanners::default(), &motion, &p, &t))
+        .children(dialog)
 }
 
 /// `mount()`: the manager over `localModelsTestCatalog()` (nothing installed, no Apple silicon).
 fn mount_with(configure: impl FnOnce(&mut LocalVoiceSettingsState)) -> Harness<Host> {
     let mut state = LocalVoiceSettingsState { models: catalog(&[], false), manager_open: true, ..Default::default() };
     configure(&mut state);
-    let mut h = Harness::mount(Host { state, actions: Vec::new() }, view, (900.0, 4000.0), false);
+    let mut h = Harness::mount(Host { state, actions: Vec::new() }, view, VIEWPORT, false);
     h.settle();
     h
 }
@@ -195,6 +206,9 @@ fn the_model_manager_lists_an_installed_onnx_model_beside_a_deleting_one() {
     h.settle();
     assert!(h.by_key("model-delete-sense-voice").expect("SenseVoice Delete").info.focusable);
     assert!(h.by_key("model-delete-whisper-turbo-spinner").is_some());
+    // The page keeps the only h1 (main's settings-page.test.tsx:538).
+    let title = h.by_role("heading", "Transcription models").expect("the subpage heading");
+    assert_eq!(title.info.level, Some(2));
     #[allow(
         clippy::disallowed_methods,
         reason = "opt-in offscreen review snapshot, read only by this test; the view never reads env"

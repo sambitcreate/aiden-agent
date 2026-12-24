@@ -13,6 +13,7 @@ use aiden_chat_orchestration::{
     PostTurnSettlementQueueOptions, PostTurnSettlementTaskOptions,
 };
 use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
+use aiden_chats::store::ChatStore;
 use aiden_json::{Object, Value};
 use aiden_shell::host::LoadState;
 use aiden_subagents::supervisor::SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS;
@@ -395,11 +396,11 @@ pub(crate) fn before_remote_delete(
 
 /// Flushes pending post-turn settlement tasks and any coalesced `index.json` rewrite during clean
 /// app shutdown (`main/shutdown-budgets.ts`, origin/main `#1165`).
-pub(crate) fn shutdown(services: &Services) {
-    if !services.post_turn_settlement.flush_all_blocking(Some(DEFAULT_POST_TURN_SHUTDOWN_TIMEOUT_MS)) {
+pub(crate) fn shutdown(settlement: &PostTurnSettlementQueue, chats: &ChatStore) {
+    if !settlement.flush_all_blocking(Some(DEFAULT_POST_TURN_SHUTDOWN_TIMEOUT_MS)) {
         eprintln!("aiden: quit before every chat's post-turn work finished");
     }
-    if let Err(error) = services.chats.flush_index() {
+    if let Err(error) = chats.flush_index() {
         eprintln!("aiden: could not flush coalesced chat index on shutdown: {error}");
     }
 }
@@ -512,7 +513,7 @@ mod tests {
             );
         };
         queue_work(&app);
-        shutdown(&app.services);
+        shutdown(&app.services.post_turn_settlement, &app.services.chats);
         assert_eq!(ran.load(Ordering::SeqCst), 1, "quit drains queued post-turn work");
         let index = std::fs::read_to_string(app.paths.user_data.join("chats").join("index.json")).unwrap();
         assert!(index.contains(&text(&persisted, "summaryRevision")), "quit writes the coalesced index: {index}");
@@ -594,7 +595,7 @@ mod tests {
         );
         assert!(guard_image_recovery_send(&app, &chat_id).is_err());
         assert!(image_recovery_state(&app, &chat_id).pending);
-        shutdown(&app.services);
+        shutdown(&app.services.post_turn_settlement, &app.services.chats);
     }
 
     #[test]

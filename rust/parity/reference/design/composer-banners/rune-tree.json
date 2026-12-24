@@ -1,0 +1,67 @@
+[
+  {
+    "role": "text",
+    "name": "ComposerBannerStack: attached seam-joined & detached priority groups"
+  },
+  {
+    "role": "alert"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspace folder missing"
+  },
+  {
+    "role": "text",
+    "name": "The original workspace directory could not be found."
+  },
+  {
+    "role": "button",
+    "name": "View full notice details"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Choose folder"
+  },
+  {
+    "role": "text",
+    "name": "Choose folder"
+  },
+  {
+    "role": "button",
+    "name": "Dismiss"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "1 follow-up queued while this run finishes."
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "text",
+    "name": "Detached banner for floating windows."
+  },
+  {
+    "role": "button",
+    "name": "Clear"
+  },
+  {
+    "role": "text",
+    "name": "Clear"
+  }
+]

@@ -164,6 +164,27 @@ fn escape_steps_a_tab_back_to_its_command_then_closes_and_a_tab_is_no_recent_com
     assert_eq!(items(&app).into_iter().map(|item| item.id).collect::<Vec<_>>(), commands);
 }
 
+/// rust-only: ⌘K Settings names the Bots rows by their settings and finds their keywords
+#[test]
+fn settings_mode_names_the_bots_rows_by_their_settings_and_finds_their_keywords() {
+    let mut app = launched();
+    open_palette(&mut app);
+    app.click_role("tab", "Settings");
+    let pages = |app: &AppHarness| -> Vec<(String, Option<String>)> {
+        items(app).into_iter().filter(|i| i.id.starts_with("settings:")).map(|i| (i.label, i.secondary)).collect()
+    };
+    app.fill(PALETTE_INPUT_KEY, "message each other");
+    assert_eq!(pages(&app), [("Bot messaging".to_owned(), Some("Devices & Bots".to_owned()))]);
+    app.fill(PALETTE_INPUT_KEY, "chat heads");
+    assert_eq!(pages(&app), [("Bot bubbles".to_owned(), Some("Devices & Bots".to_owned()))]);
+    let row = items(&app).into_iter().find(|i| i.id == "settings:botBubbles").expect("the page row").id;
+    app.h.update(move |s, _| s.command_palette.as_mut().unwrap().selected_id = Some(row));
+    app.pump();
+    app.press("Enter");
+    assert_eq!(mode(&app), None);
+    assert_eq!(app.state().settings_ui().section, aiden_settings_core::SettingsSection::BotBubbles);
+}
+
 #[test]
 fn a_settings_result_opens_its_page_with_the_row_lit() {
     let mut app = launched();

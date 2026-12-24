@@ -1,5 +1,7 @@
 //! Bot scheduled routines list & editor (`renderer/main/bots/bot-routines.tsx`).
 
+use std::collections::HashSet;
+
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::pal::Tone;
@@ -36,6 +38,18 @@ pub struct BotScheduledRoutine {
     /// The connector reads the person approved for its unattended runs.
     #[serde(default)]
     pub approved_read_actions: Vec<String>,
+    /// How its last run ended (`success`, `error`, `skipped` or `no_change`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl BotScheduledRoutine {
+    /// `routineHasError`: its last run failed, so "Fix with Aiden" is offered.
+    pub fn has_error(&self) -> bool {
+        self.last_error.as_ref().is_some_and(|error| !error.is_empty()) || self.last_result.as_deref() == Some("error")
+    }
 }
 
 /// Actions emitted by `BotRoutines`.
@@ -47,16 +61,23 @@ pub enum BotRoutinesAction {
     Save,
     Delete(String),
     CancelEditor,
-    ToggleEnabled { id: String, enabled: bool },
+    ToggleEnabled {
+        id: String,
+        enabled: bool,
+    },
+    /// Sends the Bot a request to find out why this routine failed and repair it.
+    FixWithAiden(String),
     RetryLoad,
 }
 
 /// Renders `BotRoutines` with real Rune text inputs for the editor and a Model button per routine.
+/// `fixing` holds the routines whose fix request is being sent.
 #[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
 pub fn bot_routines_view_with_edits<S: 'static>(
     bot_name: &str,
     routines: Option<&[BotScheduledRoutine]>,
     load_error: bool,
+    fixing: &HashSet<String>,
     editor: Option<&RoutineEditorDraft>,
     edits: &RoutineEditorEdits,
     access: fn(&mut S) -> &mut RoutineEditorEdits,
@@ -137,6 +158,19 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                         text("Overdue since earlier").key("overdue").font(t.small).color(p.status(Tone::Warning).ink),
                     );
                 }
+                if let Some(error) = r.last_error.as_ref().filter(|error| !error.is_empty()) {
+                    let error = text(error.clone()).font(t.small).color(p.status(Tone::Red).ink);
+                    item_col = item_col.child(error.truncate().min_w(0.0));
+                }
+                let fix = r.has_error().then(|| {
+                    let (id, cb) = (r.id.clone(), on_action.clone());
+                    Button::new(format!("routine-fix-{}", r.id), "Fix with Aiden")
+                        .aria_label(format!("Fix {} with Aiden", r.name))
+                        .size(Size::Small)
+                        .disabled(fixing.contains(&r.id))
+                        .on_press(move |s: &mut S, _tx| cb(s, BotRoutinesAction::FixWithAiden(id.clone())))
+                        .build(p, t)
+                });
                 list = list.child(
                     row()
                         .key(format!("routine-item-{}", r.id))
@@ -144,6 +178,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                         .items_center()
                         .gap(8.0)
                         .child(item_col)
+                        .children(fix)
                         .child(
                             Button::new(format!("routine-model-{}", r.id), "Model")
                                 .aria_label(format!("Model for {}", r.name))

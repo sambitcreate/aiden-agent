@@ -39,6 +39,7 @@ fn initial_list() -> SubagentAgentsListView {
                 model: None,
                 effort: None,
                 tools: Vec::new(),
+                capabilities: Vec::new(),
                 memory_enabled: false,
                 prompt_body: None,
                 error: None,
@@ -61,6 +62,7 @@ fn initial_list() -> SubagentAgentsListView {
                 model: None,
                 effort: None,
                 tools: Vec::new(),
+                capabilities: Vec::new(),
                 memory_enabled: false,
                 prompt_body: Some("Always list file paths with line numbers.".to_owned()),
                 error: None,
@@ -83,6 +85,7 @@ fn initial_list() -> SubagentAgentsListView {
                 model: None,
                 effort: None,
                 tools: vec!["read_file".to_owned(), "grep".to_owned()],
+                capabilities: vec![("workspaceRead", true), ("shell", false)],
                 memory_enabled: false,
                 prompt_body: Some("Check every IPC handler for sender validation.".to_owned()),
                 error: None,
@@ -105,6 +108,7 @@ fn initial_list() -> SubagentAgentsListView {
                 model: None,
                 effort: None,
                 tools: Vec::new(),
+                capabilities: Vec::new(),
                 memory_enabled: false,
                 prompt_body: Some("Draft step-by-step plans.".to_owned()),
                 error: None,
@@ -127,6 +131,7 @@ fn initial_list() -> SubagentAgentsListView {
                 model: None,
                 effort: None,
                 tools: Vec::new(),
+                capabilities: Vec::new(),
                 memory_enabled: false,
                 prompt_body: None,
                 error: Some("Unknown frontmatter key \"systemPrompt\".".to_owned()),
@@ -192,6 +197,8 @@ fn review_dialog_displays_exact_frontmatter_prompt_body_and_sha256_digest_and_su
     let dialog_text = text_under(&h, &dialog);
     assert!(dialog_text.contains("Approve \"security-reviewer\"?"), "dialog text: {dialog_text}");
     assert!(dialog_text.contains(&format!("sha256: {digest_project}")), "dialog text: {dialog_text}");
+    // subagent-agents-settings.tsx:57-62.
+    assert!(dialog_text.contains("capabilities: workspaceRead=true, shell=false"), "dialog text: {dialog_text}");
     assert!(dialog_text.contains("Check every IPC handler for sender validation."), "dialog text: {dialog_text}");
 
     let approve_btn = h.by_role("button", "Approve digest").expect("Approve digest button");

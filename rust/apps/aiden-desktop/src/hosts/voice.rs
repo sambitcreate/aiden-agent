@@ -2,20 +2,47 @@
 //! `aiden-feature-voice` Rune views to `App` settings, composer draft,
 //! dictation history store, and on-device speech model manager.
 
+use aiden_feature_settings::Look;
+use aiden_feature_settings::save_banner::{SaveOptions, SettingsSaveState, save_banner, save_banner_over, save_patch};
 use aiden_feature_voice::composer_dictation::ComposerDictationState;
 use aiden_feature_voice::history::ModelDisplayEntry;
 use aiden_feature_voice::local_voice::{LocalVoiceAction, LocalVoiceModelView};
 use aiden_feature_voice::shortcut::{DictationShortcutCapabilities, DictationShortcutPatch};
 use aiden_feature_voice::voice_settings::{ResolvedVoiceProvider, VoiceInputAction, VoiceProviderChoice};
-use aiden_feature_voice::{VoiceSpeechPageAction, VoiceSpeechPageState, voice_speech_page_view};
+use aiden_feature_voice::{
+    VoiceSaveBanners, VoiceSpeechPageAction, VoiceSpeechPageState, local_voice, shortcut, voice_settings,
+    voice_speech_page_view,
+};
 use aiden_json::{Value, json};
 use aiden_kernel::Slot;
 use aiden_settings_core::SettingsSection;
 use aiden_voice::dictionary::apply_dictation_dictionary;
 use aiden_voice::history::resolve_dictation_history_policy;
-use aiden_voice::preferences::{DictationActivationMode, DictationLinuxPasteMethod};
+use aiden_voice::preferences::{
+    DictationActivationMode, resolve_dictation_activation_mode, resolve_dictation_linux_paste_method,
+};
 
 use crate::app::App;
+
+/// The page's save controllers, one per `useSettingsSave()` on the React page.
+mod scope {
+    /// "Use your voice".
+    pub const VOICE_INPUT: &str = "voice-input";
+    /// The On-device engine section.
+    pub const LOCAL_VOICE: &str = "local-voice";
+    /// The model manager.
+    pub const MODELS: &str = "voice-models";
+    /// The Dictation shortcut section.
+    pub const SHORTCUT: &str = "dictation-shortcut";
+    /// The Linux paste rows.
+    pub const LINUX_PASTE: &str = "dictation-linux-paste";
+    /// Custom words.
+    pub const VOCABULARY: &str = "dictation-vocabulary";
+    /// Replacements.
+    pub const DICTIONARY: &str = "dictation-dictionary";
+    /// History.
+    pub const HISTORY: &str = "dictation-history";
+}
 
 /// Hydrate [`VoiceSpeechPageState`] from persisted `AppSettings` and local disk state.
 pub fn hydrate_voice_ui(app: &App) -> VoiceSpeechPageState {
@@ -72,6 +99,7 @@ pub fn hydrate_voice_ui(app: &App) -> VoiceSpeechPageState {
         aiden_voice::history::resolve_dictation_history_policy(&raw),
     );
     ui.history.items = Some(store.list().unwrap_or_default());
+    ui.history.utc_offset_ms = crate::create_images::local_offset_ms;
 
     ui.shortcut.capabilities = DictationShortcutCapabilities {
         // `dictationPlatformBehavior().holdToTalk`: macOS watches the key (`watchMacKeyUntilUp`).
@@ -197,82 +225,116 @@ fn apply_raw_voice_settings(ui: &mut VoiceSpeechPageState, raw: &Value) {
         aiden_tts::voice_trim_silence_enabled(raw.get("voiceTrimSilence").and_then(Value::as_bool));
     ui.local_voice.preload =
         aiden_tts::local_voice_preload_enabled(raw.get("localVoicePreload").and_then(Value::as_bool));
-    if let Some(mins) = raw.get("localVoiceIdleUnloadMinutes").and_then(Value::as_f64) {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            ui.local_voice.idle_unload_minutes = mins.max(0.0) as u32;
-        }
-    }
-    if let Some(mode) =
-        raw.get("dictationActivationMode").and_then(Value::as_str).and_then(DictationActivationMode::parse)
+    // An absent key means its default, so a failed first change goes back to it.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     {
-        ui.shortcut.activation_mode = mode;
+        ui.local_voice.idle_unload_minutes = raw
+            .get("localVoiceIdleUnloadMinutes")
+            .and_then(Value::as_f64)
+            .map_or(local_voice::DEFAULT_IDLE_UNLOAD_MINUTES, |minutes| minutes.max(0.0) as u32);
     }
-    if let Some(v) = raw.get("dictationSilenceStop").and_then(Value::as_bool) {
-        ui.shortcut.silence_stop = v;
-    }
-    if let Some(v) = raw.get("dictationCleanup").and_then(Value::as_bool) {
-        ui.shortcut.cleanup = v;
-    }
-    if let Some(v) = raw.get("dictationSounds").and_then(Value::as_bool) {
-        ui.shortcut.sounds = v;
-    }
-    if let Some(m) =
-        raw.get("dictationLinuxPasteMethod").and_then(Value::as_str).and_then(DictationLinuxPasteMethod::parse)
-    {
-        ui.shortcut.linux_paste_method = m;
-    }
+    let on = |key: &str| raw.get(key).and_then(Value::as_bool) == Some(true);
+    let holds = ui.shortcut.capabilities.dictation_hold_to_talk || ui.shortcut.capabilities.dictation_hold_setup;
+    ui.shortcut.activation_mode =
+        resolve_dictation_activation_mode(raw.as_object().unwrap_or(&aiden_json::Object::new()), holds);
+    ui.shortcut.silence_stop = on("dictationSilenceStop");
+    ui.shortcut.cleanup = on("dictationCleanup");
+    ui.shortcut.sounds = on("dictationSounds");
+    ui.shortcut.linux_paste_method = resolve_dictation_linux_paste_method(raw.get("dictationLinuxPasteMethod"));
     let history_policy = resolve_dictation_history_policy(raw.as_object().unwrap_or(&aiden_json::Object::new()));
     ui.history.retention = history_policy.retention;
     ui.history.audio = history_policy.audio;
-    if let Some(d) = raw.get("dictationDictionary") {
-        ui.dictionary.entries = aiden_voice::dictionary::parse_dictation_dictionary(d);
-    }
-    if let Some(v) = raw.get("dictationVocabulary") {
-        ui.vocabulary.terms = aiden_voice::vocabulary::parse_dictation_vocabulary(v);
-    }
+    let saved = |key: &str| raw.get(key).unwrap_or(&Value::Null);
+    ui.dictionary.entries = aiden_voice::dictionary::parse_dictation_dictionary(saved("dictationDictionary"));
+    ui.vocabulary.terms = aiden_voice::vocabulary::parse_dictation_vocabulary(saved("dictationVocabulary"));
 }
 
-fn persist_voice_patch(app: &mut App, patch: &Value) -> Result<(), String> {
-    app.services.settings.set(patch).map_err(|e| e.to_string())?;
-    voice_settings_saved(app, patch);
-    Ok(())
-}
-
-/// What every saved voice patch does to the window.
-fn voice_settings_saved(app: &mut App, patch: &Value) {
-    app.reload_settings();
-    app.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, patch);
-    app.sync();
+/// What a saved voice setting changes besides `settings.json`: the speech model it loads or unloads
+/// and the page that shows it. `App::save_settings` calls this after every patch.
+pub fn settings_saved(app: &mut App, patch: &Value) {
+    let Some(keys) = patch.as_object() else { return };
+    let voice = |key: &str| ["voice", "localVoice", "dictation"].iter().any(|prefix| key.starts_with(prefix));
+    if !keys.keys().any(|key| voice(key)) {
+        return;
+    }
     crate::dictation::maybe_preload_after_settings_patch(app, patch);
+    if keys.get("localVoiceIdleUnloadMinutes").is_some() {
+        // `reconfigureIdleUnload` re-arms the timer with the new period.
+        app.dictation.local.reconfigure_idle();
+    }
+    refresh_after_voice_save(app);
+    if keys.get("dictationHistoryRetention").is_some() || keys.get("dictationHistoryAudio").is_some() {
+        // A shorter policy deletes what it no longer keeps.
+        let raw = app.services.settings.get_raw().unwrap_or_default();
+        let policy = resolve_dictation_history_policy(&raw);
+        let store = crate::dictation::history_store(&app.paths.user_data, app.env.clock.clone(), policy);
+        app.voice_ui.history.items = Some(store.list().unwrap_or_default());
+    }
+}
+
+/// Saves one of the page's settings; a failure stays in `scope`'s banner until it is retried or
+/// dismissed. The page shows what `settings.json` holds either way.
+fn save_voice(app: &mut App, scope: &str, patch: Value, failure: &str, options: SaveOptions) -> bool {
+    let saved = save_patch(app, scope, patch, failure, options);
+    refresh_after_voice_save(app);
+    saved
 }
 
 /// A paired phone saved `patch` (its dictation model): the window follows.
 pub fn follow_remote_voice_patch(app: &mut App, patch: &Value) {
-    voice_settings_saved(app, patch);
+    app.reload_settings();
+    app.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, patch);
+    app.sync();
+    settings_saved(app, patch);
     reload_voice_models(app);
 }
 
-/// Re-reads the voice page after the installed models changed, keeping the manager and its
-/// search open.
+/// Re-reads the installed models, the downloads and the engine. What the page has open or typed
+/// into stays as it is.
 pub fn reload_voice_models(app: &mut App) {
-    let manager_open = app.voice_ui.local_voice.manager_open;
-    let query = std::mem::take(&mut app.voice_ui.local_voice.query);
-    app.voice_ui = hydrate_voice_ui(app);
-    app.voice_ui.local_voice.manager_open = manager_open;
-    app.voice_ui.local_voice.query = query;
+    let fresh = hydrate_voice_ui(app);
+    let ui = &mut app.voice_ui;
+    let models = fresh.local_voice;
+    ui.local_voice.selected_model_id = models.selected_model_id;
+    ui.local_voice.models = models.models;
+    ui.local_voice.engine_error = models.engine_error;
+    ui.local_voice.engine_checking = models.engine_checking;
+    ui.local_voice.downloading = models.downloading;
+    ui.local_voice.progress = models.progress;
+    ui.local_voice.deleting = models.deleting;
+    ui.history.catalog = fresh.history.catalog;
+    ui.voice_input.installed_local_models = fresh.voice_input.installed_local_models;
+    ui.voice_input.local_voice_model = fresh.voice_input.local_voice_model;
+    ui.voice_input.resolution = fresh.voice_input.resolution;
+    clear_missing_model(app);
 }
 
-/// `savePreference`: one voice preference, telling the user when it didn't stick.
-fn save_voice_preference(app: &mut App, patch: &Value, failure: &str) {
-    if persist_voice_patch(app, patch).is_err() {
-        app.voice_ui.voice_input.fail_save(failure);
-        app.toast_error_now(failure, None);
+/// `ActiveModel`'s cleanup: a chosen model that is no longer installed is given up, so dictation
+/// goes back to picking one. It runs when the page opens and when the model list changes, so a
+/// failed cleanup waits for the banner's Retry instead of looping.
+pub fn clear_missing_model(app: &mut App) {
+    let open = matches!(app.route(), aiden_shell_core::route::Route::Settings { .. })
+        && app.settings_ui.section == SettingsSection::Voice;
+    let shown =
+        matches!(app.voice_ui.voice_input.voice_provider, VoiceProviderChoice::Auto | VoiceProviderChoice::Local);
+    let local = &app.voice_ui.local_voice;
+    // A model still downloading is about to be installed.
+    if !open || !shown || !local.downloading.is_empty() {
+        return;
     }
-    let raw = app.services.settings.get_raw().unwrap_or_default();
-    let mut ui = std::mem::take(&mut app.voice_ui);
-    refresh_voice_input(app, &mut ui, &raw);
-    app.voice_ui = ui;
+    let missing = local
+        .selected_model_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty() && !local.models.iter().any(|model| model.id == id && model.installed));
+    if missing {
+        save_voice(
+            app,
+            scope::LOCAL_VOICE,
+            json!({ "localVoiceModel": "" }),
+            local_voice::CLEAR_MISSING_MODEL_FAILED,
+            SaveOptions::default(),
+        );
+    }
 }
 
 /// Re-reads the voice rows after a save, keeping the page's open menus and manager.
@@ -284,42 +346,62 @@ fn refresh_after_voice_save(app: &mut App) {
 }
 
 fn handle_voice_input_action(app: &mut App, action: VoiceInputAction) {
-    use aiden_feature_voice::voice_settings::{
-        LANGUAGE_SAVE_FAILED, MODEL_SAVE_FAILED, PROVIDER_SAVE_FAILED, TRANSLATE_SAVE_FAILED,
-    };
-    match action {
-        VoiceInputAction::SetProvider(choice) => {
-            let patch = match choice {
-                VoiceProviderChoice::Auto => json!({ "voiceProvider": Value::Null }),
-                VoiceProviderChoice::Local => json!({ "voiceProvider": "local" }),
-                // A cloud choice also saves that provider's default model.
-                VoiceProviderChoice::OpenAi => json!({
-                    "voiceProvider": "openai",
-                    "voiceModel": aiden_voice::transcription::resolve_cloud_voice_model("openai", None),
-                }),
-                VoiceProviderChoice::Gemini => json!({
-                    "voiceProvider": "gemini",
-                    "voiceModel": aiden_voice::transcription::resolve_cloud_voice_model("gemini", None),
-                }),
-            };
-            save_voice_preference(app, &patch, PROVIDER_SAVE_FAILED);
-        }
-        VoiceInputAction::SetCloudModel(model) => {
-            save_voice_preference(app, &json!({ "voiceModel": model }), MODEL_SAVE_FAILED);
-        }
-        VoiceInputAction::SetLanguage(language) => {
-            save_voice_preference(app, &json!({ "voiceLanguage": language }), LANGUAGE_SAVE_FAILED);
-        }
-        VoiceInputAction::SetTranslateToEnglish(on) => {
-            save_voice_preference(app, &json!({ "voiceTranslateToEnglish": on }), TRANSLATE_SAVE_FAILED);
-        }
-        VoiceInputAction::ConfirmGeminiVoiceSetup { scope } => confirm_gemini_voice_setup(app, &scope),
+    let failure = voice_settings::save_failure(&action).unwrap_or_default();
+    let patch = match action {
+        VoiceInputAction::SetProvider(choice) => match choice {
+            VoiceProviderChoice::Auto => json!({ "voiceProvider": Value::Null }),
+            VoiceProviderChoice::Local => json!({ "voiceProvider": "local" }),
+            // A cloud choice also saves that provider's default model.
+            VoiceProviderChoice::OpenAi => json!({
+                "voiceProvider": "openai",
+                "voiceModel": aiden_voice::transcription::resolve_cloud_voice_model("openai", None),
+            }),
+            VoiceProviderChoice::Gemini => json!({
+                "voiceProvider": "gemini",
+                "voiceModel": aiden_voice::transcription::resolve_cloud_voice_model("gemini", None),
+            }),
+        },
+        VoiceInputAction::SetCloudModel(model) => json!({ "voiceModel": model }),
+        VoiceInputAction::SetLanguage(language) => json!({ "voiceLanguage": language }),
+        VoiceInputAction::SetTranslateToEnglish(on) => json!({ "voiceTranslateToEnglish": on }),
+        VoiceInputAction::ConfirmGeminiVoiceSetup { scope } => return confirm_gemini_voice_setup(app, &scope),
         VoiceInputAction::StartGoogleApiKeySetup { scope } => {
             // `BuiltinProviderEditor` for Google; the voice setup follows once its key is saved
             // (`dictation::poll` opens it, since opening a dialog needs the frame's `Tx`).
             app.dictation.gemini_key_setup = Some(crate::dictation::GeminiKeySetup { scope, opened: false });
+            return;
         }
-    }
+    };
+    save_voice(app, scope::VOICE_INPUT, patch, failure, SaveOptions::non_optimistic());
+}
+
+fn handle_local_voice_action(app: &mut App, action: LocalVoiceAction) {
+    let failure = local_voice::save_failure(&action).unwrap_or_default();
+    let (scope, patch) = match action {
+        LocalVoiceAction::SelectModel(id) => (scope::MODELS, json!({ "localVoiceModel": id })),
+        LocalVoiceAction::SetTrimSilence(on) => (scope::LOCAL_VOICE, json!({ "voiceTrimSilence": on })),
+        LocalVoiceAction::SetPreload(on) => (scope::LOCAL_VOICE, json!({ "localVoicePreload": on })),
+        LocalVoiceAction::SetIdleUnloadMinutes(minutes) => {
+            (scope::LOCAL_VOICE, json!({ "localVoiceIdleUnloadMinutes": minutes }))
+        }
+        LocalVoiceAction::DownloadModel { model_id, select_after } => {
+            return start_model_download(app, model_id, select_after);
+        }
+        LocalVoiceAction::CancelDownload(model_id) => {
+            // The download thread answers with a cancellation, which settles quietly.
+            app.dictation.local.cancel_download(&model_id);
+            return;
+        }
+        LocalVoiceAction::DeleteModel(model_id) => {
+            // `deleteLocalSpeechModel`: release the worker holding it, then remove the files,
+            // off the UI thread; the card's Delete shows a spinner until it settles.
+            if app.dictation.local.start_delete(&model_id) && !app.voice_ui.local_voice.deleting.contains(&model_id) {
+                app.voice_ui.local_voice.deleting.push(model_id);
+            }
+            return;
+        }
+    };
+    save_voice(app, scope, patch, failure, SaveOptions::default());
 }
 
 /// `saveGeminiSetup`: Gemini for voice with the chosen access and its default model.
@@ -357,97 +439,69 @@ pub fn confirm_gemini_voice_setup(app: &mut App, scope: &str) {
 fn handle_voice_action(app: &mut App, action: VoiceSpeechPageAction) {
     match action {
         VoiceSpeechPageAction::VoiceInput(vi) => handle_voice_input_action(app, vi),
-        VoiceSpeechPageAction::LocalVoice(lv) => match lv {
-            LocalVoiceAction::SelectModel(model_id) => {
-                if persist_voice_patch(app, &json!({ "localVoiceModel": model_id })).is_err() {
-                    app.toast_error_now("Aiden couldn’t choose that model.", None);
-                }
-                app.voice_ui.local_voice.selected_model_id = Some(model_id);
-                refresh_after_voice_save(app);
-            }
-            LocalVoiceAction::DownloadModel { model_id, select_after } => {
-                start_model_download(app, model_id, select_after);
-            }
-            LocalVoiceAction::CancelDownload(model_id) => {
-                // The download thread answers with a cancellation, which settles quietly.
-                app.dictation.local.cancel_download(&model_id);
-            }
-            LocalVoiceAction::DeleteModel(model_id) => {
-                // `deleteLocalSpeechModel`: release the worker holding it, then remove the files,
-                // off the UI thread; the card's Delete shows a spinner until it settles.
-                if app.dictation.local.start_delete(&model_id) && !app.voice_ui.local_voice.deleting.contains(&model_id)
-                {
-                    app.voice_ui.local_voice.deleting.push(model_id);
-                }
-            }
-            LocalVoiceAction::SetTrimSilence(on) => {
-                if persist_voice_patch(app, &json!({ "voiceTrimSilence": on })).is_err() {
-                    app.voice_ui.local_voice.trim_silence = !on;
-                    app.toast_error_now("Aiden couldn’t change silence trimming.", None);
-                }
-            }
-            LocalVoiceAction::SetPreload(on) => {
-                if persist_voice_patch(app, &json!({ "localVoicePreload": on })).is_err() {
-                    app.voice_ui.local_voice.preload = !on;
-                    app.toast_error_now("Aiden couldn’t change when the on-device model loads.", None);
-                }
-            }
-            LocalVoiceAction::SetIdleUnloadMinutes(mins) => {
-                if persist_voice_patch(app, &json!({ "localVoiceIdleUnloadMinutes": mins })).is_err() {
-                    app.toast_error_now("Aiden couldn’t change when the on-device model unloads.", None);
-                } else {
-                    // NOTE S-final3: `reconfigureIdleUnload` re-arms the timer with the new period.
-                    app.dictation.local.reconfigure_idle();
-                }
-            }
-        },
+        VoiceSpeechPageAction::LocalVoice(lv) => handle_local_voice_action(app, lv),
         VoiceSpeechPageAction::Shortcut(patch) => handle_shortcut_patch(app, patch),
         VoiceSpeechPageAction::HistoryRetention(r) => {
-            let saved = persist_voice_patch(app, &json!({ "dictationHistoryRetention": r.as_str() })).is_ok();
-            finish_history_settings_save(app, saved);
+            save_history_settings(app, json!({ "dictationHistoryRetention": r.as_str() }));
         }
         VoiceSpeechPageAction::HistoryAudio(a) => {
-            let saved = persist_voice_patch(app, &json!({ "dictationHistoryAudio": a.as_str() })).is_ok();
-            finish_history_settings_save(app, saved);
+            save_history_settings(app, json!({ "dictationHistoryAudio": a.as_str() }));
+        }
+        VoiceSpeechPageAction::HistoryOpen(open) => {
+            app.voice_ui.history.history_open = open;
+            if open {
+                read_history(app);
+            } else {
+                app.dictation.stop_playback();
+                app.voice_ui.history.playing_id = None;
+            }
         }
         VoiceSpeechPageAction::HistoryItem(action) => handle_history_action(app, action),
         VoiceSpeechPageAction::DictionaryChanged(entries) => {
             let arr: Vec<Value> = entries.iter().map(|e| json!({ "from": e.from, "to": e.to })).collect();
-            let saved = persist_voice_patch(app, &json!({ "dictationDictionary": arr })).is_ok();
+            let saved = save_voice(
+                app,
+                scope::DICTIONARY,
+                json!({ "dictationDictionary": arr }),
+                aiden_feature_voice::dictionary::DICTIONARY_SAVE_FAILED,
+                SaveOptions::default(),
+            );
             app.voice_ui.dictionary.finish_save(entries, saved);
-            if !saved {
-                app.toast_error_now(aiden_feature_voice::dictionary::DICTIONARY_SAVE_FAILED, None);
-            }
         }
         VoiceSpeechPageAction::VocabularyChanged(terms) => {
             let arr: Vec<Value> = terms.iter().map(|t| Value::from(t.as_str())).collect();
-            let saved = persist_voice_patch(app, &json!({ "dictationVocabulary": arr })).is_ok();
+            let saved = save_voice(
+                app,
+                scope::VOCABULARY,
+                json!({ "dictationVocabulary": arr }),
+                aiden_feature_voice::vocabulary::VOCABULARY_SAVE_FAILED,
+                SaveOptions::default(),
+            );
             app.voice_ui.vocabulary.finish_save(terms, saved);
-            if !saved {
-                app.toast_error_now(aiden_feature_voice::vocabulary::VOCABULARY_SAVE_FAILED, None);
-            }
         }
         VoiceSpeechPageAction::Tts(tts_action) => crate::tts::handle_settings_action(app, tts_action),
     }
 }
 
-/// `patch` settled: the controls show what was saved, and a failure says so (`toast.error`).
-fn finish_history_settings_save(app: &mut App, saved: bool) {
-    let raw = app.services.settings.get_raw().unwrap_or_default();
-    let policy = resolve_dictation_history_policy(&raw);
-    let history = &mut app.voice_ui.history;
-    history.saving = false;
-    history.retention = policy.retention;
-    history.audio = policy.audio;
-    if saved {
-        let store = crate::dictation::history_store(&app.paths.user_data, app.env.clock.clone(), policy);
-        app.voice_ui.history.items = Some(store.list().unwrap_or_default());
-    } else {
-        app.toast_error_now(aiden_feature_voice::history::HISTORY_SETTINGS_SAVE_FAILED, None);
-    }
+/// `patch`: how long dictations and their recordings are kept.
+fn save_history_settings(app: &mut App, patch: Value) {
+    let failure = aiden_feature_voice::history::HISTORY_SETTINGS_SAVE_FAILED;
+    save_voice(app, scope::HISTORY, patch, failure, SaveOptions::non_optimistic());
+    app.voice_ui.history.saving = false;
 }
 
 /// `DictationHistorySettings`' row actions.
+/// `refresh`: reads the saved dictations again; one that can't be read shows as empty and says so.
+fn read_history(app: &mut App) {
+    let raw = app.services.settings.get_raw().unwrap_or_default();
+    let policy = resolve_dictation_history_policy(&raw);
+    let saved = crate::dictation::history_store(&app.paths.user_data, app.env.clock.clone(), policy).list();
+    if saved.is_err() {
+        app.toast_error_now("Aiden couldn’t read dictation history.", None);
+    }
+    app.voice_ui.history.items = Some(saved.unwrap_or_default());
+}
+
 fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::DictationHistoryAction) {
     use aiden_feature_voice::history::DictationHistoryAction;
     let raw = app.services.settings.get_raw().unwrap_or_default();
@@ -456,7 +510,6 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
         app.env.clock.clone(),
         aiden_voice::history::resolve_dictation_history_policy(&raw),
     );
-    let refresh = |app: &mut App| app.voice_ui.history.items = Some(store.list().unwrap_or_default());
     match action {
         DictationHistoryAction::Copy(id) => {
             let item = app.voice_ui.history.items.as_ref().and_then(|items| items.iter().find(|i| i.id == id).cloned());
@@ -528,7 +581,7 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
             if res.is_err() {
                 app.toast_error_now("Aiden couldn’t update the dictation.", None);
             }
-            refresh(app);
+            read_history(app);
         }
         DictationHistoryAction::Delete(id) => {
             if app.voice_ui.history.playing_id.as_deref() == Some(id.as_str()) {
@@ -547,7 +600,7 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
             if res.is_err() {
                 app.toast_error_now("Aiden couldn’t delete the dictation.", None);
             }
-            refresh(app);
+            read_history(app);
         }
         DictationHistoryAction::ClearAll => {
             // `clearAll`: stop playback, clear the store; close the confirmation on success.
@@ -567,7 +620,7 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
                 Ok(_) => app.voice_ui.history.confirm_clear = false,
                 Err(_) => app.toast_error_now(aiden_feature_voice::history::HISTORY_CLEAR_FAILED, None),
             }
-            refresh(app);
+            read_history(app);
         }
     }
 }
@@ -670,77 +723,91 @@ pub(crate) fn finish_hold_portal_bind(
         }
         return false;
     }
-    app.voice_ui.shortcut.behavior_busy = false;
-    if outcome.is_err() {
-        app.voice_ui.shortcut.fail_behavior_save();
-        return true;
+    match outcome {
+        Ok(()) => save_activation_mode(app, mode),
+        Err(error) => {
+            app.voice_ui.shortcut.behavior_busy = false;
+            // Nothing was written, yet Retry must ask the desktop again.
+            let mut state = app.settings_ui.save_state(scope::SHORTCUT).cloned().unwrap_or_default();
+            state.save_with(
+                json!({ "dictationActivationMode": mode.as_str() }),
+                shortcut_failure(&DictationShortcutPatch::ActivationMode(mode)),
+                SaveOptions::default(),
+                |_| Err(error.clone()),
+            );
+            app.settings_ui.saves.insert(scope::SHORTCUT.to_owned(), state);
+            refresh_after_voice_save(app);
+        }
     }
-    let patch_val = json!({ "dictationActivationMode": mode.as_str() });
-    if app.services.settings.set(&patch_val).is_err() {
-        app.dictation.linux_portal.close();
-        app.voice_ui.shortcut.fail_behavior_save();
-        return true;
-    }
-    app.reload_settings();
-    app.broadcast_notification(
-        crate::shell_wiring::SETTINGS_CHANGED_CHANNEL,
-        &json!({ "dictationActivationMode": mode.as_str() }),
-    );
-    app.sync();
-    let raw = app.services.settings.get_raw().unwrap_or_default();
-    apply_raw_voice_settings(&mut app.voice_ui, &Value::Object(raw));
     true
+}
+
+fn shortcut_failure(patch: &DictationShortcutPatch) -> &'static str {
+    shortcut::save_failure(patch).unwrap_or_default()
+}
+
+/// Saves how the dictation shortcut behaves, once the desktop allowed it.
+fn save_activation_mode(app: &mut App, mode: DictationActivationMode) {
+    let failure = shortcut_failure(&DictationShortcutPatch::ActivationMode(mode));
+    let patch = json!({ "dictationActivationMode": mode.as_str() });
+    save_voice(app, scope::SHORTCUT, patch, failure, SaveOptions::default());
+    app.voice_ui.shortcut.behavior_busy = false;
+    if app.voice_ui.shortcut.activation_mode == DictationActivationMode::Toggle {
+        // Press mode lets the desktop's shortcut session go, even one still being asked for or
+        // one for a hold mode that could not be saved.
+        app.dictation.linux_portal.close();
+    }
+}
+
+/// `setBehavior`: a hold mode asks the Linux desktop for its shortcut first.
+fn choose_activation_mode(app: &mut App, mode: DictationActivationMode) {
+    let hold = mode != DictationActivationMode::Toggle;
+    let rev = app.dictation.hold_bind_rev.wrapping_add(1);
+    app.dictation.hold_bind_rev = rev;
+    app.dictation.hold_bind_latest_hold = hold;
+    if !hold || !app.dictation.linux_portal.needs_bind() {
+        save_activation_mode(app, mode);
+        return;
+    }
+    // Run the Linux GlobalShortcuts portal bind off the UI thread so the window stays responsive
+    // while the desktop permission dialog is open.
+    app.voice_ui.shortcut.behavior_busy = true;
+    let tx = app.dictation.hold_bind_tx.clone();
+    let ui = app.services.ui.clone();
+    app.dictation.hold_bind_pending = app.dictation.hold_bind_pending.saturating_add(1);
+    app.dictation.linux_portal.start_bind_async(move |outcome| {
+        tx.send((rev, mode, outcome)).ok();
+        ui.wake();
+    });
+}
+
+/// The Dictation shortcut banner's Retry: a behavior goes through the desktop again, the switches
+/// through the settings file.
+fn retry_shortcut_saves(app: &mut App, scope: &'static str) {
+    let failed = app.settings_ui.save_state(scope).map(SettingsSaveState::retryable).unwrap_or_default();
+    for save in failed {
+        let mode =
+            save.patch.get("dictationActivationMode").and_then(Value::as_str).and_then(DictationActivationMode::parse);
+        match mode {
+            Some(mode) => choose_activation_mode(app, mode),
+            None => {
+                save_voice(app, scope, save.patch, &save.failure, save.options);
+            }
+        }
+    }
 }
 
 /// `DictationShortcutSettings`' saves and buttons.
 fn handle_shortcut_patch(app: &mut App, patch: DictationShortcutPatch) {
     use aiden_feature_voice::shortcut::AccessibilityPermission;
-    let saved = match patch {
-        DictationShortcutPatch::ActivationMode(mode) => {
-            let hold = mode != DictationActivationMode::Toggle;
-            let rev = app.dictation.hold_bind_rev.wrapping_add(1);
-            app.dictation.hold_bind_rev = rev;
-            app.dictation.hold_bind_latest_hold = hold;
-            if hold && app.dictation.linux_portal.needs_bind() {
-                // Run the Linux GlobalShortcuts portal bind off the UI thread so the window stays
-                // responsive while the desktop permission dialog is open.
-                let tx = app.dictation.hold_bind_tx.clone();
-                let ui = app.services.ui.clone();
-                app.dictation.hold_bind_pending = app.dictation.hold_bind_pending.saturating_add(1);
-                app.dictation.linux_portal.start_bind_async(move |outcome| {
-                    tx.send((rev, mode, outcome)).ok();
-                    ui.wake();
-                });
-                return;
-            }
-            let patch_val = json!({ "dictationActivationMode": mode.as_str() });
-            let res = app.services.settings.set(&patch_val).map(|_| ()).map_err(|e| e.to_string());
-            if res.is_err() {
-                app.voice_ui.shortcut.fail_behavior_save();
-                return;
-            }
-            if !hold {
-                // Close unconditionally so even a still-pending portal bind cancels immediately.
-                app.dictation.linux_portal.close();
-            }
-            app.reload_settings();
-            app.broadcast_notification(
-                crate::shell_wiring::SETTINGS_CHANGED_CHANNEL,
-                &json!({ "dictationActivationMode": mode.as_str() }),
-            );
-            app.sync();
-            res
-        }
-        DictationShortcutPatch::SilenceStop(on) => persist_voice_patch(app, &json!({ "dictationSilenceStop": on })),
-        DictationShortcutPatch::Cleanup(on) => persist_voice_patch(app, &json!({ "dictationCleanup": on })),
-        DictationShortcutPatch::Sounds(on) => persist_voice_patch(app, &json!({ "dictationSounds": on })),
+    let failure = shortcut_failure(&patch);
+    let (scope, patch) = match patch {
+        DictationShortcutPatch::ActivationMode(mode) => return choose_activation_mode(app, mode),
+        DictationShortcutPatch::SilenceStop(on) => (scope::SHORTCUT, json!({ "dictationSilenceStop": on })),
+        DictationShortcutPatch::Cleanup(on) => (scope::SHORTCUT, json!({ "dictationCleanup": on })),
+        DictationShortcutPatch::Sounds(on) => (scope::SHORTCUT, json!({ "dictationSounds": on })),
         DictationShortcutPatch::LinuxPasteMethod(method) => {
-            let res = persist_voice_patch(app, &json!({ "dictationLinuxPasteMethod": method.as_str() }));
-            if res.is_err() {
-                app.voice_ui.shortcut.fail_paste_method_save();
-                return;
-            }
-            res
+            (scope::LINUX_PASTE, json!({ "dictationLinuxPasteMethod": method.as_str() }))
         }
         DictationShortcutPatch::ManageShortcuts => {
             // `navigate({ ...settingsLocation("shortcut"), replace: true })`.
@@ -776,35 +843,81 @@ fn handle_shortcut_patch(app: &mut App, patch: DictationShortcutPatch) {
             // `shell.openExternal(ACCESSIBILITY_SETTINGS_URL)` through the app's opener seam.
             let url = aiden_core::OpenRequest::Url(crate::dictation::ACCESSIBILITY_SETTINGS_URL.to_owned());
             if app.env.opener.open(url).is_err() {
-                app.toast_error_now("Aiden couldn’t open System Settings.", None);
+                app.toast_error_now(
+                    "Aiden couldn’t open Accessibility Settings. Open Privacy & Security → Accessibility manually.",
+                    None,
+                );
             }
             return;
         }
     };
-    let ui = &mut app.voice_ui.shortcut;
-    ui.behavior_busy = false;
-    ui.paste_busy = false;
-    if saved.is_ok() {
-        // Main keeps `dictationHoldToTalk` in step with the behavior; read back what landed.
-        let raw = app.services.settings.get_raw().unwrap_or_default();
-        apply_raw_voice_settings(&mut app.voice_ui, &Value::Object(raw));
-    } else {
-        app.voice_ui.shortcut.fail_switch_save();
-    }
+    save_voice(app, scope, patch, failure, SaveOptions::default());
+    app.voice_ui.shortcut.paste_busy = false;
 }
 
+/// `SettingsSaveBanner`'s own `mb-7`.
+const BANNER_MARGIN: f32 = 28.0;
+
 /// Settings → Voice & Speech page body registered in `PageRegistry`.
-pub fn voice_speech_page(s: &App, section: SettingsSection, look: &aiden_feature_settings::Look) -> rune::El {
+pub fn voice_speech_page(s: &App, section: SettingsSection, look: &Look) -> rune::El {
     if section == SettingsSection::Tts {
         return aiden_feature_voice::tts_settings::tts_settings_view(
             &s.voice_ui.tts,
             |app: &mut App| &mut app.voice_ui.tts,
             crate::tts::handle_settings_action,
+            &look.m,
             &look.p,
             &look.t,
         );
     }
-    voice_speech_page_view(&s.voice_ui, |app: &mut App| &mut app.voice_ui, handle_voice_action, &look.p, &look.t)
+    let banners = VoiceSaveBanners {
+        voice_input: save_banner(s, scope::VOICE_INPUT, 16.0, look),
+        local_voice: local_voice::LocalVoiceBanners {
+            section: save_banner(s, scope::LOCAL_VOICE, BANNER_MARGIN, look),
+            manager: save_banner(s, scope::MODELS, BANNER_MARGIN, look),
+        },
+        shortcut: shortcut::DictationShortcutBanners {
+            section: save_banner_over(
+                s,
+                scope::SHORTCUT,
+                vec![scope::SHORTCUT],
+                BANNER_MARGIN,
+                retry_shortcut_saves,
+                look,
+            ),
+            linux_paste: save_banner(s, scope::LINUX_PASTE, 0.0, look),
+        },
+        vocabulary: save_banner(s, scope::VOCABULARY, 0.0, look),
+        dictionary: save_banner(s, scope::DICTIONARY, 0.0, look),
+        history: save_banner(s, scope::HISTORY, BANNER_MARGIN, look),
+    };
+    voice_speech_page_view(
+        &s.voice_ui,
+        |app: &mut App| &mut app.voice_ui,
+        handle_voice_action,
+        banners,
+        &look.m,
+        &look.p,
+        &look.t,
+    )
+}
+
+/// The open dialogs of Settings → Voice & Speech, which close with the page.
+pub fn voice_speech_overlays(s: &App, look: &Look) -> Vec<rune::El> {
+    if !matches!(s.route(), aiden_shell_core::route::Route::Settings { .. })
+        || s.settings_ui.section != SettingsSection::Voice
+    {
+        return Vec::new();
+    }
+    aiden_feature_voice::dialogs::voice_speech_dialogs(
+        &s.voice_ui,
+        |app: &mut App| &mut app.voice_ui,
+        handle_voice_action,
+        s.viewport(),
+        &look.m,
+        &look.p,
+        &look.t,
+    )
 }
 
 /// Apply a live dictation snapshot (`voice:stream-text`) into the composer draft at the caret.
@@ -930,11 +1043,17 @@ pub fn poll_model_downloads(app: &mut App) -> bool {
         let name = app.voice_ui.local_voice.models.iter().find(|m| m.id == model_id).map(|m| m.name.clone());
         match result {
             Ok(()) => {
-                if select_after && persist_voice_patch(app, &json!({ "localVoiceModel": model_id })).is_err() {
-                    app.toast_error_now("Aiden couldn’t switch the on-device model.", None);
-                }
                 let manager_open = app.voice_ui.local_voice.manager_open;
+                let action = LocalVoiceAction::DownloadModel { model_id: model_id.clone(), select_after };
+                let chosen = local_voice::save_failure(&action).is_none_or(|failure| {
+                    let patch = json!({ "localVoiceModel": model_id });
+                    save_voice(app, scope::LOCAL_VOICE, patch, failure, SaveOptions::default())
+                });
                 reload_voice_models(app);
+                if !chosen {
+                    // The banner says so.
+                    continue;
+                }
                 let message = match (manager_open, name, replaced) {
                     (false, Some(name), Some(old)) => {
                         format!("{name} is ready. You can remove {old} in Manage Models.")

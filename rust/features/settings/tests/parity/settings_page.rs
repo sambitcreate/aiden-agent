@@ -2,10 +2,13 @@
 
 use std::rc::Rc;
 
+use aiden_core::Platform;
 use aiden_feature_settings::Look;
 use aiden_feature_settings::SelectSection;
+use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::shell::{PANEL_KEY, page_tabs};
 use aiden_rune_test::Harness;
+use aiden_settings_core::copy::settings_description;
 use aiden_settings_core::section::{available_settings_pages, page_for};
 use aiden_settings_core::{SettingsCapabilities, SettingsPage, SettingsSection};
 use rune::{Cx, El, Tx, col, text};
@@ -106,4 +109,66 @@ fn a_page_with_one_tab_shows_its_content_with_no_tab_strip() {
     assert!(h.all_by_role("tablist").is_empty());
     assert!(h.all_by_role("tabpanel").is_empty());
     assert!(texts(&h).iter().any(|t| t == "Content for memory"));
+}
+
+/// rust-only: a merged page left with one tab on this host drops the strip
+#[test]
+fn a_merged_page_left_with_only_bots_drops_the_strip() {
+    let caps = SettingsCapabilities::electron(false, false, false, true, true);
+    let page =
+        available_settings_pages(&caps).into_iter().find(|p| p.id == page_for(SettingsSection::Bots).id).expect("Bots");
+    assert_eq!(page.title, "Bots");
+    let h = Harness::mount(
+        State { page: Some(page), section: SettingsSection::Bots, selected: Vec::new() },
+        view,
+        (900.0, 400.0),
+        false,
+    );
+    assert!(h.all_by_role("tablist").is_empty());
+    assert!(texts(&h).iter().any(|t| t == "Content for bots"));
+}
+
+fn all_sections() -> SettingsCapabilities {
+    let mut caps = SettingsCapabilities::electron(true, true, true, true, true);
+    caps.gemini_live = Some(true);
+    caps
+}
+
+fn shell(section: SettingsSection, caps: SettingsCapabilities) -> Harness<FakeSettingsHost> {
+    let mut host = FakeSettingsHost::new(section);
+    host.capabilities = caps;
+    crate::mount_shell(host)
+}
+
+/// rust-only: every Settings destination mounts one page heading wired to the shared description catalog
+#[test]
+fn every_settings_destination_mounts_one_page_heading_wired_to_the_shared_description_catalog() {
+    let caps = all_sections();
+    for page in available_settings_pages(&caps) {
+        for section in page.tabs.iter().copied() {
+            let h = shell(section, caps);
+            let mut h1 = Vec::new();
+            // The scroll area's own "Settings" title is outside the page, as in `pageHeading()`.
+            crate::settings_design::h1_names(&a11y_node(&h, "settings-page").expect("the page"), &mut h1);
+            assert_eq!(h1, [page.title], "{section:?} renders one destination h1");
+            let says = settings_description(section, Platform::MacOs);
+            assert!(texts(&h).contains(&says), "{section:?} shows {says}");
+        }
+    }
+}
+
+/// rust-only: storage and Connections descriptions use the host noun in the rendered heading
+#[test]
+fn storage_and_connections_descriptions_use_the_host_noun_in_the_rendered_heading() {
+    let h = shell(SettingsSection::Storage, all_sections());
+    assert!(texts(&h).contains(&settings_description(SettingsSection::Storage, Platform::MacOs)));
+    assert!(settings_description(SettingsSection::Storage, Platform::MacOs).contains("this Mac"));
+
+    let mut host = FakeSettingsHost::new(SettingsSection::RemoteAccess);
+    host.capabilities = SettingsCapabilities::electron(false, false, false, true, true);
+    host.platform = Platform::Linux;
+    let h = crate::mount_shell(host);
+    let says = settings_description(SettingsSection::RemoteAccess, Platform::Linux);
+    assert!(says.contains("this computer"));
+    assert!(texts(&h).contains(&says));
 }

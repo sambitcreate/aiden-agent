@@ -29,6 +29,8 @@ A lease or run whose chat has moved on to a newer entry changes nothing. Stale e
 
 Capacity stays as it was: a `settling` chat takes no slot, because it can start nothing. Its bytes stay charged in `ChatTurnAdmission`.
 
+In the Rust server `DaemonChats::stop` keeps this order, and the whole stop has deadlines: see [the Rust app](physical-teardown.md#the-rust-app).
+
 Retained: `ChatTurnAdmission` and `ChatDeletionGate` are the shared owners. Lane A owns their internals.
 
 ## C10: daemon generation execution and persistence

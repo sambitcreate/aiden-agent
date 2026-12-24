@@ -5,10 +5,10 @@ use aiden_core::Platform;
 use aiden_provider_prefs::pi_provider_display::{resolve_provider_icon_slug, split_pi_builtin_providers};
 use aiden_provider_prefs::types::Provider;
 use aiden_theme::generated::{RADII, SETTINGS};
-use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{info_hint_content, info_hint_trigger};
 use aiden_ui::components::settings::{Chrome, settings_card_fill, settings_disclosure};
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::components::text::{BadgeColor, badge_icon, separator};
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el, icon, row, text};
@@ -58,23 +58,15 @@ pub fn connections(list: &[Provider]) -> (Vec<Provider>, Vec<Provider>, Vec<Prov
     (configured, custom, builtins)
 }
 
-/// A provider mark in a 32 px control tile (`size-8 rounded-control bg-control`).
-pub fn provider_tile(provider: &Provider, p: &Pal) -> El {
-    el().size(32.0, 32.0).radius(RADII.control).fill(p.control).items_center().justify_center().child(provider_mark(
-        &provider.id,
-        &provider.label,
-        18.0,
-        p,
-    ))
-}
-
-/// [`provider_tile`] with the provider's own artwork when it has some.
+/// A provider mark in a control tile (`size-8 rounded-control bg-control`), with the provider's
+/// own artwork when it has some.
 fn artwork_tile<H: ProvidersHost>(host: &H, provider: &Provider, size: (f32, f32), p: &Pal) -> El {
     let (tile, mark) = size;
     let pixels = provider.artwork.as_ref().and_then(|artwork| host.provider_artwork(artwork));
     let mark = match &pixels {
         Some(pixels) => aiden_ui::components::marks::custom_provider_artwork(pixels, mark),
-        None => provider_mark(&provider.id, &provider.label, mark, p),
+        // `text-secondary` on the tile: a one-colour logo takes that ink.
+        None => provider_mark(&provider.id, &provider.label, mark, &Pal { text: p.text2, ..*p }),
     };
     el().size(tile, tile).radius(RADII.control).fill(p.control).items_center().justify_center().child(mark)
 }
@@ -291,7 +283,9 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         p,
         t,
     );
-    let mut body = col().child(custom);
+    let mut body = col()
+        .children(host.title_provider_save_banner().map(|banner| col().mx(16.0).mt(12.0).child(banner)))
+        .child(custom);
     let supported = host.apple_foundation_models_supported();
     if supported && let Some(status) = &ui.foundation_models {
         body = body.child(crate::foundation_models::card::<H>(ui, status, look));
@@ -450,12 +444,28 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     let mut page = col().key("providers-settings").w_full().gap(24.0);
     // `SettingsPage` owns the single `<h1>` ("Models & Providers", #1137); keep the provider
     // connections `InfoHint` accessible on the Providers tab without drawing a second `<h1>`.
+    let (list, loading, failed) = match host.provider_list() {
+        ProvidersLoad::Loading => (&[][..], true, false),
+        ProvidersLoad::Failed => (&[][..], false, true),
+        ProvidersLoad::Ready(list) => (list, false, false),
+    };
+    let (configured, custom, _) = connections(list);
+    let has_connections = !configured.is_empty() || !custom.is_empty() || ui.codex.has_connection();
     let heading = row()
         .key("providers-heading")
+        // `.settings-group-header { margin: 0 4px 12px }` on top of the page's gap.
         .mx(4.0)
+        .mb(12.0)
         .items_center()
         .gap(6.0)
-        .child(text("Provider connections").font(t.small).color(p.text2))
+        .child(
+            text(if has_connections { "Your connections" } else { "Connections" })
+                .key("providers-title")
+                .role("heading")
+                .level(2)
+                .font(t.settings_group)
+                .color(p.text),
+        )
         .child(
             info_hint_trigger(HINT_KEY, "provider connections", hint_open, p)
                 .on_press(|s: &mut H| s.providers_ui_mut().hint.click())
@@ -477,17 +487,12 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 .on_key(|s: &mut H, ev, _| s.providers_ui_mut().hint.key(&ev.key)),
         );
     page = page.child(heading);
-    let (list, loading, failed) = match host.provider_list() {
-        ProvidersLoad::Loading => (&[][..], true, false),
-        ProvidersLoad::Failed => (&[][..], false, true),
-        ProvidersLoad::Ready(list) => (list, false, false),
-    };
     // `useCodexProviderStatus()`: the ChatGPT sign-in is a query of its own.
     let codex = &ui.codex;
     let loading = loading || (codex.status.is_none() && !codex.status_failed && codex.checking.is_some());
     let failed = failed || codex.status_failed;
     if loading {
-        page = page.child(col().role("status").label("Loading connections").child(card(p).h(120.0)));
+        page = page.child(page_skeleton("providers-loading", "Loading connections", &[2, 2], Chrome::Settings, p));
     } else if failed {
         page = page.child(
             settings_card(row().role("alert").items_center().gap(8.0).padding(16.0), p)
@@ -501,13 +506,6 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                         })
                         .build(p, t),
                 ),
-        );
-    }
-    let (configured, custom, _) = connections(list);
-    let has_connections = !configured.is_empty() || !custom.is_empty() || codex.has_connection();
-    if has_connections {
-        page = page.child(
-            text("Your connections").role("heading").level(2).mx(4.0).mb(12.0).font(t.settings_group).color(p.text),
         );
     }
     if codex.visible() {
@@ -816,7 +814,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                     .child(
                         col()
                             .min_w(0.0)
-                            .child(text(label).font(t.small_strong).color(p.text))
+                            .child(text(label).font(t.small).color(p.text))
                             .child(text(hint).font(t.small).color(p.text2).wrap()),
                     )
                     .on_press(move |s: &mut H, tx: &mut Tx| choose_method(s, Some(m), tx)),
@@ -833,32 +831,10 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
             ));
         }
         advanced_body = advanced_body.child(
-            row()
-                .key(method_key(ChooserMethod::Other))
-                .role("button")
-                .label("Other setup methods")
-                .focusable(true)
-                .press_on_return()
-                .w_full()
-                .items_center()
-                .gap(10.0)
-                .px(12.0)
-                .py(10.0)
-                .radius(RADII.control)
-                .fill(p.input)
-                .hover_fill(p.list_hover)
-                .press_fill(p.list_selection)
-                .focus_default(p)
-                .child(
-                    el().size(20.0, 20.0)
-                        .radius(5.6)
-                        .fill(p.control)
-                        .items_center()
-                        .justify_center()
-                        .child(icon(&aiden_icons::lucide::SLIDERS_HORIZONTAL, 12.0).color(p.text2).a11y_hidden()),
-                )
-                .child(text("Other setup methods").font(t.small_strong).color(p.text))
-                .on_press(|s: &mut H, tx: &mut Tx| choose_method(s, Some(ChooserMethod::Other), tx)),
+            Button::new(method_key(ChooserMethod::Other), "Other setup methods")
+                .on_press(|s: &mut H, tx: &mut Tx| choose_method(s, Some(ChooserMethod::Other), tx))
+                .build(p, t)
+                .w_full(),
         );
         let advanced = settings_disclosure(
             "chooser-advanced",
@@ -871,7 +847,8 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                 let c = &mut s.providers_ui_mut().chooser;
                 c.advanced_open = !c.advanced_open;
             },
-            Chrome::Default,
+            // Only Settings draws the chooser without the endpoint choices.
+            if show_endpoints { Chrome::Default } else { Chrome::Settings },
             p,
             t,
         );
@@ -902,7 +879,8 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                 .focusable(true)
                 .tab_index(-1)
                 .no_focus_ring()
-                .font(t.small_strong)
+                // `text-small-strong` sets a size only; the `<h3>` keeps the page's weight.
+                .font(t.small)
                 .color(p.text),
         );
     let mut buttons: Vec<El> = Vec::new();

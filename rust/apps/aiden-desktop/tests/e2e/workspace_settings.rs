@@ -3,7 +3,9 @@
 use aiden_desktop::environment_ui::{WS_SETTINGS_DIALOG_KEY, WS_SETTINGS_DONE_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, Options, read_json};
-use aiden_feature_settings::workspace_settings::{WORKSPACE_NAME_INPUT_KEY, WorkspaceSettingsTab, tab_key};
+use aiden_feature_settings::workspace_settings::{
+    WORKSPACE_MEMORY_SWITCH_KEY, WORKSPACE_NAME_INPUT_KEY, WorkspaceSettingsTab, tab_key,
+};
 use aiden_json::{Value, json};
 use aiden_shell::top_bar::TITLE_KEY;
 
@@ -136,6 +138,70 @@ fn a_skill_switched_off_in_workspace_settings_is_gone_from_the_next_message() {
     app.wait_until("Escape closes Workspace settings dialog", |a| a.role("dialog", "Workspace settings").is_none());
 }
 
+/// The dialog's lists are the shared menu: Escape closes the list and not the dialog, arrows walk it,
+/// Return chooses, and choosing the access already set saves nothing.
+#[test]
+fn workspace_settings_lists_take_the_keys() {
+    const ACCESS: &str = aiden_feature_settings::workspace_settings::WORKSPACE_ACCESS_KEY;
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    app.h.update(|s, _| {
+        let skill = json!({
+            "id": "skill-release-notes", "name": "Release notes", "description": "Draft notes.",
+            "instructions": "Write release notes.", "enabled": true
+        });
+        aiden_desktop::turns::skills::save_skill(s, &skill).expect("save_skill succeeds");
+    });
+    app.pump();
+    app.press("mod+shift+,");
+    app.wait_until("Workspace settings dialog", |a| a.role("dialog", "Workspace settings").is_some());
+
+    let options = |app: &AppHarness| app.h.all_by_role("option").len();
+    app.h.focus(ACCESS);
+    app.press("Enter");
+    app.pump();
+    assert_eq!(options(&app), 2);
+    app.press("Escape");
+    app.pump();
+    assert_eq!(options(&app), 0);
+    assert!(app.role("dialog", "Workspace settings").is_some(), "Escape closed only the list");
+    let before = workspace_record(&app);
+    app.h.focus(ACCESS);
+    app.press("Enter");
+    app.pump();
+    app.press("Enter");
+    app.pump();
+    assert_eq!((options(&app), workspace_record(&app)), (0, before), "the access already set");
+    app.h.focus(ACCESS);
+    app.press("Enter");
+    app.pump();
+    app.press("ArrowDown");
+    app.press("Enter");
+    app.pump();
+    assert_eq!(options(&app), 0);
+    assert_eq!(workspace_record(&app).get("permission").and_then(Value::as_str), Some("none"));
+    app.click_key(ACCESS);
+    app.click_role("option", "Work in this folder");
+    app.pump();
+    assert_ne!(workspace_record(&app).get("permission").and_then(Value::as_str), Some("none"));
+
+    app.click_role("tab", "Skills");
+    app.pump();
+    app.click_button("More skills actions");
+    app.pump();
+    assert!(app.role("menuitem", "Turn all on here").is_some());
+    app.press("Escape");
+    app.pump();
+    assert!(app.role("menuitem", "Turn all on here").is_none());
+    assert!(app.role("dialog", "Workspace settings").is_some());
+    app.click_button("More skills actions");
+    app.pump();
+    app.click_role("menuitem", "Turn all off here");
+    app.pump();
+    assert!(!app.has_state("switch", "Use Release notes in this workspace", "checked"));
+}
+
 #[test]
 fn workspace_settings_dialog_memory_switch_and_open_memory_settings() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Memory WS E2E"));
@@ -154,6 +220,19 @@ fn workspace_settings_dialog_memory_switch_and_open_memory_settings() {
     assert!(app.has_state("switch", "Use memory in this workspace", "checked"), "unset memoryEnabled means on");
     assert!(!app.is_disabled("switch", "Use memory in this workspace"), "enabled when global memory is on");
 
+    // A choice that does not save says so, and the switch shows what is saved.
+    let workspace = app.state().workspaces[0].id.clone();
+    let gate = std::sync::Arc::clone(&app.state().workspace_changes.mutations);
+    let held = gate.begin(&workspace).expect("another change holds the workspace");
+    app.h.update(|_, tx| tx.scroll_into_view(WORKSPACE_MEMORY_SWITCH_KEY));
+    app.pump();
+    app.click_key(WORKSPACE_MEMORY_SWITCH_KEY);
+    app.pump();
+    drop(held);
+    let toasts = app.state().live_toasts();
+    assert_eq!(toasts, ["Couldn't change memory for this workspace."]);
+    assert!(app.has_state("switch", "Use memory in this workspace", "checked"));
+
     // Turn global memory off in Settings: the switch disables, shows the note, and Open Memory settings navigates to Settings → Memory.
     app.h.update(|s, _| {
         if let Some(settings) = s.settings.as_mut() {
@@ -171,4 +250,12 @@ fn workspace_settings_dialog_memory_switch_and_open_memory_settings() {
         a.role("dialog", "Workspace settings").is_none()
             && a.state().settings_ui.section == aiden_settings_core::SettingsSection::Memory
     });
+
+    // This visit leads back to the dialog; a later one, by another route, leads back to the app.
+    assert!(app.button("Back to Memory WS E2E").is_some());
+    app.press("mod+n");
+    app.pump();
+    app.press("mod+,");
+    app.wait_until("Settings again", |a| a.role("navigation", "Settings").is_some());
+    assert!(app.button("Back to app").is_some());
 }

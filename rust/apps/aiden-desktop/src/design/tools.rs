@@ -44,10 +44,10 @@ use aiden_design_canvas::canvas_tools::design_mode_tool::{
 use aiden_design_canvas::canvas_tools::skill::{DesignPromptMode, design_mode_prompt_section};
 use aiden_design_canvas::canvas_tools::styles_frames::{DraftedStylesOutcome, place_drafted_styles_frame};
 use aiden_design_canvas::canvas_tools::tools::{
-    AbortToken, CanvasAppsDep, CanvasBoardsDep, CanvasFrameErrorsDep, CanvasTool, CanvasToolContent,
-    DesignCanvasToolDeps, DiscoveredComponentCard, DiscoveredComponentFile, StoredFrameError as ToolStoredFrameError,
-    ToolAppStatus, ToolAppsSnapshot, ToolBoardStatus, ToolBoardsSnapshot, ToolComponentDiscovery,
-    create_design_canvas_tools,
+    AbortToken, CanvasAppsDep, CanvasBoardsDep, CanvasFocusRequest, CanvasFrameErrorsDep, CanvasTool,
+    CanvasToolContent, DesignCanvasToolDeps, DiscoveredComponentCard, DiscoveredComponentFile,
+    StoredFrameError as ToolStoredFrameError, ToolAppStatus, ToolAppsSnapshot, ToolBoardStatus, ToolBoardsSnapshot,
+    ToolComponentDiscovery, create_design_canvas_tools,
 };
 use aiden_design_canvas::components::board_server_main::{BoardRetryInput, BoardStartInput};
 use aiden_design_canvas::components::common::{DesignBoardSnapshot, DesignBoardStatus, DesignStartedBy};
@@ -633,6 +633,7 @@ pub fn build_design_turn_tools(
         let broadcast_rt = Arc::clone(runtime);
         let still_rt = Arc::clone(runtime);
         let still_chat = input.chat_id.clone();
+        let (focus_rt, focus_chat) = (Arc::clone(runtime), input.chat_id.clone());
 
         let disc_svc = Arc::clone(&runtime.component_discovery);
         let disc_ws = input.workspace_root.clone();
@@ -655,7 +656,18 @@ pub fn build_design_turn_tools(
             is_live: None,
             pending_entry: Some(pending_entry),
             new_id: Some(Arc::new(|| RandomIds.uuid())),
-            focus: None,
+            // `focusDesignCanvas`: the window showing the chat's canvas shows the page and fits the frames.
+            focus: Some(Arc::new(move |request: CanvasFocusRequest| {
+                focus_rt.emit_notification(DesignRuntimeNotification::FocusRequested(
+                    aiden_design_canvas::canvas_tools::handlers::FocusRequest {
+                        chat_id: focus_chat.clone(),
+                        page_id: request.page_id,
+                        frame_ids: request.frame_ids,
+                        focus_id: request.focus_id,
+                        own: None,
+                    },
+                ));
+            })),
             snapshot: None,
             sees_images: input.sees_images,
             inspect: None,

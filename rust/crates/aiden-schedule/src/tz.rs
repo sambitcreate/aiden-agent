@@ -227,7 +227,7 @@ pub fn format_local_datetime(at_ms: i64, tz: &str) -> String {
 }
 
 /// `Intl.DateTimeFormat("en-US", …)` as the approval card spells a time: `Jan 2, 2026, 3:04 PM`.
-pub(crate) fn format_short_datetime(at_ms: i64, tz: &str) -> String {
+pub fn format_short_datetime(at_ms: i64, tz: &str) -> String {
     let Some(at) = to_local_datetime(tz, at_ms.div_euclid(1_000)) else { return String::new() };
     let hour = at.hour();
     format!(
@@ -239,4 +239,41 @@ pub(crate) fn format_short_datetime(at_ms: i64, tz: &str) -> String {
         at.minute(),
         if hour < 12 { "AM" } else { "PM" }
     )
+}
+
+/// The time zones this computer knows, by IANA name (`Intl.supportedValuesOf("timeZone")`), sorted;
+/// empty where the system's zone table is missing.
+pub fn available_timezones() -> &'static [String] {
+    static ZONES: OnceLock<Vec<String>> = OnceLock::new();
+    ZONES.get_or_init(|| {
+        let table = ["/usr/share/zoneinfo/zone.tab", "/var/db/timezone/zoneinfo/zone.tab"]
+            .iter()
+            .find_map(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let mut zones: Vec<String> = table
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split('\t').nth(2))
+            .map(|zone| zone.trim().to_owned())
+            .filter(|zone| !zone.is_empty())
+            .collect();
+        zones.sort_unstable();
+        zones.dedup();
+        zones
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_listed_zones_are_ones_a_task_can_be_saved_with() {
+        let zones = available_timezones();
+        assert!(zones.iter().any(|zone| zone == "Asia/Tokyo"), "{} zones", zones.len());
+        assert!(zones.is_sorted());
+        for zone in zones {
+            assert_eq!(validate_timezone(zone).as_ref(), Ok(zone));
+        }
+    }
 }

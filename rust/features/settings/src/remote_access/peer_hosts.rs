@@ -10,12 +10,13 @@ use aiden_peer::types::{PeerHostStatus, PeerHostView, PeerPairingProgress, PeerP
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{Density, Focus, input, textarea};
+use aiden_ui::components::field::{Density, Focus, input, input_submitting, textarea};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
     alert_dialog, dialog, dialog_footer, menu, menu_trigger,
 };
 use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
@@ -23,6 +24,7 @@ use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 use crate::remote_access::{
     format_countdown, format_pairing_match_code, local_computer_noun, pairing_request_seconds_left,
 };
+use crate::subagents::error_message;
 use crate::widgets::{field, settings_group};
 use crate::{Look, SettingsHost};
 
@@ -75,16 +77,17 @@ pub struct PeerHostsUi {
     pub pairing_link_focused: bool,
     /// Open row "..." menu for a host id.
     pub open_menu_host_id: Option<String>,
+    pub menu_highlight: Option<usize>,
     /// Active Rename dialog.
     pub renaming: Option<PeerHostView>,
     pub rename_dialog: DialogState,
     pub rename_draft: TextEdit,
     pub rename_focused: bool,
-    pub rename_error: Option<String>,
+    /// The name whose save failed and why; editing the name hides it.
+    pub rename_error: Option<(String, String)>,
     /// Active Forget alert dialog.
     pub forgetting: Option<PeerHostView>,
     pub forget_dialog: DialogState,
-    pub forget_error: Option<String>,
     /// Active busy host id.
     pub busy_host_id: Option<String>,
     /// Active route removal dialog `(host, route_id)`.
@@ -197,6 +200,7 @@ impl Default for PeerHostsUi {
             pairing_link: TextEdit::new(""),
             pairing_link_focused: false,
             open_menu_host_id: None,
+            menu_highlight: None,
             renaming: None,
             rename_dialog: DialogState::default(),
             rename_draft: TextEdit::new(""),
@@ -204,7 +208,6 @@ impl Default for PeerHostsUi {
             rename_error: None,
             forgetting: None,
             forget_dialog: DialogState::default(),
-            forget_error: None,
             busy_host_id: None,
             removing_route: None,
             remove_route_dialog: DialogState::default(),
@@ -234,6 +237,16 @@ fn open_add_sheet(host: &mut dyn SettingsHost, replace: Option<PickedPeerDevice>
         ui.pairing_link = TextEdit::new("");
     }
     host.peer_hosts_refresh_discovery();
+}
+
+/// Closes whichever dialog is open; a pairing that waits for the other computer is cancelled.
+pub(crate) fn close_dialogs(host: &mut dyn SettingsHost) {
+    if host.settings_ui().remote.peers.add_sheet.is_some() {
+        close_add_sheet(host);
+    }
+    close_rename(host);
+    close_forget(host);
+    close_remove_route(host);
 }
 
 fn close_add_sheet(host: &mut dyn SettingsHost) {
@@ -275,15 +288,25 @@ fn apply_pairing_result(host: &mut dyn SettingsHost, result: PeerPairingResult, 
     }
 }
 
+/// `act(hostId, work, fallback)`: says why a change to a paired computer failed.
+fn settle(host: &mut dyn SettingsHost, done: Result<(), String>, fallback: &str) -> bool {
+    if let Err(err) = &done {
+        host.toast_error(&error_message(err, fallback), None);
+    }
+    done.is_ok()
+}
+
 fn peer_host_row<H: SettingsHost + 'static>(
+    host: &H,
     peer: &PeerHostView,
     status: Option<&PeerHostStatus>,
-    now_ms: i64,
-    busy: bool,
-    menu_open: bool,
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
+    let ui = &host.settings_ui().remote.peers;
+    let now_ms = host.remote_now_ms();
+    let busy = ui.busy_host_id.as_deref() == Some(peer.id.as_str());
+    let menu_open = ui.open_menu_host_id.as_deref() == Some(peer.id.as_str());
     let pres = peer_host_presentation(peer, status, now_ms);
     let mut info =
         col().min_w(0.0).grow(1.0).gap(2.0).child(text(peer.name.clone()).font(t.small_strong).color(p.text).wrap());
@@ -297,6 +320,10 @@ fn peer_host_row<H: SettingsHost + 'static>(
             n => format!(" · {n} routes"),
         };
         info = info.child(text(format!("{prefix} {route_label}{count_suffix}")).font(t.small).color(p.text2).wrap());
+    }
+    if let Some(at) = status.and_then(|s| s.last_synced_at) {
+        let when = aiden_limits::dates::short_date_time(at, host.settings_utc_offset_ms(at));
+        info = info.child(text(format!("Last synced {when}")).font(t.small).color(p.text2).wrap());
     }
     if let Some(detail) = pres.detail {
         info = info.child(text(detail).font(t.small).color(p.text2).wrap());
@@ -330,9 +357,8 @@ fn peer_host_row<H: SettingsHost + 'static>(
                 .icon(&aiden_icons::lucide::ROTATE_CW)
                 .disabled(busy)
                 .on_press(move |h: &mut H, _| {
-                    if let Err(err) = h.peer_host_reconnect(&id) {
-                        h.toast_error(&err, None);
-                    }
+                    let done = h.peer_host_reconnect(&id);
+                    settle(h, done, "Couldn't reconnect.");
                 })
                 .build(p, t),
         );
@@ -346,9 +372,8 @@ fn peer_host_row<H: SettingsHost + 'static>(
         &sw_label,
         peer.enabled,
         move |h: &mut H| {
-            if let Err(err) = h.peer_host_set_enabled(&id_for_sw, next_enabled) {
-                h.toast_error(&err, None);
-            }
+            let done = h.peer_host_set_enabled(&id_for_sw, next_enabled);
+            settle(h, done, "Couldn't change this connection.");
         },
         p,
     );
@@ -367,7 +392,9 @@ fn peer_host_row<H: SettingsHost + 'static>(
             .icon(&aiden_icons::lucide::ELLIPSIS)
             .icon_only()
             .on_press(move |h: &mut H, _| {
-                let cur = &mut h.settings_ui_mut().remote.peers.open_menu_host_id;
+                let ui = &mut h.settings_ui_mut().remote.peers;
+                ui.menu_highlight = None;
+                let cur = &mut ui.open_menu_host_id;
                 if cur.as_deref() == Some(id_for_toggle.as_str()) {
                     *cur = None;
                 } else {
@@ -400,7 +427,7 @@ fn peer_host_row<H: SettingsHost + 'static>(
                 let active_suffix = if r.active { " (active)" } else { "" };
                 let item_id = format!("route:{}", r.id);
                 let item_label = format!("Remove learned {kind_label} route{active_suffix}…");
-                entries.push(MenuEntry::Item(MenuItem::new(&item_id, &item_label)));
+                entries.push(MenuEntry::Item(MenuItem { disabled: busy, ..MenuItem::new(&item_id, &item_label) }));
             }
         }
         if peer.has_suppressed_routes == Some(true) {
@@ -415,7 +442,7 @@ fn peer_host_row<H: SettingsHost + 'static>(
             &menu_key,
             &trigger_key,
             &entries,
-            None,
+            ui.menu_highlight,
             MenuHandlers {
                 select: std::rc::Rc::new(move |h: &mut H, id: &str, tx: &mut Tx| {
                     h.settings_ui_mut().remote.peers.open_menu_host_id = None;
@@ -432,16 +459,14 @@ fn peer_host_row<H: SettingsHost + 'static>(
                             Some(PickedPeerDevice { id: peer_clone.id.clone(), name: peer_clone.name.clone() }),
                         );
                     } else if id == "restore_routes" {
-                        if let Err(err) = h.peer_host_restore_routes(&peer_clone.id) {
-                            h.toast_error(&err, None);
-                        }
+                        let done = h.peer_host_restore_routes(&peer_clone.id);
+                        settle(h, done, "Couldn't restore routes.");
                     } else if let Some(route_id) = id.strip_prefix("route:") {
                         let ui = &mut h.settings_ui_mut().remote.peers;
                         ui.removing_route = Some((peer_clone.clone(), route_id.to_owned()));
                         ui.remove_route_dialog.open = true;
                     } else if id == "forget" {
                         let ui = &mut h.settings_ui_mut().remote.peers;
-                        ui.forget_error = None;
                         ui.forgetting = Some(peer_clone.clone());
                         ui.forget_dialog.open = true;
                     }
@@ -449,7 +474,9 @@ fn peer_host_row<H: SettingsHost + 'static>(
                 dismiss: Box::new(|h: &mut H, _tx: &mut Tx| {
                     h.settings_ui_mut().remote.peers.open_menu_host_id = None;
                 }),
-                highlight: std::rc::Rc::new(|_h: &mut H, _idx: Option<usize>| {}),
+                highlight: std::rc::Rc::new(|h: &mut H, idx: Option<usize>| {
+                    h.settings_ui_mut().remote.peers.menu_highlight = idx;
+                }),
             },
             &look.m,
             p,
@@ -1015,7 +1042,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = &host.settings_ui().remote.peers;
     let host_label = local_computer_noun(host.platform());
-    let now_ms = host.remote_now_ms();
     let loading = host.peer_hosts_loading();
     let list_res = host.peer_hosts_list();
     let statuses = host.peer_hosts_statuses();
@@ -1042,10 +1068,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             col()
                 .role("status")
                 .label("Loading paired computers")
-                .gap(8.0)
+                .gap(10.0)
                 .padding(16.0)
-                .child(el().w(176.0).h(16.0).radius(4.0).fill(p.control))
-                .child(el().w(256.0).h(12.0).radius(4.0).fill(p.control)),
+                .child(pulsing(el().w(176.0).h(16.0).radius(RADII.xs).fill(p.control)))
+                .child(pulsing(el().w(256.0).h(12.0).radius(RADII.xs).fill(p.control.alpha(p.control.a * 0.7)))),
         );
     } else {
         match list_res {
@@ -1090,225 +1116,226 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             Ok(hosts) => {
                 for peer in &hosts {
                     let st = statuses.iter().find(|s| s.host_id == peer.id);
-                    let busy = ui.busy_host_id.as_deref() == Some(peer.id.as_str());
-                    let menu_open = ui.open_menu_host_id.as_deref() == Some(peer.id.as_str());
-                    group_rows.push(peer_host_row::<H>(peer, st, now_ms, busy, menu_open, look));
+                    group_rows.push(peer_host_row::<H>(host, peer, st, look));
                 }
             }
         }
     }
 
-    let mut page_col = col().key(PEER_HOSTS_PAGE_KEY).w_full().gap(20.0).child(settings_group(
-        "peer-hosts-fieldset",
-        "Paired computers",
-        None,
-        group_rows,
-        look,
-    ));
+    let mut page_col = col()
+        .key(PEER_HOSTS_PAGE_KEY)
+        .w_full()
+        .gap(12.0)
+        .child(settings_group("peer-hosts-fieldset", "Paired computers", None, group_rows, look))
+        .child(
+            text(format!(
+                "The other computer decides what this {host_label} may do, and can remove its access at any time. Nothing here changes who can control this {host_label}."
+            ))
+            .font(t.small)
+            .color(p.text2)
+            .px(16.0)
+            .wrap(),
+        );
 
     if let Some(step) = &ui.add_sheet {
         page_col = page_col.child(add_device_sheet(host, step, look));
     }
 
     if let Some(target) = &ui.renaming {
-        let invalid = peer_local_name_error(&ui.rename_draft.text);
-        let unchanged = ui.rename_draft.text.trim() == target.name;
-        let host_id = target.id.clone();
-        let mut rename_body = col().w_full().gap(8.0).child(input::<H>(
-            PEER_RENAME_INPUT_KEY,
-            "Local name",
-            &ui.rename_draft,
-            |h: &mut H| &mut h.settings_ui_mut().remote.peers.rename_draft,
-            "Computer name",
-            (ui.rename_error.is_some(), false),
-            Focus {
-                focused: ui.rename_focused,
-                set: |h: &mut H, f: bool| h.settings_ui_mut().remote.peers.rename_focused = f,
-            },
-            p,
-            t,
-        ));
-        if let Some(err) = ui
-            .rename_error
-            .as_deref()
-            .or_else(|| (!ui.rename_draft.text.trim().is_empty()).then_some(invalid).flatten())
-        {
-            rename_body =
-                rename_body.child(text(err).role("alert").font(t.small).color(p.status(Tone::Red).ink).wrap());
-        }
-        let footer = dialog_footer(
-            DialogActions {
-                key: "peer-rename-actions",
-                cancel_label: Some("Cancel"),
-                confirm_label: Some("Save"),
-                confirm_hidden: false,
-                confirm_disabled: invalid.is_some() || unchanged,
-                confirm_destructive: false,
-                on_cancel: Box::new(|h: &mut H, _| {
-                    let ui = &mut h.settings_ui_mut().remote.peers;
-                    ui.renaming = None;
-                    ui.rename_dialog.open = false;
-                }),
-                on_confirm: Box::new(move |h: &mut H, _| {
-                    let name = h.settings_ui().remote.peers.rename_draft.text.clone();
-                    match h.peer_host_rename(&host_id, &name) {
-                        Ok(()) => {
-                            let ui = &mut h.settings_ui_mut().remote.peers;
-                            ui.renaming = None;
-                            ui.rename_dialog.open = false;
-                            ui.rename_error = None;
-                        }
-                        Err(err) => {
-                            h.settings_ui_mut().remote.peers.rename_error = Some(err);
-                        }
-                    }
-                }),
-            },
-            &ui.rename_dialog,
-            p,
-            t,
-        );
-        page_col = page_col.child(dialog(
-            DialogFrame {
-                key: "peer-rename-dialog",
-                title: "Rename locally",
-                description: Some("Only this device uses this name. The other computer keeps its own."),
-                size: DialogSize::Default,
-                layer: DialogLayer::Modal,
-                viewport: (host.viewport_width().max(600.0), host.settings_viewport_height()),
-            },
-            &ui.rename_dialog,
-            rename_body,
-            Some(footer),
-            |h: &mut H, _| {
-                let ui = &mut h.settings_ui_mut().remote.peers;
-                ui.renaming = None;
-                ui.rename_dialog.open = false;
-            },
-            &look.m,
-            p,
-            t,
-        ));
+        page_col = page_col.child(rename_dialog(host, target, look));
     }
-
     if let Some(target) = &ui.forgetting {
-        let host_id = target.id.clone();
-        let title = format!("Forget {}?", target.name);
-        let desc = format!(
-            "This {host_label} will stop connecting to {} and drop its saved key. You can pair it again later.",
-            target.name
-        );
-        let forget_body = ui
-            .forget_error
-            .as_ref()
-            .map(|err| text(err.clone()).role("alert").font(t.small).color(p.status(Tone::Red).ink).wrap());
-        let footer = dialog_footer(
-            DialogActions {
-                key: "peer-forget-actions",
-                cancel_label: Some("Cancel"),
-                confirm_label: Some("Forget"),
-                confirm_hidden: false,
-                confirm_disabled: ui.busy_host_id.as_deref() == Some(host_id.as_str()),
-                confirm_destructive: true,
-                on_cancel: Box::new(|h: &mut H, _| {
-                    let ui = &mut h.settings_ui_mut().remote.peers;
-                    ui.forgetting = None;
-                    ui.forget_dialog.open = false;
-                    ui.forget_error = None;
-                }),
-                on_confirm: Box::new(move |h: &mut H, _| {
-                    match h.peer_host_remove(&host_id) {
-                        Ok(()) => {
-                            let ui = &mut h.settings_ui_mut().remote.peers;
-                            ui.forgetting = None;
-                            ui.forget_dialog.open = false;
-                            ui.forget_error = None;
-                        }
-                        Err(err) => {
-                            // Keep the alertdialog open and re-enable Forget so the user can retry.
-                            h.settings_ui_mut().remote.peers.forget_error = Some(err.clone());
-                            h.toast_error(&err, None);
-                        }
-                    }
-                }),
-            },
-            &ui.forget_dialog,
-            p,
-            t,
-        );
-        page_col = page_col.child(alert_dialog(
-            AlertFrame {
-                key: "peer-forget-dialog",
-                title: &title,
-                description: Some(&desc),
-                layer: DialogLayer::Modal,
-                viewport: (host.viewport_width().max(600.0), host.settings_viewport_height()),
-            },
-            &ui.forget_dialog,
-            forget_body,
-            footer,
-            |h: &mut H, _| {
-                let ui = &mut h.settings_ui_mut().remote.peers;
-                ui.forgetting = None;
-                ui.forget_dialog.open = false;
-                ui.forget_error = None;
-            },
-            &look.m,
-            p,
-            t,
-        ));
+        page_col = page_col.child(forget_dialog(host, target, look));
     }
-
     if let Some((target, route_id)) = &ui.removing_route {
-        let host_id = target.id.clone();
-        let rid = route_id.clone();
-        let footer = dialog_footer(
-            DialogActions {
-                key: "peer-remove-route-actions",
-                cancel_label: Some("Cancel"),
-                confirm_label: Some("Remove route"),
-                confirm_hidden: false,
-                confirm_disabled: false,
-                confirm_destructive: true,
-                on_cancel: Box::new(|h: &mut H, _| {
-                    let ui = &mut h.settings_ui_mut().remote.peers;
-                    ui.removing_route = None;
-                    ui.remove_route_dialog.open = false;
-                }),
-                on_confirm: Box::new(move |h: &mut H, _| {
-                    if let Err(err) = h.peer_host_remove_route(&host_id, &rid) {
-                        h.toast_error(&err, None);
-                    }
-                    let ui = &mut h.settings_ui_mut().remote.peers;
-                    ui.removing_route = None;
-                    ui.remove_route_dialog.open = false;
-                }),
-            },
-            &ui.remove_route_dialog,
-            p,
-            t,
-        );
-        page_col = page_col.child(alert_dialog(
-            AlertFrame {
-                key: "peer-remove-route-dialog",
-                title: "Remove learned route?",
-                description: Some("Aiden will stop trying this address until you restore learned routes."),
-                layer: DialogLayer::Modal,
-                viewport: (host.viewport_width().max(600.0), host.settings_viewport_height()),
-            },
-            &ui.remove_route_dialog,
-            None,
-            footer,
-            |h: &mut H, _| {
-                let ui = &mut h.settings_ui_mut().remote.peers;
-                ui.removing_route = None;
-                ui.remove_route_dialog.open = false;
-            },
-            &look.m,
-            p,
-            t,
-        ));
+        page_col = page_col.child(remove_route_dialog(host, target, route_id, look));
     }
 
     page_col
+}
+
+fn close_rename(host: &mut dyn SettingsHost) {
+    let ui = &mut host.settings_ui_mut().remote.peers;
+    ui.renaming = None;
+    ui.rename_dialog.open = false;
+    ui.rename_error = None;
+}
+
+/// `RenameDialog`'s `save`: the dialog stays open with the reason when it fails.
+fn save_rename(host: &mut dyn SettingsHost) {
+    let ui = &host.settings_ui().remote.peers;
+    let name = ui.rename_draft.text.clone();
+    let Some(id) = ui.renaming.as_ref().map(|target| target.id.clone()) else { return };
+    if peer_local_name_error(&name).is_some() {
+        return;
+    }
+    match host.peer_host_rename(&id, &name) {
+        Ok(()) => close_rename(host),
+        Err(err) => {
+            let message = error_message(&err, "Couldn't rename this device.");
+            host.settings_ui_mut().remote.peers.rename_error = Some((name, message));
+        }
+    }
+}
+
+fn rename_dialog<H: SettingsHost + 'static>(host: &H, target: &PeerHostView, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = &host.settings_ui().remote.peers;
+    let draft = ui.rename_draft.text.as_str();
+    let invalid = peer_local_name_error(draft);
+    // Editing the name clears the failure of the last attempt.
+    let failure = ui.rename_error.as_ref().filter(|(tried, _)| tried == draft).map(|(_, message)| message.as_str());
+    let mut body = col().w_full().gap(8.0).child(input_submitting::<H>(
+        PEER_RENAME_INPUT_KEY,
+        "Local name",
+        &ui.rename_draft,
+        |h: &mut H| &mut h.settings_ui_mut().remote.peers.rename_draft,
+        "",
+        (failure.is_some(), false),
+        Focus {
+            focused: ui.rename_focused,
+            set: |h: &mut H, f: bool| h.settings_ui_mut().remote.peers.rename_focused = f,
+        },
+        Some(|h: &mut H, _| save_rename(h)),
+        p,
+        t,
+    ));
+    if let Some(message) = failure.or_else(|| invalid.filter(|_| !draft.trim().is_empty())) {
+        body = body.child(text(message).role("alert").font(t.small).color(p.status(Tone::Red).ink).wrap());
+    }
+    let footer = dialog_footer(
+        DialogActions {
+            key: "peer-rename-actions",
+            cancel_label: Some("Cancel"),
+            confirm_label: Some("Save"),
+            confirm_hidden: false,
+            confirm_disabled: invalid.is_some() || draft.trim() == target.name,
+            confirm_destructive: false,
+            on_cancel: Box::new(|h: &mut H, _| close_rename(h)),
+            on_confirm: Box::new(|h: &mut H, _| save_rename(h)),
+        },
+        &ui.rename_dialog,
+        p,
+        t,
+    );
+    dialog(
+        DialogFrame {
+            key: "peer-rename-dialog",
+            title: "Rename locally",
+            description: Some("Only this device uses this name. The other computer keeps its own."),
+            size: DialogSize::Default,
+            layer: DialogLayer::Modal,
+            viewport: (host.viewport_width().max(600.0), host.settings_viewport_height()),
+        },
+        &ui.rename_dialog,
+        body,
+        Some(footer),
+        |h: &mut H, _| close_rename(h),
+        &look.m,
+        p,
+        t,
+    )
+}
+
+fn close_forget(host: &mut dyn SettingsHost) {
+    let ui = &mut host.settings_ui_mut().remote.peers;
+    ui.forgetting = None;
+    ui.forget_dialog.open = false;
+}
+
+/// Forget stays open (`keepOpenOnConfirm`) until the computer is gone.
+fn forget_dialog<H: SettingsHost + 'static>(host: &H, target: &PeerHostView, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = &host.settings_ui().remote.peers;
+    let host_label = local_computer_noun(host.platform());
+    let id = target.id.clone();
+    let footer = dialog_footer(
+        DialogActions {
+            key: "peer-forget-actions",
+            cancel_label: Some("Cancel"),
+            confirm_label: Some("Forget"),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: true,
+            on_cancel: Box::new(|h: &mut H, _| close_forget(h)),
+            on_confirm: Box::new(move |h: &mut H, _| {
+                let done = h.peer_host_remove(&id);
+                if settle(h, done, "Couldn't forget that computer.") {
+                    close_forget(h);
+                }
+            }),
+        },
+        &ui.forget_dialog,
+        p,
+        t,
+    );
+    alert_dialog(
+        AlertFrame {
+            key: "peer-forget-dialog",
+            title: &format!("Forget {}?", target.name),
+            description: Some(&format!(
+                "This {host_label} deletes its saved access and stops showing that computer's chats. To use it again, pair again. The other computer lists this {host_label} until you remove it there."
+            )),
+            layer: DialogLayer::Modal,
+            viewport: (host.viewport_width().max(600.0), host.settings_viewport_height()),
+        },
+        &ui.forget_dialog,
+        None,
+        footer,
+        |h: &mut H, _| close_forget(h),
+        &look.m,
+        p,
+        t,
+    )
+}
+
+fn close_remove_route(host: &mut dyn SettingsHost) {
+    let ui = &mut host.settings_ui_mut().remote.peers;
+    ui.removing_route = None;
+    ui.remove_route_dialog.open = false;
+}
+
+/// Remove route stays open (`keepOpenOnConfirm`) until the route is gone.
+fn remove_route_dialog<H: SettingsHost + 'static>(host: &H, target: &PeerHostView, route_id: &str, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = &host.settings_ui().remote.peers;
+    let (id, route_id) = (target.id.clone(), route_id.to_owned());
+    let footer = dialog_footer(
+        DialogActions {
+            key: "peer-remove-route-actions",
+            cancel_label: Some("Cancel"),
+            confirm_label: Some("Remove route"),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: false,
+            on_cancel: Box::new(|h: &mut H, _| close_remove_route(h)),
+            on_confirm: Box::new(move |h: &mut H, _| {
+                let done = h.peer_host_remove_route(&id, &route_id);
+                if settle(h, done, "Couldn't remove this route.") {
+                    close_remove_route(h);
+                }
+            }),
+        },
+        &ui.remove_route_dialog,
+        p,
+        t,
+    );
+    alert_dialog(
+        AlertFrame {
+            key: "peer-remove-route-dialog",
+            title: "Remove learned route?",
+            description: Some(
+                "Aiden will stop using this route and won't learn it again until you choose Restore learned routes. Removing the active route may briefly interrupt this connection.",
+            ),
+            layer: DialogLayer::Modal,
+            viewport: (host.viewport_width().max(600.0), host.settings_viewport_height()),
+        },
+        &ui.remove_route_dialog,
+        None,
+        footer,
+        |h: &mut H, _| close_remove_route(h),
+        &look.m,
+        p,
+        t,
+    )
 }

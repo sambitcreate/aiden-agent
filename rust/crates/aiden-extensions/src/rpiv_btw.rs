@@ -754,12 +754,14 @@ fn is_acp_harness_provider(provider_id: &str) -> bool {
 pub struct BtwService {
     deps: Arc<dyn BtwServiceDependencies>,
     threads: Arc<Mutex<HashMap<String, EphemeralThread>>>,
+    /// Set by [`Self::shutdown`]: no side question starts any more.
+    stopped: AtomicBool,
 }
 
 impl BtwService {
     /// Creates a new `BtwService`.
     pub fn new(deps: Arc<dyn BtwServiceDependencies>) -> Self {
-        Self { deps, threads: Arc::new(Mutex::new(HashMap::new())) }
+        Self { deps, threads: Arc::new(Mutex::new(HashMap::new())), stopped: AtomicBool::new(false) }
     }
 
     fn ensure_thread(&self, chat_id: &str, binding: &str) -> Result<Vec<BtwHistoryTurn>, String> {
@@ -806,6 +808,11 @@ impl BtwService {
                 "Two side questions are already running. Wait for one to finish.".to_owned()
             });
         };
+        // Read after the reservation, which a shutdown from now on cancels.
+        if self.stopped.load(Ordering::SeqCst) {
+            reservation.release();
+            return Err("Aiden is quitting.".to_owned());
+        }
         if self.deps.is_chat_busy(&chat.id) {
             reservation.release();
             return Err("Finish the current response before asking a side question.".to_owned());
@@ -862,8 +869,9 @@ impl BtwService {
         self.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat_id);
     }
 
-    /// `shutdown()`.
+    /// `shutdown()`: ends every side question, and starts no other.
     pub fn shutdown(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
         self.deps.registry().abort_all();
         self.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }

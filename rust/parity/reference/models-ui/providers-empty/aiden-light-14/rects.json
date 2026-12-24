@@ -9,23 +9,23 @@
     "x": 32,
     "y": 32,
     "width": 836,
-    "height": 326.375
+    "height": 286
   },
   "heading": {
     "x": 36,
     "y": 32,
     "width": 828,
-    "height": 50.375
+    "height": 24
   },
   "title": {
     "x": 36,
-    "y": 32,
-    "width": 105.5,
-    "height": 32.375
+    "y": 34,
+    "width": 85,
+    "height": 20
   },
   "card": {
     "x": 32,
-    "y": 132.375,
+    "y": 92,
     "width": 836,
     "height": 108
   }

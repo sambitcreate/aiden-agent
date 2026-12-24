@@ -12,13 +12,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use aiden_icons::lucide;
 use aiden_json::Value;
 use aiden_settings_core::{DEFAULT_SAVE_ERROR_TITLE, PARTIAL_APPLY_TITLE, settings_effects_failure_detail};
-use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::pal::Tone;
-use rune::{El, Tx, col, icon, row, text};
+use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
+use rune::{El, Tx};
 
 use crate::Look;
 use crate::host::SettingsHost;
@@ -26,18 +23,14 @@ use crate::host::SettingsHost;
 /// Per-call options mirroring `SaveSettingsOptions` in `use-settings-save.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveOptions {
-    /// Whether to append the backend error detail after the authored failure copy (default `true`).
-    pub error_text: bool,
     /// Whether the control reflects the change optimistically (default `true`; set `false` for
     /// security/privacy controls that must wait for persistence).
     pub optimistic: bool,
-    /// Optional revision watermark for debounced live-preview saves.
-    pub revision: Option<u64>,
 }
 
 impl Default for SaveOptions {
     fn default() -> Self {
-        Self { error_text: true, optimistic: true, revision: None }
+        Self { optimistic: true }
     }
 }
 
@@ -45,21 +38,7 @@ impl SaveOptions {
     /// Security/privacy controls that wait for confirmed persistence (`optimistic: false`).
     #[must_use]
     pub const fn non_optimistic() -> Self {
-        Self { error_text: true, optimistic: false, revision: None }
-    }
-
-    /// Revision-tracked save (e.g. Appearance live preview).
-    #[must_use]
-    pub const fn with_revision(mut self, revision: u64) -> Self {
-        self.revision = Some(revision);
-        self
-    }
-
-    /// Show only the authored failure copy without appending backend detail.
-    #[must_use]
-    pub const fn authored_only(mut self) -> Self {
-        self.error_text = false;
-        self
+        Self { optimistic: false }
     }
 }
 
@@ -92,7 +71,6 @@ pub struct FailedSave {
 pub struct SettingsSaveState {
     pub saving: bool,
     sequence: u64,
-    latest_revision: Option<u64>,
     key_latest_sequence: BTreeMap<String, u64>,
     failed: Vec<FailedSave>,
     pending: VecDeque<QueuedSave>,
@@ -117,10 +95,7 @@ fn failure_signature(keys: &[String]) -> String {
     keys.join("\0")
 }
 
-fn format_error_message(raw_error: &str, failure: &str, options: SaveOptions) -> String {
-    if !options.error_text {
-        return failure.to_owned();
-    }
+fn format_error_message(raw_error: &str, failure: &str) -> String {
     let detail = raw_error.trim();
     if detail.is_empty() || detail == failure { failure.to_owned() } else { format!("{failure} {detail}") }
 }
@@ -167,26 +142,11 @@ impl SettingsSaveState {
         &self.failed
     }
 
-    /// Number of queued writes not yet drained.
-    #[must_use]
-    pub fn pending_len(&self) -> usize {
-        self.pending.len()
-    }
-
     fn is_entry_retryable(&self, entry: &FailedSave) -> bool {
-        if let Some(rev) = entry.options.revision
-            && self.latest_revision != Some(rev)
-        {
-            return false;
-        }
         if entry.keys.is_empty() {
             return true;
         }
         entry.keys.iter().all(|key| self.key_latest_sequence.get(key) == Some(&entry.sequence))
-    }
-
-    fn is_revision_current(&self, revision: Option<u64>) -> bool {
-        revision.is_none() || self.latest_revision == revision
     }
 
     fn record_failure(&mut self, failure: FailedSave) {
@@ -194,28 +154,12 @@ impl SettingsSaveState {
         self.failed.push(failure);
     }
 
-    fn clear_failures_covered_by(&mut self, keys: &[String], revision: Option<u64>) {
-        if self.failed.is_empty() {
-            return;
-        }
-        self.failed.retain(|entry| {
-            if !entry.keys.is_empty() && entry.keys.iter().all(|k| keys.contains(k)) {
-                return false;
-            }
-            if let (Some(rev), Some(entry_rev)) = (revision, entry.options.revision)
-                && entry_rev < rev
-            {
-                return false;
-            }
-            true
-        });
+    fn clear_failures_covered_by(&mut self, keys: &[String]) {
+        self.failed.retain(|entry| entry.keys.is_empty() || !entry.keys.iter().all(|k| keys.contains(k)));
     }
 
     /// Enqueues a write into the FIFO queue without executing it yet.
     pub fn enqueue(&mut self, patch: Value, failure: impl Into<String>, options: SaveOptions) -> u64 {
-        if let Some(rev) = options.revision {
-            self.latest_revision = Some(rev);
-        }
         self.sequence += 1;
         let sequence = self.sequence;
         for key in keys_of_patch(&patch) {
@@ -289,67 +233,61 @@ impl SettingsSaveState {
     where
         F: FnMut(&Value) -> Result<(), String>,
     {
-        if !self.is_revision_current(item.options.revision) {
-            return false;
-        }
         let keys = keys_of_patch(&item.patch);
         let signature = failure_signature(&keys);
         match runner(&item.patch) {
             Ok(()) => {
-                if !self.is_revision_current(item.options.revision) {
-                    return false;
-                }
-                self.clear_failures_covered_by(&keys, item.options.revision);
+                self.clear_failures_covered_by(&keys);
                 true
             }
             Err(raw_error) => {
                 if let Some(partial_detail) = settings_effects_failure_detail(&raw_error) {
-                    if self.is_revision_current(item.options.revision) {
-                        let message = format!(
-                            "{} Aiden saved this change, but could not apply everything: {partial_detail}",
-                            item.failure
-                        );
-                        self.record_failure(FailedSave {
-                            patch: item.patch,
-                            failure: item.failure,
-                            message,
-                            title: Some(PARTIAL_APPLY_TITLE.to_owned()),
-                            options: item.options,
-                            keys,
-                            signature,
-                            persisted: true,
-                            sequence: item.sequence,
-                        });
-                    }
-                    return false;
-                }
-                if self.is_revision_current(item.options.revision) {
-                    let message = format_error_message(&raw_error, &item.failure, item.options);
+                    let message = format!(
+                        "{} Aiden saved this change, but could not apply everything: {partial_detail}",
+                        item.failure
+                    );
                     self.record_failure(FailedSave {
                         patch: item.patch,
                         failure: item.failure,
                         message,
-                        title: None,
+                        title: Some(PARTIAL_APPLY_TITLE.to_owned()),
                         options: item.options,
                         keys,
                         signature,
-                        persisted: false,
+                        persisted: true,
                         sequence: item.sequence,
                     });
+                    return false;
                 }
+                let message = format_error_message(&raw_error, &item.failure);
+                self.record_failure(FailedSave {
+                    patch: item.patch,
+                    failure: item.failure,
+                    message,
+                    title: None,
+                    options: item.options,
+                    keys,
+                    signature,
+                    persisted: false,
+                    sequence: item.sequence,
+                });
                 false
             }
         }
     }
 
+    /// The failed saves Retry replays, oldest first: those no newer change has overtaken.
+    #[must_use]
+    pub fn retryable(&self) -> Vec<FailedSave> {
+        self.failed.iter().filter(|entry| self.is_entry_retryable(entry)).cloned().collect()
+    }
+
     /// Replays every still-current failed save in FIFO order using `runner`.
-    /// Does not rewind `latest_revision`.
     pub fn retry_with<F>(&mut self, mut runner: F) -> bool
     where
         F: FnMut(&Value) -> Result<(), String>,
     {
-        let retryable: Vec<FailedSave> =
-            self.failed.iter().filter(|entry| self.is_entry_retryable(entry)).cloned().collect();
+        let retryable = self.retryable();
         if retryable.is_empty() {
             return false;
         }
@@ -374,12 +312,6 @@ impl SettingsSaveState {
     /// Clears all retained failures (`dismiss()`).
     pub fn dismiss(&mut self) {
         self.failed.clear();
-    }
-
-    /// Drops any not-yet-run queued writes (`cancelPending()`).
-    pub fn cancel_pending(&mut self) {
-        self.pending.clear();
-        self.saving = false;
     }
 }
 
@@ -434,96 +366,56 @@ pub fn dismiss_scope(host: &mut dyn SettingsHost, scope: &str) {
     }
 }
 
-/// Shared accessible inline error banner (`<SettingsSaveBanner />`):
-/// soft-red `Callout` (`role="alert"`), `CircleAlert` icon, title + detail, Retry and Dismiss
-/// buttons, no decorative border and no duplicate toast.
+/// `<SettingsSaveBanner save={...} />` for `scope`, or nothing while its saves are clean.
 pub fn save_banner<H: SettingsHost + 'static>(host: &H, scope: &'static str, mb: f32, look: &Look) -> Option<El> {
-    let state = host.settings_ui().save_state(scope)?;
-    let error = state.error()?;
-    let title = state.resolved_title().to_owned();
-    let can_retry = state.can_retry();
-    let retrying = state.saving;
-    Some(render_banner::<H>(
-        &format!("settings-save-banner-{scope}"),
-        &title,
-        &error,
-        can_retry,
-        retrying,
-        mb,
-        Box::new(move |h: &mut H, _tx: &mut Tx| {
-            let _ = retry_scope(h, scope);
-        }),
-        Box::new(move |h: &mut H, _tx: &mut Tx| dismiss_scope(h, scope)),
-        look,
-    ))
+    save_banner_over(host, scope, vec![scope], mb, retry_scope_of::<H>, look)
 }
 
-/// Action callback for [`render_banner`].
-pub type BannerAction<H> = Box<dyn Fn(&mut H, &mut Tx)>;
+/// How a banner replays one scope.
+pub type RetryScope<H> = fn(&mut H, &'static str);
 
-/// Lower-level banner renderer for pages that supply custom Retry/Dismiss callbacks (such as
-/// Appearance's debounced save controller).
-#[allow(clippy::too_many_arguments, reason = "explicit banner props mirror SettingsSaveBannerProps")]
-pub fn render_banner<H: 'static>(
+fn retry_scope_of<H: SettingsHost + 'static>(host: &mut H, scope: &'static str) {
+    let _ = retry_scope(host, scope);
+}
+
+/// One banner over the saves of several scopes (`combineSettingsSaveControllers`): Retry replays
+/// each scope that can through `retry`, and Dismiss clears them all.
+pub fn save_banner_over<H: SettingsHost + 'static>(
+    host: &H,
     key: &str,
-    title: &str,
-    error: &str,
-    can_retry: bool,
-    retrying: bool,
+    scopes: Vec<&'static str>,
     mb: f32,
-    on_retry: BannerAction<H>,
-    on_dismiss: BannerAction<H>,
+    retry: RetryScope<H>,
     look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let status = p.status(Tone::Red);
-    let mut actions = row().items_center().gap(6.0);
-    if can_retry {
-        actions = actions.child(
-            Button::new(format!("{key}-retry"), "Retry")
-                .variant(Variant::Filled)
-                .size(Size::Small)
-                .disabled(retrying)
-                .on_press(move |h: &mut H, tx: &mut Tx| on_retry(h, tx))
-                .build(p, t),
-        );
-    }
-    actions = actions.child(
-        Button::new(format!("{key}-dismiss"), "Dismiss")
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(&lucide::X)
-            .icon_only()
-            .on_press(move |h: &mut H, tx: &mut Tx| on_dismiss(h, tx))
-            .build(p, t),
-    );
-    let copy_col = col()
-        .min_w(0.0)
-        .grow(1.0)
-        .gap(2.0)
-        .child(text(title.to_owned()).font(t.small_strong).color(status.ink).wrap())
-        .child(text(error.to_owned()).font(t.small).color(status.ink).wrap());
-    row()
-        .key(key.to_owned())
-        .role("alert")
-        .w_full()
-        .items_start()
-        .justify_between()
-        .gap(12.0)
-        .padding(12.0)
-        .mb(mb)
-        .radius(RADII.card)
-        .fill(status.surface)
-        .child(
-            row()
-                .min_w(0.0)
-                .grow(1.0)
-                .items_start()
-                .gap(10.0)
-                .child(icon(&lucide::CIRCLE_ALERT, 16.0).color(status.ink).mt(2.0).a11y_hidden())
-                .child(copy_col),
-        )
-        .child(actions)
+) -> Option<El> {
+    let states: Vec<&SettingsSaveState> =
+        scopes.iter().filter_map(|scope| host.settings_ui().save_state(scope)).collect();
+    let combined = combine_save_states(&states)?;
+    let dismissed = scopes.clone();
+    Some(settings_save_banner(
+        &format!("settings-save-banner-{key}"),
+        &SaveBanner {
+            title: &combined.title,
+            error: &combined.error,
+            can_retry: combined.can_retry,
+            retrying: combined.saving,
+            mb,
+        },
+        move |h: &mut H, _tx: &mut Tx| {
+            for scope in scopes.iter().copied() {
+                if h.settings_ui().save_state(scope).is_some_and(SettingsSaveState::can_retry) {
+                    retry(h, scope);
+                }
+            }
+        },
+        move |h: &mut H, _tx: &mut Tx| {
+            for scope in dismissed.iter().copied() {
+                dismiss_scope(h, scope);
+            }
+        },
+        &look.p,
+        &look.t,
+    ))
 }
 
 #[cfg(test)]
@@ -537,7 +429,7 @@ mod tests {
         let mut state = SettingsSaveState::default();
         state.enqueue(json!({"approvalMode": "ask"}), "Failed.", SaveOptions::default());
         state.enqueue(json!({"approvalMode": "auto"}), "Failed.", SaveOptions::default());
-        assert_eq!(state.pending_len(), 2);
+        assert_eq!(state.pending.len(), 2);
 
         let mut seen = Vec::new();
         let ok = state.drain(|patch| {

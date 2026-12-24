@@ -1,5 +1,6 @@
 //! port-of: renderer/main/bots/bot-routines.test.tsx
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use aiden_feature_bots_pages::routines::{
@@ -24,6 +25,8 @@ fn sample_routine(id: &str, name: &str, schedule: BotRoutineSchedule, label: &st
         pending_fire_count: 0,
         overdue_since: None,
         approved_read_actions: Vec::new(),
+        last_result: None,
+        last_error: None,
     }
 }
 
@@ -46,6 +49,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         "Planner",
         s.routines.as_deref(),
         s.load_error,
+        &HashSet::new(),
         s.editor.as_ref(),
         &s.edits,
         |st: &mut State| &mut st.edits,
@@ -117,6 +121,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     r.updated_at += 1;
                 }
             }
+            BotRoutinesAction::FixWithAiden(_) => {}
             BotRoutinesAction::RetryLoad => {
                 if let Some(list) = st.retry_routines.take() {
                     st.routines = Some(list);
@@ -464,4 +469,56 @@ fn approved_reads_are_a_list_of_actions_that_only_read() {
     assert!(draft.approved_read_actions().is_err_and(|error| error.contains("\"gmail_send_email\"")));
     draft.approved_reads.clear();
     assert_eq!(draft.approved_read_actions(), Ok(Vec::new()));
+}
+
+#[derive(Default)]
+struct Failed {
+    routine: Vec<BotScheduledRoutine>,
+    fixing: HashSet<String>,
+    asked: Vec<String>,
+    edits: RoutineEditorEdits,
+}
+
+fn failed_view(s: &Failed, _: &mut Cx<Failed>) -> El {
+    let (p, t, _) = kit();
+    let act = Rc::new(|st: &mut Failed, action: BotRoutinesAction| {
+        if let BotRoutinesAction::FixWithAiden(id) = action {
+            st.fixing.insert(id.clone());
+            st.asked.push(id);
+        }
+    });
+    let routines = Some(s.routine.as_slice());
+    bot_routines_view_with_edits(
+        "Planner",
+        routines,
+        false,
+        &s.fixing,
+        None,
+        &s.edits,
+        |st: &mut Failed| &mut st.edits,
+        act,
+        Rc::new(|_, _| {}),
+        Rc::new(|_, _| {}),
+        &p,
+        &t,
+    )
+}
+
+/// main: failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight
+#[test]
+fn only_a_failed_routine_offers_fix_with_aiden_and_asks_once() {
+    let mut failed = default_weekly();
+    failed.last_error = Some("The menu site did not answer".to_owned());
+    let mut fine = default_weekly();
+    fine.id = "task-2".to_owned();
+    fine.name = "Morning brief".to_owned();
+    fine.last_result = Some("success".to_owned());
+    let mut h = mount_with(Failed { routine: vec![failed, fine], ..Failed::default() }, failed_view);
+    assert!(all_text(&h).contains("The menu site did not answer"));
+    assert!(!has_role_name(&h, "button", "Fix Morning brief with Aiden"));
+    for _ in 0..2 {
+        h.click("routine-fix-task-1");
+        h.settle();
+    }
+    assert_eq!(h.state().asked, ["task-1"]);
 }

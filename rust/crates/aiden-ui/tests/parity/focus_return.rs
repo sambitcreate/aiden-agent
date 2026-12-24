@@ -276,7 +276,7 @@ fn a_plain_item_and_escape_return_focus_to_the_menus_button() {
     d.add("item", |e| e.parent = Some("menu"));
     menu.set_open(&mut layers, true, true);
     d.active = Some("item");
-    let _ = menu.key(&mut layers, &rune::Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)]);
+    let _ = menu.key(&mut layers, &rune::Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)], 0.0);
     menu_close(&mut d, &mut menu, &mut layers, "live-app");
     assert_eq!(d.active, Some("live-app"));
 }

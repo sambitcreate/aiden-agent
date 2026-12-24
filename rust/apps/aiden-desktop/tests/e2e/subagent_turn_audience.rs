@@ -294,10 +294,21 @@ fn the_subagent_list_action_returns_the_real_inventory() {
 fn the_pipelines_rollback_switch_withdraws_pipelines_from_the_declaration() {
     let declaration = |options: Options, marker: &str| {
         let mut app = launched(options);
+        // The model loads `subagent` before it is declared (main/services/on-demand-tools.ts:32).
+        app.provider
+            .enqueue_tool_scenario(ToolScenario {
+                prompt: marker.to_owned(),
+                calls: vec![ScriptedCall {
+                    name: "load_tools".to_owned(),
+                    arguments: object(aiden_json::json!({ "names": ["subagent"] })),
+                }],
+                final_text: "Planned.".to_owned(),
+            })
+            .expect("enqueue load scenario");
         app.send(&format!("{marker} plan the release"));
-        app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
-        let request = requests_with(&app, marker).into_iter().next().expect("the turn's request");
-        subagent_declaration(&request)
+        app.wait_until("the turn ends", |a| a.has_text_containing("Planned."));
+        let requests = requests_with(&app, marker);
+        requests.iter().map(subagent_declaration).find(|declared| !declared.is_empty()).unwrap_or_default()
     };
     let on = declaration(workspace(), "PIPELINES_ON");
     assert!(on.contains("run_pipeline"), "pipelines are declared by default: {on}");

@@ -242,6 +242,7 @@ use crate::serve_lifetime::{
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
 use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
+use crate::stopping::{self, Surfaces};
 
 mod bot_turn_run;
 mod bot_turns;
@@ -5869,7 +5870,7 @@ impl CliBots {
         Arc::new(CliRemoteBotSessionHost { bots: Arc::clone(self) })
     }
 
-    /// Stops all active durable Bot turns, pending approvals, and SSE streams.
+    /// Stops all active durable Bot turns, pending approvals, and SSE streams, and waits for the turns to end.
     pub async fn stop(&self) {
         self.stopping.cancel();
         self.active_durable_turns.stop();
@@ -5892,8 +5893,8 @@ impl CliBots {
         }
         self.inventory_leases
             .invalidate(aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::InventoryChanged);
-        // Each stopped turn saves how far it got.
-        drop(timeout(Duration::from_secs(5), self.active_durable_turns.all_idle()).await);
+        // Each turn that was cut short still writes that it can be resumed.
+        self.active_durable_turns.all_ended().await;
     }
 
     /// Executes a `bots <subcommand>` control operation.
@@ -10102,6 +10103,9 @@ async fn serve_owned(
             let cid = chat_id.to_owned();
             Box::pin(async move { self.0.delete_chat(&cid).await })
         }
+        fn shutdown(&self, grace_ms: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+            Box::pin(async move { drop(self.0.shutdown(grace_ms).await) })
+        }
     }
     chats.set_background_subagents(Arc::new(CliBackgroundSubagentsAdapter(Arc::clone(&background_subagents))));
     if let Err(err) = chats.recover_chat_deletions().await {
@@ -10345,28 +10349,12 @@ async fn serve_owned(
     }
     .await;
 
-    // Drain-then-settle teardown (matches TS serve.ts:137-150):
-    // 1. Refuse new commands and stop accepting connections.
+    // Refuse new commands and connections, then stop every surface ([`crate::stopping`]).
     lifetime.begin_drain();
     accept_cancel.cancel();
-    // 2. chats.stop() runs FIRST so turn admission closes before any ingress stops.
-    chats.stop().await;
-    // 3. Settle all surfaces concurrently (Bots, Remote+MCP, Scheduler).
-    let remote_stop = async {
-        if let Some(ref cli_remote) = remote {
-            cli_remote.stop().await;
-        }
-    };
-    tokio::join!(
-        bots.stop(),
-        async {
-            drop(background_subagents.shutdown(5_000).await);
-        },
-        remote_stop,
-        scheduler.stop_and_settle(),
-    );
-    // 4. Wait for every accepted control command to finish and flush its reply.
-    lifetime.settle_commands().await;
+    let surfaces = Surfaces { chats: &chats, bots: &bots, remote: remote.as_deref(), scheduler: &scheduler };
+    surfaces.stop(&options.stderr).await;
+    stopping::settle_commands(lifetime.settle_commands(), &options.stderr).await;
     idle_cancel.cancel();
     if let Some(handle) = accept_handle {
         drop(handle.await);
@@ -10374,7 +10362,6 @@ async fn serve_owned(
     if socket_bound {
         drop(fs::remove_file(&socket_path));
     }
-    // 5. Stop background hooks and flush hook state.
     stop_cli_hooks(hooks.as_ref()).await;
     if let Some(analytics) = analytics_run {
         analytics.finish().await;
@@ -10571,37 +10558,7 @@ pub async fn serve_command(
     let analytics = Arc::new(start_server_analytics(launch, &analytics_ctx));
 
     let shutdown = ctx.shutdown.clone();
-    let signal_task = if ctx.install_signals {
-        let sig_shutdown = shutdown.clone();
-        Some(tokio::spawn(async move {
-            let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-            let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
-            let term = async {
-                match sigterm.as_mut() {
-                    Some(s) => {
-                        let _ = s.recv().await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            };
-            let hup = async {
-                match sighup.as_mut() {
-                    Some(s) => {
-                        let _ = s.recv().await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            };
-            tokio::select! {
-                () = sig_shutdown.cancelled() => {}
-                _ = tokio::signal::ctrl_c() => sig_shutdown.cancel(),
-                () = term => sig_shutdown.cancel(),
-                () = hup => sig_shutdown.cancel(),
-            }
-        }))
-    } else {
-        None
-    };
+    let signal_task = ctx.install_signals.then(|| stopping::stop_on_signals(shutdown.clone()));
 
     let pairing_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let on_ready = {

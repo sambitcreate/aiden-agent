@@ -246,10 +246,9 @@ fn live_uses_the_real_controls_of_a_page_and_never_takes_its_own_keys_for_the_us
     let opened = use_control(&mut app, &provider, json!({ "action": "select" }), |line| {
         line.contains("combobox “Work details”")
     });
-    assert!(screen_of(&opened).contains("menuitemradio “Detailed” (not checked)"), "{opened:?}");
-    let picked = use_control(&mut app, &provider, json!({ "action": "select" }), |line| {
-        line.contains("menuitemradio “Detailed”")
-    });
+    assert!(screen_of(&opened).contains("option “Detailed”"), "{opened:?}");
+    let picked =
+        use_control(&mut app, &provider, json!({ "action": "select" }), |line| line.contains("option “Detailed”"));
     assert_eq!(picked.get("ok").and_then(Value::as_bool), Some(true), "{picked:?}");
     let detail = app.state().services.settings.get_raw().unwrap().get("workDetails").cloned();
     assert!(app.has_text_containing("Detailed"), "{detail:?}");

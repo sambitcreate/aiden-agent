@@ -197,6 +197,7 @@ export const IPC_DEFAULTS = {
       "chat.fork": null,
       "chat.moveToWorkspace": null,
       "chat.copyLatest": null,
+      "chat.copyLink": null,
       "chat.details": null,
       "chat.stop": "Command+.",
       "designCanvas.find": "Command+F",
@@ -244,6 +245,8 @@ export const IPC_DEFAULTS = {
   // Chats: an empty history.
   "chats:list": [],
   "chats:get": null,
+  "terminal:list": [],
+  "mcp:apps:list": [],
   "chats:markRead": true,
   "chats:readMarkers": { revision: 0, baselineAt: 0, readThrough: {} },
   "chats:triage": { revision: 0, chats: {} },

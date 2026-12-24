@@ -14,352 +14,260 @@
           "states": [],
           "children": [
             {
-              "role": "generic",
+              "role": "button",
+              "name": "Back to app",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Back to app",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "StaticText",
+              "name": "All settings",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "LabelText",
               "name": "",
               "states": [],
               "children": [
                 {
-                  "role": "button",
-                  "name": "Back to app",
+                  "role": "searchbox",
+                  "name": "Search settings",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "status",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "navigation",
+              "name": "Settings",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
                   "states": [],
                   "children": [
                     {
                       "role": "StaticText",
-                      "name": "Back to app",
+                      "name": "Models & AI",
                       "states": [],
                       "children": []
                     }
                   ]
                 },
                 {
-                  "role": "StaticText",
-                  "name": "All settings",
-                  "states": [],
-                  "children": []
-                },
-                {
-                  "role": "LabelText",
-                  "name": "",
+                  "role": "button",
+                  "name": "Models & Providers",
                   "states": [],
                   "children": [
                     {
-                      "role": "searchbox",
-                      "name": "Search settings",
+                      "role": "StaticText",
+                      "name": "Models & Providers",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
+                      "children": []
                     }
                   ]
                 },
                 {
-                  "role": "navigation",
-                  "name": "Settings",
+                  "role": "button",
+                  "name": "Subagents",
                   "states": [],
                   "children": [
                     {
-                      "role": "generic",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Models & Context",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "Providers",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Providers",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "Agent Slider",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Agent Slider",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "Context & Limits",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Context & Limits",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
+                      "role": "StaticText",
                       "name": "Subagents",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Subagents",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Memory",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "generic",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Capabilities",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "Skills",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Skills",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "Connectors",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Connectors",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "Hooks",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Hooks",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "Web Search",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Web Search",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
+                      "role": "StaticText",
                       "name": "Memory",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Memory",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "generic",
-                      "name": "",
+                      "role": "StaticText",
+                      "name": "Tools & Extensions",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Autonomy & Devices",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Skills & Connectors",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "button",
-                      "name": "Approvals",
+                      "role": "StaticText",
+                      "name": "Skills & Connectors",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Approvals",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Web & Media",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "button",
-                      "name": "Scheduled tasks",
+                      "role": "StaticText",
+                      "name": "Web & Media",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Scheduled tasks",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Voice & Speech",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "button",
-                      "name": "Computer Use",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Computer Use",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "generic",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Voice & Channels",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
+                      "role": "StaticText",
                       "name": "Voice & Speech",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Voice & Speech",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "button",
+                      "role": "StaticText",
+                      "name": "Automation & Devices",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Approvals & Automation",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Approvals & Automation",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Computer Use",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Computer Use",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Connections",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
                       "name": "Connections",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Connections",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "generic",
-                      "name": "",
+                      "role": "StaticText",
+                      "name": "App",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "App",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Preferences",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "button",
-                      "name": "Appearance",
+                      "role": "StaticText",
+                      "name": "Preferences",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Appearance",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Experiments",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "button",
-                      "name": "Keyboard shortcuts",
+                      "role": "StaticText",
+                      "name": "Experiments",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Keyboard shortcuts",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
+                  "name": "Storage & About",
+                  "states": [],
+                  "children": [
                     {
-                      "role": "button",
-                      "name": "Storage",
+                      "role": "StaticText",
+                      "name": "Storage & About",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Storage",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "button",
-                      "name": "About",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "About",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
+                      "children": []
                     }
                   ]
                 }
@@ -418,41 +326,34 @@
               "states": [],
               "children": [
                 {
-                  "role": "sectionheader",
+                  "role": "heading",
+                  "name": "Approvals & Automation",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Approvals & Automation",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "paragraph",
                   "name": "",
                   "states": [],
                   "children": [
                     {
-                      "role": "heading",
-                      "name": "Approvals",
+                      "role": "StaticText",
+                      "name": "Choose when Aiden asks before acting, and review what it may repeat without asking.",
                       "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Approvals",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
-                    },
-                    {
-                      "role": "paragraph",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "StaticText",
-                          "name": "Choose when Aiden asks before acting, and review what it may repeat without asking.",
-                          "states": [],
-                          "children": []
-                        }
-                      ]
+                      "children": []
                     }
                   ]
                 },
                 {
                   "role": "tablist",
-                  "name": "Approvals",
+                  "name": "Approvals & Automation",
                   "states": [],
                   "children": [
                     {
@@ -478,6 +379,19 @@
                         {
                           "role": "StaticText",
                           "name": "Controls in chat",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "tab",
+                      "name": "Scheduled tasks",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Scheduled tasks",
                           "states": [],
                           "children": []
                         }
@@ -531,7 +445,13 @@
                                 },
                                 {
                                   "role": "StaticText",
-                                  "name": ". You're on ",
+                                  "name": ". You're on",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "StaticText",
+                                  "name": " ",
                                   "states": [],
                                   "children": []
                                 },
@@ -720,6 +640,19 @@
                           "children": [
                             {
                               "role": "StaticText",
+                              "name": "In Auto, each action it reviews is sent to the approval model, with typed text, passwords and card details left out.",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "paragraph",
+                          "name": "",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
                               "name": "Auto appears once a model is connected in Providers.",
                               "states": [],
                               "children": []
@@ -729,31 +662,30 @@
                       ]
                     },
                     {
-                      "role": "generic",
+                      "role": "group",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "heading",
-                          "name": "Always allow",
+                          "role": "DisclosureTriangle",
+                          "name": "Rules No standing rules yet · Add allow, ask, or block rules Add rule",
                           "states": [],
                           "children": [
                             {
                               "role": "StaticText",
-                              "name": "Always allow",
+                              "name": "Rules",
                               "states": [],
                               "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
+                            },
+                            {
+                              "role": "StaticText",
+                              "name": "No standing rules yet · Add allow, ask, or block rules",
+                              "states": [],
+                              "children": []
+                            },
                             {
                               "role": "button",
-                              "name": "Add a rule to Always allow",
+                              "name": "Add rule",
                               "states": [],
                               "children": [
                                 {
@@ -765,157 +697,17 @@
                               ]
                             }
                           ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Nothing yet. Choose Always on a card, or add a rule, to stop a question you keep answering.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
                         }
                       ]
                     },
                     {
-                      "role": "generic",
+                      "role": "group",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "heading",
-                          "name": "Always ask",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "StaticText",
-                              "name": "Always ask",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "button",
-                              "name": "Add a rule to Always ask",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Add rule",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Add a rule to be asked before something that would otherwise run.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "role": "generic",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "heading",
-                          "name": "Blocked",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "StaticText",
-                              "name": "Blocked",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "button",
-                              "name": "Add a rule to Blocked",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Add rule",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "role": "generic",
-                          "name": "",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Add a rule to stop something in every mode.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "role": "generic",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "heading",
-                          "name": "Also decides what runs",
+                          "role": "DisclosureTriangle",
+                          "name": "Also decides what runs Hooks, Approved folders, and Paired devices",
                           "states": [],
                           "children": [
                             {
@@ -923,144 +715,38 @@
                               "name": "Also decides what runs",
                               "states": [],
                               "children": []
+                            },
+                            {
+                              "role": "StaticText",
+                              "name": "Hooks, Approved folders, and Paired devices",
+                              "states": [],
+                              "children": []
                             }
                           ]
-                        },
+                        }
+                      ]
+                    },
+                    {
+                      "role": "group",
+                      "name": "",
+                      "states": [],
+                      "children": [
                         {
-                          "role": "group",
-                          "name": "Hooks",
+                          "role": "DisclosureTriangle",
+                          "name": "Advanced The chat's model · Chats can start other chats on",
                           "states": [],
                           "children": [
                             {
-                              "role": "generic",
-                              "name": "",
+                              "role": "StaticText",
+                              "name": "Advanced",
                               "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Hooks",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
+                              "children": []
                             },
                             {
-                              "role": "generic",
-                              "name": "",
+                              "role": "StaticText",
+                              "name": "The chat's model · Chats can start other chats on",
                               "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Commands you approved that can allow, ask or block before a tool runs.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "Open Hooks",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Open",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "role": "group",
-                          "name": "Approved folders",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Approved folders",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Folders paired phones and Macs may start work in.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "Open Approved folders",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Open",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "role": "group",
-                          "name": "Paired devices",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Paired devices",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Phones and Macs that can answer approvals from afar.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "button",
-                              "name": "Open Paired devices",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Open",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
+                              "children": []
                             }
                           ]
                         }
@@ -1080,163 +766,6 @@
                               "role": "StaticText",
                               "name": "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.",
                               "states": [],
-                              "children": []
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "role": "generic",
-                      "name": "",
-                      "states": [],
-                      "children": [
-                        {
-                          "role": "heading",
-                          "name": "Advanced",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "StaticText",
-                              "name": "Advanced",
-                              "states": [],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "group",
-                          "name": "Approval model",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Approval model",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "combobox",
-                              "name": "Approval model",
-                              "states": [
-                                "disabled"
-                              ],
-                              "children": [
-                                {
-                                  "role": "generic",
-                                  "name": "",
-                                  "states": [],
-                                  "children": [
-                                    {
-                                      "role": "StaticText",
-                                      "name": "The chat's model",
-                                      "states": [],
-                                      "children": []
-                                    }
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "role": "group",
-                          "name": "Bot messaging",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Bot messaging",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "switch",
-                              "name": "Bot messaging",
-                              "states": [
-                                "checked"
-                              ],
-                              "children": []
-                            }
-                          ]
-                        },
-                        {
-                          "role": "group",
-                          "name": "Chats can start other chats",
-                          "states": [],
-                          "children": [
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Chats can start other chats",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "generic",
-                              "name": "",
-                              "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you.",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
-                            },
-                            {
-                              "role": "switch",
-                              "name": "Chats can start other chats",
-                              "states": [
-                                "checked"
-                              ],
                               "children": []
                             }
                           ]

@@ -10,7 +10,7 @@ use super::{RunningTask, ScheduleServiceCore};
 
 impl ScheduleServiceCore {
     /// Runs `replay` in the task's run slot, so no other run of the task starts meanwhile and a pause,
-    /// save or remove cancels it and waits for it. `None` while the task runs or scheduling is off.
+    /// save or remove cancels it and waits for it. `None` while the task runs, scheduling is off or the app quits.
     pub async fn replay_claimed<F>(self: &Arc<Self>, task_id: &str, replay: F) -> Option<F::Output>
     where
         F: Future + Send + 'static,
@@ -23,7 +23,7 @@ impl ScheduleServiceCore {
         });
         {
             let mut st = self.st();
-            if !st.started || !st.globally_enabled || st.running.contains_key(task_id) {
+            if !st.started || !st.globally_enabled || st.quitting || st.running.contains_key(task_id) {
                 return None;
             }
             st.running.insert(task_id.to_owned(), Arc::clone(&slot));

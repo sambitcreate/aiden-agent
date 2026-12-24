@@ -267,7 +267,8 @@ impl<S: 'static> ListSearch<'_, S> {
                     .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                         access(s).clear();
                         tx.focus(input_key.clone(), false);
-                    }),
+                    })
+                    .press_on_return(),
             );
         }
         shell
@@ -321,5 +322,5 @@ pub fn select_trigger<S: 'static>(
         .focus_default(p)
         .child(text(value.to_owned()).font(t.regular).color(p.text).truncate().grow(1.0).min_w(0.0))
         .child(icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0).color(p.text3));
-    if disabled { trigger.opacity(DISABLED_OPACITY).disabled(true) } else { trigger.on_press(toggle) }
+    if disabled { trigger.opacity(DISABLED_OPACITY).disabled(true) } else { trigger.on_press(toggle).press_on_return() }
 }

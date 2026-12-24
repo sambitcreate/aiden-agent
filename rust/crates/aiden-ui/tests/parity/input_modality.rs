@@ -81,7 +81,7 @@ fn the_overlay_primitives_drive_input_modality() {
     assert!(menu.rings_visible(), "rings stay on until an input");
     menu.hover(Some(0));
     assert!(!menu.rings_visible(), "a moving pointer over a row is pointer navigation");
-    menu.key(&mut layers, &Key::Down, &[MenuNav::new("Rename", false)]);
+    menu.key(&mut layers, &Key::Down, &[MenuNav::new("Rename", false)], 0.0);
     assert!(menu.rings_visible(), "a nav key is keyboard navigation");
     menu.hover(Some(1));
     assert!(!menu.rings_visible());

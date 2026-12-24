@@ -48,7 +48,9 @@ fn ordinary_chats_can_inspect_project_and_mcp_identities_before_scheduling_exter
     let listed = state.results.first().map(|(_, value)| aiden_json::to_string(value)).unwrap_or_default();
     assert!(listed.contains("Website"), "{listed}");
     assert!(!listed.contains("folderPath"), "a listing never names the folder: {listed}");
-    let ordinary = declared_tools(&app, question);
+    // The two the model loads first are named in the `load_tools` catalog
+    // (ts: main/services/on-demand-tools.ts).
+    let ordinary = reachable_tools(&app, question);
     for name in IDENTITY_TOOLS {
         assert!(ordinary.iter().any(|tool| tool == name), "missing {name}: {ordinary:?}");
     }
@@ -58,7 +60,7 @@ fn ordinary_chats_can_inspect_project_and_mcp_identities_before_scheduling_exter
     let id = task_id.clone();
     app.h.update(|s, _| s.scheduled_run_now(id.clone()));
     app.wait_until("the run", |a| !recorded_runs(a, &task_id).is_empty());
-    let background = declared_tools(&app, prompt);
+    let background = reachable_tools(&app, prompt);
     assert!(!background.is_empty(), "the run declared tools");
     for name in IDENTITY_TOOLS {
         assert!(!background.iter().any(|tool| tool == name), "{name} offered to a background run");
@@ -88,6 +90,8 @@ fn reachable_tools(app: &AppHarness, prompt: &str) -> Vec<String> {
             }
         }
     }
+    names.sort();
+    names.dedup();
     names
 }
 
@@ -209,14 +213,16 @@ fn an_assistant_project_automation_runs_with_its_folder_tools_on_its_approved_pr
     let mut app = become_automation(app, fingerprint);
     run(&mut app, 2);
     assert!(recorded_runs(&app, &task_id).iter().any(|run| run_field(run, "result") == Some("success")));
+    // Its own history (`vcc_recall`) is held back behind `load_tools` (ts: main/services/on-demand-tools.ts:71).
     assert_eq!(
-        declared_tools(&app, prompt),
+        reachable_tools(&app, prompt),
         [
             "codemode",
             "edit_file",
             "glob",
             "grep",
             "list_dir",
+            "load_tools",
             "read_file",
             "run_command",
             "tool_search",
@@ -224,4 +230,52 @@ fn an_assistant_project_automation_runs_with_its_folder_tools_on_its_approved_pr
             "write_file"
         ]
     );
+}
+
+/// The tool names each request that carries `needle` declared, in the order the app sent them.
+fn declared_per_request(app: &AppHarness, needle: &str) -> Vec<Vec<String>> {
+    app.provider
+        .requests()
+        .iter()
+        .map(|request| aiden_json::to_string(&request.body))
+        .filter(|body| body.contains(needle))
+        .filter_map(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .filter_map(|body| body["tools"].as_array().filter(|tools| !tools.is_empty()).cloned())
+        .map(|tools| tools.iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_owned)).collect())
+        .collect()
+}
+
+/// Rarely used tools stay out of a chat's requests until the model loads them; a loaded tool then
+/// stays declared for the rest of the chat (ts: main/services/on-demand-tools.ts, docs/tool-loading.md)
+#[test]
+fn a_held_back_tool_is_declared_once_loaded_and_stays_for_the_next_message() {
+    const HELD: &str = "list_projects";
+    let has = |tools: &[String], name: &str| tools.iter().any(|tool| tool == name);
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let question = "Held back: which projects are there?";
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(aiden_e2e::ToolScenario {
+            prompt: question.to_owned(),
+            calls: vec![aiden_e2e::ScriptedCall { name: HELD.to_owned(), arguments: aiden_json::Object::new() }],
+            final_text: "Only Website.".to_owned(),
+        })
+        .expect("enqueue the listing");
+    app.send(question);
+    app.wait_until("the listing turn", |a| scenario.state().completed && a.has_text_containing("Only Website."));
+    assert_eq!(scenario.state().error, None);
+    let first_turn = declared_per_request(&app, question);
+    let first = first_turn.first().expect("a request with tools");
+    assert!(has(first, "load_tools") && !has(first, HELD), "held back at first: {first:?}");
+    assert!(has(first, "read_file"), "everyday tools need no loading: {first:?}");
+    let last = first_turn.last().expect("a request with tools");
+    assert!(has(last, HELD), "declared once loaded: {last:?}");
+    assert!(!has(last, "schedule_task"), "only what was loaded: {last:?}");
+
+    let follow_up = "Held back: thank you.";
+    app.send(follow_up);
+    app.wait_until("the follow-up turn", |a| !declared_per_request(a, follow_up).is_empty());
+    let next = declared_per_request(&app, follow_up).remove(0);
+    assert!(has(&next, HELD), "stays declared for the next message: {next:?}");
 }

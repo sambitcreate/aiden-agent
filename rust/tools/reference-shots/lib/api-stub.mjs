@@ -33,8 +33,17 @@ export function readFixture(shard, story, { required = false } = {}) {
 
 /** The init-script argument for one story and variant. `desktopHost`: answer as the real macOS app. */
 export function stubOptions({ fixture, storageKey, appearance, strict = true, desktopHost = false }) {
-  const defaults = desktopHost ? { ...IPC_DEFAULTS, "app:getInfo": DESKTOP_APP_INFO } : IPC_DEFAULTS;
-  return { fixture, defaults, storageKey, appearance, strict };
+  if (!desktopHost) return { fixture, defaults: IPC_DEFAULTS, storageKey, appearance, strict };
+  const defaults = { ...IPC_DEFAULTS, "app:getInfo": DESKTOP_APP_INFO };
+  // The app's settings hold the same onboarding record that `app:getOnboardingState` answers
+  // (chat-pane.tsx:4761 reads its outcome from there).
+  const settings = {
+    onboarding: IPC_DEFAULTS["app:getOnboardingState"],
+    ...(fixture.channels?.["settings:get"] ?? IPC_DEFAULTS["settings:get"]),
+  };
+  // Main answers a save with the whole settings, which replace the ones the page read.
+  const channels = { "settings:set": settings, ...fixture.channels, "settings:get": settings };
+  return { fixture: { ...fixture, channels }, defaults, storageKey, appearance, strict };
 }
 
 /** The init script body: runs in the page, so it only uses its own argument. */
@@ -59,6 +68,7 @@ export function installApiStub({ fixture, defaults, storageKey, appearance, stri
     // The persisted appearance is the variant the capture asks for; `useTheme` re-reads it on
     // mount and would otherwise repaint a dark story light.
     "settings:getAppearance": appearance,
+    "settings:getAppearanceState": { appearance, pending: false },
   };
   const clone = (value) => (value === undefined || value === null ? value : structuredClone(value));
   const resolve = (value, args) => {
@@ -74,8 +84,38 @@ export function installApiStub({ fixture, defaults, storageKey, appearance, stri
     }
     return Promise.resolve(clone(value));
   };
+  /** Main's combined reads, put together from the single reads a story answers. */
+  const composed = {
+    // `chats:getWindow` (main/handlers/chats-read.ts): the whole stubbed chat is one window.
+    "chats:getWindow": async (id) => {
+      const read = (await invoke("chats:get", id)) ?? {
+        chat: null,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+      const totalMessageCount = read.chat?.messages?.length ?? 0;
+      return { ...read, hasOlder: false, hasNewer: false, totalMessageCount, windowStartIndex: 0, revision: "reference" };
+    },
+    // `app:bootstrap` (main/handlers/app-bootstrap-core.ts).
+    "app:bootstrap": async (request) => {
+      const [info, settings, providers, workspaces, regularChats, onboarding, activitySnapshot] = await Promise.all(
+        ["app:getInfo", "settings:get", "providers:list", "workspaces:list", "chats:list", "app:getOnboardingState", "chats:activitySnapshot"].map(
+          (channel) => invoke(channel),
+        ),
+      );
+      const onboardingNeeded = onboarding.outcome === "incomplete";
+      const known = (id) => (workspaces.some((workspace) => workspace.id === id) ? id : undefined);
+      const initialWorkspaceId = known(request?.preferredWorkspaceId) ?? known(settings.lastWorkspaceId) ?? workspaces[0]?.id;
+      const latest = onboardingNeeded ? undefined : regularChats.find((chat) => chat.workspaceId === initialWorkspaceId);
+      const initialChat = latest ? await invoke("chats:get", latest.id) : null;
+      const nativeTheme = derived["aiden:theme:get"];
+      return { info, settings, appearance, nativeTheme, onboardingNeeded, initialWorkspaceId, providers, workspaces, regularChats, initialChat, activitySnapshot };
+    },
+  };
   const invoke = (channel, ...args) => {
     state.invoked.push(channel);
+    if (!has(own, channel) && has(composed, channel)) return composed[channel](...args);
     if (channel === "chat:start" && typeof args[0] === "string") state.lastStreamId = args[0];
     for (const table of [own, derived, base]) {
       if (!has(table, channel)) continue;

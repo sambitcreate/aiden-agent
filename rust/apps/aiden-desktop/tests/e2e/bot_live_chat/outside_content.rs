@@ -150,7 +150,7 @@ fn assert_refused(answers: &[(String, String)]) {
 }
 
 /// The kind and saved data of each input whose text holds `words`.
-fn saved_inputs(app: &AppHarness, bot: &str, words: &str) -> Vec<(String, serde_json::Value)> {
+pub(crate) fn saved_inputs(app: &AppHarness, bot: &str, words: &str) -> Vec<(String, serde_json::Value)> {
     let sessions = app.state().services.bots.runtime.sessions.clone();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let conversation = rt.block_on(sessions.conversation(bot)).expect("the Bot's conversation");

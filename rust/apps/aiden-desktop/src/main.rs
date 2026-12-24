@@ -69,6 +69,12 @@ fn main() {
     let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
     let post_exit_update = aiden_desktop::PostExitUpdateSlot::new();
     let post_exit_for_app = post_exit_update.clone();
+    // Every quit step has its own time limit; this ends a quit that hangs outside them.
+    let quit_ceiling = aiden_desktop::kernel_features::QuitCeiling::new(|running| {
+        eprintln!("aiden: quitting took too long; ending without waiting for: {}", running.join(", "));
+        std::process::exit(1);
+    });
+    let quit_ceiling_for_app = quit_ceiling.clone();
     let launch_argv = argv;
     // Tell Rune that only `aiden://` launch arguments are deep links (never `--flag http://...`).
     rune::url_schemes([aiden_shared::deep_link::AIDEN_PROTOCOL_SCHEME]);
@@ -76,11 +82,16 @@ fn main() {
         move || {
             let mut app = aiden_desktop::App::new(paths, launch);
             app.attach_post_exit_update(post_exit_for_app);
+            if let Some(ceiling) = app.kernel.slots.get_mut(&aiden_desktop::kernel_features::QUIT_CEILING) {
+                *ceiling = Some(quit_ceiling_for_app);
+            }
             // Queue any cold-start `aiden://chat/<id>` argument; it flushes once `App::start` finishes.
             let _ = aiden_desktop::singleton::deep_link::handle_cold_start_argv(&mut app, &launch_argv[1..]);
             // The window's `online` event (the follow chip's listener): the OS's own reachability,
             // never a network probe.
             aiden_desktop::online_signal::watch_os(app.services.ui.clone());
+            #[cfg(unix)]
+            aiden_desktop::kernel_features::quit_signals::watch(app.services.ui.clone());
             app
         },
         &window,
@@ -89,6 +100,7 @@ fn main() {
     profile_lock.attach_app_handle(app.handle());
     let run_result = app.try_run();
     profile_lock.release();
+    quit_ceiling.disarm();
     match run_result {
         Ok(()) => {
             post_exit_update.run_after_lease_release();

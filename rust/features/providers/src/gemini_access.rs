@@ -2,11 +2,12 @@
 //! may appear, and says what leaves the device, before it changes Google's key or its access.
 
 use aiden_core::Platform;
+use aiden_icons::lucide::{AUDIO_LINES, KEY_ROUND, MIC_VOCAL, SHIELD_CHECK};
 use aiden_provider_prefs::types::Provider;
 use aiden_shared::gemini_usage_scope::{MODELS_AND_TRANSCRIPTION, TRANSCRIPTION_ONLY};
 use aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{ChoiceCard, radio_cards};
+use aiden_ui::components::controls::{ChoiceCard, radio_cards_with_icons};
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
@@ -106,7 +107,7 @@ pub(crate) fn view<H: ProvidersHost + 'static>(host: &H, look: &Look) -> Option<
     let access = host.providers_ui().gemini_access.as_ref()?;
     let provider = google(host);
     let has_key = provider.as_ref().is_some_and(|provider| provider.has_key);
-    let cards = [
+    let [transcription, models] = [
         ChoiceCard {
             value: TRANSCRIPTION_ONLY.to_owned(),
             title: "Transcription only".to_owned(),
@@ -125,8 +126,15 @@ pub(crate) fn view<H: ProvidersHost + 'static>(host: &H, look: &Look) -> Option<
             access.scope = scope.to_owned();
         }
     };
-    let mut body =
-        col().gap(16.0).child(radio_cards(GEMINI_ACCESS_SCOPE, "Gemini access", &cards, &access.scope, select, p, t));
+    let mut body = col().gap(16.0).child(radio_cards_with_icons(
+        GEMINI_ACCESS_SCOPE,
+        "Gemini access",
+        &[(transcription, &MIC_VOCAL), (models, &AUDIO_LINES)],
+        &access.scope,
+        select,
+        p,
+        t,
+    ));
     if has_key
         && access.scope == MODELS_AND_TRANSCRIPTION
         && let Some(models) = provider
@@ -223,7 +231,7 @@ fn privacy(platform: Platform, look: &Look) -> El {
         .padding(12.0)
         .gap(8.0)
         .child(text("Privacy & device access").role("heading").level(3).font(t.small_strong).color(p.text))
-        .child(item(&aiden_icons::lucide::MIC_VOCAL, "Cloud audio.", "Aiden streams your recording to Google. If Live transcription fails, Aiden uploads the saved recording only after you approve a retry that may incur another Gemini charge.".to_owned()))
-        .child(item(&aiden_icons::lucide::KEY_ROUND, "API key.", "Stored encrypted on this device and used for Gemini voice plus any existing chat already pinned to Google.".to_owned()))
-        .child(item(&aiden_icons::lucide::SHIELD_CHECK, "System permissions.", format!("Microphone is required to record. {paste}")))
+        .child(item(&MIC_VOCAL, "Cloud audio.", "Aiden streams your recording to Google. If Live transcription fails, Aiden uploads the saved recording only after you approve a retry that may incur another Gemini charge.".to_owned()))
+        .child(item(&KEY_ROUND, "API key.", "Stored encrypted on this device and used for Gemini voice plus any existing chat already pinned to Google.".to_owned()))
+        .child(item(&SHIELD_CHECK, "System permissions.", format!("Microphone is required to record. {paste}")))
 }

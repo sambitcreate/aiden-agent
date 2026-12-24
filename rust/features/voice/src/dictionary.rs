@@ -1,12 +1,13 @@
 //! Dictation custom dictionary settings (`renderer/components/settings/dictation-dictionary-settings.tsx`).
 
+use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field};
 use aiden_ui::{Pal, Type};
 use aiden_voice::dictionary::{DictationDictionaryEdit, DictationDictionaryEntry, add_dictation_dictionary_entry};
-use rune::{El, TextEdit, col, el, row, text, text_input};
+use rune::{El, TextEdit, col, el, icon, row, text, text_input};
 
-/// The failed save (`toast.error`).
+/// The failed save (its save banner).
 pub const DICTIONARY_SAVE_FAILED: &str = "Aiden couldn’t save the custom dictionary.";
 
 /// State for the Replacements row.
@@ -123,6 +124,7 @@ pub fn dictation_dictionary_view<S: 'static>(
     };
     let (submit_btn, submit_heard, submit_repl) = (submit.clone(), submit.clone(), submit);
     let add_btn = Button::new("dict-add", "Add")
+        .icon(&lucide::PLUS)
         .variant(Variant::Filled)
         .disabled(!can_add)
         .on_press(move |s: &mut S, _tx| submit_btn(s))
@@ -190,8 +192,9 @@ pub fn dictation_dictionary_view<S: 'static>(
         let mut list = col().key("dict-list").role("list").label("Custom dictionary").gap(4.0).mt(4.0);
         for (idx, entry) in state.entries.iter().enumerate() {
             let on_rem = on_save.clone();
-            let rem_btn = Button::new(format!("dict-remove-{idx}"), "Remove")
-                .aria_label(format!("Remove {}", entry.from))
+            let rem_btn = Button::new(format!("dict-remove-{idx}"), format!("Remove {}", entry.from))
+                .icon(&lucide::TRASH_2)
+                .icon_only()
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .disabled(state.saving)
@@ -213,7 +216,7 @@ pub fn dictation_dictionary_view<S: 'static>(
             item = if entry.to.is_empty() {
                 item.child(text("exact spelling").font(t.small).color(p.text3))
             } else {
-                item.child(text("→").font(t.small).color(p.text3).a11y_hidden())
+                item.child(icon(&lucide::ARROW_RIGHT, 14.0).color(p.text3).a11y_hidden())
                     .child(text(entry.to.clone()).font(t.small_strong).color(p.text).truncate())
             };
             list = list.child(item.child(el().grow(1.0)).child(rem_btn));
