@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_core::Clock;
 
-use super::{SharedSession, append_output_tail, lock};
+use super::{SharedSession, lock};
 use crate::history::{HistoryLog, incomplete_utf8_tail, sanitize_terminal_history_chunk};
 use crate::publish::WakePacer;
 
@@ -64,7 +64,7 @@ impl Ingest {
         let decoded = self.shown.decode(bytes);
         let (replies, sync_open) = {
             let mut guard = lock(&self.shared);
-            append_output_tail(&mut guard, &decoded);
+            guard.output.append(&decoded);
             guard.screen.write_bytes(bytes, now);
             guard.revision += 1;
             (guard.screen.take_responses(), guard.screen.sync_deadline_ms().is_some())

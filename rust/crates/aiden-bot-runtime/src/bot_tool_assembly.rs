@@ -36,6 +36,8 @@ pub const BOT_NON_TAINTING_TOOL_NAMES: &[&str] = &[
     "propose_plan",
     "request_access",
     "update_bot",
+    "aiden_usage",
+    "bot_list_rules",
 ];
 
 /// Tools that must NEVER be replayed after a restart (Review-H1-bot-core security invariant).

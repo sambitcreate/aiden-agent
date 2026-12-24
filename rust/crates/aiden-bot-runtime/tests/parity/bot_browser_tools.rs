@@ -375,6 +375,7 @@ async fn a_bots_browser_offers_its_gateway_and_the_browser_tools_without_page_sc
             "browser",
             "browser_status",
             "browser_open",
+            "browser_close",
             "browser_navigate",
             "browser_resize",
             "browser_set_appearance",

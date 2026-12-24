@@ -76,6 +76,7 @@ mod bot_rules_decide;
 mod bot_rules_mcp_action;
 mod bot_rules_prompt;
 mod bot_rules_store;
+mod bot_rules_tool;
 mod bot_runtime_authority;
 mod bot_runtime_inventory_lease;
 mod bot_runtime_inventory_publication;

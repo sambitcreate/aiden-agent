@@ -27,6 +27,7 @@ pub mod remote;
 pub mod remote_lists;
 pub mod routine_events;
 pub mod runtime;
+mod self_readout;
 pub mod sidebar;
 mod spending;
 mod started_chats;
