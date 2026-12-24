@@ -963,10 +963,14 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   path is not yet run on Linux); the unfocused cursor is solid (TS hollow). (`R-B-terminal`, `R-C-terminal2`)
 - **Transcript:** display math renders inline through a small Unicode typesetter, not KaTeX;
   desktop `hover_surface_slot` is `None`. (`R-C-views-wire`)
-- **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`); the MCP
-  preset key save does no prewarm. The shortcut editor has a recording state, but recording does
-  not pause global shortcuts (they are behind the dev gate in v0.2). (`R-C-polish`, `R-B-views`,
+- **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`). The shortcut
+  editor has a recording state, but recording does not pause global shortcuts (they are behind the
+  dev gate in v0.2). (`R-C-polish`, `R-B-views`,
   `R-G-palette`)
+- **MCP, intended differences:** a helper never gets a connector tool marked for the connector's own
+  app (`_meta.ui.visibility` without `model`); Electron hides those from chats only. A quit gives
+  local servers 2 seconds to close, then kills what is left; Electron only sends SIGTERM.
+  (`IMPL-P1-MCP-CATALOG-OAUTH`)
 - **Analytics:** no Rust analytics transport yet (PostHog in distribution builds is v0.3,
   section 10), so approval-card events (`approval_shown`, `approval_answered`,
   `approval_mode_changed`) are not sent; consent is stored with a Noop transport. (`R-D-approvals`)
