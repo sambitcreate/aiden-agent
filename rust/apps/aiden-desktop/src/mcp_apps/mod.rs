@@ -1,8 +1,8 @@
 //! Desktop MCP Apps host service (`main/services/mcp-apps-main.ts` + `main/handlers/mcp-apps.ts`).
 //!
 //! Coordinates:
-//! - Per-chat durable storage (`aiden_mcp::apps_store::McpAppStore` under `<userData>/mcp-apps/`)
-//! - One-time app document registration (`aiden_mcp::apps_document`)
+//! - Per-chat durable storage (`aiden_mcp::apps::store::McpAppStore` under `<userData>/mcp-apps/`)
+//! - One-time app document registration (`aiden_mcp::apps::document`)
 //! - Approval policy (`aiden_extensions::mcp_apps_policy::mcp_app_tool_verdict` + `McpAppApprovalQueue`)
 //! - `<mcp_app_context>` turn-note collection for both regular chats and Bot conversations (`bot:<botId>`)
 //! - Download writing + macOS `com.apple.quarantine` tagging (`aiden_mcp::download_quarantine`)
@@ -15,9 +15,9 @@ use aiden_extensions::mcp_apps_policy::{
     McpAppApprovalQueue, McpAppToolCallOutcome, McpAppToolFacts, McpAppToolVerdict, McpAppToolVerdictInput,
     TurnNoteAppContext, mcp_app_tool_verdict, mcp_apps_turn_note,
 };
-use aiden_mcp::apps_document::register_mcp_app_document;
-use aiden_mcp::apps_ledger::{McpAppCallCapture, mcp_app_capture_token, take_mcp_app_call};
-use aiden_mcp::apps_store::{McpAppAddInput, McpAppStore, ResolvedMcpAppDocument};
+use aiden_mcp::apps::document::register_mcp_app_document;
+use aiden_mcp::apps::ledger::{McpAppCallCapture, mcp_app_capture_token, take_mcp_app_call};
+use aiden_mcp::apps::store::{McpAppAddInput, McpAppStore, ResolvedMcpAppDocument};
 use aiden_mcp::download_quarantine::quarantine_downloaded_file;
 use aiden_shared::mcp_apps::{
     McpAppCsp, McpAppDownloadFile, McpAppIndexEntryV1, McpAppToolInfo, McpAppViewV1, ModelContextUpdate,

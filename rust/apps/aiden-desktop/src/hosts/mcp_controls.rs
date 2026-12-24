@@ -166,14 +166,26 @@ pub fn mcp_controls(app: &App) -> McpSettingsControls {
 pub(crate) fn start_authorize(app: &App, server: &aiden_mcp::server::McpServer) {
     let controls = mcp_controls(app);
     let ui = app.services.ui.clone();
+    let mcp = Arc::clone(&app.services.mcp);
     let server = server.clone();
     std::thread::spawn(move || {
         let result = controls.authorize(&server).map(|outcome| aiden_feature_settings::mcp::McpAuthorizeResult {
             authorized: outcome.authorized,
             connection_error: outcome.connection_error,
         });
+        if result.is_ok() {
+            mcp.prewarm(Some(&server.id));
+        }
         ui.send(crate::app::UiEvent::App(crate::app::AppEvent::McpAuthorizeFinished { server_id: server.id, result }));
     });
+}
+
+/// `prewarmMcpServers(servers)` off the UI thread: connects `server_id`, or every enabled server.
+/// Settings hears each one through `AppEvent::McpStatusChanged`.
+pub(crate) fn prewarm(app: &App, server_id: Option<&str>) {
+    let mcp = Arc::clone(&app.services.mcp);
+    let server_id = server_id.map(str::to_owned);
+    drop(std::thread::spawn(move || mcp.prewarm(server_id.as_deref())));
 }
 
 /// Settle a finished `mcp:authorize` on whichever dialog started it (the custom connector editor

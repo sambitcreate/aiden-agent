@@ -1,10 +1,10 @@
-//! port-of: main/services/mcp-apps-store.test.ts
+//! MCP Apps storage (main #1092, `mcp-apps-store.test.ts`, not in this tree).
 
 use std::fs;
 
-use aiden_mcp::apps_store::{McpAppAddInput, McpAppStore, ResolvedMcpAppDocument};
+use aiden_mcp::apps::store::{McpAppAddInput, McpAppStore, ResolvedMcpAppDocument};
 use aiden_shared::mcp_apps::{McpAppCsp, McpAppToolInfo, limits};
-use serde_json::{Map, json};
+use serde_json::json;
 
 fn sample_input(name: &str, html: Option<&str>, unattended: bool) -> McpAppAddInput {
     McpAppAddInput {
@@ -31,7 +31,7 @@ fn sample_input(name: &str, html: Option<&str>, unattended: bool) -> McpAppAddIn
     }
 }
 
-/// ts: apps are stored per chat, deduplicated by content hash, and survive restart
+/// apps are stored per chat, deduplicated by content hash, and survive restart
 #[test]
 fn apps_are_stored_per_chat_deduplicated_by_hash_and_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -56,7 +56,7 @@ fn apps_are_stored_per_chat_deduplicated_by_hash_and_survive_restart() {
     assert_eq!(reopened.get("chat-1", &v1.id).unwrap().html.as_deref(), Some(html));
 }
 
-/// ts: unattended apps store without HTML and resolve their document on first open
+/// unattended apps store without HTML and resolve their document on first open
 #[test]
 fn unattended_apps_defer_document_until_first_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -80,7 +80,7 @@ fn unattended_apps_defer_document_until_first_open() {
     assert_eq!(store.get("chat-1", &v.id).unwrap().html.as_deref(), Some("<p>loaded later</p>"));
 }
 
-/// ts: regular chats refuse once at cap; Bot conversations evict oldest
+/// regular chats refuse once at cap; Bot conversations evict oldest
 #[test]
 fn regular_chats_refuse_at_cap_while_bots_evict_oldest() {
     let dir = tempfile::tempdir().unwrap();
@@ -103,7 +103,7 @@ fn regular_chats_refuse_at_cap_while_bots_evict_oldest() {
     assert!(!idx.iter().any(|e| e.id == first));
 }
 
-/// ts: strict parser fails closed on tamper, unknown version, or chatId mismatch without overwriting
+/// strict parser fails closed on tamper, unknown version, or chatId mismatch without overwriting
 #[test]
 fn strict_parser_fails_closed_without_overwriting() {
     let dir = tempfile::tempdir().unwrap();
@@ -118,7 +118,7 @@ fn strict_parser_fails_closed_without_overwriting() {
     assert_eq!(fs::read_to_string(&path).unwrap(), tampered, "tampered/future file must never be overwritten");
 }
 
-/// ts: model context updates respect admission filter, turn budget, and delete/sweep cleanup
+/// model context updates respect admission filter, turn budget, and delete/sweep cleanup
 #[test]
 fn model_context_admission_delete_and_sweep() {
     let dir = tempfile::tempdir().unwrap();

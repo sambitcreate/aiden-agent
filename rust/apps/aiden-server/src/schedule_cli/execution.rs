@@ -89,11 +89,8 @@ impl CliScheduleMcp {
 
     pub(crate) fn disconnect(&self) {
         if let Some(mgr) = self.manager.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let ids: Vec<String> = mgr.configured_servers().into_iter().map(|s| s.id).collect();
-            for id in ids {
-                mgr.disconnect(&id);
-            }
-            drop(mgr);
+            // `pool.close()`: a run that still holds the manager cannot connect again.
+            mgr.shutdown();
         }
     }
 }

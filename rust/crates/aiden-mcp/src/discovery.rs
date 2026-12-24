@@ -758,7 +758,8 @@ impl McpConnectionActivity {
         self.last_active.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), (self.now)());
     }
 
-    /// Mark a call as started; the returned function ends it exactly once.
+    /// Mark a call as started; the returned function ends it exactly once, and dropping it unused (a
+    /// cancelled call) ends it too, so the connection can still expire.
     pub fn begin(&self, id: &str) -> impl Fn() + Send + Sync + 'static {
         *self.in_flight.lock().unwrap_or_else(PoisonError::into_inner).entry(id.to_owned()).or_default() += 1;
         self.touch(id);
@@ -789,6 +790,12 @@ impl McpConnectionActivity {
     /// Forget a connection's last activity.
     pub fn forget(&self, id: &str) {
         self.last_active.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
+    }
+}
+
+impl Drop for ActivityEnd {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 

@@ -13,9 +13,7 @@
 
 pub mod admission;
 pub mod approvals;
-pub mod apps_document;
-pub mod apps_ledger;
-pub mod apps_store;
+pub mod apps;
 pub mod assistant;
 pub mod catalog;
 pub mod client_boundary;

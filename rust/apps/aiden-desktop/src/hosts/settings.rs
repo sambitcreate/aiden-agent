@@ -755,15 +755,7 @@ impl SettingsHost for App {
             self.sync();
             // `prewarmMcpServers([saved])`: saving (or enabling) connects in the background so
             // the next turn is warm, and the row's live status updates when it lands.
-            if saved.enabled {
-                let mcp = std::sync::Arc::clone(&self.services.mcp);
-                let wake = self.services.wake.clone();
-                let id = saved.id.clone();
-                std::thread::spawn(move || {
-                    drop(mcp.status(&id));
-                    wake.wake();
-                });
-            }
+            super::mcp_controls::prewarm(self, Some(&saved.id));
         }
         aiden_feature_settings::mcp::McpHostCall::Ready(result)
     }
@@ -807,6 +799,7 @@ impl SettingsHost for App {
     }
     fn mcp_reconnect(&mut self) -> Result<(), String> {
         self.services.mcp.reconnect_all();
+        super::mcp_controls::prewarm(self, None);
         self.sync();
         Ok(())
     }
@@ -845,6 +838,7 @@ impl SettingsHost for App {
     }
     fn mcp_approve_launch(&mut self, server_id: &str, fingerprint: &str) -> Result<bool, String> {
         super::mcp_controls::mcp_controls(self).approve_launch(server_id, fingerprint)?;
+        super::mcp_controls::prewarm(self, None);
         self.sync();
         Ok(true)
     }
@@ -1002,6 +996,7 @@ impl SettingsHost for App {
             store.delete_key(&secret_id).map_err(|error| error.to_string())?;
         } else {
             store.set_provider_key(&secret_id, value, &binding).map_err(|error| error.to_string())?;
+            super::mcp_controls::prewarm(self, Some(server_id));
         }
         self.sync();
         Ok(!value.is_empty())
