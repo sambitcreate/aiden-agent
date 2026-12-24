@@ -17,6 +17,7 @@ use aiden_json::{Object, Value};
 use aiden_settings_core::{SettingsPageId, SettingsSection};
 use aiden_theme::WorkspacePathFormat;
 
+mod leaving;
 mod save_banners;
 
 /// The ten theme presets, in grid order (`PRESETS`).

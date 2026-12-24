@@ -560,7 +560,7 @@ fn hint_key(topic: &str) -> String {
 
 fn hint<H: StoragePageHost>(host: &H, topic: &str, body: &str, m: &Motion, p: &Pal, t: &Type) -> El {
     let open = &host.storage_settings().open_hint;
-    info_hint(&hint_key(topic), topic, body, open, |s: &mut H| &mut s.storage_settings_mut().open_hint, m, p, t)
+    info_hint(&hint_key(topic), (topic, body), open, |s: &mut H| &mut s.storage_settings_mut().open_hint, m, p, t)
 }
 
 /// A settings `Field` whose label may carry more than text (the category dot, a truncating name).

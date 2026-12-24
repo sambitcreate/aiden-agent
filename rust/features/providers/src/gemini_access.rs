@@ -107,7 +107,7 @@ pub(crate) fn view<H: ProvidersHost + 'static>(host: &H, look: &Look) -> Option<
     let access = host.providers_ui().gemini_access.as_ref()?;
     let provider = google(host);
     let has_key = provider.as_ref().is_some_and(|provider| provider.has_key);
-    let cards = [
+    let [transcription, models] = [
         ChoiceCard {
             value: TRANSCRIPTION_ONLY.to_owned(),
             title: "Transcription only".to_owned(),
@@ -129,8 +129,7 @@ pub(crate) fn view<H: ProvidersHost + 'static>(host: &H, look: &Look) -> Option<
     let mut body = col().gap(16.0).child(radio_cards_with_icons(
         GEMINI_ACCESS_SCOPE,
         "Gemini access",
-        &cards,
-        &[&MIC_VOCAL, &AUDIO_LINES],
+        &[(transcription, &MIC_VOCAL), (models, &AUDIO_LINES)],
         &access.scope,
         select,
         p,

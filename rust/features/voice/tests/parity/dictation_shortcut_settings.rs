@@ -25,7 +25,7 @@ struct Host {
 fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (p, t) = test_look();
     let banners = DictationShortcutBanners { section: crate::save_banner(s.failure), linux_paste: None };
-    dictation_shortcut_view(&s.state, |h: &mut Host| &mut h.state, on_patch, banners, &p, &t)
+    dictation_shortcut_view(&s.state, |h: &mut Host| &mut h.state, on_patch, banners, &crate::motion(), &p, &t)
 }
 
 fn on_patch(h: &mut Host, patch: DictationShortcutPatch) {

@@ -72,6 +72,16 @@ pub fn shadowed_clip(clipped: El, radius: f32, p: &Pal, layers: &[ShadowSpec]) -
 
 /// Selects a radio value.
 pub type SelectValue<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+
+/// The `SelectValue` of a group that shows `current`: choosing the value already chosen does nothing.
+pub(crate) fn on_change<S: 'static>(current: &str, choose: impl Fn(&mut S, &str) + 'static) -> SelectValue<S> {
+    let current = current.to_owned();
+    Rc::new(move |s: &mut S, value: &str, _tx: &mut Tx| {
+        if value != current {
+            choose(s, value);
+        }
+    })
+}
 /// Opens a Settings section.
 pub type SelectSection<S> = Rc<dyn Fn(&mut S, aiden_settings_core::SettingsSection, &mut Tx)>;
 
@@ -321,8 +331,7 @@ pub fn field_responsive(
 pub fn info_hint<H: SettingsHost + 'static>(host: &H, key: &str, topic: &str, body: &str, look: &Look) -> El {
     aiden_ui::components::overlay::info_hint(
         key,
-        topic,
-        body,
+        (topic, body),
         &host.settings_ui().open_hint,
         |h: &mut H| &mut h.settings_ui_mut().open_hint,
         &look.m,

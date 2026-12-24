@@ -6,9 +6,8 @@ use std::rc::Rc;
 
 use aiden_json::Value;
 use aiden_theme::generated::RADII;
-use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{radio_dot, switch};
+use aiden_ui::components::controls::switch;
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
@@ -151,6 +150,16 @@ fn guidance_row<H: SettingsHost + 'static>(item: &WatchdogGuidanceItem, look: &L
         FieldLayout::Trailing,
         look,
     )
+}
+
+/// The guidance group opens by itself while the watchdog is on or a file needs a look.
+fn opens_guidance(watchdog_enabled: bool, counts: GuidanceCounts) -> bool {
+    watchdog_enabled || counts.attention() > 0
+}
+
+pub(crate) fn guidance_opens(host: &dyn SettingsHost) -> bool {
+    let enabled = current_subagent_watchdog(host).get("enabled").and_then(Value::as_bool) == Some(true);
+    opens_guidance(enabled, GuidanceCounts::of(&host.subagent_watchdog_guidance_list().items))
 }
 
 /// Tab 3: Settings → Subagents → Watchdog & Verification.
@@ -317,66 +326,40 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             look,
         ));
 
-        let cadence_card = |value: &'static str, title: &'static str, desc: &'static str, selected: bool| {
-            row()
-                .key(format!("watchdog-cadence-{value}"))
-                .role("radio")
-                .label(title)
-                .checked(selected)
-                .focusable(true)
-                .focus_default(p)
-                .w_full()
-                .items_start()
-                .gap(12.0)
-                .px(12.0)
-                .py(10.0)
-                .radius(RADII.control)
-                .fill(if selected { p.control } else { p.well })
-                .hover_fill(p.control)
-                .on_press(move |h: &mut H| {
-                    let mut next = current_subagent_watchdog(h);
-                    next.insert("cadence", Value::from(value));
-                    commit_watchdog(
-                        h,
-                        next,
-                        if value == "mid_run" {
-                            "Watchdog cadence set to mid-run and completion."
-                        } else {
-                            "Watchdog cadence set to completion boundary only."
-                        },
-                    );
-                })
-                .child(radio_dot(selected, p))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(text(title).font(t.small_strong).color(p.text))
-                        .child(text(desc).font(t.mini).color(p.text2).wrap()),
-                )
-        };
         wd_rows.push(
             col()
-                .role("radiogroup")
-                .label("Review cadence")
                 .w_full()
                 .px(16.0)
                 .py(12.0)
                 .gap(8.0)
                 .child(text("Review cadence").font(t.small_strong).color(p.text))
                 .child(text("Choose when the watchdog reviews subagent work.").font(t.small).color(p.text2).wrap())
-                .child(cadence_card(
-                    "boundary",
-                    "Completion boundary only",
-                    "Reviews once after a subagent finishes with repository changes.",
-                    cadence != "mid_run",
-                ))
-                .child(cadence_card(
-                    "mid_run",
-                    "Mid-run and completion",
-                    "Checks periodically after committed edits or shell calls and halts after 2 consecutive blockers.",
-                    cadence == "mid_run",
+                .child(crate::approvals::choice_cards(
+                    ("watchdog-cadence", "Review cadence"),
+                    &[
+                        (
+                            "boundary",
+                            "Completion boundary only",
+                            "Reviews once after a subagent finishes with repository changes.",
+                        ),
+                        (
+                            "mid_run",
+                            "Mid-run and completion",
+                            "Checks periodically after committed edits or shell calls and halts after 2 consecutive blockers.",
+                        ),
+                    ],
+                    if cadence == "mid_run" { "mid_run" } else { "boundary" },
+                    |h: &mut H, value: &str| {
+                        let mut next = current_subagent_watchdog(h);
+                        next.insert("cadence", Value::from(value));
+                        let summary = if value == "mid_run" {
+                            "Watchdog cadence set to mid-run and completion."
+                        } else {
+                            "Watchdog cadence set to completion boundary only."
+                        };
+                        commit_watchdog(h, next, summary);
+                    },
+                    look,
                 )),
         );
 
@@ -525,7 +508,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     );
     let guidance_summary = counts.summary();
     let guidance_badge = counts.badge();
-    let default_open = watchdog_enabled || counts.attention() > 0;
+    let default_open = opens_guidance(watchdog_enabled, counts);
     page = page.child(settings_disclosure_with(
         GUIDANCE_KEY,
         "Workspace WATCHDOG.md guidance",
@@ -591,12 +574,15 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| {
                     h.settings_ui_mut().subagents.reviewing_watchdog_id = None;
                 }),
-                on_confirm: Box::new(move |h: &mut H, _tx: &mut Tx| match h.subagent_watchdog_approve(req.clone()) {
-                    Ok(()) => {
-                        h.settings_ui_mut().subagents.reviewing_watchdog_id = None;
-                        h.toast_success(&format!("Approved {rel} for {ws_name}."), None);
+                on_confirm: Box::new(move |h: &mut H, _tx: &mut Tx| {
+                    crate::subagents::folds::keep_open(h);
+                    match h.subagent_watchdog_approve(req.clone()) {
+                        Ok(()) => {
+                            h.settings_ui_mut().subagents.reviewing_watchdog_id = None;
+                            h.toast_success(&format!("Approved {rel} for {ws_name}."), None);
+                        }
+                        Err(err) => h.toast_error(&error_message(&err, "Could not approve WATCHDOG.md."), None),
                     }
-                    Err(err) => h.toast_error(&error_message(&err, "Could not approve WATCHDOG.md."), None),
                 }),
             },
             &wd_state,

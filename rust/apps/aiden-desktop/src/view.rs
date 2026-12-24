@@ -529,7 +529,7 @@ fn editor_menu(s: &App) -> Option<El> {
         .on_key(move |s: &mut App, ev, tx| {
             let rows: Vec<MenuNav<'_>> = nav_labels.iter().map(|l| MenuNav::new(l, false)).collect();
             let Some(menu_state) = &mut s.editor_menu else { return false };
-            match menu_state.key(&mut s.shell.layers, &ev.key, &rows) {
+            match menu_state.key(&mut s.shell.layers, &ev.key, &rows, tx.clock() * 1000.0) {
                 MenuKey::Ignored => false,
                 MenuKey::Moved => {
                     if let Some(id) = s.editor_menu.as_ref().and_then(|m| m.highlighted).and_then(|i| ids.get(i)) {

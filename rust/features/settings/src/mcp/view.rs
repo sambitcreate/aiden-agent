@@ -171,7 +171,7 @@ pub(super) fn close_setup_dialog(host: &mut dyn SettingsHost) -> Option<PresetSe
 }
 
 /// Takes the Remove confirmation and leaves its modal layer.
-fn close_remove_dialog(host: &mut dyn SettingsHost) -> Option<McpRemoveState> {
+pub(super) fn close_remove_dialog(host: &mut dyn SettingsHost) -> Option<McpRemoveState> {
     let ui = host.settings_ui_mut();
     let mut removing = ui.mcp.removing.take()?;
     removing.dialog.close(&mut ui.layers);
@@ -179,7 +179,7 @@ fn close_remove_dialog(host: &mut dyn SettingsHost) -> Option<McpRemoveState> {
 }
 
 /// Takes the Turn off confirmation and leaves its modal layer.
-fn close_disable_dialog(host: &mut dyn SettingsHost) -> Option<McpDisableState> {
+pub(super) fn close_disable_dialog(host: &mut dyn SettingsHost) -> Option<McpDisableState> {
     let ui = host.settings_ui_mut();
     let mut disabling = ui.mcp.disabling.take()?;
     disabling.dialog.close(&mut ui.layers);
@@ -1918,7 +1918,7 @@ pub fn finish_preset_sign_in_save(host: &mut dyn SettingsHost, server_id: &str, 
     }
 }
 
-fn close_custom_editor(host: &mut dyn SettingsHost) {
+pub(super) fn close_custom_editor(host: &mut dyn SettingsHost) {
     let cleanup = close_editor_dialog(host).map(|mut ed| {
         ed.closed = true;
         if ed.sign_in_save_pending {
@@ -2615,7 +2615,7 @@ pub fn finish_preset_authorize(host: &mut dyn SettingsHost, result: Result<McpAu
     }
 }
 
-fn close_preset_setup(host: &mut dyn SettingsHost) {
+pub(super) fn close_preset_setup(host: &mut dyn SettingsHost) {
     let cleanup = close_setup_dialog(host).map(|mut st| {
         st.closed = true;
         let pending = st.sign_in_save_pending;

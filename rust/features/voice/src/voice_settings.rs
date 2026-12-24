@@ -1,17 +1,17 @@
 //! Voice Input settings (`renderer/components/settings/voice-settings.tsx`)
 //! and full Settings → Voice & Speech page composition.
 
-use aiden_icons::lucide;
 use aiden_tts::{VoiceTask, effective_language, effective_task, normalize_language_intent};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Motion, Pal, Type};
 use aiden_voice::budget::{VoiceSetupReason, settings_setup_message};
 use aiden_voice::local_speech::catalog::{SpeechModelSpec, speech_model};
 use aiden_voice::transcription::{GEMINI_VOICE_MODELS, OPENAI_VOICE_MODELS};
-use rune::{El, col, icon, row, text};
+use rune::{El, col, row, text};
+
+use crate::select::{OpenSelect, SelectProps, select};
 
 /// `CLOUD_LANGUAGES`: languages offered for cloud transcription; both providers detect others.
 pub const CLOUD_LANGUAGES: [&str; 17] =
@@ -175,12 +175,8 @@ pub struct VoiceInputSettingsState {
     pub accessibility_paste: bool,
     /// See [`Self::accessibility_paste`].
     pub linux_paste: bool,
-    /// Provider dropdown open.
-    pub provider_open: bool,
-    /// Cloud model dropdown open.
-    pub cloud_model_open: bool,
-    /// Language dropdown open.
-    pub language_open: bool,
+    /// The open dropdown.
+    pub open_select: OpenSelect,
     /// `GeminiVoiceSetupDialog` open.
     pub gemini_disclosure_open: bool,
     /// The access chosen in the disclosure.
@@ -204,9 +200,7 @@ impl Default for VoiceInputSettingsState {
             is_macos: cfg!(target_os = "macos"),
             accessibility_paste: cfg!(target_os = "macos"),
             linux_paste: false,
-            provider_open: false,
-            cloud_model_open: false,
-            language_open: false,
+            open_select: OpenSelect::default(),
             gemini_disclosure_open: false,
             gemini_scope: TRANSCRIPTION_ONLY.to_owned(),
             gemini_error: None,
@@ -348,65 +342,6 @@ fn cloud_voice_models(provider: &str) -> &'static [&'static str] {
     if provider == "gemini" { &GEMINI_VOICE_MODELS } else { &OPENAI_VOICE_MODELS }
 }
 
-/// A `Select` row's control: trigger plus its open listbox.
-#[allow(clippy::too_many_arguments)]
-fn select_control<S: 'static>(
-    key: &str,
-    label: &str,
-    value: &str,
-    open: bool,
-    toggle: impl Fn(&mut S) + 'static,
-    options: Vec<(String, String, bool)>,
-    choose: impl Fn(&mut S, &str) + Clone + 'static,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let trigger_key = format!("{key}-trigger");
-    let trigger = select_trigger(&trigger_key, label, value, open, (SelectSize::Small, false), toggle, p, t);
-    let mut ctrl = col().gap(4.0).child(trigger);
-    if open {
-        let mut menu = crate::with_shadows(
-            col()
-                .key(format!("{key}-menu"))
-                .role("listbox")
-                .label(label.to_owned())
-                .gap(2.0)
-                .padding(4.0)
-                .min_w(180.0)
-                .radius(aiden_theme::generated::RADII.popover)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .anchored(trigger_key, rune::Side::Bottom, rune::Align::End, 4.0)
-                .raise(),
-            p.elevation.popover,
-        );
-        for (value, text_label, selected) in options {
-            let cb = choose.clone();
-            let mut opt = row()
-                .key(format!("{key}-opt-{value}"))
-                .role("option")
-                .label(text_label.clone())
-                .checked(selected)
-                .focusable(true)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .hover_fill(p.list_hover)
-                .on_press(move |s: &mut S| cb(s, &value))
-                .child(text(text_label).font(t.small).color(p.text));
-            if selected {
-                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
-            }
-            menu = menu.child(opt);
-        }
-        ctrl = ctrl.child(menu);
-    }
-    ctrl
-}
-
 fn caption(s: String, p: &Pal, t: &Type) -> El {
     text(s).font(t.small).color(p.text3).mt(8.0).wrap()
 }
@@ -418,6 +353,7 @@ pub fn voice_input_settings_view<S: 'static>(
     state: &VoiceInputSettingsState,
     access: impl Fn(&mut S) -> &mut VoiceInputSettingsState + Copy + 'static,
     on_action: impl Fn(&mut S, VoiceInputAction) + Clone + 'static,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -445,26 +381,28 @@ pub fn voice_input_settings_view<S: 'static>(
     let cb_provider = on_action.clone();
     let google_has_key = state.google_has_key;
     let saved_scope = state.gemini_usage_scope.clone();
-    let mut provider_ctrl = col().w_full().child(select_control(
-        "voice-provider",
-        "Voice provider",
-        provider_option_label(state.voice_provider, state.is_macos),
-        state.provider_open,
-        move |s: &mut S| {
-            let st = access(s);
-            st.provider_open = !st.provider_open;
-            st.language_open = false;
-            st.cloud_model_open = false;
+    let mut provider_ctrl = col().w_full().child(select(
+        SelectProps {
+            key: "voice-provider-trigger",
+            list: "voice-provider-opt",
+            label: "Voice provider",
+            value: provider_option_label(state.voice_provider, state.is_macos),
+            width: None,
+            disabled: false,
+            busy: false,
+            options: choices
+                .iter()
+                .map(|c| {
+                    (choice_value(*c).to_owned(), provider_option_label(*c, state.is_macos).to_owned(), *c == current)
+                })
+                .collect(),
         },
-        choices
-            .iter()
-            .map(|c| (choice_value(*c).to_owned(), provider_option_label(*c, state.is_macos).to_owned(), *c == current))
-            .collect(),
+        state.open_select,
+        move |s: &mut S| &mut access(s).open_select,
         move |s: &mut S, value: &str| {
             let choice = choice_from_value(value);
-            let st = access(s);
-            st.provider_open = false;
             if choice == VoiceProviderChoice::Gemini {
+                let st = access(s);
                 // `openGeminiSetup`: the disclosure first; nothing is saved yet.
                 st.gemini_scope =
                     aiden_tts::default_gemini_usage_scope(saved_scope.as_deref(), google_has_key).to_owned();
@@ -474,6 +412,7 @@ pub fn voice_input_settings_view<S: 'static>(
             }
             cb_provider(s, VoiceInputAction::SetProvider(choice));
         },
+        m,
         p,
         t,
     ));
@@ -546,30 +485,30 @@ pub fn voice_input_settings_view<S: 'static>(
         .find(|(c, _)| *c == language)
         .map_or_else(|| "Automatic".to_owned(), |(_, l)| l);
     let cb_language = on_action.clone();
-    let mut language_ctrl = col().w_full().child(select_control(
-        "voice-language",
-        "Language",
-        &current_label,
-        state.language_open,
-        move |s: &mut S| {
-            let st = access(s);
-            st.language_open = !st.language_open;
-            st.provider_open = false;
-            st.cloud_model_open = false;
+    let mut language_ctrl = col().w_full().child(select(
+        SelectProps {
+            key: "voice-language-trigger",
+            list: "voice-language-opt",
+            label: "Language",
+            value: &current_label,
+            width: None,
+            disabled: false,
+            busy: false,
+            options: state
+                .language_options()
+                .into_iter()
+                .map(|(c, l)| {
+                    let selected = c == language;
+                    (c, l, selected)
+                })
+                .collect(),
         },
-        state
-            .language_options()
-            .into_iter()
-            .map(|(c, l)| {
-                let selected = c == language;
-                (c, l, selected)
-            })
-            .collect(),
+        state.open_select,
+        move |s: &mut S| &mut access(s).open_select,
         move |s: &mut S, value: &str| {
-            let st = access(s);
-            st.language_open = false;
             cb_language(s, VoiceInputAction::SetLanguage(value.to_owned()));
         },
+        m,
         p,
         t,
     ));
@@ -631,26 +570,26 @@ pub fn voice_input_settings_view<S: 'static>(
             "voice-cloud-model-field",
             "Model",
             Some("Used for microphone input and the dictation shortcut."),
-            select_control(
-                "voice-cloud-model",
-                "Model",
-                cloud_voice_model_label(&model),
-                state.cloud_model_open,
-                move |s: &mut S| {
-                    let st = access(s);
-                    st.cloud_model_open = !st.cloud_model_open;
-                    st.provider_open = false;
-                    st.language_open = false;
+            select(
+                SelectProps {
+                    key: "voice-cloud-model-trigger",
+                    list: "voice-cloud-model-opt",
+                    label: "Model",
+                    value: cloud_voice_model_label(&model),
+                    width: None,
+                    disabled: false,
+                    busy: false,
+                    options: cloud_voice_models(&cloud)
+                        .iter()
+                        .map(|m| ((*m).to_owned(), cloud_voice_model_label(m).to_owned(), *m == model))
+                        .collect(),
                 },
-                cloud_voice_models(&cloud)
-                    .iter()
-                    .map(|m| ((*m).to_owned(), cloud_voice_model_label(m).to_owned(), *m == model))
-                    .collect(),
+                state.open_select,
+                move |s: &mut S| &mut access(s).open_select,
                 move |s: &mut S, value: &str| {
-                    let st = access(s);
-                    st.cloud_model_open = false;
                     cb_model(s, VoiceInputAction::SetCloudModel(value.to_owned()));
                 },
+                m,
                 p,
                 t,
             ),

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
-use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
+use aiden_ui::components::field::{Focus, SelectSize, input_submitting, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
     dialog, dialog_footer, menu,
@@ -758,7 +758,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     } else {
         TextEdit::new(&snapshot.display_name)
     };
-    let name_input = input(
+    let name_input = input_submitting(
         DISPLAY_NAME_INPUT_KEY,
         "Computer display name",
         &display_name_edit,
@@ -766,6 +766,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "",
         (false, busy.is_some()),
         Focus { focused: ui.display_name_focused, set: |h: &mut H, on| set_display_name_focus(h, on) },
+        Some(super::save_display_name::<H>),
         p,
         t,
     )
@@ -774,14 +775,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let save_name_btn = Button::new(DISPLAY_NAME_SAVE_KEY, "Save")
         .size(Size::Small)
         .disabled(save_disabled)
-        .on_press(move |s: &mut H, _tx: &mut Tx| {
-            let name = s.settings_ui().remote.display_name_draft.text.clone();
-            if let Err(err) = s.remote_set_display_name(&name) {
-                s.toast_error(&err, None);
-            } else {
-                s.settings_ui_mut().remote.display_name_synced_from = Some(name);
-            }
-        })
+        .on_press(super::save_display_name::<H>)
         .build(p, t);
     // 1. Top master switch + Connection method card (`#1132`)
     let mode_trigger = select_trigger(

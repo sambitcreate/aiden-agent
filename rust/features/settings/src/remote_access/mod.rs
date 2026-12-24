@@ -277,3 +277,17 @@ impl Default for RemoteAccessUi {
         }
     }
 }
+
+/// The computer name's form: Save, or Return in its field, saves a name that changed.
+fn save_display_name<H: crate::SettingsHost>(host: &mut H, _tx: &mut rune::Tx) {
+    let ui = &host.settings_ui().remote;
+    let name = ui.display_name_draft.text.clone();
+    let current = host.remote_access_snapshot().and_then(Result::ok).map(|snapshot| snapshot.display_name);
+    if ui.busy.is_some() || name.trim().is_empty() || current.as_deref() == Some(name.trim()) {
+        return;
+    }
+    match host.remote_set_display_name(&name) {
+        Ok(_) => host.settings_ui_mut().remote.display_name_synced_from = Some(name),
+        Err(err) => host.toast_error(&err, None),
+    }
+}

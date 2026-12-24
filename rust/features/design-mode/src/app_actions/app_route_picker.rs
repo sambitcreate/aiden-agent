@@ -582,10 +582,9 @@ where
                 t,
             )
             .on_key(move |s: &mut S, ev, tx| {
-                let nav: Vec<MenuNav<'_>> =
-                    app_ids_and_labels.iter().map(|(_, lbl)| MenuNav::new(lbl, false)).collect();
+                let nav = MenuNav::of(&entries);
                 let st = access(s);
-                match st.app_select.key(&mut st.layers, &ev.key, &nav) {
+                match st.app_select.key(&mut st.layers, &ev.key, &nav, tx.clock() * 1000.0) {
                     MenuKey::Moved => {
                         if let Some(idx) = st.app_select.highlighted
                             && let Some((id, _)) = app_ids_and_labels.get(idx)

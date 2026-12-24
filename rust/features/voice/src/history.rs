@@ -5,15 +5,16 @@ use std::collections::BTreeSet;
 use aiden_icons::lucide;
 use aiden_limits::dates::medium_date_time;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::components::skeleton::pulsing;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Motion, Pal, Type};
 use aiden_voice::history::{
     DictationHistoryAudioPolicy, DictationHistoryItem, DictationHistoryProvider, DictationHistoryRetention,
     DictationHistoryStatus,
 };
-use rune::{El, col, el, icon, row, text};
+use rune::{El, col, el, row, text};
+
+use crate::select::{OpenSelect, SelectProps, select};
 
 /// `<Star className="fill-current" />`: lucide's star, filled.
 static STAR_FILLED: rune::Icon = rune::Icon {
@@ -132,10 +133,8 @@ pub struct DictationHistoryState {
     pub playing_id: Option<String>,
     /// Model display catalog.
     pub catalog: Vec<ModelDisplayEntry>,
-    /// Whether retention dropdown is open.
-    pub retention_open: bool,
-    /// Whether audio dropdown is open.
-    pub audio_open: bool,
+    /// The open dropdown.
+    pub open_select: OpenSelect,
     /// Whether the history drawer/view is open.
     pub history_open: bool,
     /// "Turn off dictation history?" is asking (`confirmOff`).
@@ -158,8 +157,7 @@ impl Default for DictationHistoryState {
             busy_ids: BTreeSet::new(),
             playing_id: None,
             catalog: Vec::new(),
-            retention_open: false,
-            audio_open: false,
+            open_select: OpenSelect::default(),
             history_open: false,
             confirm_off: false,
             confirm_clear: false,
@@ -169,70 +167,19 @@ impl Default for DictationHistoryState {
     }
 }
 
+/// `w-44`: the two selects.
+const SELECT_WIDTH: f32 = 176.0;
+
 /// The failed preference save (its save banner).
 pub const HISTORY_SETTINGS_SAVE_FAILED: &str = "Aiden couldn’t change dictation history settings.";
 
-#[allow(clippy::too_many_arguments)]
-fn history_select<S: 'static, V: Copy + PartialEq + 'static>(
-    key: &str,
-    label: &str,
-    value: V,
-    options: &[V],
-    name: fn(V) -> &'static str,
-    (open, saving): (bool, bool),
-    toggle: impl Fn(&mut S) + 'static,
-    choose: impl Fn(&mut S, V) + Clone + 'static,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let trigger_key = format!("{key}-trigger");
-    let mut c = col().gap(4.0).child(
-        select_trigger(&trigger_key, label, name(value), open, (SelectSize::Small, false), toggle, p, t)
-            .w(176.0)
-            .busy(saving),
-    );
-    if open {
-        let mut menu = crate::with_shadows(
-            col()
-                .key(format!("{key}-menu"))
-                .role("listbox")
-                .label(label.to_owned())
-                .gap(2.0)
-                .padding(4.0)
-                .min_w(176.0)
-                .radius(aiden_theme::generated::RADII.popover)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .anchored(trigger_key, rune::Side::Bottom, rune::Align::End, 4.0)
-                .raise(),
-            p.elevation.popover,
-        );
-        for &opt in options {
-            let cb = choose.clone();
-            let selected = opt == value;
-            let mut item = row()
-                .key(format!("{key}-opt-{}", name(opt)))
-                .role("option")
-                .label(name(opt))
-                .checked(selected)
-                .focusable(true)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .hover_fill(p.list_hover)
-                .on_press(move |s: &mut S| cb(s, opt))
-                .child(text(name(opt)).font(t.small).color(p.text));
-            if selected {
-                item = item.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
-            }
-            menu = menu.child(item);
-        }
-        c = c.child(menu);
-    }
-    c
+/// A History preference the person chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistorySetting {
+    /// "Keep dictations".
+    Retention(DictationHistoryRetention),
+    /// "Keep recordings".
+    Audio(DictationHistoryAudioPolicy),
 }
 
 /// `DictationHistoryControls`: the History group's rows. Choosing Off asks first, because it
@@ -240,9 +187,9 @@ fn history_select<S: 'static, V: Copy + PartialEq + 'static>(
 pub fn dictation_history_controls<S: 'static>(
     state: &DictationHistoryState,
     access: impl Fn(&mut S) -> &mut DictationHistoryState + Copy + 'static,
-    on_retention: impl Fn(&mut S, DictationHistoryRetention) + Clone + 'static,
-    on_audio: impl Fn(&mut S, DictationHistoryAudioPolicy) + Clone + 'static,
+    on_change: impl Fn(&mut S, HistorySetting) + Clone + 'static,
     on_open: impl Fn(&mut S) + Clone + 'static,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -250,10 +197,9 @@ pub fn dictation_history_controls<S: 'static>(
     let mut rows = Vec::new();
 
     let retention_choice = {
-        let cb = on_retention.clone();
+        let cb = on_change.clone();
         move |s: &mut S, value: DictationHistoryRetention| {
             let st = access(s);
-            st.retention_open = false;
             if st.saving || st.retention == value {
                 return;
             }
@@ -262,7 +208,7 @@ pub fn dictation_history_controls<S: 'static>(
                 return;
             }
             st.saving = true;
-            cb(s, value);
+            cb(s, HistorySetting::Retention(value));
         }
     };
     rows.push(field(
@@ -273,25 +219,34 @@ pub fn dictation_history_controls<S: 'static>(
         } else {
             "Saved only on this device. Starred dictations stay until you delete them."
         }),
-        history_select(
-            "history-retention",
-            "Keep dictations",
-            state.retention,
-            &[
-                DictationHistoryRetention::Off,
-                DictationHistoryRetention::OneDay,
-                DictationHistoryRetention::SevenDays,
-                DictationHistoryRetention::ThirtyDays,
-                DictationHistoryRetention::NinetyDays,
-            ],
-            retention_label,
-            (state.retention_open, state.saving),
-            move |s: &mut S| {
-                let st = access(s);
-                st.retention_open = !st.retention_open;
-                st.audio_open = false;
+        select(
+            SelectProps {
+                key: "history-retention-trigger",
+                list: "history-retention-opt",
+                label: "Keep dictations",
+                value: retention_label(state.retention),
+                width: Some(SELECT_WIDTH),
+                disabled: false,
+                busy: state.saving,
+                options: [
+                    DictationHistoryRetention::Off,
+                    DictationHistoryRetention::OneDay,
+                    DictationHistoryRetention::SevenDays,
+                    DictationHistoryRetention::ThirtyDays,
+                    DictationHistoryRetention::NinetyDays,
+                ]
+                .into_iter()
+                .map(|r| (r.as_str().to_owned(), retention_label(r).to_owned(), r == state.retention))
+                .collect(),
             },
-            retention_choice,
+            state.open_select,
+            move |s: &mut S| &mut access(s).open_select,
+            move |s: &mut S, value: &str| {
+                if let Some(value) = DictationHistoryRetention::parse(value) {
+                    retention_choice(s, value);
+                }
+            },
+            m,
             p,
             t,
         ),
@@ -304,12 +259,11 @@ pub fn dictation_history_controls<S: 'static>(
     if !off {
         let audio_choice = move |s: &mut S, value: DictationHistoryAudioPolicy| {
             let st = access(s);
-            st.audio_open = false;
             if st.saving || st.audio == value {
                 return;
             }
             st.saving = true;
-            on_audio(s, value);
+            on_change(s, HistorySetting::Audio(value));
         };
         rows.push(field(
             "history-audio-field",
@@ -317,19 +271,32 @@ pub fn dictation_history_controls<S: 'static>(
             Some(
                 "Failed only keeps the audio of failed dictations so you can retry them. All keeps every recording, up to 1 GB.",
             ),
-            history_select(
-                "history-audio",
-                "Keep recordings",
-                state.audio,
-                &[DictationHistoryAudioPolicy::None, DictationHistoryAudioPolicy::Failed, DictationHistoryAudioPolicy::All],
-                audio_label,
-                (state.audio_open, state.saving),
-                move |s: &mut S| {
-                    let st = access(s);
-                    st.audio_open = !st.audio_open;
-                    st.retention_open = false;
+            select(
+                SelectProps {
+                    key: "history-audio-trigger",
+                    list: "history-audio-opt",
+                    label: "Keep recordings",
+                    value: audio_label(state.audio),
+                    width: Some(SELECT_WIDTH),
+                    disabled: false,
+                    busy: state.saving,
+                    options: [
+                        DictationHistoryAudioPolicy::None,
+                        DictationHistoryAudioPolicy::Failed,
+                        DictationHistoryAudioPolicy::All,
+                    ]
+                    .into_iter()
+                    .map(|a| (a.as_str().to_owned(), audio_label(a).to_owned(), a == state.audio))
+                    .collect(),
                 },
-                audio_choice,
+                state.open_select,
+                move |s: &mut S| &mut access(s).open_select,
+                move |s: &mut S, value: &str| {
+                    if let Some(value) = DictationHistoryAudioPolicy::parse(value) {
+                        audio_choice(s, value);
+                    }
+                },
+                m,
                 p,
                 t,
             ),

@@ -620,6 +620,13 @@ impl McpSettingsUi {
     }
 }
 
+/// Closes whichever dialog is open. A sign-in that is still going is cancelled.
+pub(crate) fn close_dialogs(host: &mut dyn crate::SettingsHost) {
+    view::close_custom_editor(host);
+    view::close_preset_setup(host);
+    drop((view::close_remove_dialog(host), view::close_disable_dialog(host)));
+}
+
 /// Helper to summarize a server's `McpStatusView` for toasts.
 pub fn format_test_status_toast(status: &McpStatusView) -> Result<String, String> {
     if status.connected {

@@ -875,6 +875,21 @@ fn the_enable_switch_and_computer_name_write_through_to_main() {
     assert_eq!(h.state().set_display_name_calls, vec!["Desk Mac"]);
 }
 
+/// The name is a form (`onSubmit`): Return saves a changed name, and nothing while Save is disabled.
+#[test]
+fn return_in_the_computer_name_saves_it_as_save_does() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    h.click(view::COMPUTER_DISCLOSURE_KEY);
+    h.settle();
+    h.focus(view::DISPLAY_NAME_INPUT_KEY);
+    h.press("Enter");
+    assert!(h.state().set_display_name_calls.is_empty(), "the name has not changed");
+    h.press("cmd+a");
+    h.type_text("Desk Mac");
+    h.press("Enter");
+    assert_eq!(h.state().set_display_name_calls, vec!["Desk Mac"]);
+}
+
 /// ts: removing a device asks first and moves it to previous connections
 #[test]
 fn removing_a_device_asks_first_and_moves_it_to_previous_connections() {

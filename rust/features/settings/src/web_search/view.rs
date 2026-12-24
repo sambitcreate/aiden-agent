@@ -1001,6 +1001,7 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                     let option_text = format!("{} · {}", pr.label, cost_label(pr.cost_class));
                     let snap_clone = snapshot.clone();
                     let pr_id = pr.id.clone();
+                    let chosen = pr.id == *provider_id;
                     listbox = listbox.child(
                         row()
                             .key(format!("ws-fixed-opt-{}", pr.id))
@@ -1016,7 +1017,9 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                             .child(styled(option_text, Step::Small, Ink::Primary, p, t))
                             .on_press(move |s: &mut H| {
                                 s.settings_ui_mut().web_search.fixed_provider_select_open = false;
-                                apply_fixed_selection(s, &snap_clone, &pr_id);
+                                if !chosen {
+                                    apply_fixed_selection(s, &snap_clone, &pr_id);
+                                }
                             }),
                     );
                 }

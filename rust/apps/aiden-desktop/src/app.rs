@@ -2472,6 +2472,7 @@ impl App {
             || self.shortcuts_dialog.is_some()
             || self.command_palette.is_some()
             || self.chat_copy_export.modal_open()
+            || crate::hosts::settings::visit::modal_open(self)
             || providers.key_dialog.is_some()
             || providers.local_dialog.is_some()
             || providers.builtin.is_some()
@@ -3492,22 +3493,13 @@ impl App {
             if let Some(requested) = section.as_deref().and_then(aiden_settings_core::section::parse_settings_section) {
                 let capabilities = aiden_feature_settings::SettingsHost::settings_capabilities(self);
                 let resolved = aiden_settings_core::section::resolve_settings_section(Some(requested), &capabilities);
-                let location = aiden_settings_core::section::settings_location(resolved, true, self.now());
-                if self.settings_ui.section != resolved || resolved == aiden_settings_core::SettingsSection::Mcp {
-                    self.settings_ui.mcp.unmount();
-                }
-                self.settings_ui.section = resolved;
-                self.settings_ui.anchor = location.anchor;
-                self.settings_ui.open_select = None;
-            }
-            if self.settings_ui.section == aiden_settings_core::SettingsSection::Providers {
-                crate::foundation_models::check_status(self);
-                aiden_feature_providers::codex::refresh_status(self);
+                aiden_feature_settings::shell::enter_section(self, resolved);
+            } else {
+                let open = self.settings_ui.section;
+                aiden_feature_settings::shell::enter_section(self, open);
             }
         } else {
-            // Leaving Settings through any route (shortcut, sidebar, chat, deep link) resets an
-            // open connector detail page so returning to Connectors lands on the catalog list.
-            self.settings_ui.mcp.unmount();
+            crate::hosts::settings::visit::left(self);
         }
         if matches!(self.route(), Route::Home) && self.services.chats.get(&self.draft_id).ok().flatten().is_some() {
             self.draft_id = self.env.ids.uuid();

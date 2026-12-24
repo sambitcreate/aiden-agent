@@ -191,8 +191,10 @@ pub fn dictation_vocabulary_view<S: 'static>(
 
     let hint = info_hint(
         "dictation-vocabulary-hint",
-        "custom words",
-        "OpenAI, Gemini and the Parakeet v3 Metal, Parakeet Unified and Nemotron on-device models listen for these words. Other on-device models ignore them, but replacements still apply.",
+        (
+            "custom words",
+            "OpenAI, Gemini and the Parakeet v3 Metal, Parakeet Unified and Nemotron on-device models listen for these words. Other on-device models ignore them, but replacements still apply.",
+        ),
         &state.open_hint,
         move |s: &mut S| &mut access(s).open_hint,
         m,

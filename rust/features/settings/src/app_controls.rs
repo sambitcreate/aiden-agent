@@ -149,7 +149,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .hover_fill(p.list_hover)
                 .on_press(move |s: &mut H| {
                     s.settings_ui_mut().app_controls.policy_open = false;
-                    save_patch(s, json!({ "appControlPolicy": value }));
+                    if !selected {
+                        save_patch(s, json!({ "appControlPolicy": value }));
+                    }
                 })
                 .child(text(label).font(t.small).color(p.text));
             if selected {

@@ -9,6 +9,7 @@ pub mod dictionary;
 pub mod history;
 pub mod local_voice;
 pub mod pill;
+pub mod select;
 pub mod shortcut;
 pub mod tts_settings;
 pub mod vocabulary;
@@ -18,15 +19,8 @@ use aiden_ui::components::settings::{Chrome, DisclosureOpenState, settings_discl
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, col};
 
-pub(crate) fn with_shadows(mut e: El, layers: &[aiden_theme::ShadowSpec]) -> El {
-    for s in layers {
-        e = e.box_shadow(aiden_ui::pal::to_shadow(s));
-    }
-    e
-}
-
 use crate::dictionary::{DictationDictionaryState, dictation_dictionary_view};
-use crate::history::{DictationHistoryAction, DictationHistoryState, dictation_history_controls};
+use crate::history::{DictationHistoryAction, DictationHistoryState, HistorySetting, dictation_history_controls};
 use crate::local_voice::{LocalVoiceAction, LocalVoiceBanners, LocalVoiceSettingsState, local_voice_settings_view};
 use crate::shortcut::{
     DictationShortcutBanners, DictationShortcutPatch, DictationShortcutState, dictation_shortcut_view,
@@ -118,7 +112,6 @@ pub fn voice_speech_page_view<S: 'static>(
     let cb_lv = on_action.clone();
     let cb_sc = on_action.clone();
     let cb_hr = on_action.clone();
-    let cb_ha = on_action.clone();
     let cb_ho = on_action.clone();
     let cb_dict = on_action.clone();
     let cb_vocab = on_action;
@@ -128,6 +121,7 @@ pub fn voice_speech_page_view<S: 'static>(
             &state.voice_input,
             move |s: &mut S| &mut access(s).voice_input,
             move |s, a| cb_vi(s, VoiceSpeechPageAction::VoiceInput(a)),
+            m,
             p,
             t,
         ));
@@ -151,6 +145,7 @@ pub fn voice_speech_page_view<S: 'static>(
         move |s: &mut S| &mut access(s).shortcut,
         move |s, patch| cb_sc(s, VoiceSpeechPageAction::Shortcut(patch)),
         banners.shortcut,
+        m,
         p,
         t,
     ));
@@ -199,9 +194,17 @@ pub fn voice_speech_page_view<S: 'static>(
     page = page.children(banners.history).child(dictation_history_controls(
         &state.history,
         move |s: &mut S| &mut access(s).history,
-        move |s, r| cb_hr(s, VoiceSpeechPageAction::HistoryRetention(r)),
-        move |s, a| cb_ha(s, VoiceSpeechPageAction::HistoryAudio(a)),
+        move |s, setting| {
+            cb_hr(
+                s,
+                match setting {
+                    HistorySetting::Retention(retention) => VoiceSpeechPageAction::HistoryRetention(retention),
+                    HistorySetting::Audio(audio) => VoiceSpeechPageAction::HistoryAudio(audio),
+                },
+            );
+        },
         move |s| cb_ho(s, VoiceSpeechPageAction::HistoryOpen(true)),
+        m,
         p,
         t,
     ));

@@ -6,7 +6,6 @@ use aiden_icons::lucide;
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::info_hint;
 use aiden_ui::components::settings::{
     Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
@@ -15,6 +14,8 @@ use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, ShapeExt, Type};
 use rune::{El, col, el, icon, row, text, text_input};
+
+use crate::select::{OpenSelect, SelectProps, select};
 
 /// `motion-safe:animate-spin`: one linear turn a second (held still under Reduce Motion).
 const SPIN: &[rune::Beat] = &[
@@ -165,8 +166,8 @@ pub struct LocalVoiceSettingsState {
     pub downloading: Vec<String>,
     /// Whether the model manager replaces the section.
     pub manager_open: bool,
-    /// Whether the idle-unload select is open.
-    pub idle_open: bool,
+    /// The open dropdown.
+    pub open_select: OpenSelect,
     /// The manager's search (`query`).
     pub query: rune::TextEdit,
     /// `progress`: the latest `localModels:progress` per downloading model.
@@ -193,7 +194,7 @@ impl Default for LocalVoiceSettingsState {
             idle_unload_minutes: DEFAULT_IDLE_UNLOAD_MINUTES,
             downloading: Vec::new(),
             manager_open: false,
-            idle_open: false,
+            open_select: OpenSelect::default(),
             query: rune::TextEdit::default(),
             progress: std::collections::BTreeMap::new(),
             confirm_delete: None,
@@ -313,7 +314,7 @@ pub fn local_voice_settings_view<S: 'static>(
         return model_manager_view(state, access, on_action, banners.manager, p, t);
     }
     let hint = |key: &'static str, topic: &str, body: &str| {
-        Some(info_hint(key, topic, body, &state.open_hint, move |s: &mut S| &mut access(s).open_hint, m, p, t))
+        Some(info_hint(key, (topic, body), &state.open_hint, move |s: &mut S| &mut access(s).open_hint, m, p, t))
     };
     let mut rows = Vec::new();
 
@@ -465,65 +466,30 @@ pub fn local_voice_settings_view<S: 'static>(
         choices.push(minutes);
         choices.sort_unstable();
     }
-    let mut idle = col().gap(4.0).child(select_trigger(
-        "local-idle-unload-trigger",
-        "Unload the on-device model",
-        &idle_unload_label(minutes),
-        state.idle_open,
-        (SelectSize::Small, false),
-        move |s: &mut S| {
-            let st = access(s);
-            st.idle_open = !st.idle_open;
+    let cb_idle = on_action.clone();
+    let idle = select(
+        SelectProps {
+            key: "local-idle-unload-trigger",
+            list: "idle-opt",
+            label: "Unload the on-device model",
+            value: &idle_unload_label(minutes),
+            width: None,
+            disabled: false,
+            busy: false,
+            options: choices.iter().map(|c| (c.to_string(), idle_unload_label(*c), *c == minutes)).collect(),
         },
+        state.open_select,
+        move |s: &mut S| &mut access(s).open_select,
+        move |s: &mut S, value: &str| {
+            if let Some(choice) = choices.iter().copied().find(|choice| choice.to_string() == value) {
+                access(s).idle_unload_minutes = choice;
+                cb_idle(s, LocalVoiceAction::SetIdleUnloadMinutes(choice));
+            }
+        },
+        m,
         p,
         t,
-    ));
-    if state.idle_open {
-        let mut menu = crate::with_shadows(
-            col()
-                .key("local-idle-menu")
-                .role("listbox")
-                .label("Unload the on-device model")
-                .gap(2.0)
-                .padding(4.0)
-                .min_w(160.0)
-                .radius(aiden_theme::generated::RADII.popover)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .anchored("local-idle-unload-trigger".to_owned(), rune::Side::Bottom, rune::Align::End, 4.0)
-                .raise(),
-            p.elevation.popover,
-        );
-        for choice in choices {
-            let cb = on_action.clone();
-            let selected = choice == minutes;
-            let mut opt = row()
-                .key(format!("idle-opt-{choice}"))
-                .role("option")
-                .label(idle_unload_label(choice))
-                .checked(selected)
-                .focusable(true)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .hover_fill(p.list_hover)
-                .on_press(move |s: &mut S| {
-                    let st = access(s);
-                    st.idle_unload_minutes = choice;
-                    st.idle_open = false;
-                    cb(s, LocalVoiceAction::SetIdleUnloadMinutes(choice));
-                })
-                .child(text(idle_unload_label(choice)).font(t.small).color(p.text));
-            if selected {
-                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
-            }
-            menu = menu.child(opt);
-        }
-        idle = idle.child(menu);
-    }
+    );
     perf_rows.push(field_with(
         "local-idle-unload-field",
         "Free memory when idle",

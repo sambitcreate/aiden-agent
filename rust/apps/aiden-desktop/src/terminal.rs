@@ -1136,7 +1136,7 @@ impl TerminalHost for App {
         let Some(menu) = self.terminal.context_menu else { return false };
         let entries = context_menu_entries(menu.has_selection);
         let rows = MenuNav::of(&entries);
-        match self.terminal.menu_state.key(&mut self.shell.layers, &ev.key, &rows) {
+        match self.terminal.menu_state.key(&mut self.shell.layers, &ev.key, &rows, tx.clock() * 1000.0) {
             MenuKey::Ignored => false,
             MenuKey::Moved | MenuKey::Kept => true,
             MenuKey::Activate(i) => {

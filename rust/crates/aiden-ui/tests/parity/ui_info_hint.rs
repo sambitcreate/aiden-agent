@@ -195,7 +195,7 @@ fn page() -> aiden_rune_test::Harness<OpenHint> {
             let m = aiden_ui::Motion::new(true);
             let t = aiden_ui::Type::at(14.0, 13.0);
             let hint = |key: &'static str, body: &str| {
-                aiden_ui::components::overlay::info_hint(key, key, body, s, |s: &mut OpenHint| s, &m, &p, &t)
+                aiden_ui::components::overlay::info_hint(key, (key, body), s, |s: &mut OpenHint| s, &m, &p, &t)
             };
             rune::row()
                 .gap(40.0)

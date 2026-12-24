@@ -356,7 +356,11 @@ fn save_scheduled_settings(
         Err(aiden_config::SettingsWriteError::ReadOnly.to_string())
     };
     match saved {
-        Ok(()) => true,
+        Ok(()) => {
+            // Other pages show these settings too (Aiden Live's Scheduled tasks badge).
+            app.reload_settings();
+            true
+        }
         Err(error) => {
             app.scheduled.settings_state.save_error = Some(ScheduledSaveError::new(change, &error));
             false
@@ -600,7 +604,7 @@ impl ScheduledViewHost for App {
 
     fn scheduled_enable_all(&mut self) {
         self.scheduled.view_state.enabling_all = true;
-        ScheduledSettingsHost::scheduled_settings_set_enabled(self, true);
+        ScheduledSettingChange::Enabled(true).save(self);
         // The Scheduled view has no banner of its own.
         if let Some(failed) = self.scheduled.settings_state.save_error.take() {
             self.toast_error_now(&failed.message, None);

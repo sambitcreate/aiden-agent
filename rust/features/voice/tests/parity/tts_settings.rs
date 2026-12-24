@@ -92,6 +92,68 @@ fn preview_is_unavailable_until_read_aloud_is_enabled_and_connected_but_stop_alw
     assert!(has_text(&h_act, "Stop preview"));
 }
 
+/// The shared `Select`: Escape and a click outside close the list, arrows walk it, Return chooses,
+/// and choosing the model already in use saves nothing.
+#[test]
+fn the_speech_model_list_takes_the_keys_and_saves_only_a_change() {
+    const TRIGGER: &str = "tts-model-select";
+    let mut h = mount(default_host());
+    let shown = |h: &Harness<Host>| h.all_by_role("option").len();
+    let open = |h: &mut Harness<Host>| {
+        h.focus(TRIGGER);
+        h.press("Enter");
+        h.settle();
+        assert!(shown(h) > 1);
+    };
+    open(&mut h);
+    h.press("Escape");
+    h.settle();
+    assert_eq!(shown(&h), 0, "Escape closes it");
+    open(&mut h);
+    h.click_at(956.0, 1196.0);
+    h.settle();
+    assert_eq!(shown(&h), 0, "a click outside closes it");
+    open(&mut h);
+    let current = h.by_role("option", "Gemini 3.8 Flash TTS").expect("the chosen model");
+    h.click_node(&current);
+    h.settle();
+    assert_eq!(shown(&h), 0);
+    assert!(h.state().actions.is_empty(), "{:?}", h.state().actions);
+    open(&mut h);
+    // Opening starts on the chosen model.
+    h.press("ArrowDown");
+    h.press("Enter");
+    h.settle();
+    assert!(matches!(h.state().actions.as_slice(), [TtsSettingsAction::Patch(patch)] if patch.model.is_some()));
+}
+
+/// A preview that could not play says so once.
+#[test]
+fn a_preview_that_failed_says_so_once() {
+    let mut host = default_host();
+    host.state.preview_error = Some("The voice service is busy.".into());
+    let h = mount(host);
+    assert_eq!(h.all_by_role("alert").len(), 1);
+    assert!(has_text(&h, "The voice service is busy."));
+}
+
+/// The options fold a preview opened stays open once the preview ends (`SettingsDisclosure`).
+#[test]
+fn the_options_fold_stays_open_when_the_preview_that_opened_it_ends() {
+    let mut host = default_host();
+    host.state.snapshot.as_mut().unwrap().settings.enabled = false;
+    host.state.preview_active = true;
+    host.state.sync_folds();
+    let mut h = mount(host);
+    assert!(h.by_key("tts-preview-button").is_some());
+    h.update(|host, _| {
+        host.state.preview_active = false;
+        host.state.sync_folds();
+    });
+    h.settle();
+    assert!(h.by_key("tts-preview-button").is_some(), "still open");
+}
+
 /// ts: the delivery note is bounded and saves on blur only when it changed
 #[test]
 fn the_delivery_note_is_bounded_and_saves_on_blur_only_when_it_changed() {

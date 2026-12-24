@@ -131,6 +131,16 @@ pub fn option_key(group: &str, value: &str) -> String {
     format!("{group}-{value}")
 }
 
+/// Radix's `onValueChange` runs on a change only: choosing the option already shown does nothing.
+fn on_change<S: 'static>(value: &str, select: impl Fn(&mut S, &str) + 'static) -> Select<S> {
+    let value = value.to_owned();
+    Rc::new(move |s, next| {
+        if next != value {
+            select(s, next);
+        }
+    })
+}
+
 /// Radix's roving keys: arrows (looping) and Home/End move focus and selection.
 fn roving<S: 'static>(
     group: Rc<str>,
@@ -170,7 +180,7 @@ pub fn segmented<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    segments(key, label, options, value, Rc::new(select), false, p, t)
+    segments(key, label, options, value, on_change(value, select), false, p, t)
 }
 
 /// `Segmented whole`: no label is ever cut. The items sit closer, share the track's width and
@@ -184,7 +194,7 @@ pub fn segmented_whole<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    segments(key, label, options, value, Rc::new(select), true, p, t)
+    segments(key, label, options, value, on_change(value, select), true, p, t)
 }
 
 #[allow(clippy::too_many_arguments, reason = "the shared body of two controls")]
@@ -249,7 +259,7 @@ pub fn tabs<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let select: Select<S> = Rc::new(select);
+    let select = on_change(value, select);
     let group: Rc<str> = key.into();
     let values: Rc<[String]> = items.iter().map(|o| o.value.clone()).collect();
     let mut list = row().key(key.to_owned()).role("tablist").label(label.to_owned()).gap(4.0).focus_group();
@@ -333,45 +343,42 @@ pub fn radio_cards_with_disabled<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    cards_group(key, label, cards, &[], value, disabled_values, Rc::new(select), p, t)
+    let cards = cards.iter().map(|card| (card, None, disabled_values.contains(&card.value.as_str()))).collect();
+    cards_group(CardGroup { key, label, value, cards }, on_change(value, select), p, t)
 }
 
 /// [`radio_cards`] with a glyph on a control tile after each card's dot, as the Gemini access
 /// choices have.
-#[allow(clippy::too_many_arguments, reason = "additive companion to radio_cards")]
 pub fn radio_cards_with_icons<S: 'static>(
     key: &str,
     label: &str,
-    cards: &[ChoiceCard],
-    glyphs: &[&'static rune::Icon],
+    cards: &[(ChoiceCard, &'static rune::Icon)],
     value: &str,
     select: impl Fn(&mut S, &str) + 'static,
     p: &Pal,
     t: &Type,
 ) -> El {
-    cards_group(key, label, cards, glyphs, value, &[], Rc::new(select), p, t)
+    let cards = cards.iter().map(|(card, glyph)| (card, Some(*glyph), false)).collect();
+    cards_group(CardGroup { key, label, value, cards }, on_change(value, select), p, t)
 }
 
-#[allow(clippy::too_many_arguments, reason = "every radio card variant's arguments")]
-fn cards_group<S: 'static>(
-    key: &str,
-    label: &str,
-    cards: &[ChoiceCard],
-    glyphs: &[&'static rune::Icon],
-    value: &str,
-    disabled_values: &[&str],
-    select: Select<S>,
-    p: &Pal,
-    t: &Type,
-) -> El {
+/// What a group of radio cards shows: each card with its glyph and whether it is disabled.
+struct CardGroup<'a> {
+    key: &'a str,
+    label: &'a str,
+    value: &'a str,
+    cards: Vec<(&'a ChoiceCard, Option<&'static rune::Icon>, bool)>,
+}
+
+fn cards_group<S: 'static>(group: CardGroup<'_>, select: Select<S>, p: &Pal, t: &Type) -> El {
+    let CardGroup { key, label, value, cards } = group;
     let group: Rc<str> = key.into();
     let enabled_values: Rc<[String]> =
-        cards.iter().filter(|c| !disabled_values.contains(&c.value.as_str())).map(|c| c.value.clone()).collect();
+        cards.iter().filter(|(_, _, disabled)| !disabled).map(|(c, ..)| c.value.clone()).collect();
     let mut g = col().key(key.to_owned()).role("radiogroup").label(label.to_owned()).w_full().gap(4.0).focus_group();
     let mut enabled_idx = 0usize;
-    for (index, c) in cards.iter().enumerate() {
+    for (c, glyph, disabled) in cards {
         let checked = c.value == value;
-        let disabled = disabled_values.contains(&c.value.as_str());
         let sel = select.clone();
         let v = c.value.clone();
         // The accessible name reads the whole card, as the React label does: title, badge, description.
@@ -395,8 +402,8 @@ fn cards_group<S: 'static>(
             .py(12.0)
             .radius(RADII.card)
             .fill(if checked { p.list_selection } else { p.well })
-            .child(radio_dot(checked, p).mt(if glyphs.is_empty() { 2.0 } else { 8.0 }))
-            .children(glyphs.get(index).map(|glyph| {
+            .child(radio_dot(checked, p).mt(if glyph.is_none() { 2.0 } else { 8.0 }))
+            .children(glyph.map(|glyph| {
                 el().size(32.0, 32.0)
                     .items_center()
                     .justify_center()

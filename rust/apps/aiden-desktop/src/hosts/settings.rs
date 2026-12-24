@@ -135,10 +135,6 @@ impl SettingsHost for App {
         App::viewport(self).0
     }
     fn leave_settings(&mut self, _tx: &mut Tx) {
-        aiden_feature_settings::appearance::flush(self);
-        aiden_feature_settings::remote_access::close_open_pairing(self);
-        self.settings_ui.mcp.unmount();
-        self.settings_ui.saves.clear();
         if self.history_index > 0 {
             self.traverse_history(-1);
         } else {
@@ -451,6 +447,7 @@ impl SettingsHost for App {
         self.start_crash_capture().map_err(|_| "Aiden could not enable local crash capture.".to_owned())
     }
     fn settings_navigated(&mut self, location: SettingsLocation) {
+        visit::entered(self, location.section);
         if location.section == aiden_settings_core::SettingsSection::About {
             self.refresh_diagnostics();
         }
@@ -1935,6 +1932,8 @@ fn memory_facts(app: &App, workspace_id: &str) -> Result<Vec<MemoryFactView>, St
             .collect()
     })
 }
+
+pub(crate) mod visit;
 
 /// Settings → Subagents backends on the desktop (NOTE R-subui).
 ///

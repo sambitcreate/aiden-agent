@@ -1,7 +1,7 @@
 //! port-of: renderer/components/settings/dictation-history-settings.test.tsx
 
 use aiden_feature_voice::history::{
-    DictationHistoryAction, DictationHistoryState, ModelDisplayEntry, dictation_history_controls,
+    DictationHistoryAction, DictationHistoryState, HistorySetting, ModelDisplayEntry, dictation_history_controls,
     dictation_history_list, dictation_history_summary,
 };
 use aiden_feature_voice::{VoiceSpeechPageAction, dialogs::dictation_history_dialogs};
@@ -31,9 +31,14 @@ fn controls_view(s: &Host, _: &mut Cx<Host>) -> El {
     col().child(dictation_history_controls(
         &s.state,
         |h: &mut Host| &mut h.state,
-        |h: &mut Host, r| h.changes.push(format!("retention:{r:?}")),
-        |h: &mut Host, a| h.changes.push(format!("audio:{a:?}")),
+        |h: &mut Host, setting| {
+            h.changes.push(match setting {
+                HistorySetting::Retention(r) => format!("retention:{r:?}"),
+                HistorySetting::Audio(a) => format!("audio:{a:?}"),
+            });
+        },
         |h: &mut Host| h.changes.push("open".to_string()),
+        &crate::motion(),
         &p,
         &t,
     ))

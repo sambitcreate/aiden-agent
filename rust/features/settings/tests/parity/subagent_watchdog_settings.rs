@@ -45,6 +45,31 @@ fn mount_watchdog() -> Harness<FakeSettingsHost> {
     Harness::mount(host, view, (960.0, 2400.0), false)
 }
 
+/// The review cadence cards are one `RadioGroup`: arrows choose, and the chosen card saves nothing.
+/// Turning the watchdog off leaves the guidance it opened on the page.
+#[test]
+fn the_cadence_cards_take_the_arrow_keys_and_the_guidance_stays_open() {
+    let mut h = mount_watchdog();
+    h.update(|host, _| host.subagent_watchdog_guidance.items.clear());
+    let watchdog = h.by_role("switch", "Enable second-model watchdog").expect("watchdog switch");
+    h.click_node(&watchdog);
+    h.settle();
+    assert!(h.click("watchdog-cadence-boundary"));
+    assert_eq!(h.state().subagent_watchdog_saves.len(), 1, "the chosen card saves nothing");
+    h.focus("watchdog-cadence-boundary");
+    h.press("ArrowDown");
+    h.settle();
+    assert_eq!(h.state().subagent_watchdog_saves.last(), Some(&Some(json!({ "enabled": true, "cadence": "mid_run" }))));
+    assert_eq!(h.focused().as_deref(), Some("watchdog-cadence-mid_run"));
+
+    let guidance = GUIDANCE_KEY;
+    assert!(states(&h, guidance).iter().any(|s| s == "expanded"));
+    let watchdog = h.by_role("switch", "Enable second-model watchdog").expect("watchdog switch");
+    h.click_node(&watchdog);
+    h.settle();
+    assert!(states(&h, guidance).iter().any(|s| s == "expanded"));
+}
+
 /// ts: renders LSP pre-pass on and watchdog off by default, toggles settings via settings:setSubagentWatchdog, and switches to mid_run cadence
 #[test]
 fn renders_lsp_prepass_on_and_watchdog_off_by_default_toggles_and_switches_to_mid_run_cadence() {
@@ -244,8 +269,9 @@ fn auto_opens_guidance_with_a_badge_when_a_file_awaits_approval_and_keeps_revoke
     h.settle();
     assert!(guidance_name(&h).contains("1 approved"));
     assert!(has_text(&h, "All workspace WATCHDOG.md files are approved."));
-    // Revoking is destructive, so it stays visible outside the fold, which has nothing to review.
-    assert!(!guidance_open(&h));
+    // The fold stays open once nothing needs a look (main's renderer/components/ui-core.tsx:705-709).
+    assert!(guidance_open(&h));
+    // Revoking is destructive, so it stays visible outside the fold.
     let revoke = h.by_role("button", "Revoke").expect("Revoke");
     h.click_node(&revoke);
     assert_eq!(h.state().subagent_watchdog_revocations.len(), 1);

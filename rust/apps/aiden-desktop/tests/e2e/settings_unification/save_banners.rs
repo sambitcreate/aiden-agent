@@ -27,6 +27,14 @@ impl Drop for FullDisk {
     }
 }
 
+/// Runs `act` while the profile takes no writes.
+pub(super) fn on_a_full_disk(app: &mut AppHarness, act: impl FnOnce(&mut AppHarness)) {
+    let disk = FullDisk::at(&app.paths().user_data);
+    act(app);
+    app.pump();
+    drop(disk);
+}
+
 fn launched() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
@@ -153,7 +161,7 @@ fn giving_up_a_missing_speech_model_is_reported_once_and_retried_from_the_banner
     assert!(!app.has_text_containing(failure));
 }
 
-/// Leaving the page forgets what did not save there.
+/// Leaving the page forgets what did not save there; `leaving` covers the other ways out.
 #[test]
 fn leaving_the_page_drops_a_change_that_did_not_save() {
     let mut app = launched();
@@ -166,5 +174,6 @@ fn leaving_the_page_drops_a_change_that_did_not_save() {
     open_settings_section(&mut app, SettingsSection::Voice);
     open_settings_section(&mut app, SettingsSection::GeminiLive);
     assert!(app.h.by_key("settings-save-banner-aiden-live").is_none());
-    assert_ne!(saved(&app, "aidenLiveChatAccess"), Some(json!(true)));
+    assert_ne!(saved(&app, "aidenLiveChatAccess"), Some(json!(false)), "the switch was never saved off");
+    assert!(checked(&app, "live-chat-access-switch"), "so it still shows on");
 }

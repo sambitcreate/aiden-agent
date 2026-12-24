@@ -301,7 +301,7 @@ pub fn gemini_setup_dialog<S: 'static>(
         return None;
     }
     let has_key = state.google_has_key;
-    let cards = [
+    let [transcription, models] = [
         ChoiceCard {
             value: TRANSCRIPTION_ONLY.to_owned(),
             title: "Transcription only".to_owned(),
@@ -318,8 +318,7 @@ pub fn gemini_setup_dialog<S: 'static>(
     let scope_group = radio_cards_with_icons(
         "gemini-access",
         "Gemini access",
-        &cards,
-        &[&MIC_VOCAL, &AUDIO_LINES],
+        &[(transcription, &MIC_VOCAL), (models, &AUDIO_LINES)],
         &state.gemini_scope,
         move |s: &mut S, v: &str| access(s).gemini_scope = v.to_owned(),
         p,

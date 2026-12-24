@@ -239,6 +239,16 @@ fn open_add_sheet(host: &mut dyn SettingsHost, replace: Option<PickedPeerDevice>
     host.peer_hosts_refresh_discovery();
 }
 
+/// Closes whichever dialog is open; a pairing that waits for the other computer is cancelled.
+pub(crate) fn close_dialogs(host: &mut dyn SettingsHost) {
+    if host.settings_ui().remote.peers.add_sheet.is_some() {
+        close_add_sheet(host);
+    }
+    close_rename(host);
+    close_forget(host);
+    close_remove_route(host);
+}
+
 fn close_add_sheet(host: &mut dyn SettingsHost) {
     let cancel_id = {
         let ui = &mut host.settings_ui_mut().remote.peers;

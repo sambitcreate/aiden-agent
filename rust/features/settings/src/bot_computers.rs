@@ -382,7 +382,14 @@ fn select_menu_list<H: SettingsHost + 'static>(key: &str, items: Vec<SelectMenuI
             .fill(if selected { p.control } else { aiden_ui::pal::CLEAR })
             .hover_fill(p.control)
             .child(text(label).font(t.small).color(p.text))
-            .on_press(move |h: &mut H| action(h));
+            .on_press(move |h: &mut H| {
+                if selected {
+                    let ui = &mut h.settings_ui_mut().bot_computers;
+                    (ui.max_running_menu_open, ui.idle_stop_menu_open) = (false, false);
+                } else {
+                    action(h);
+                }
+            });
         list = list.child(btn);
     }
     list

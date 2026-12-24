@@ -20,8 +20,7 @@ use rune::{El, Tx, col, el, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
-use crate::widgets::SelectValue;
-use crate::widgets::{info_hint, option_key, roving};
+use crate::widgets::{info_hint, on_change, option_key, roving};
 
 /// The page's copy, verbatim.
 pub mod copy {
@@ -498,17 +497,10 @@ pub fn workspace_approval_fields<H: WorkspaceApprovalHost + 'static>(host: &H, l
     }
 
     let values: Rc<[String]> = choices.iter().map(|(v, _, _)| v.clone()).collect();
-    let apply_choice = |s: &mut H, next: &str, current: &str| {
-        if next == current {
-            return;
-        }
+    let select = on_change(current_value, |s: &mut H, next: &str| {
         let mut o = Object::new();
         o.insert("approvalMode".to_owned(), if next == "global" { Value::Null } else { Value::from(next) });
         s.patch_workspace(Value::Object(o));
-    };
-    let current_owned = current_value.to_owned();
-    let select: SelectValue<H> = Rc::new(move |s: &mut H, v: &str, _tx: &mut Tx| {
-        apply_choice(s, v, &current_owned);
     });
 
     let mut group = col()
@@ -520,11 +512,10 @@ pub fn workspace_approval_fields<H: WorkspaceApprovalHost + 'static>(host: &H, l
         .focus_group();
     for (i, (val, title, desc)) in choices.iter().enumerate() {
         let checked = val == current_value;
-        let val_for_press = val.clone();
-        let current_for_press = current_value.to_owned();
+        let (pick, chosen) = (select.clone(), val.clone());
         group = group.child(
             choice_card(option_key(WORKSPACE_APPROVALS_KEY, val), title, desc, checked, p, look)
-                .on_press(move |s: &mut H| apply_choice(s, &val_for_press, &current_for_press))
+                .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &chosen, tx))
                 .on_key(roving(WORKSPACE_APPROVALS_KEY, values.clone(), i, select.clone())),
         );
     }
@@ -573,7 +564,7 @@ fn mode_group<H: SettingsHost + 'static>(host: &H, current: ApprovalMode, comput
     let p = &look.p;
     let offered = modes(host);
     let values: Rc<[String]> = offered.iter().map(|m| m.as_str().to_owned()).collect();
-    let select: SelectValue<H> = Rc::new(|s: &mut H, v: &str, _tx: &mut Tx| {
+    let select = on_change(current.as_str(), |s: &mut H, v: &str| {
         if let Some(m) = APPROVAL_MODES.into_iter().find(|m| m.as_str() == v) {
             choose(s, m);
         }
@@ -592,14 +583,48 @@ fn mode_group<H: SettingsHost + 'static>(host: &H, current: ApprovalMode, comput
     }
     for (i, m) in offered.iter().copied().enumerate() {
         let checked = m == current;
+        let pick = select.clone();
         let help = approval_mode_help(m, computer);
         group = group.child(
             choice_card(option_key(MODE_GROUP_KEY, m.as_str()), m.label(), &help, checked, p, look)
-                .on_press(move |s: &mut H| choose(s, m))
+                .on_press(move |s: &mut H, tx: &mut Tx| pick(s, m.as_str(), tx))
                 .on_key(roving(MODE_GROUP_KEY, values.clone(), i, select.clone())),
         );
     }
     group
+}
+
+/// What a workspace approval `patch` that did not save says (`WorkspaceApprovalFields`).
+pub fn workspace_save_failure(patch: &Value) -> &'static str {
+    if patch.get("revokeMacGrant").is_some() {
+        "Couldn't remove that permission."
+    } else {
+        "Couldn't change approvals for this workspace."
+    }
+}
+
+/// A `RadioGroup` of `RadioChoiceCard`s named by their titles: `group` is its key and name, `cards`
+/// each value, title and description. `choose` hears a value other than `current`.
+pub(crate) fn choice_cards<H: 'static>(
+    group: (&str, &str),
+    cards: &[(&str, &str, &str)],
+    current: &str,
+    choose: impl Fn(&mut H, &str) + 'static,
+    look: &Look,
+) -> El {
+    let (key, name) = group;
+    let select = on_change(current, choose);
+    let values: Rc<[String]> = cards.iter().map(|(value, ..)| (*value).to_owned()).collect();
+    let mut list = col().key(key.to_owned()).role("radiogroup").label(name.to_owned()).w_full().gap(4.0).focus_group();
+    for (i, (value, title, description)) in cards.iter().enumerate() {
+        let (pick, chosen) = (select.clone(), (*value).to_owned());
+        list = list.child(
+            choice_card(option_key(key, value), title, description, *value == current, &look.p, look)
+                .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &chosen, tx))
+                .on_key(roving(key, values.clone(), i, select.clone())),
+        );
+    }
+    list
 }
 
 /// `RadioChoiceCard`: radio dot, strong title, small secondary description.

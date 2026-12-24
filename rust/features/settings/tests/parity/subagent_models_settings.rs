@@ -327,6 +327,38 @@ fn auto_expands_role_and_agent_overrides_and_allowed_models_with_dynamic_summari
     );
 }
 
+/// A group that opened by itself stays open when a change inside it ends the reason
+/// (`SettingsDisclosure`'s own open state), so the next choice is still under the pointer.
+#[test]
+fn a_group_that_opened_by_itself_stays_open_once_its_reason_is_gone() {
+    let mut h = mount_models(json!({
+        "subagentModels": { "modelScope": { "mode": "selected", "patterns": ["inherit"] }, "autoResumeOnReopen": false }
+    }));
+    assert!(h.click("subagent-scope-all"));
+    h.settle();
+    assert!(is_open(&h, "subagent-models-allowed"));
+    let resume = h.by_role("switch", "Auto-resume interrupted workflows on reopen").expect("Auto-resume switch");
+    h.click_node(&resume);
+    h.settle();
+    assert_eq!(h.state().subagent_models_saves.last(), Some(&None), "nothing is overridden any more");
+    assert!(is_open(&h, "subagent-models-advanced"));
+}
+
+/// The allowed-models cards are one `RadioGroup`: arrows choose, and the chosen card saves nothing.
+#[test]
+fn the_allowed_models_cards_take_the_arrow_keys_and_save_only_a_change() {
+    let mut h = mount_models(json!({}));
+    assert!(h.click("subagent-models-allowed"));
+    h.settle();
+    assert!(h.click("subagent-scope-all"));
+    assert!(h.state().subagent_models_saves.is_empty());
+    h.focus("subagent-scope-all");
+    h.press("ArrowDown");
+    h.settle();
+    assert_eq!(h.state().subagent_models_saves, [Some(json!({ "modelScope": { "mode": "selected" } }))]);
+    assert_eq!(h.focused().as_deref(), Some("subagent-scope-selected"));
+}
+
 /// rust-only: opens InfoHint tooltips for model lock, allowed model patterns, and strict mode
 #[test]
 fn opens_info_hint_tooltips_for_model_lock_allowed_model_patterns_and_strict_mode() {

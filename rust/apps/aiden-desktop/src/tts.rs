@@ -648,6 +648,7 @@ fn show_preview(app: &mut App) {
     let ui = &mut app.voice_ui.tts;
     ui.preview_active = head.busy || head.playing || head.paused;
     ui.preview_error = head.error.map(|error| error.message);
+    ui.sync_folds();
 }
 
 /// The Google provider key changed outside this page: readiness is read again.

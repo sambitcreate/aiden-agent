@@ -649,6 +649,95 @@ fn a_selects_list_is_a_listbox_the_keys_walk() {
     assert!(!h.state().open);
 }
 
+/// Radix's `Select` calls `onValueChange` on a change only: choosing the option already shown closes
+/// the list and nothing else.
+#[test]
+fn choosing_the_option_already_shown_only_closes_the_list() {
+    for by_keys in [false, true] {
+        let mut h = Harness::mount(Pick { open: true, ..Pick::default() }, picker, (400.0, 500.0), false);
+        if by_keys {
+            h.focus("every-list-Weekly");
+            h.press("Enter");
+        } else {
+            assert!(h.click("every-list-Weekly"));
+        }
+        assert!(!h.state().open, "by keys: {by_keys}");
+        assert_eq!(h.state().chosen, None, "by keys: {by_keys}");
+    }
+}
+
+/// The same for a menu whose keys `MenuState` reads.
+#[test]
+fn return_on_the_menu_choice_already_made_only_closes_it() {
+    use aiden_ui::components::overlay::{MenuKey, MenuNav, MenuState};
+    let mut layers = aiden_ui::layers::LayerStack::new();
+    let entries = ["Phone", "Tablet"]
+        .map(|name| overlay::MenuEntry::Radio { item: MenuItem::new(name, name), checked: name == "Phone" });
+    for (row, expected) in [(0, MenuKey::Closed), (1, MenuKey::Activate(1))] {
+        let mut menu = MenuState::new();
+        menu.set_open(&mut layers, true, true);
+        menu.highlighted = Some(row);
+        assert_eq!(menu.key(&mut layers, &rune::Key::Enter, &MenuNav::of(&entries), 0.0), expected);
+        assert!(!menu.open);
+    }
+}
+
+/// Letters typed within a second make one prefix, so options that share a first letter are told apart.
+#[test]
+fn a_list_finds_the_option_whose_name_starts_with_every_letter_typed() {
+    let mut h = Harness::mount(
+        (),
+        |(): &(), _| {
+            let (p, t) = kit();
+            let entries: Vec<_> = ["Default", "Marin", "Maple", "Vale"]
+                .into_iter()
+                .map(|name| overlay::MenuEntry::Option { item: MenuItem::new(name, name), checked: name == "Default" })
+                .collect();
+            let handlers = MenuHandlers {
+                select: std::rc::Rc::new(|(): &mut (), _: &str, _| {}),
+                highlight: std::rc::Rc::new(|(): &mut (), _| {}),
+                dismiss: Box::new(|(): &mut (), _| {}),
+            };
+            let toggle = |(): &mut ()| {};
+            root(vec![
+                field::select_trigger("voice", "Voice", "Default", true, (SelectSize::Small, false), toggle, &p, &t),
+                overlay::menu("voices", "voice", &entries, None, handlers, &Motion::new(true), &p, &t),
+            ])
+        },
+        (400.0, 500.0),
+        false,
+    );
+    for letter in ["m", "a", "p"] {
+        h.type_text(letter);
+    }
+    assert_eq!(h.focused_node().and_then(|node| node.name().map(str::to_owned)).as_deref(), Some("Maple"));
+}
+
+/// A `RadioGroup` calls `onValueChange` on a change only: pressing the chosen card saves nothing.
+#[test]
+fn pressing_the_card_already_chosen_does_nothing() {
+    let mut h = Harness::mount(
+        Vec::<String>::new(),
+        |_: &Vec<String>, _| {
+            let (p, t) = kit();
+            let cards = ["one", "two"].map(|value| controls::ChoiceCard {
+                value: value.to_owned(),
+                title: value.to_owned(),
+                description: String::new(),
+                badge: None,
+            });
+            let select = |s: &mut Vec<String>, value: &str| s.push(value.to_owned());
+            root(vec![controls::radio_cards("cards", "Cards", &cards, "one", select, &p, &t)])
+        },
+        (400.0, 500.0),
+        false,
+    );
+    assert!(h.click("cards-one"));
+    assert!(h.state().is_empty());
+    assert!(h.click("cards-two"));
+    assert_eq!(h.state().as_slice(), ["two"]);
+}
+
 /// `BotPageSkeleton` (bot-page-shell.tsx:63-94): a named status whose bars breathe while the page
 /// loads, and hold still at full strength under Reduce Motion.
 #[test]

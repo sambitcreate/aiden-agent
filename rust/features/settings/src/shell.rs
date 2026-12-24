@@ -293,41 +293,25 @@ pub fn select_from_sidebar(host: &mut dyn SettingsHost, section: SettingsSection
     }
 }
 
-/// [`open_section`] without moving the content, for a jump that scrolls to a row itself.
-pub(crate) fn enter_section(host: &mut dyn SettingsHost, section: SettingsSection) {
+/// Opens `section` without moving the content: what [`open_section`], a jump to a row and a
+/// navigation to a Settings route share. The section that was open is left first.
+pub fn enter_section(host: &mut dyn SettingsHost, section: SettingsSection) {
     let location: SettingsLocation = settings_location(section, true, host.now_ms());
-    if host.settings_ui().section == SettingsSection::Appearance && section != SettingsSection::Appearance {
-        // Leaving Appearance with unsaved edits saves them at once.
-        crate::appearance::flush(host);
+    if host.settings_ui().section == section {
+        let ui = host.settings_ui_mut();
+        // Choosing Connectors again returns to its overview (`#1073` M3).
+        ui.mcp.unmount();
+        ui.workspace_return = None;
+        ui.reveal.clear();
+        ui.open_select = None;
+        ui.memory_workspace_menu_open = false;
+        ui.open_hint.close();
+    } else {
+        crate::leave_section(host);
     }
-    if host.settings_ui().section == SettingsSection::RemoteAccess && section != SettingsSection::RemoteAccess {
-        // Unmounting / leaving Remote Access closes any open pairing window.
-        crate::remote_access::close_open_pairing(host);
-    }
-    if host.settings_ui().section == SettingsSection::Shortcut && section != SettingsSection::Shortcut {
-        // Unmounting / leaving Keyboard shortcuts releases recorder suspension.
-        crate::shortcuts::release_recording(host);
-    }
-    if host.settings_ui().section == SettingsSection::ImageGeneration && section != SettingsSection::ImageGeneration {
-        // Unmounting / leaving Image Generation drops a typed provider key.
-        crate::image_generation::leave(host);
-    }
-    if host.settings_ui().section == SettingsSection::Mcp || section == SettingsSection::Mcp {
-        // Leaving or re-selecting Connectors returns to the Connectors overview (`#1073` M3).
-        host.settings_ui_mut().mcp.unmount();
-    }
-    let prev_section = host.settings_ui().section;
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
-    ui.workspace_return = None;
-    if section != prev_section {
-        ui.saves.clear();
-    }
-    ui.reveal.clear();
-    ui.open_select = None;
-    ui.memory_workspace_menu_open = false;
-    ui.open_hint.close();
     if section == SettingsSection::Limits {
         // `SettingsDisclosure defaultOpen`: saved model budgets open the form on mount.
         crate::limits::sync_disclosure(host);
@@ -590,10 +574,7 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .child(text(back_label).font(t.regular).color(p.text2).truncate().min_w(0.0))
         .on_press(|s: &mut H, tx: &mut Tx| {
             let return_ctx = s.settings_ui_mut().workspace_return.take();
-            s.settings_ui_mut().saves.clear();
-            if s.settings_ui().section == SettingsSection::Shortcut {
-                crate::shortcuts::release_recording(s);
-            }
+            crate::leave_section(s);
             s.leave_settings(tx);
             if let Some(ctx) = return_ctx {
                 s.reopen_workspace_settings(ctx, tx);

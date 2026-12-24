@@ -9,6 +9,7 @@
 //! Zero models.dev calls, zero brain icons (`memory_card_icon` only), borderless radio cards,
 //! and digest-pinned approval dialogs using only `aiden-theme` / `aiden-ui` tokens and components.
 
+pub(crate) mod folds;
 mod frontmatter;
 
 use std::collections::BTreeMap;
@@ -17,7 +18,7 @@ use std::rc::Rc;
 use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{progress, radio_dot, switch};
+use aiden_ui::components::controls::{progress, switch};
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::marks::memory_card_icon;
 use aiden_ui::components::overlay::{
@@ -546,6 +547,7 @@ fn effective_scope(current: &Object) -> (String, Vec<String>, bool) {
 fn commit_models_with(host: &mut dyn SettingsHost, draft: Option<Object>, summary: &str, allow_undo: bool) {
     let previous = host.settings_raw().and_then(|v| v.get("subagentModels").cloned()).filter(|v| !v.is_null());
     let payload = draft.as_ref().and_then(normalize_models_for_save);
+    folds::keep_open(host);
     match host.set_subagent_models(payload) {
         Ok(()) if allow_undo => {
             host.settings_ui_mut().subagents.pending_undo = Some(SubagentUndo::Models(previous));
@@ -564,6 +566,7 @@ fn commit_models(host: &mut dyn SettingsHost, draft: Object, summary: &str) {
 pub(crate) fn commit_watchdog(host: &mut dyn SettingsHost, draft: Object, summary: &str) {
     let previous = host.settings_raw().and_then(|v| v.get("subagentWatchdog").cloned()).filter(|v| !v.is_null());
     let payload = normalize_watchdog_for_save(&draft);
+    folds::keep_open(host);
     host.settings_ui_mut().subagents.watchdog_error = None;
     match host.set_subagent_watchdog(payload) {
         Ok(()) => {
@@ -597,6 +600,7 @@ pub fn undo_from_toast(host: &mut dyn SettingsHost) {
         }
         SubagentUndo::Watchdog(previous) => {
             let payload = previous.and_then(|v| v.as_object().and_then(normalize_watchdog_for_save));
+            folds::keep_open(host);
             match host.set_subagent_watchdog(payload) {
                 Ok(()) => host.settings_ui_mut().subagents.mid_run_interval_dirty = false,
                 Err(err) => {
@@ -892,6 +896,13 @@ pub(crate) fn host_viewport(host: &dyn SettingsHost) -> (f32, f32) {
 
 /// `roleOverrideStats`: how many roles and approved custom agents carry a real override
 /// (`cleanOverride`), and how many of those are locked.
+fn approved_custom_agents(host: &dyn SettingsHost) -> Vec<SubagentAgentItem> {
+    let agents = host.subagent_agents_list().agents;
+    let approved =
+        |a: &SubagentAgentItem| a.source != AgentSource::Builtin && a.status == AgentApprovalStatus::Approved;
+    agents.into_iter().filter(approved).collect()
+}
+
 fn override_stats(current: &Object, approved_custom: &[SubagentAgentItem]) -> (usize, usize) {
     let builtin = BUILTIN_ROLES.iter().map(|(id, _, _)| ("roles", *id));
     let custom = approved_custom.iter().map(|agent| ("customAgents", agent.name.as_str()));
@@ -916,12 +927,8 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let auto_resume = current.get("autoResumeOnReopen").and_then(Value::as_bool) != Some(false);
     let alias_count: usize =
         current.get("modelResponseAliases").and_then(Value::as_object).map_or(0, |a| a.iter().count());
-    let agents = host.subagent_agents_list();
-    let approved_custom: Vec<SubagentAgentItem> = agents
-        .agents
-        .into_iter()
-        .filter(|a| a.source != AgentSource::Builtin && a.status == AgentApprovalStatus::Approved)
-        .collect();
+    let approved_custom = approved_custom_agents(host);
+    let opens = folds::ModelFolds::of(&current, &approved_custom);
     let choices = host.approval_model_choices();
     let default_model = current.get("defaultModel").and_then(Value::as_str).map(str::to_owned);
     let default_effort = current.get("defaultEffort").and_then(Value::as_str).map(str::to_owned);
@@ -1116,7 +1123,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
         summary
     };
-    let roles_default_open = role_override_count > 0;
+    let roles_default_open = opens.roles;
     let roles_open = ui.roles_fold.is_open(roles_default_open, false);
     let roles_hint = info_hint(
         host,
@@ -1150,21 +1157,23 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
     // Allowed models FieldSet
     let mut allowed_rows: Vec<El> = Vec::new();
-    let radio_card = |value: &'static str, title: &'static str, desc: &'static str, selected: bool| {
-        row()
-            .key(format!("subagent-scope-{value}"))
-            .role("radio")
-            .label(title)
-            .checked(selected)
-            .focusable(true)
-            .w_full()
-            .items_start()
-            .gap(12.0)
-            .padding(12.0)
-            .radius(RADII.control)
-            .fill(if selected { p.control } else { rune::Color::TRANSPARENT })
-            .hover_fill(p.control_hover)
-            .on_press(move |h: &mut H| {
+    allowed_rows.push(
+        crate::approvals::choice_cards(
+            ("subagent-scope", "Allowed subagent models"),
+            &[
+                (
+                    "all",
+                    "All connected models",
+                    "Subagents may use any configured chat model subject to cost and lock rules.",
+                ),
+                (
+                    "selected",
+                    "Only matching patterns",
+                    "Limit subagents to explicit model globs, “inherit”, or “slider”.",
+                ),
+            ],
+            if scope_mode == "selected" { "selected" } else { "all" },
+            |h: &mut H, value: &str| {
                 let mut next = current_subagent_models(h);
                 let (_, existing_patterns, strict) = effective_scope(&next);
                 let mut scope = Object::new();
@@ -1176,48 +1185,17 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     scope.insert("strict", Value::Bool(true));
                 }
                 next.insert("modelScope", Value::Object(scope));
-                if value == "all" {
+                let summary = if value == "all" {
                     next.remove("allowedModels");
-                }
-                commit_models(
-                    h,
-                    next,
-                    if value == "all" {
-                        "Allowed all connected models for subagents."
-                    } else {
-                        "Limited subagents to matching model patterns."
-                    },
-                );
-            })
-            .child(radio_dot(selected, p))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(4.0)
-                    .child(text(title).font(t.regular).color(p.text))
-                    .child(text(desc).font(t.small).color(p.text2).wrap()),
-            )
-    };
-    allowed_rows.push(
-        col()
-            .role("radiogroup")
-            .label("Allowed subagent models")
-            .w_full()
-            .padding(8.0)
-            .gap(4.0)
-            .child(radio_card(
-                "all",
-                "All connected models",
-                "Subagents may use any configured chat model subject to cost and lock rules.",
-                scope_mode != "selected",
-            ))
-            .child(radio_card(
-                "selected",
-                "Only matching patterns",
-                "Limit subagents to explicit model globs, “inherit”, or “slider”.",
-                scope_mode == "selected",
-            )),
+                    "Allowed all connected models for subagents."
+                } else {
+                    "Limited subagents to matching model patterns."
+                };
+                commit_models(h, next, summary);
+            },
+            look,
+        )
+        .padding(8.0),
     );
 
     if scope_mode == "selected" {
@@ -1425,7 +1403,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         allowed_parts.push("Strict mode".to_owned());
     }
     let allowed_summary = allowed_parts.join(" · ");
-    let allowed_default_open = scope_mode == "selected" || strict_mode;
+    let allowed_default_open = opens.allowed;
     let allowed_open = ui.allowed_fold.is_open(allowed_default_open, false);
     let allowed_hint = info_hint(
         host,
@@ -1465,7 +1443,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         summary_parts.push(format!("{alias_count} alias {}", if alias_count == 1 { "rule" } else { "rules" }));
     }
     let advanced_summary = summary_parts.join(" · ");
-    let advanced_default_open = !verify_enabled || !auto_resume || alias_count > 0;
+    let advanced_default_open = opens.advanced;
     let advanced_is_open = ui.advanced_fold.is_open(advanced_default_open, false);
     let mut adv_body = col().w_full();
     if advanced_is_open {

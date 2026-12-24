@@ -215,8 +215,8 @@ enum OpenMenu {
 
 /// The Add model by ID form.
 #[derive(Clone, Debug, PartialEq)]
-struct AddModelUi {
-    dialog: DialogState,
+pub(crate) struct AddModelUi {
+    pub(crate) dialog: DialogState,
     provider: ImageGenerationProviderId,
     id: TextEdit,
     id_focused: bool,
@@ -267,13 +267,13 @@ pub struct ImageGenerationSettingsUi {
     overlapped: bool,
     key_notices: BTreeMap<ImageGenerationProviderId, Notice>,
     fetch_notices: BTreeMap<ImageGenerationProviderId, Notice>,
-    setup: DialogState,
+    pub(crate) setup: DialogState,
     setup_provider: ImageGenerationProviderId,
     replacing: bool,
     key_draft: TextEdit,
     key_focused: bool,
-    confirm_remove: DialogState,
-    add: AddModelUi,
+    pub(crate) confirm_remove: DialogState,
+    pub(crate) add: AddModelUi,
     open_menu: Option<OpenMenu>,
     highlight: Option<usize>,
     query: TextEdit,

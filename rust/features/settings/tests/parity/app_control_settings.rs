@@ -49,6 +49,10 @@ fn changing_the_policy_saves_it() {
         text_under(&h, &trigger)
     );
     h.click(POLICY_TRIGGER_KEY);
+    let current = h.by_role("option", "Safe controls").expect("Safe controls option");
+    h.click(current.key());
+    assert!(h.state().settings_saves.is_empty(), "the policy already chosen");
+    h.click(POLICY_TRIGGER_KEY);
     let ask_opt = h.by_role("option", "Ask every time").expect("Ask every time option");
     h.click(ask_opt.key());
 

@@ -305,17 +305,16 @@ fn the_trust_links_open_their_pages_and_the_locked_note_is_always_there() {
     let mut h = mount_rules(host);
 
     // #1134/#1140: Also decides what runs folds behind a disclosure and includes Bot messaging (M8).
-    assert!(h.click("approval-rules-trust-links"));
-    h.settle();
-    let open_hooks = h.by_role("button", "Open Hooks").expect("Open Hooks");
-    assert!(h.click(open_hooks.key()));
-    h.settle();
-    let open_devices = h.by_role("button", "Open Paired devices").expect("Open Paired devices");
-    assert!(h.click(open_devices.key()));
-    h.settle();
-    let open_bots = h.by_role("button", "Open Bot messaging").expect("Open Bot messaging");
-    assert!(h.click(open_bots.key()));
-    h.settle();
+    // Each link leaves the page, so the fold is closed again for the next one
+    // (settings-view.tsx mounts one section at a time).
+    for name in ["Open Hooks", "Open Paired devices", "Open Bot messaging"] {
+        assert!(!is_open(&h, "approval-rules-trust-links"));
+        assert!(h.click("approval-rules-trust-links"));
+        h.settle();
+        let link = h.by_role("button", name).expect(name);
+        assert!(h.click(link.key()));
+        h.settle();
+    }
     assert_eq!(h.state().approval_rules_calls, vec!["open hooks", "open remoteAccess", "open bots"]);
     assert!(crate::has_text(
         &h,
@@ -574,11 +573,12 @@ fn with_zero_standing_rules_rules_and_also_decides_what_runs_start_collapsed_whi
     h.settle();
     assert!(!is_open(&h, "approval-rules-empty-fold"));
 
-    assert!(h.click("approval-rules-trust-links"));
-    h.settle();
     for link in ["Open Hooks", "Open Bot messaging", "Open Paired devices"] {
+        assert!(h.click("approval-rules-trust-links"));
+        h.settle();
         let open = h.by_role("button", link).expect(link);
         assert!(h.click(open.key()));
+        h.settle();
     }
     assert_eq!(h.state().approval_rules_calls, ["add ask", "open hooks", "open bots", "open remoteAccess"]);
 }

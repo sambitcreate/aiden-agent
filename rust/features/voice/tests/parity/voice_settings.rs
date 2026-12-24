@@ -26,7 +26,7 @@ fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let dialog = gemini_setup_dialog(&s.state, |h: &mut Host| &mut h.state, apply, VIEWPORT, &crate::motion(), &p, &t);
     rune::col()
         .children(crate::save_banner(s.failure))
-        .child(voice_input_settings_view(&s.state, |h: &mut Host| &mut h.state, apply, &p, &t))
+        .child(voice_input_settings_view(&s.state, |h: &mut Host| &mut h.state, apply, &crate::motion(), &p, &t))
         .children(dialog)
 }
 
@@ -90,6 +90,47 @@ pub(crate) fn choose(h: &mut Harness<Host>, key: &str, label: &str) {
     let option_key = option.key().to_owned();
     assert!(h.click(&option_key));
     h.settle();
+}
+
+/// The shared `Select`: Escape and a click outside close the list and leave the choice alone; arrows
+/// walk it and Return chooses.
+#[test]
+fn the_provider_list_takes_the_keys_and_closes_without_choosing() {
+    const TRIGGER: &str = "voice-provider-trigger";
+    let mut h = mount(VoiceInputSettingsState::default());
+    let shown = |h: &Harness<Host>| h.all_by_role("option").len();
+    h.focus(TRIGGER);
+    h.press("Enter");
+    h.settle();
+    assert!(shown(&h) > 1);
+    h.press("Escape");
+    h.settle();
+    assert_eq!(shown(&h), 0, "Escape closes it");
+    assert_eq!(h.focused().as_deref(), Some(TRIGGER));
+
+    assert!(h.click(TRIGGER));
+    h.settle();
+    h.click_at(VIEWPORT.0 - 4.0, VIEWPORT.1 - 4.0);
+    h.settle();
+    assert_eq!(shown(&h), 0, "a click outside closes it");
+    assert!(h.state().actions.is_empty());
+
+    assert!(h.click(TRIGGER));
+    h.settle();
+    h.press("ArrowDown");
+    h.press("Enter");
+    h.settle();
+    assert_eq!(shown(&h), 0);
+    assert_eq!(h.state().actions.len(), 1, "{:?}", h.state().actions);
+}
+
+/// Choosing the provider already in use says nothing, so its saved model stays.
+#[test]
+fn choosing_the_current_provider_again_saves_nothing() {
+    let mut h = mount(VoiceInputSettingsState { voice_provider: VoiceProviderChoice::OpenAi, ..Default::default() });
+    choose(&mut h, "voice-provider", "Online · OpenAI");
+    assert!(h.all_by_role("option").is_empty());
+    assert!(h.state().actions.is_empty(), "{:?}", h.state().actions);
 }
 
 /// ts: Automatic shows which provider dictation is using

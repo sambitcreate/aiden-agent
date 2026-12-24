@@ -225,14 +225,12 @@ fn pair(key: &str, left: El, right: El, wide: bool) -> El {
     }
 }
 
-/// A `Select` in the sheet: `options` are `(value, label)`.
-#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+/// A `Select` in the sheet: the text its trigger shows, the chosen value, and `(value, label)`s.
 fn select<H: SettingsHost + 'static>(
     host: &H,
     key: &'static str,
     label: &str,
-    shown: &str,
-    selected: &str,
+    (shown, selected): (&str, &str),
     options: &[(String, String)],
     pick: impl Fn(&mut AddHookFormState, &str) + 'static,
     look: &Look,
@@ -319,8 +317,7 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
         host,
         WHERE_KEY,
         "Where",
-        place,
-        &selected,
+        (place, &selected),
         &places,
         |form, value| form.set_place(value.strip_prefix("workspace:").map(str::to_owned)),
         look,
@@ -333,8 +330,7 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
         host,
         WHEN_KEY,
         "When",
-        state.event.as_str(),
-        state.event.as_str(),
+        (state.event.as_str(), state.event.as_str()),
         &events,
         |form, value| {
             if let Some(event) = HookEvent::parse(value) {
