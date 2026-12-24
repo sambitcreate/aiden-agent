@@ -9,6 +9,8 @@
 
 use std::process::Command;
 
+use aiden_bots::proactive::BotRoutineDirectCreateInput;
+use aiden_desktop::bots::routine_events::host_for_profile;
 use aiden_desktop::keep_awake::KEEP_AWAKE_LOG_FILE;
 use aiden_e2e::{AppHarness, Options, read_json};
 use aiden_feature_settings::remote_access::{RemoteBeginPairingResult, RemotePairingTransport};
@@ -233,4 +235,53 @@ fn the_settings_switch_holds_and_releases_the_power_save_blocker() {
         &aiden_json::json!({"enabled": false, "confirmedForeground": true}),
     );
     assert_eq!(status, 409, "the pre-on revision is stale: {stale:?}");
+}
+
+/// rust-only: a Bot's routine due within the hour holds once the person opts in, a pause or a switched
+/// off scheduler lets go, and each is seen without reopening the window (keep-awake-main.ts:54-91)
+#[test]
+fn a_bot_routine_due_soon_holds_once_the_person_opts_in() {
+    let mut app = launched();
+    app.wait_until("the Bot store", |app| app.state().services.bots.access_notice().is_ok());
+    let bot = app
+        .state()
+        .services
+        .bots
+        .runtime
+        .bot_store
+        .create_with_id("bot-brief", &aiden_bots::types::BotCreateInput::new("Brief", "Reads the news."));
+    let bot = bot.expect("the Bot").id;
+    let host = host_for_profile(&app.paths().user_data).expect("the routine host");
+    let due = (app.state().env.clock.now_ms() + 30 * 60_000).div_euclid(1_000);
+    let due = aiden_schedule::tz::to_local_datetime(&aiden_schedule::system_timezone(), due).expect("local time");
+    let schedule = serde_json::json!({ "kind": "daily", "time": format!("{:02}:{:02}", due.hour(), due.minute()) });
+    let input = BotRoutineDirectCreateInput {
+        name: "Morning brief".to_owned(),
+        prompt: "Brief me.".to_owned(),
+        schedule: aiden_schedule::bot_routine::parse_bot_routine_schedule(&schedule).expect("a schedule"),
+    };
+    let routine = host.routines().create_direct(&bot, input).expect("the person's routine");
+    let holding = |app: &AppHarness| app.state().keep_awake.status().counts.values().any(|count| *count > 0);
+    let set = |app: &mut AppHarness, key: &str, value: bool| {
+        let mut patch = Object::new();
+        patch.insert(key, Value::Bool(value));
+        app.h.update(|state, _| {
+            state.services.stores.patch_settings(patch).expect("settings saved");
+            state.sync();
+        });
+        app.pump();
+    };
+    set(&mut app, "chatCheckBacks", true);
+    assert!(!holding(&app), "off by default");
+
+    set(&mut app, "keepAwakeForBotRoutines", true);
+    app.wait_until("the opted-in routine holds", |app| holds(app) == 1 && holding(app));
+    set(&mut app, "scheduledTasksEnabled", false);
+    app.wait_until("no scheduler, no reason", |app| !holding(app));
+    set(&mut app, "scheduledTasksEnabled", true);
+    app.wait_until("the routine holds again", holding);
+
+    // Pausing writes only the store; nothing tells the window.
+    host.routines().pause(&bot, &routine.id).expect("the routine is paused");
+    app.wait_until("the paused routine no longer holds", |app| !holding(app));
 }

@@ -17,9 +17,10 @@ use aiden_bots::file_tool_router::{
     bot_access_private_roots, desktop_bot_protected_roots, set_bot_file_tool_protected_roots,
     set_bot_file_tool_temporary_private_roots,
 };
-use aiden_bots::messages::shared::{BotMessageTurnKind, bot_message_turn_of, is_bot_message_request_id};
+use aiden_bots::messages::shared::is_bot_message_request_id;
 use aiden_bots::open_work::stop::{BotLinkedWorkEvidence, BotLinkedWorkInspection};
 use aiden_bots::pause_store::{BotPauseOrigin, BotPauseRecord, BotPauseStore, BotPauseStoreOptions};
+use aiden_bots::peers::authority::BotPeerInputOrigin;
 use aiden_bots::suggest_connection::{
     BotCallLogEntry, CONNECT_CARD_ENTRY_KIND, ConnectCardEntry, SuggestConnectionDeps, has_pending_connect_card,
     suggest_connection_tool,
@@ -31,12 +32,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use crate::bot_execution::{BOT_EXECUTION_INPUT_KEY, BotExecutionResumeStatus};
-use crate::bot_input_entry::{
-    BOT_MESSAGE_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, BotMessageInputMetadata,
-    IssuedBotRoutineInputOrigin, is_issued_bot_routine_input_origin,
-};
-use crate::bot_intro::BOT_INTRO_REQUEST_PREFIX;
+use crate::bot_execution::BotExecutionResumeStatus;
+use crate::bot_input_entry::{BotMessageInputMetadata, IssuedBotRoutineInputOrigin};
 use crate::bot_linked_work::{
     LinkedWorkEvidenceKind, inspect_linked_bot_work, parse_submission_id, read_linked_bot_work_evidence,
 };
@@ -58,8 +55,11 @@ use crate::harness_host::{
 };
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
+mod input_origin;
 mod stop;
 
+pub use input_origin::BotChatBridgeInput;
+use input_origin::{check_provenance, input_entry, is_quiet_request, verified_peer};
 pub use stop::{BotStopOutcome, BotStopTarget};
 
 /// Durable transcript entry kind for Bot lifecycle notices (`BOT_NOTICE_ENTRY_KIND`).
@@ -216,6 +216,10 @@ pub struct BotSendInput {
     pub routine_label: Option<String>,
     /// Host-issued Bot message facts; must match `request_id`.
     pub bot_message: Option<BotMessageInputMetadata>,
+    /// Host-issued proof of a paired Bot's delivery; must match the Bot and `request_id`.
+    pub peer_origin: Option<BotPeerInputOrigin>,
+    /// The desktop chat that sent this text; must match `request_id`.
+    pub chat_bridge: Option<BotChatBridgeInput>,
 }
 
 impl BotSendInput {
@@ -235,6 +239,8 @@ impl BotSendInput {
             routine_origin: None,
             routine_label: None,
             bot_message: None,
+            peer_origin: None,
+            chat_bridge: None,
         }
     }
 
@@ -746,13 +752,6 @@ fn unfinished(inspection: &HarnessInspection) -> Option<BotSessionState> {
     waiting.map(|id| BotSessionState::Interrupted { submission_id: id.clone() })
 }
 
-/// A message this process or an earlier one marked as not the person's own, from its durable id.
-fn is_quiet_request(request_id: &str) -> bool {
-    use aiden_bots::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX;
-    let quiet = ["peer:", "routine:", BOT_INTRO_REQUEST_PREFIX, BOT_CHAT_BRIDGE_REQUEST_PREFIX];
-    quiet.iter().any(|prefix| request_id.starts_with(prefix)) || is_bot_message_request_id(Some(request_id))
-}
-
 fn assistant_text(message: Option<&Value>) -> String {
     let parts = message.and_then(|message| message.get("content")).and_then(Value::as_array);
     let texts = parts.into_iter().flatten().filter(|part| part.get("type").and_then(Value::as_str) == Some("text"));
@@ -1134,76 +1133,6 @@ fn write_notice(conversation: &DurableConversation, notice: Value) -> Outcome<()
     Ok(())
 }
 
-/// Check every provenance claim of an input before the Bot is opened.
-fn check_provenance(bot_id: &str, input: &BotSendInput) -> Outcome<()> {
-    let refuse = |message: &str| Err(BotSessionFailure::with(BotSessionErrorReason::AccessChanged, message));
-    if let Some(origin) = &input.routine_origin
-        && (!is_issued_bot_routine_input_origin(origin)
-            || origin.origin.bot_id != bot_id
-            || input.request_id.as_deref() != Some(origin.origin.run_id.as_str())
-            || input.hidden)
-    {
-        return refuse("The routine input origin could not be verified.");
-    }
-    // These kinds are provenance the transcript is trusted for; only the typed fields may claim them.
-    if input.entry_kind.as_deref().is_some_and(|kind| kind != BOT_PERSON_INPUT_KIND) {
-        return refuse("The input origin could not be verified.");
-    }
-    let Some(message) = &input.bot_message else {
-        return if is_bot_message_request_id(input.request_id.as_deref()) {
-            refuse("Bot message provenance does not match the request.")
-        } else {
-            Ok(())
-        };
-    };
-    if input.routine_origin.is_some() {
-        return refuse("Bot messages cannot carry routine or peer provenance.");
-    }
-    if input.routine_label.is_some() || input.hidden {
-        return refuse("Bot messages cannot be labelled or hidden.");
-    }
-    let matches = match bot_message_turn_of(input.request_id.as_deref()) {
-        BotMessageTurnKind::Message { from_bot_id, delivery_id, .. } => {
-            message.kind == "request" && delivery_id == message.delivery_id && from_bot_id == message.bot_id
-        }
-        BotMessageTurnKind::Reply { delivery_id } => message.kind == "reply" && delivery_id == message.delivery_id,
-        _ => false,
-    };
-    if matches { Ok(()) } else { refuse("Bot message provenance does not match the request.") }
-}
-
-/// The transcript entry an input is placed as. A plain message keeps the runtime's own kind.
-fn input_entry(input: &BotSendInput, execution_claim_id: Option<&str>) -> Outcome<(&'static str, Value)> {
-    let has_execution = execution_claim_id.is_some();
-    let mut data = match &input.bot_message {
-        Some(message) => serde_json::to_value(message).map_err(BotSessionFailure::plain)?,
-        None => input.entry_data.clone().unwrap_or_else(|| json!({})),
-    };
-    let kind = if input.bot_message.is_some() {
-        BOT_MESSAGE_INPUT_KIND
-    } else if input.routine_origin.is_some() || input.routine_label.is_some() {
-        BOT_ROUTINE_INPUT_KIND
-    } else if input.entry_kind.as_deref() == Some(BOT_PERSON_INPUT_KIND) || input.entry_data.is_some() || has_execution
-    {
-        BOT_PERSON_INPUT_KIND
-    } else {
-        // A plain person message keeps the runtime's own `pi.user` entry kind.
-        crate::durable_harness::USER_ENTRY_KIND
-    };
-    if let Some(data) = data.as_object_mut() {
-        if let Some(claim_id) = execution_claim_id {
-            data.insert(BOT_EXECUTION_INPUT_KEY.to_owned(), json!(claim_id));
-        }
-        if let Some(origin) = &input.routine_origin {
-            let origin = serde_json::to_value(&origin.origin).map_err(BotSessionFailure::plain)?;
-            data.insert("routineOrigin".to_owned(), origin);
-        } else if !has_execution && let Some(request_id) = &input.request_id {
-            data.entry("requestId").or_insert_with(|| json!(request_id));
-        }
-    }
-    Ok((kind, data))
-}
-
 impl BotSessionService {
     /// Fence the app's own files from every Bot file tool. Runs at creation and before every turn.
     pub fn ensure_protected_roots(&self) {
@@ -1368,6 +1297,8 @@ impl BotSessionService {
         use BotSessionErrorReason as Reason;
         let inner = &self.inner;
         check_provenance(bot_id, &input)?;
+        let peer = verified_peer(bot_id, &input, inner.hooks.execution.is_some())?;
+        let releases_claim = input.routine_origin.is_none() && peer.is_none();
         let _lane = inner.lane(bot_id).await;
         let conversation = inner.open(bot_id).await?;
         let mut input = input;
@@ -1384,8 +1315,9 @@ impl BotSessionService {
             // Before any refusal, so a redelivered request still reports its submission.
             return Ok(BotSendResult { submission_id: existing.id.to_string(), deduped: true });
         }
-        let assert_current = || match &input.bot_message {
-            Some(message) if i64::try_from(message.deadline).is_ok_and(|deadline| deadline <= (inner.now)()) => {
+        let assert_current = || match (&input.bot_message, &peer) {
+            (_, Some(peer)) => (peer.assert_current)().map_err(BotSessionFailure::plain),
+            (Some(message), _) if i64::try_from(message.deadline).is_ok_and(|deadline| deadline <= (inner.now)()) => {
                 Err(BotSessionFailure::with(Reason::Unavailable, "This Bot message expired."))
             }
             _ => Ok(()),
@@ -1401,6 +1333,7 @@ impl BotSessionService {
         let resolve_default = inner.hooks.execution.is_none();
         let before = inner.current_state(bot_id, resolve_default).await?;
         let unattended = input.if_not_interrupted
+            || peer.is_some()
             || input.routine_origin.is_some()
             || bot_turn_of_request(input.request_id.as_deref()).routine;
         if unattended && matches!(before, BotSessionState::Interrupted { .. }) {
@@ -1414,14 +1347,14 @@ impl BotSessionService {
             let admitted = match execution.admit(bot_id, &input, &conversation).await {
                 Ok(admitted) => admitted,
                 Err(error) => {
-                    if input.routine_origin.is_none() {
+                    if releases_claim {
                         let _ = execution.release_unsubmitted(bot_id, input.request_id.as_deref()).await;
                     }
                     return Err(error);
                 }
             };
             if let Err(error) = inner.prepare_run_with_model(bot_id, &conversation, admitted.model.clone()).await {
-                if input.routine_origin.is_none() {
+                if releases_claim {
                     let _ = execution.release_unsubmitted(bot_id, input.request_id.as_deref()).await;
                 }
                 return Err(error);
@@ -1435,7 +1368,7 @@ impl BotSessionService {
             && let Err(error) = inner.dismiss_interrupted_with_execution(bot_id, &conversation, submission_id).await
         {
             if execution_claim_id.is_some()
-                && input.routine_origin.is_none()
+                && releases_claim
                 && let Some(execution) = &inner.hooks.execution
             {
                 let _ = execution.release_unsubmitted(bot_id, input.request_id.as_deref()).await;
@@ -1465,7 +1398,7 @@ impl BotSessionService {
                 .map_err(BotSessionFailure::plain)?;
         }
 
-        let (kind, data) = input_entry(&input, execution_claim_id.as_deref())?;
+        let (kind, data) = input_entry(&input, peer.as_ref(), execution_claim_id.as_deref())?;
         let mut submit = SubmitInput::input(String::new()).with_entry(kind, Some(data));
         submit.content = input.content();
         submit.request_id.clone_from(&input.request_id);
@@ -1480,7 +1413,7 @@ impl BotSessionService {
             Ok(handle) => handle,
             Err(error) => {
                 if execution_claim_id.is_some()
-                    && input.routine_origin.is_none()
+                    && releases_claim
                     && let Some(execution) = &inner.hooks.execution
                 {
                     let _ = execution.release_unsubmitted(bot_id, input.request_id.as_deref()).await;
@@ -1505,6 +1438,7 @@ impl BotSessionService {
             input.when_busy.as_deref() == Some("steer") && matches!(before, BotSessionState::Running { .. });
         let persons_own = !input.hidden
             && !joins_running_turn
+            && peer.is_none()
             && input.routine_label.is_none()
             && !input.request_id.as_deref().is_some_and(|id| id.starts_with("tg:") || inner.is_quiet(bot_id, id));
         if let (true, Some(on_person_message)) = (persons_own, &inner.hooks.on_person_message) {

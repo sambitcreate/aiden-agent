@@ -23,14 +23,14 @@ use crate::support::{Sandbox, parse_cli_json, remote_https_request, rustls_pemfi
 
 const FAKE_REPLY: &str = "Hello from real aiden-server binary!";
 
-struct FakeOpenAiServer {
-    port: u16,
-    requests: Arc<Mutex<Vec<String>>>,
+pub struct FakeOpenAiServer {
+    pub port: u16,
+    pub requests: Arc<Mutex<Vec<String>>>,
     cancel: CancellationToken,
 }
 
 impl FakeOpenAiServer {
-    async fn start(reply_text: &'static str) -> Self {
+    pub async fn start(reply_text: &'static str) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind fake OpenAI provider");
         let port = listener.local_addr().unwrap().port();
         let cancel = CancellationToken::new();

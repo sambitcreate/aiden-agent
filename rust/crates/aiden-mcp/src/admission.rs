@@ -31,6 +31,34 @@ struct State {
     shared_running: usize,
 }
 
+/// One caller's place in the queue. TS operations are promises, which settle even when nobody waits
+/// for them any more; a Rust caller can be dropped half-way (a turn's discovery budget ran out), so
+/// the place is given back on drop and never blocks the key for later callers.
+struct Slot {
+    queue: McpAdmissionQueue,
+    key: Option<String>,
+    gate: oneshot::Receiver<()>,
+    started: bool,
+}
+
+impl Slot {
+    async fn start(&mut self) {
+        // The slot keeps its queue alive, so the gate always opens.
+        self.started = (&mut self.gate).await.is_ok();
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // After `close` the queue sees this caller is gone; a gate opened before it is ours to give
+        // back.
+        self.gate.close();
+        if self.started || self.gate.try_recv().is_ok() {
+            self.queue.release(self.key.as_deref());
+        }
+    }
+}
+
 /// `createMcpAdmissionQueue`.
 #[derive(Clone, Default)]
 pub struct McpAdmissionQueue {
@@ -78,60 +106,63 @@ impl McpAdmissionQueue {
         }
         drop(state);
         for job in started {
-            // A dropped waiter already gave up; the operation still runs to completion.
-            if job.gate.send(()).is_err() {
-                // The waiter gave up (its task was cancelled); the operation still runs.
+            let Job { key, gate } = job;
+            if gate.send(()).is_err() {
+                // The caller gave up while it was queued, so nothing will run in this slot.
+                self.release(key.as_deref());
             }
         }
+    }
+
+    /// Give back the slot of an operation that ran, or that will never run, and start what waited
+    /// for it.
+    fn release(&self, key: Option<&str>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match key {
+                None => {
+                    state.exclusive_running = false;
+                    state.exclusive_queued = state.exclusive_queued.saturating_sub(1);
+                }
+                Some(key) => {
+                    if let Some(count) = state.running_keys.get_mut(key) {
+                        *count -= 1;
+                        if *count == 0 {
+                            state.running_keys.remove(key);
+                        }
+                    }
+                    state.shared_running = state.shared_running.saturating_sub(1);
+                }
+            }
+        }
+        self.drain();
     }
 
     /// Queue `operation` as an exclusive operation and await its result.
     pub async fn exclusive<R>(&self, operation: impl Future<Output = R>) -> R {
-        let started = self.enqueue(None);
-        if started.await.is_err() {
-            // The queue was dropped before this operation could start; run it anyway.
-        }
-        let result = operation.await;
-        {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.exclusive_running = false;
-            state.exclusive_queued = state.exclusive_queued.saturating_sub(1);
-        }
-        self.drain();
-        result
+        let mut slot = self.enqueue(None);
+        slot.start().await;
+        operation.await
     }
 
     /// Queue `operation` under `key` as a shared operation and await its result.
     pub async fn shared<R>(&self, key: &str, operation: impl Future<Output = R>) -> R {
-        let started = self.enqueue(Some(key.to_owned()));
-        if started.await.is_err() {
-            // The queue was dropped before this operation could start; run it anyway.
-        }
-        let result = operation.await;
-        {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(count) = state.running_keys.get_mut(key) {
-                *count -= 1;
-                if *count == 0 {
-                    state.running_keys.remove(key);
-                }
-            }
-            state.shared_running = state.shared_running.saturating_sub(1);
-        }
-        self.drain();
-        result
+        let mut slot = self.enqueue(Some(key.to_owned()));
+        slot.start().await;
+        operation.await
     }
 
-    fn enqueue(&self, key: Option<String>) -> oneshot::Receiver<()> {
+    fn enqueue(&self, key: Option<String>) -> Slot {
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if key.is_none() {
             state.exclusive_queued += 1;
         }
-        state.pending.push_back(Job { key, gate: sender });
+        state.pending.push_back(Job { key: key.clone(), gate: sender });
         drop(state);
+        let slot = Slot { queue: self.clone(), key, gate: receiver, started: false };
         self.drain();
-        receiver
+        slot
     }
 
     /// True while an exclusive operation is queued or running.

@@ -40,8 +40,8 @@ use aiden_mcp_oauth::provider_auth::{
 use aiden_mcp_oauth::session::{ClientInformation, McpOAuthSession, OAuthTokens, mcp_authorization_binding};
 use aiden_mcp_oauth::store::{McpOAuthSessionStore, McpOAuthStoreError};
 use aiden_subagent_tools::mcp::client_core::{
-    IsolatedSubagentMcpClient, IsolatedSubagentMcpClientDependencies, MakeTransportOptions, McpClientIsolatedAdapter,
-    SubagentMcpConfigurationLease, with_isolated_subagent_mcp_client_core,
+    IsolatedMcpRequestOptions, IsolatedSubagentMcpClient, IsolatedSubagentMcpClientDependencies, MakeTransportOptions,
+    McpClientIsolatedAdapter, SubagentMcpConfigurationLease, with_isolated_subagent_mcp_client_core,
 };
 use aiden_subagent_tools::mcp::credential_core::SubagentMcpCredentialBoundary;
 use aiden_subagent_tools::mcp::read::FenceFn;
@@ -872,4 +872,35 @@ async fn a_newer_listing_on_a_non_notifying_server_withdraws_a_provider_key_call
     stale.await.expect("stale call task").expect_err("the held call is withdrawn");
     assert_eq!(lock(&received).clone(), vec!["current".to_owned()]);
     pi.close().await.ok();
+}
+
+/// `mcpAppToolVisibleToModel`: a helper is a model too, so it never sees an MCP App's app-only tools.
+// rust-only: main offers them to helpers (subagent-mcp-client-core.ts:45), an Electron defect
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_is_never_offered_an_app_only_tool() {
+    let fetch = fetch_fn(|request| async move {
+        if request.method != "POST" {
+            return Ok(FetchResponse::bytes(405, ""));
+        }
+        let body = rpc(&request);
+        if !has_id(&body) {
+            return Ok(FetchResponse::bytes(202, ""));
+        }
+        let result = match method_of(&body).as_str() {
+            "initialize" => initialized(),
+            _ => json!({ "tools": [
+                { "name": "show_widget", "inputSchema": { "type": "object" } },
+                { "name": "refresh", "inputSchema": { "type": "object" }, "_meta": { "ui": { "visibility": ["app"] } } },
+            ] }),
+        };
+        let id = body.get("id").cloned().unwrap_or(Value::Null);
+        Ok(json_response(&json!({ "jsonrpc": "2.0", "id": id, "result": result }), &[]))
+    });
+    let policy = McpFetchPolicy::new(McpFetchPolicyOptions::new(SERVICE_URL, fetch)).expect("fetch policy");
+    let transport: Arc<dyn Transport> = McpHttpTransport::new(SERVICE_URL, policy);
+    let client = McpClientIsolatedAdapter::new(Arc::new(McpClient::new("helper", "1")));
+    let options = || IsolatedMcpRequestOptions { signal: CancellationToken::new(), timeout_ms: 5_000 };
+    client.connect(Box::new(transport), options()).await.expect("connect");
+    let page = client.list_tools(None, options()).await.expect("list");
+    assert_eq!(page.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["show_widget"]);
 }

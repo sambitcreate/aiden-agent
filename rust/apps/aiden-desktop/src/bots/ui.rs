@@ -321,6 +321,9 @@ pub struct ActiveRemoteBot {
     pub edits: BotChatPaneEdits,
     pub(super) last_host_connected: bool,
     pub(super) last_host_generation: Option<u64>,
+    /// Why the computer could not be reached when the stream was last woken: waking it again for
+    /// the same reason would send that reason, wake this window and ask again, without end.
+    pub(super) last_unavailable_reason: Option<String>,
 }
 
 /// Background peer responses and stream frames queued for the open remote Bot chat.
@@ -5377,6 +5380,7 @@ pub(super) fn open_remote_bot(app: &mut App, host_id: &str, bot_id: &str) {
         edits,
         last_host_connected: connected,
         last_host_generation: host_generation,
+        last_unavailable_reason: None,
     });
     run_remote_bot_effects(app, generation, effects);
 }
@@ -5427,9 +5431,11 @@ pub(super) fn sync_remote_bot_route(app: &mut App) {
         let was_sharing = !active.state.host_unpaired && active.state.shares_sessions();
         let was_connected = active.last_host_connected;
         let prev_generation = active.last_host_generation;
+        let reason_changed = active.last_unavailable_reason != unavailable_reason;
         apply_remote_bot_metadata(app, &mut active.state);
         active.last_host_connected = connected;
         active.last_host_generation = host_generation;
+        active.last_unavailable_reason.clone_from(&unavailable_reason);
         if active.state.host_unpaired {
             drop_host = true;
             cancel_token = true;
@@ -5451,10 +5457,7 @@ pub(super) fn sync_remote_bot_route(app: &mut App) {
                     }
                 }
             } else if !connected
-                && (host_generation != prev_generation
-                    || unavailable_reason
-                        .as_deref()
-                        .is_some_and(|r| active.state.follower.failed.as_deref() != Some(r)))
+                && (host_generation != prev_generation || (reason_changed && unavailable_reason.is_some()))
             {
                 wake_host = true;
             }
@@ -6314,6 +6317,8 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
 
 #[cfg(test)]
 mod tests {
+    mod remote_bot_offline;
+
     use std::sync::Arc;
 
     use super::*;
@@ -7517,15 +7522,6 @@ mod tests {
                 .any(|e| matches!(e, RemoteBotChatEffect::Subscribe { host_id, bot_id } if host_id == "host-studio" && bot_id == "bot-remote-1")),
             "Subscribe effect dispatched on open"
         );
-        assert!(
-            h.state()
-                .bots_ui
-                .remote_bot_transport
-                .recorded_effects
-                .iter()
-                .any(|e| matches!(e, RemoteBotChatEffect::ReadSession { host_id, bot_id, .. } if host_id == "host-studio" && bot_id == "bot-remote-1")),
-            "ReadSession effect dispatched on open"
-        );
 
         // Land the subscribed stream and initial session snapshot with approval, handoff, and question.
         h.update(|s, tx| {
@@ -7568,6 +7564,17 @@ mod tests {
             assert!(poll_remote_bot(s, tx));
         });
         h.settle();
+        // Main reads a session once its stream joins an open connection, not before
+        // (`renderer/lib/hosts/remote-bot-session-follower.ts:277`, #1160).
+        assert!(
+            h.state()
+                .bots_ui
+                .remote_bot_transport
+                .recorded_effects
+                .iter()
+                .any(|e| matches!(e, RemoteBotChatEffect::ReadSession { host_id, bot_id, .. } if host_id == "host-studio" && bot_id == "bot-remote-1")),
+            "ReadSession effect dispatched once the stream has joined"
+        );
 
         assert!(h.by_key("rb-header").is_some(), "header rendered");
         assert!(h.by_key("remote-bot-transcript").is_some(), "transcript rendered");
@@ -7684,128 +7691,6 @@ mod tests {
         ));
         assert_eq!(h.state().route().path(), BOTS_PATH);
         assert!(h.state().bots_ui.remote_bot.is_none(), "remote Bot state unmounted after leaving route");
-    }
-
-    #[test]
-    fn remote_bot_chat_handles_offline_retry_reconnect_and_unpaired_honestly() {
-        use aiden_feature_bots::bot_sidebar::PeerStatusKind;
-
-        let (_dir, mut app) = test_app();
-        let (host, status, feed) =
-            paired_studio_host("host-laptop", "Laptop", PeerStatusKind::Backoff, "bot-offline-1", "Planner");
-        app.bots_ui.sidebar.bots_data = Some(Vec::new());
-        app.bots_ui.sidebar.remote_hosts = vec![host];
-        app.bots_ui.sidebar.remote_statuses = vec![status];
-        app.bots_ui.sidebar.remote_feeds.insert("host-laptop".to_owned(), feed);
-
-        let runtime = super::super::locked(&app.services.bots.tokio_handle).clone().expect("test runtime");
-        app.peers.attach_runtime(runtime);
-
-        let mut h = Harness::mount(
-            app,
-            |s, cx| {
-                let path = s.route().path();
-                route_view(s, cx, &path)
-            },
-            (1280.0, 900.0),
-            true,
-        );
-        h.update(|s, _| {
-            s.navigate(Route::NotFound { pathname: "/host/host-laptop/bots/bot-offline-1/chat".to_owned() });
-            s.sync();
-        });
-
-        // The real PeerHostManager::call fails honestly for the offline/unreachable host.
-        wait_until(&mut h, "offline failure notice renders", |h| h.by_key("rb-open-failed").is_some());
-        assert!(h.by_key("rb-try-again").is_some(), "Try again retry button is shown");
-        assert_eq!(
-            h.state().bots_ui.remote_bot.as_ref().and_then(|active| active.state.follower.failed.as_deref()),
-            Some("Laptop is offline.")
-        );
-
-        // Clicking Try again dispatches a new ReadSession attempt.
-        let reads_before = h
-            .state()
-            .bots_ui
-            .remote_bot_transport
-            .recorded_effects
-            .iter()
-            .filter(|e| matches!(e, RemoteBotChatEffect::ReadSession { .. }))
-            .count();
-        assert!(h.click("rb-try-again"), "Try again button clicks");
-        h.settle();
-        let reads_after = h
-            .state()
-            .bots_ui
-            .remote_bot_transport
-            .recorded_effects
-            .iter()
-            .filter(|e| matches!(e, RemoteBotChatEffect::ReadSession { .. }))
-            .count();
-        assert!(reads_after > reads_before, "Try again dispatches a fresh ReadSession");
-
-        // When Laptop reconnects and sends a snapshot, the chat recovers cleanly.
-        h.update(|s, tx| {
-            s.bots_ui.sidebar.remote_statuses[0].kind = PeerStatusKind::Connected;
-            let snapshot = sample_remote_session_wire("bot-offline-1", "idle");
-            let event = RemoteBotSessionEvent {
-                bot_id: "bot-offline-1".to_owned(),
-                epoch: "epoch-1".to_owned(),
-                seq: 1,
-                kind: aiden_feature_bots_pages::remote_bot_session::RemoteBotEventKind::Snapshot(Box::new(snapshot)),
-            };
-            let inbox = &s.bots_ui.remote_bot_transport.inbox;
-            remote_bot_lock(inbox).push(RemoteBotIncoming::StreamState {
-                host_id: "host-laptop".to_owned(),
-                bot_id: "bot-offline-1".to_owned(),
-                stream: RemoteBotStream::Streaming,
-            });
-            remote_bot_lock(inbox).push(RemoteBotIncoming::StreamEvent {
-                host_id: "host-laptop".to_owned(),
-                bot_id: "bot-offline-1".to_owned(),
-                event,
-            });
-            poll_remote_bot(s, tx);
-        });
-        h.settle();
-        assert!(h.by_key("rb-open-failed").is_none(), "offline error clears once snapshot lands");
-        assert!(h.by_key("remote-bot-transcript").is_some(), "live transcript renders");
-
-        // Stream dropping into Waiting shows the reconnecting banner without losing transcript.
-        h.update(|s, tx| {
-            remote_bot_lock(&s.bots_ui.remote_bot_transport.inbox).push(RemoteBotIncoming::StreamState {
-                host_id: "host-laptop".to_owned(),
-                bot_id: "bot-offline-1".to_owned(),
-                stream: RemoteBotStream::Waiting,
-            });
-            poll_remote_bot(s, tx);
-        });
-        h.settle();
-        assert!(h.by_key("rb-reconnecting").is_some(), "Reconnecting status line renders while stream waits");
-
-        // What the chat has to say shows as the app's own notice, never as text left in the chat.
-        h.update(|s, tx| {
-            s.bots_ui.sidebar.remote_hosts[0].capabilities.push("bot:activity".to_owned());
-            let generation = s.bots_ui.remote_bot.as_ref().expect("active").generation;
-            remote_bot_lock(&s.bots_ui.remote_bot_transport.inbox).push(RemoteBotIncoming::WithdrawResult {
-                generation,
-                submission_id: "sub-1".to_owned(),
-                result: Ok("started".to_owned()),
-            });
-            poll_remote_bot(s, tx);
-        });
-        h.settle();
-        let notices = h.state().live_toasts();
-        assert!(notices.iter().any(|title| title == "That message already started, so it stays."), "{notices:?}");
-        assert!(h.by_key("rb-toasts").is_none(), "nothing piles up under the composer");
-
-        // Unpairing the host switches cleanly to the unpaired empty state.
-        h.update(|s, tx| {
-            s.bots_ui.sidebar.remote_hosts.clear();
-            poll_remote_bot(s, tx);
-        });
-        h.settle();
-        assert!(h.by_key("rb-unpaired").is_some(), "unpaired host shows honest unpaired screen");
     }
 
     #[test]

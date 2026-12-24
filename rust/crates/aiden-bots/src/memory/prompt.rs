@@ -11,6 +11,7 @@ use regex::Regex;
 use crate::system_prompt::escape_prompt_text;
 
 use super::files::{format_count, memory_limit, prefix_within, serialize_entries, used_chars};
+use super::reach_out_claims::bot_memory_claims_no_reach_out;
 use super::routing::{BOT_MEMORY_NOTES_ROUTE, BOT_MEMORY_USER_ROUTE};
 use super::store::LoadedBotMemory;
 use super::types::{BOT_MEMORY_ENTRY_DELIMITER, BotMemoryTarget};
@@ -38,19 +39,23 @@ fn usage_label(texts: &[String], target: BotMemoryTarget) -> String {
     format!("{percent}% — {}/{}", format_count(used), format_count(limit))
 }
 
-/// `renderBotMemorySection`.
-pub fn render_bot_memory_section(loaded: &LoadedBotMemory, memory_offered: bool) -> String {
+/// `renderBotMemorySection`. While the Bot can schedule, a saved note saying it can't is left out: it
+/// was written before the Bot had routines, and the Bot would keep trusting it.
+pub fn render_bot_memory_section(loaded: &LoadedBotMemory, memory_offered: bool, can_schedule: bool) -> String {
     let mut blocks: Vec<String> = Vec::new();
     if loaded.readable {
         for (target, tag) in TAGS {
-            let texts = &loaded.store(target).texts;
+            let mut texts = loaded.store(target).texts.clone();
+            if can_schedule {
+                texts.retain(|text| !bot_memory_claims_no_reach_out(text, target));
+            }
             if texts.is_empty() {
                 continue;
             }
-            let shown = prefix_within(texts, memory_limit(target));
+            let shown = prefix_within(&texts, memory_limit(target));
             blocks.push(format!(
                 "<{tag} usage=\"{}\">\n{}\n</{tag}>",
-                usage_label(texts, target),
+                usage_label(&texts, target),
                 escape_prompt_text(&serialize_entries(&shown))
             ));
         }

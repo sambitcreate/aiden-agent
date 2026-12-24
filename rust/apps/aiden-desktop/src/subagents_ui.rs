@@ -429,6 +429,8 @@ pub struct DesktopSubagentRuntime {
     /// TS `subagentRuntimeRegistry`: the app-wide live child registry (shared with
     /// `DesktopSubagentCore::runtime_registry`).
     runtime_registry: OnceLock<Arc<aiden_subagents::child_runtime::SubagentRuntimeRegistry>>,
+    /// The durable run store's writer, which saves a new run's row before its child launches.
+    run_writer: OnceLock<Arc<crate::subagents_core::DesktopSubagentCore>>,
     /// TS `subagentEscalationRegistryMain`: the app-wide pending helper questions (shared with
     /// `DesktopSubagentCore::escalations`).
     escalations: OnceLock<Arc<aiden_subagents::escalation_v2::SubagentEscalationRegistryV2>>,
@@ -467,6 +469,7 @@ impl DesktopSubagentRuntime {
             workflow_resume_handoffs: OnceLock::new(),
             live_children: Mutex::new(Vec::new()),
             runtime_registry: OnceLock::new(),
+            run_writer: OnceLock::new(),
             escalations: OnceLock::new(),
             model_policies: Arc::default(),
             notifications: Arc::new(
@@ -476,21 +479,19 @@ impl DesktopSubagentRuntime {
         }
     }
 
-    /// Shares the app-wide `SubagentRuntimeRegistry` (TS module singleton) with this runtime.
+    /// Shares the app-wide child registry, pending helper questions (TS module singletons) and
+    /// durable run writer with this runtime.
     #[must_use]
-    pub fn with_runtime_registry(self, registry: Arc<aiden_subagents::child_runtime::SubagentRuntimeRegistry>) -> Self {
-        drop(self.runtime_registry.set(registry));
+    pub fn with_core(self, core: &Arc<crate::subagents_core::DesktopSubagentCore>) -> Self {
+        drop(self.runtime_registry.set(Arc::clone(&core.runtime_registry)));
+        drop(self.escalations.set(Arc::clone(&core.escalations)));
+        drop(self.run_writer.set(Arc::clone(core)));
         self
     }
 
-    /// Shares the app-wide `SubagentEscalationRegistryV2` (TS `subagentEscalationRegistryMain`).
-    #[must_use]
-    pub fn with_escalation_registry(
-        self,
-        registry: Arc<aiden_subagents::escalation_v2::SubagentEscalationRegistryV2>,
-    ) -> Self {
-        drop(self.escalations.set(registry));
-        self
+    /// The app's durable run writer, once installed.
+    pub(crate) fn run_writer(&self) -> Option<&Arc<crate::subagents_core::DesktopSubagentCore>> {
+        self.run_writer.get()
     }
 
     /// The app-wide pending helper questions.

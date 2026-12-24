@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
 use aiden_chats::{
-    ChatSettlementMergeResult, ChatSettlementRejectionReason, ChatTurnSettlement, PendingSettlementResyncTarget,
-    TriageTimer, apply_chat_turn_settlement, chat_includes_settlement_target, chat_meta_for_renderer,
-    chat_turn_settlement_for_renderer, message_for_renderer,
+    ChatSettlementHead, ChatSettlementMerge, ChatSettlementRejection, ChatTurnSettlement, TriageTimer,
+    apply_chat_turn_settlement, chat_meta_for_renderer, chat_turn_settlement_for_renderer, message_for_renderer,
 };
 use aiden_json::{Object, Value, json};
 
@@ -122,7 +121,7 @@ fn visible_projection_builds_constant_size_settlement_without_private_pi_or_imag
 }
 
 #[test]
-fn apply_chat_turn_settlement_merges_o1_deltas_and_fails_closed_on_divergence() {
+fn apply_chat_turn_settlement_moves_the_head_and_refuses_a_chat_that_diverged() {
     let cached = obj(json!({
         "id": "c1",
         "title": "New Chat",
@@ -163,81 +162,62 @@ fn apply_chat_turn_settlement_merges_o1_deltas_and_fails_closed_on_divergence() 
         message_count: 2,
     };
 
-    // 1. Valid O(1) append merge.
-    let ChatSettlementMergeResult::Merged(merged) = apply_chat_turn_settlement(Some(&cached), &settlement) else {
-        panic!("expected merge")
-    };
-    assert_eq!(merged.get("title").and_then(Value::as_str), Some("Greeting"));
-    assert_eq!(merged.get("summaryRevision").and_then(Value::as_str), Some("rev_2"));
-    assert_eq!(merged.get("messages").and_then(Value::as_array).unwrap().len(), 2);
-
-    // 2. Idempotent replay against already-merged cache succeeds.
-    let ChatSettlementMergeResult::Merged(replayed) = apply_chat_turn_settlement(Some(&merged), &settlement) else {
-        panic!("expected idempotent replay to succeed")
-    };
-    assert_eq!(replayed.get("messages").and_then(Value::as_array).unwrap().len(), 2);
-
-    // 3. Fail-closed rejections.
-    assert_eq!(
-        apply_chat_turn_settlement(None, &settlement),
-        ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::MissingCache)
-    );
-
-    let mut wrong_id = settlement.clone();
-    wrong_id.chat_id = "other".to_owned();
-    assert_eq!(
-        apply_chat_turn_settlement(Some(&cached), &wrong_id),
-        ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::ChatIdMismatch)
-    );
-
-    let mut wrong_count = settlement.clone();
-    wrong_count.message_count = 5;
-    assert_eq!(
-        apply_chat_turn_settlement(Some(&cached), &wrong_count),
-        ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::CountMismatch)
-    );
-
-    let mut no_prev = settlement.clone();
-    no_prev.previous_summary_revision = None;
-    assert_eq!(
-        apply_chat_turn_settlement(Some(&cached), &no_prev),
-        ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::RevisionMismatch)
-    );
-
-    let mut same_rev = settlement.clone();
-    same_rev.summary_revision = Some("rev_1".to_owned());
-    assert_eq!(
-        apply_chat_turn_settlement(Some(&cached), &same_rev),
-        ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::RevisionMismatch)
-    );
-
-    let mut legacy_cached = cached.clone();
-    legacy_cached.remove("summaryRevision");
-    assert_eq!(
-        apply_chat_turn_settlement(Some(&legacy_cached), &settlement),
-        ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::RevisionMismatch)
-    );
-
-    // 4. Metadata-only settlement succeeds when revision transitions or matches idempotently.
-    let meta_only = ChatTurnSettlement {
+    let cached = ChatSettlementHead::of(&cached);
+    let settled = ChatSettlementHead {
         chat_id: "c1".to_owned(),
-        message: None,
-        meta: settlement.meta.clone(),
-        summary_revision: Some("rev_2".to_owned()),
-        previous_summary_revision: Some("rev_1".to_owned()),
-        message_count: 1,
-    };
-    assert!(matches!(apply_chat_turn_settlement(Some(&cached), &meta_only), ChatSettlementMergeResult::Merged(_)));
-
-    // 5. chat_includes_settlement_target checks messageId / summaryRevision / metadata-only count.
-    let target = PendingSettlementResyncTarget {
-        chat_id: "c1".to_owned(),
-        message_id: Some("a1".to_owned()),
         summary_revision: Some("rev_2".to_owned()),
         message_count: 2,
+        last_message_id: Some("a1".to_owned()),
     };
-    assert!(!chat_includes_settlement_target(Some(&cached), Some(&target)));
-    assert!(chat_includes_settlement_target(Some(&merged), Some(&target)));
+
+    // 1. The settled reply joins the end, and the head names it.
+    let mut head = cached.clone();
+    assert_eq!(apply_chat_turn_settlement(Some(&mut head), &settlement), Ok(ChatSettlementMerge::Append));
+    assert_eq!(head, settled);
+
+    // 2. The same settlement again changes nothing.
+    assert_eq!(apply_chat_turn_settlement(Some(&mut head), &settlement), Ok(ChatSettlementMerge::ReplaceLast));
+    assert_eq!(head, settled);
+
+    // 3. A turn that saved no message moves only the revision, once or again.
+    let meta_only = ChatTurnSettlement { message: None, message_count: 1, ..settlement.clone() };
+    let mut head = cached.clone();
+    for _ in 0..2 {
+        assert_eq!(apply_chat_turn_settlement(Some(&mut head), &meta_only), Ok(ChatSettlementMerge::MetaOnly));
+        assert_eq!(head, ChatSettlementHead { summary_revision: Some("rev_2".to_owned()), ..cached.clone() });
+    }
+
+    // 4. Anything else is refused, and the head stays as it was.
+    let some = |revision: &str| Some(revision.to_owned());
+    let refused = |head: &ChatSettlementHead, settlement: &ChatTurnSettlement| {
+        let mut after = head.clone();
+        let reason = apply_chat_turn_settlement(Some(&mut after), settlement).unwrap_err();
+        assert_eq!(&after, head, "a refused settlement moved the head");
+        reason
+    };
+    assert_eq!(apply_chat_turn_settlement(None, &settlement), Err(ChatSettlementRejection::MissingCache));
+    let other_chat = ChatTurnSettlement { chat_id: "other".to_owned(), ..settlement.clone() };
+    assert_eq!(refused(&cached, &other_chat), ChatSettlementRejection::ChatIdMismatch);
+    let revision_mismatches = [
+        (cached.clone(), ChatTurnSettlement { previous_summary_revision: None, ..settlement.clone() }),
+        (cached.clone(), ChatTurnSettlement { previous_summary_revision: some("rev_0"), ..settlement.clone() }),
+        (cached.clone(), ChatTurnSettlement { summary_revision: some("rev_1"), ..settlement.clone() }),
+        (cached.clone(), ChatTurnSettlement { summary_revision: None, ..settlement.clone() }),
+        (ChatSettlementHead { summary_revision: None, ..cached.clone() }, settlement.clone()),
+        (ChatSettlementHead { summary_revision: some("rev_3"), ..settled.clone() }, settlement.clone()),
+        (ChatSettlementHead { summary_revision: some("rev_0"), ..cached.clone() }, meta_only.clone()),
+    ];
+    for (head, settlement) in &revision_mismatches {
+        assert_eq!(refused(head, settlement), ChatSettlementRejection::RevisionMismatch, "{head:?} {settlement:?}");
+    }
+    let count_mismatches = [
+        (cached.clone(), ChatTurnSettlement { message_count: 5, ..settlement.clone() }),
+        (settled.clone(), ChatTurnSettlement { message_count: 3, ..settlement.clone() }),
+        (cached.clone(), ChatTurnSettlement { message_count: 2, ..meta_only.clone() }),
+    ];
+    for (head, settlement) in &count_mismatches {
+        assert_eq!(refused(head, settlement), ChatSettlementRejection::CountMismatch, "{head:?} {settlement:?}");
+    }
 }
 
 #[test]

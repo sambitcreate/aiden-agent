@@ -10,6 +10,7 @@ use aiden_bots::lessons::{
     BOT_LESSON_LEARNED_ENTRY_KIND, BOT_LESSON_PROPOSAL_ENTRY_KIND, BOT_LESSON_STATUS_ENTRY_KIND,
 };
 use aiden_bots::memory::types::BOT_MEMORY_REVIEW_ENTRY_KIND;
+use aiden_bots::open_work::provenance::words_to_retry;
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView};
 use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_ENTRY_KIND, BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND, BotRoutineProposalEntryData,
@@ -2627,14 +2628,10 @@ fn project_range(
         {
             let content = msg.get("content").unwrap_or(&Value::Null);
             let text = text_of_content(content);
-            let retry_text = if pending_hidden
-                || pending_routine.is_some()
-                || record.kind == BOT_MESSAGE_INPUT_KIND
-                || text.trim().is_empty()
-            {
+            let retry_text = if pending_hidden || pending_routine.is_some() || record.kind == BOT_MESSAGE_INPUT_KIND {
                 None
             } else {
-                Some(text.clone())
+                words_to_retry(record.data.as_ref(), &text)
             };
             let is_person = !pending_hidden
                 && pending_routine.is_none()

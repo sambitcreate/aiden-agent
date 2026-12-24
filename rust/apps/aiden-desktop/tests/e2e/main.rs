@@ -130,9 +130,13 @@ mod remote_schedules;
 mod remote_speech;
 mod remote_window_approval;
 mod remote_window_question;
+#[path = "scheduled/checks.rs"]
+mod scheduled_checks;
 mod scheduled_storage_mcp;
+#[path = "scheduled/trigger_book.rs"]
 mod scheduled_trigger_book;
 // NOTE H1-webhooks: a task's private loopback link runs it on POST /hooks/tasks/<token>.
+#[path = "scheduled/webhooks.rs"]
 mod scheduled_webhooks;
 mod search_and_read_ranges;
 mod session_end_on_delete;
@@ -339,7 +343,6 @@ mod subagent_custom_agent_background;
 mod subagent_custom_agent_tools;
 mod subagent_escalation;
 mod subagent_model_selection;
-mod subagent_mcp_tools;
 mod subagent_nested_delegation;
 mod subagent_outbound_approval;
 mod subagent_turn_audience;

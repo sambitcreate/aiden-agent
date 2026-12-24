@@ -2,11 +2,12 @@
 //! (`main/services/post-turn-settlement-queue.test.ts`, origin/main `#1165`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_chat_orchestration::{
-    PostTurnSettlementQueue, PostTurnSettlementQueueOptions, PostTurnSettlementTaskOptions, post_turn_retry_delay_ms,
+    PostTurnSettlementQueue, PostTurnSettlementQueueOptions, PostTurnSettlementTaskOptions, PostTurnSleepFn,
+    post_turn_retry_delay_ms,
 };
 use tokio::sync::Notify;
 
@@ -86,131 +87,186 @@ async fn serializes_tasks_per_chat_in_fifo_order_while_different_chats_run_concu
     assert!(a1_start < a1_end && a1_end < a2, "chat_a tasks must execute strictly FIFO: {events:?}");
 }
 
-#[tokio::test]
-async fn retries_with_backoff_reports_exhaustion_and_continues_subsequent_tasks() {
-    let retries = Arc::new(Mutex::new(Vec::<(usize, u64)>::new()));
-    let exhausted = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
-    let r_cb = Arc::clone(&retries);
-    let e_cb = Arc::clone(&exhausted);
+type Slept = Arc<Mutex<Vec<u64>>>;
 
-    let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions {
-        max_retries: 2,
-        base_delay_ms: 50,
-        max_delay_ms: 500,
-        sleep: Some(Arc::new(|_, _| Box::pin(async {}))),
-        on_retry: Some(Arc::new(move |info| {
-            r_cb.lock().unwrap().push((info.attempt, info.delay_ms));
-        })),
-        on_exhausted: Some(Arc::new(move |info| {
-            e_cb.lock().unwrap().push((info.label, info.attempts));
-        })),
+/// Main's fake sleep: notes how long and returns at once.
+fn noted_sleep() -> (Slept, PostTurnSleepFn) {
+    let slept = Slept::default();
+    let noted = Arc::clone(&slept);
+    let sleep: PostTurnSleepFn = Arc::new(move |ms, _| {
+        noted.lock().unwrap_or_else(PoisonError::into_inner).push(ms);
+        Box::pin(async {})
     });
+    (slept, sleep)
+}
 
-    let flaky_attempts = Arc::new(AtomicUsize::new(0));
-    let fa = Arc::clone(&flaky_attempts);
-    queue.enqueue_sync(
-        "c1",
-        "flaky",
-        move || {
-            if fa.fetch_add(1, Ordering::SeqCst) == 0 { Err("transient".to_owned()) } else { Ok(()) }
-        },
-        PostTurnSettlementTaskOptions::default(),
-    );
+/// Main's real sleep that counts how often a drain cut it short.
+fn abortable_sleep(started: Arc<Notify>) -> (Arc<AtomicUsize>, PostTurnSleepFn) {
+    let aborted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&aborted);
+    let sleep: PostTurnSleepFn = Arc::new(move |ms, wake| {
+        let (started, count) = (Arc::clone(&started), Arc::clone(&count));
+        Box::pin(async move {
+            started.notify_one();
+            tokio::select! {
+                biased;
+                () = wake.cancelled() => { count.fetch_add(1, Ordering::SeqCst); }
+                () = tokio::time::sleep(Duration::from_millis(ms)) => {}
+            }
+        })
+    });
+    (aborted, sleep)
+}
 
-    queue.enqueue_sync("c1", "always-fails", || Err("permanent".to_owned()), PostTurnSettlementTaskOptions::default());
-
-    let ran_after = Arc::new(AtomicUsize::new(0));
-    let ra = Arc::clone(&ran_after);
-    queue.enqueue_sync(
-        "c1",
-        "after-exhausted",
-        move || {
-            ra.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        },
-        PostTurnSettlementTaskOptions::default(),
-    );
-
-    assert!(queue.drain_chat("c1", Some(2_000)).await);
-    assert_eq!(flaky_attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(ran_after.load(Ordering::SeqCst), 1, "exhausted task must not stall later tasks");
-    assert_eq!(exhausted.lock().unwrap().clone(), vec![("always-fails".to_owned(), 3)]);
-    assert!(!retries.lock().unwrap().is_empty());
+/// A task that fails `failures` times, and how often it ran.
+fn flaky(failures: usize) -> (Arc<AtomicUsize>, impl Fn() -> Result<(), String> + Send + Sync + 'static) {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&attempts);
+    let task = move || {
+        let attempt = count.fetch_add(1, Ordering::SeqCst) + 1;
+        if attempt <= failures { Err(format!("fail-{attempt}")) } else { Ok(()) }
+    };
+    (attempts, task)
 }
 
 #[tokio::test]
-async fn drain_chat_expedites_backoff_and_cancel_chat_drops_queued_tasks() {
-    let started_sleep = Arc::new(Notify::new());
-    let ss = Arc::clone(&started_sleep);
+async fn retries_transient_failures_with_exponential_backoff() {
+    let (slept, sleep) = noted_sleep();
+    let retries = Arc::new(Mutex::new(Vec::<(usize, u64, String)>::new()));
+    let exhausted = Arc::new(AtomicUsize::new(0));
+    let (noted, gave_up) = (Arc::clone(&retries), Arc::clone(&exhausted));
     let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions {
-        max_retries: 3,
-        base_delay_ms: 60_000,
-        max_delay_ms: 60_000,
-        sleep: Some(Arc::new(move |ms, cancel| {
-            let ss = Arc::clone(&ss);
-            Box::pin(async move {
-                ss.notify_one();
-                tokio::select! {
-                    () = cancel.cancelled() => {}
-                    () = tokio::time::sleep(Duration::from_millis(ms)) => {}
-                }
-            })
+        sleep: Some(sleep),
+        on_retry: Some(Arc::new(move |info| {
+            noted.lock().unwrap().push((info.attempt, info.delay_ms, info.label));
+        })),
+        on_exhausted: Some(Arc::new(move |_| {
+            gave_up.fetch_add(1, Ordering::SeqCst);
         })),
         ..PostTurnSettlementQueueOptions::default()
     });
+    let (attempts, task) = flaky(3);
+    queue.enqueue_sync("c1", "flaky-commit", task, PostTurnSettlementTaskOptions::default());
+    assert!(queue.drain_chat("c1", None).await);
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    assert_eq!(*slept.lock().unwrap(), [100, 200, 400]);
+    let label = || "flaky-commit".to_owned();
+    assert_eq!(*retries.lock().unwrap(), [(1, 100, label()), (2, 200, label()), (3, 400, label())]);
+    assert_eq!(exhausted.load(Ordering::SeqCst), 0);
+}
 
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let a = Arc::clone(&attempts);
-    queue.enqueue_sync(
-        "c_drain",
-        "backoff-task",
-        move || {
-            if a.fetch_add(1, Ordering::SeqCst) == 0 { Err("retry me".to_owned()) } else { Ok(()) }
-        },
-        PostTurnSettlementTaskOptions::default(),
-    );
+#[tokio::test]
+async fn reports_exhaustion_after_five_retries_and_continues_with_the_next_task() {
+    let (slept, sleep) = noted_sleep();
+    let exhausted = Arc::new(Mutex::new(Vec::<(String, String, usize)>::new()));
+    let gave_up = Arc::clone(&exhausted);
+    let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions {
+        sleep: Some(sleep),
+        on_exhausted: Some(Arc::new(move |info| {
+            gave_up.lock().unwrap().push((info.chat_id, info.label, info.attempts));
+        })),
+        ..PostTurnSettlementQueueOptions::default()
+    });
+    let (_, fails) = flaky(usize::MAX);
+    let (after, next) = flaky(0);
+    queue.enqueue_sync("c1", "always-fails", fails, PostTurnSettlementTaskOptions::default());
+    queue.enqueue_sync("c1", "next-task", next, PostTurnSettlementTaskOptions::default());
+    assert!(queue.drain_chat("c1", None).await);
+    assert_eq!(*slept.lock().unwrap(), [100, 200, 400, 800, 1_600]);
+    assert_eq!(*exhausted.lock().unwrap(), [("c1".to_owned(), "always-fails".to_owned(), 6)]);
+    assert_eq!(after.load(Ordering::SeqCst), 1);
+    assert_eq!(queue.pending_count(Some("c1")), 0);
+}
 
-    tokio::time::timeout(Duration::from_secs(2), started_sleep.notified())
-        .await
-        .expect("task should enter retry sleep");
+#[tokio::test]
+async fn a_drain_cuts_a_pending_retry_sleep_short() {
+    let started = Arc::new(Notify::new());
+    let (aborted, sleep) = abortable_sleep(Arc::clone(&started));
+    let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions {
+        max_retries: 3,
+        base_delay_ms: 30_000,
+        max_delay_ms: 30_000,
+        sleep: Some(sleep),
+        ..PostTurnSettlementQueueOptions::default()
+    });
+    let (attempts, task) = flaky(1);
+    queue.enqueue_sync("c1", "delayed-retry", task, PostTurnSettlementTaskOptions::default());
+    tokio::time::timeout(Duration::from_secs(2), started.notified()).await.expect("the task waits to retry");
+    assert!(queue.drain_chat("c1", None).await);
+    assert_eq!((attempts.load(Ordering::SeqCst), aborted.load(Ordering::SeqCst)), (2, 1));
+}
 
-    // drain_chat cancels the 60s sleep immediately and resolves in milliseconds.
-    let drained = tokio::time::timeout(Duration::from_secs(1), queue.drain_chat("c_drain", Some(1_000)))
-        .await
-        .expect("drain_chat must expedite retry backoff");
-    assert!(drained);
-    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+#[tokio::test]
+async fn a_drain_sends_every_later_retry_at_once() {
+    let (aborted, sleep) = abortable_sleep(Arc::default());
+    let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions {
+        max_retries: 3,
+        base_delay_ms: 30_000,
+        max_delay_ms: 30_000,
+        sleep: Some(sleep),
+        ..PostTurnSettlementQueueOptions::default()
+    });
+    let (attempts, task) = flaky(3);
+    queue.enqueue_sync("c1", "flaky", task, PostTurnSettlementTaskOptions::default());
+    assert!(queue.drain_chat("c1", Some(1_000)).await);
+    assert_eq!((attempts.load(Ordering::SeqCst), aborted.load(Ordering::SeqCst)), (4, 3));
+}
 
-    // cancel_chat drops queued tasks so take-back / deletion does not run stale side effects.
-    let blocker = Arc::new(Notify::new());
-    let blk = Arc::clone(&blocker);
-    let skipped = Arc::new(AtomicUsize::new(0));
-    let sk = Arc::clone(&skipped);
+#[tokio::test]
+async fn a_drain_gives_up_on_a_hung_task_and_a_later_one_sees_it_finish() {
+    let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions::default());
+    let release = Arc::new(Notify::new());
+    let gate = Arc::clone(&release);
     queue.enqueue(
-        "c_cancel",
-        "in-flight",
+        "c1",
+        "hung-task",
         Arc::new(move || {
-            let blk = Arc::clone(&blk);
+            let gate = Arc::clone(&gate);
             Box::pin(async move {
-                blk.notified().await;
+                gate.notified().await;
                 Ok(())
             })
         }),
         PostTurnSettlementTaskOptions::default(),
     );
+    assert!(!queue.drain_chat("c1", Some(25)).await);
+    assert_eq!(queue.pending_count(Some("c1")), 1);
+    release.notify_one();
+    assert!(queue.drain_chat("c1", Some(1_000)).await);
+    assert_eq!(queue.pending_count(Some("c1")), 0);
+}
+
+/// Main's `while (queues.size > 0)`: work a draining task adds is part of the flush.
+#[tokio::test]
+async fn flush_all_also_drains_work_that_joins_while_it_waits() {
+    let queue = PostTurnSettlementQueue::new(PostTurnSettlementQueueOptions::default());
+    let (ran, late) = flaky(0);
+    let late = Arc::new(late);
+    let lane = Arc::clone(&queue);
     queue.enqueue_sync(
-        "c_cancel",
-        "should-drop",
+        "c1",
+        "first",
         move || {
-            sk.fetch_add(1, Ordering::SeqCst);
+            let late = Arc::clone(&late);
+            lane.enqueue(
+                "c2",
+                "late",
+                Arc::new(move || {
+                    let late = Arc::clone(&late);
+                    Box::pin(async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        late()
+                    })
+                }),
+                PostTurnSettlementTaskOptions::default(),
+            );
             Ok(())
         },
         PostTurnSettlementTaskOptions::default(),
     );
-    queue.cancel_chat("c_cancel");
-    blocker.notify_one();
     assert!(queue.flush_all(Some(2_000)).await);
-    assert_eq!(skipped.load(Ordering::SeqCst), 0, "cancelled queued tasks must not run");
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(queue.pending_count(None), 0);
 }
 
 #[tokio::test]

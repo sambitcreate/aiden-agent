@@ -157,21 +157,6 @@ fn app_handle(app: &App) -> Option<tokio::runtime::Handle> {
     app.scheduled.runtime_handle.clone().or_else(|| tokio::runtime::Handle::try_current().ok())
 }
 
-/// Runs `future` on the desktop runtime from sync code (UI thread included).
-fn block_on_app<T>(app: &App, future: impl std::future::Future<Output = T> + Send) -> T
-where
-    T: Send + 'static,
-{
-    if let Some(handle) = app_handle(app) {
-        return run_on_handle(&handle, future);
-    }
-    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => panic!("a local runtime for an explicit Bot routine action could not start: {error}"),
-    };
-    runtime.block_on(future)
-}
-
 // ---------------------------------------------------------------------------
 // Real MCP clients for the foreground Composio probe and connector watch hosts
 // ---------------------------------------------------------------------------
@@ -517,12 +502,13 @@ pub async fn run_composio_probe_async(deps: ComposioProbeDeps, calendar_read: bo
     }
 }
 
-/// Real settings probe entry point used by `SettingsHost::mcp_inspect_composio_watch`.
-pub fn run_composio_watch_probe(
+/// The Settings probe behind `SettingsHost::mcp_inspect_composio_watch`, to be run off the UI thread:
+/// it asks the person's own Composio server, which may take as long as it likes to answer.
+pub fn composio_watch_check(
     app: &App,
     configured: Option<McpServer>,
     calendar_read: bool,
-) -> Result<String, String> {
+) -> impl FnOnce() -> Result<McpWatchInspectResult, String> + Send + use<> {
     let clock = Arc::clone(&app.env.clock);
     let preferred_id = configured.as_ref().map(|server| server.id.clone());
     let mcp = Arc::clone(&app.services.mcp);
@@ -544,16 +530,19 @@ pub fn run_composio_watch_probe(
         now: Arc::new(move || clock.now_ms()),
         connect_override: None,
     };
-    block_on_app(app, run_composio_probe_async(deps, calendar_read))
-}
-
-/// The `McpWatchInspectResult` the Settings host returns.
-pub fn inspect_composio_watch_message(
-    app: &App,
-    configured: Option<McpServer>,
-    calendar_read: bool,
-) -> Result<McpWatchInspectResult, String> {
-    run_composio_watch_probe(app, configured, calendar_read).map(|message| McpWatchInspectResult { message })
+    let handle = app_handle(app);
+    move || {
+        let probe = run_composio_probe_async(deps, calendar_read);
+        let message = match handle {
+            Some(handle) => handle.block_on(probe),
+            None => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?
+                .block_on(probe),
+        };
+        message.map(|message| McpWatchInspectResult { message })
+    }
 }
 
 // ---------------------------------------------------------------------------

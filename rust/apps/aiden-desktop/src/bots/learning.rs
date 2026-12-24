@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use aiden_bot_runtime::bot_execution::BotExecutionToolDeclaration;
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bots::application_service::BotApplicationService;
 use aiden_bots::commitments::{
     BotCommitmentProposer, BotCommitmentStatus, BotCommitmentStore, CommitmentProposalError, CommitmentProposalInput,
     CommitmentProposalPort, NOTE_FOLLOW_UP_INSTRUCTIONS, NOTE_FOLLOW_UP_TOOL_NAME, execute_note_follow_up_tool,
@@ -27,6 +28,7 @@ use aiden_bots::memory::store::{BotMemoryApplyOptions, store_view};
 use aiden_bots::memory::tidy::{
     BOT_MEMORY_TIDY_MAX_TOKENS, BOT_MEMORY_TIDY_MIN_INTERVAL_MS, needs_memory_tidy, propose_memory_tidy,
 };
+use aiden_bots::memory::tool::BotMemoryToolOptions;
 use aiden_bots::memory::transcript::{
     CancelSignal, ContentPart, MemoryModel, MemoryTool, Message, MessageRole, ModelRequest, StopReason,
     ToolDeclaration, ToolOutput,
@@ -37,6 +39,7 @@ use aiden_bots::routine_proposals::{
     BotRoutineProposalRespondInput, BotRoutineProposalService, BotRoutineProposeResult, ProposalSuggestionBudgetPort,
 };
 use aiden_bots::routine_reflection::{ReflectionOutcome, RoutineReflection, RoutineReflectionDeps};
+use aiden_bots::runtime_authority::BotRuntimeAuthorityResolver;
 use aiden_bots::scheduled_routines::ScheduledTask;
 use aiden_schedule::tz::{system_timezone, to_local_datetime};
 use serde_json::{Value, json};
@@ -293,6 +296,27 @@ fn reflection_marks(file: &std::path::Path) -> HashMap<String, i64> {
         .collect()
 }
 
+/// `bot_memory` refuses a note saying the Bot can't schedule while it can (bot-session-main.ts:1299).
+pub(super) fn memory_tool_options(ctx: &DesktopBotToolContext, bot_id: &str) -> BotMemoryToolOptions {
+    let (app_service, authority, bot_id) = (ctx.app_service.clone(), Arc::clone(&ctx.authority), bot_id.to_owned());
+    BotMemoryToolOptions::new().with_can_schedule(Arc::new(move || {
+        bot_can_schedule(&app_service, &authority, &bot_id).map_err(BotMemoryError::Store)
+    }))
+}
+
+/// Whether the Bot's access lets it run routines now (`botCanSchedule`).
+pub(super) fn bot_can_schedule(
+    app_service: &BotApplicationService,
+    authority: &BotRuntimeAuthorityResolver,
+    bot_id: &str,
+) -> Result<bool, String> {
+    let chat_id = canonical_chat_id(app_service, bot_id)?;
+    let admitted = authority.admit(DESKTOP_AUDIENCE_ID, bot_id, &chat_id).map_err(|e| e.message)?;
+    let allowed = admitted.authority.other_capabilities.iter().any(|grant| grant.kind == "schedules");
+    admitted.release();
+    Ok(allowed)
+}
+
 impl BotLearning {
     pub fn new(
         ctx: &DesktopBotToolContext,
@@ -443,11 +467,7 @@ impl BotLearning {
 
     /// Whether the Bot's access lets it run routines now (`botCanSchedule`).
     pub fn can_schedule(&self, bot_id: &str) -> Result<bool, String> {
-        let chat_id = canonical_chat_id(&self.ctx.app_service, bot_id)?;
-        let admitted = self.ctx.authority.admit(DESKTOP_AUDIENCE_ID, bot_id, &chat_id).map_err(|e| e.message)?;
-        let allowed = admitted.authority.other_capabilities.iter().any(|grant| grant.kind == "schedules");
-        admitted.release();
-        Ok(allowed)
+        bot_can_schedule(&self.ctx.app_service, &self.ctx.authority, bot_id)
     }
 
     /// Count one memory review against the day's learning budget; `None` once it is spent.

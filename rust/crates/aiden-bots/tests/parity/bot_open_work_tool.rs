@@ -31,7 +31,13 @@ fn make_call_ctx() -> BotOpenWorkCallContext {
             request_id: "person-one".into(),
             entry: 2,
         }],
-        vec![BotToolCallEntry { id: 2, kind: "pi.user".into(), data: None, first_message_role: Some("user".into()) }],
+        vec![BotToolCallEntry {
+            id: 2,
+            kind: "pi.user".into(),
+            data: None,
+            first_message_role: Some("user".into()),
+            text: "Hi".into(),
+        }],
     )
 }
 

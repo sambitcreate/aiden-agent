@@ -404,10 +404,7 @@ impl CommandOutputRedactor {
                     }
                 } else {
                     let redacted_partial = self.process_outside_key_block(&raw_line, false);
-                    if self.in_private_key_block || self.in_putty_key_block {
-                        self.open_line_raw.clear();
-                        self.open_line_emitted.clear();
-                    } else if raw_line.len() > MAX_OPEN_LINE_BYTES {
+                    if self.in_private_key_block || self.in_putty_key_block || raw_line.len() > MAX_OPEN_LINE_BYTES {
                         self.open_line_raw.clear();
                         self.open_line_emitted.clear();
                     } else {
@@ -562,13 +559,7 @@ mod tests {
 
         let mut putty = CommandOutputRedactor::new();
         let mut putty_out = String::new();
-        for chunk in [
-            "PuTTY-User-Key-File-2: ssh-rsa\n",
-            "Private-Lines: 1\n",
-            "AAAAsecret\n",
-            "\n",
-            "done\n",
-        ] {
+        for chunk in ["PuTTY-User-Key-File-2: ssh-rsa\n", "Private-Lines: 1\n", "AAAAsecret\n", "\n", "done\n"] {
             let step = putty.push(chunk);
             apply_redaction(&mut putty_out, step);
         }
@@ -577,12 +568,10 @@ mod tests {
 
     #[test]
     fn streaming_redactor_masks_url_and_registered_runtime_secrets() {
-        let _guard = crate::redaction::register_secret_values(
-            "test-command-output",
-            &["my-runtime-live-secret-9999"],
-        );
+        crate::redaction::register_secret_values("test-command-output", ["my-runtime-live-secret-9999"]);
         let line = "curl https://alice:s3cr3t@example.com/api?token=tok123456 && echo my-runtime-live-secret-9999\n";
         let redacted = CommandOutputRedactor::redact_text(line);
+        crate::redaction::clear_secret_group("test-command-output");
         assert!(!redacted.contains("s3cr3t"), "{redacted}");
         assert!(!redacted.contains("tok123456"), "{redacted}");
         assert!(!redacted.contains("my-runtime-live-secret-9999"), "{redacted}");

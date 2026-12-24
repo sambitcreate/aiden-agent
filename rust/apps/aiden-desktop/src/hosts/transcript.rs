@@ -272,7 +272,7 @@ impl TranscriptActions for App {
         Some(crate::html_guests::artifact_preview(self, chat_id, media_id, theme))
     }
     fn remember_html_artifact_height(&mut self, chat_id: &str, media_id: &str, height: u32) {
-        let _ = self.services.extensions.generative_ui_artifacts().remember_height(chat_id, media_id, height);
+        drop(self.services.extensions.generative_ui_artifacts().remember_height(chat_id, media_id, height));
     }
     fn post_to_html_guest(&mut self, media_id: &str, message: serde_json::Value) {
         crate::html_guests::post(self, media_id, &message);

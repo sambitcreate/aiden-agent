@@ -850,7 +850,7 @@ impl DesktopSupervisorHooks {
             let sig = signal.clone();
             let read_tools = Arc::new(ChildMcpReadTools::new(Arc::clone(tools), read_scopes, signal.clone()));
             let outbound = outbound.clone();
-            execs.mcp_tool = Some(Arc::new(move |call_id, server_id, remote_name, args| {
+            execs.mcp_tool = Some(Arc::new(move |server_id, remote_name, call_id, args| {
                 let sig = sig.clone();
                 let read_tools = Arc::clone(&read_tools);
                 let mutation_broker = mutation_broker.clone();
@@ -1930,11 +1930,13 @@ fn new_supervisor(
     let (worktrees_publish, worktrees_live) = (Arc::clone(&worktrees), Arc::clone(&worktrees));
     let agent_names: RunAgentNames = Arc::new(Mutex::new(HashMap::new()));
     let (agents_publish, agents_live) = (Arc::clone(&agent_names), Arc::clone(&agent_names));
+    let row = (Arc::clone(&authorities), Arc::clone(&worktrees), Arc::clone(&agent_names));
+    let published_row = move |snap, rt: &DesktopSubagentRuntime| published_snapshot(snap, rt, &row.0, &row.1, &row.2);
     let projector = Arc::new(tokio::sync::Mutex::new(SubagentEventProjector::new(SubagentEventProjectorOptions {
         generation_id: scope.generation_id.clone(),
         chat_id: scope.chat_id.clone(),
         workspace_id: scope.workspace_id.clone(),
-        persist: None,
+        persist: Some(crate::subagents_core::new_run_persister(&runtime, published_row)),
         publish: Some(Arc::new(move |snaps| {
             for s in snaps {
                 rt_publish.emit_snapshot(

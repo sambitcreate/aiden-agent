@@ -1096,7 +1096,9 @@ impl<T: Clone + Send + Sync + 'static> McpToolInventoryCache<T> {
                                 entries.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
                             }
                         }
-                        task_entry.outcome.send(EntryOutcome::Done(result)).ok();
+                        // `send` keeps nothing while nobody is subscribed yet, and a fast read can finish
+                        // before its caller subscribes: the entry would stay pending for good.
+                        task_entry.outcome.send_replace(EntryOutcome::Done(result));
                     });
                     entry
                 }

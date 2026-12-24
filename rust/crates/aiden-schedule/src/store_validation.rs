@@ -2,15 +2,22 @@
 //! `ScheduledCodemodeBinding` (`main/services/schedule-store-core.ts` #1084/#1154).
 
 use std::collections::HashSet;
+use std::path::Path;
 
+use crate::bot_routine::validate_bot_routine_schedule;
 use crate::cron::next_scheduled_run;
-use crate::guard::{ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary};
-use crate::store::{SCRIPT_REVIEW_REQUIRED, scheduled_task_script_name};
+use crate::guard::{
+    ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary, assert_safe_scheduled_prompt,
+    validate_scheduled_mcp_server_ids,
+};
+use crate::store::{SCRIPT_REVIEW_REQUIRED, assert_bot_routine_shape, scheduled_task_script_name};
 use crate::trigger::{
     SCHEDULED_TASK_MAX_HORIZON_MS, ScheduledTaskCodemodePrecheck, ScheduledTaskTrigger, ScheduledTaskWatchSource,
+    parse_scheduled_task_precheck, parse_scheduled_task_trigger, validate_script_name,
 };
 use crate::types::{
-    ScheduledCodemodeBinding, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
+    ScheduledCodemodeBinding, ScheduledScriptBinding, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode,
+    ScheduledTaskPermission,
 };
 
 /// Assert a trigger is valid for the task's ownership, mode, and permission.
@@ -36,13 +43,71 @@ pub(crate) fn assert_trigger_shape(
     Ok(())
 }
 
-/// TS `normalizeStoredTask`: why a stored task cannot run as it is, if it can't (an invalid cron,
-/// a task outside its approved boundary, or a script nobody reviewed).
-pub(crate) fn check_stored_task(task: &ScheduledTask, now_ms: i64) -> Option<String> {
-    if scheduled_task_script_name(task).is_some() && task.script_binding.is_none() {
-        return Some(SCRIPT_REVIEW_REQUIRED.to_owned());
+/// A trigger as the strict parser reads it (main's `normalizeInput` and `normalizeStoredTask` parse
+/// every trigger, whoever sent it).
+pub(crate) fn strict_trigger(trigger: &ScheduledTaskTrigger) -> Result<ScheduledTaskTrigger, String> {
+    parse_scheduled_task_trigger(&serde_json::to_value(trigger).map_err(|error| error.to_string())?)
+}
+
+/// The task's script is the file somebody reviewed.
+pub(crate) fn assert_script_reviewed(binding: Option<&ScheduledScriptBinding>, script: &str) -> Result<(), String> {
+    let reviewed = binding.and_then(|binding| Path::new(&binding.selection).file_name()?.to_str());
+    if reviewed == Some(script) { Ok(()) } else { Err(SCRIPT_REVIEW_REQUIRED.to_owned()) }
+}
+
+/// TS `normalizeStoredTask`: why a stored task whose fields could all be read can't run as it is.
+pub(crate) fn check_stored_task(task: &ScheduledTask, now_ms: i64) -> Result<(), String> {
+    let trigger = task.trigger.as_ref();
+    if let Some(trigger) = trigger {
+        assert_trigger_shape(trigger, task.bot_id.as_deref(), task.mode, task.permission)?;
     }
-    let boundary = assert_assistant_schedule_execution_boundary(&ScheduledTaskExecutionBoundary {
+    if task.run_at.is_some() {
+        if trigger.is_some() {
+            return Err(TRIGGER_AND_RUN_AT.to_owned());
+        }
+        if task.bot_id.is_some() {
+            return Err(BOT_AND_RUN_AT.to_owned());
+        }
+    }
+    if task.expires_at.zip(task.run_at).is_some_and(|(expires_at, run_at)| expires_at < run_at) {
+        return Err(EXPIRY_BEFORE_RUN_AT.to_owned());
+    }
+    if is_sub_minute_codemode_watch(trigger) && task.expires_at.is_none() {
+        return Err(SUB_MINUTE_NEEDS_EXPIRY.to_owned());
+    }
+    if task.precheck.is_some() {
+        assert_precheck_shape(task.mode, trigger)?;
+    }
+    match (&task.bot_id, &task.routine_schedule) {
+        (Some(_), Some(schedule)) => assert_bot_routine_shape(task, &validate_bot_routine_schedule(schedule)?)?,
+        (Some(_), None) => return Err("Invalid routine schedule.".to_owned()),
+        (None, Some(_)) => return Err("Only Bot routines use a routine schedule.".to_owned()),
+        (None, None) => {}
+    }
+    let mcp = validate_scheduled_mcp_server_ids(task.mcp_server_ids.as_deref())?.is_some_and(|ids| !ids.is_empty());
+    if trigger.is_none() && task.run_at.is_none() {
+        next_scheduled_run(&task.cron, &task.timezone, now_ms)?;
+    }
+    if task.mode == ScheduledTaskMode::Llm {
+        let prompt = task.prompt.as_deref().filter(|prompt| !prompt.trim().is_empty());
+        assert_safe_scheduled_prompt(prompt.ok_or("LLM tasks require a prompt.")?)?;
+        if mcp && task.permission != ScheduledTaskPermission::Full {
+            return Err("MCP-enabled scheduled tasks require Full permission.".to_owned());
+        }
+    }
+    if let Some(script) = scheduled_task_script_name(task) {
+        assert_script_reviewed(task.script_binding.as_ref(), &validate_script_name(script)?)?;
+    }
+    if task.mode == ScheduledTaskMode::Script {
+        validate_script_name(task.script.as_deref().unwrap_or_default())?;
+        if task.permission != ScheduledTaskPermission::Full {
+            return Err("Script tasks require Full permission.".to_owned());
+        }
+        if mcp {
+            return Err("Only Ask Aiden tasks can use MCP servers.".to_owned());
+        }
+    }
+    assert_assistant_schedule_execution_boundary(&ScheduledTaskExecutionBoundary {
         execution_profile: task.execution_profile.as_deref(),
         mode: task.mode,
         permission: task.permission,
@@ -54,20 +119,35 @@ pub(crate) fn check_stored_task(task: &ScheduledTask, now_ms: i64) -> Option<Str
         model: task.model.as_deref(),
         provider_fingerprint: task.provider_fingerprint.as_deref(),
         web_search_enabled: task.web_search_enabled,
-    });
-    if let Err(problem) = boundary {
-        return Some(problem);
-    }
-    if task.trigger.is_none()
-        && task.run_at.is_none()
-        && next_scheduled_run(&task.cron, &task.timezone, now_ms).is_err()
-    {
-        return Some("Invalid cron schedule.".to_owned());
-    }
-    None
+    })
 }
 
+const TRIGGER_AND_RUN_AT: &str = "A scheduled task cannot have both a trigger and a one-shot run time.";
+const BOT_AND_RUN_AT: &str = "A Bot routine uses routineSchedule instead of a one-shot run time.";
+const EXPIRY_BEFORE_RUN_AT: &str = "Expiry time must be at or after the one-shot run time.";
+const SUB_MINUTE_NEEDS_EXPIRY: &str = "A sub-minute codemode watch requires an expiresAt deadline.";
 const SUB_MINUTE_WATCH_MAX_EXPIRY_MS: i64 = 24 * 60 * 60_000;
+
+fn is_sub_minute_codemode_watch(trigger: Option<&ScheduledTaskTrigger>) -> bool {
+    matches!(
+        trigger,
+        Some(ScheduledTaskTrigger::Watch {
+            source: ScheduledTaskWatchSource::Codemode { .. },
+            every_seconds: Some(0..60),
+            ..
+        })
+    )
+}
+
+fn assert_precheck_shape(mode: ScheduledTaskMode, trigger: Option<&ScheduledTaskTrigger>) -> Result<(), String> {
+    if mode != ScheduledTaskMode::Llm {
+        return Err("Only Ask Aiden tasks can use a codemode pre-check.".to_owned());
+    }
+    if trigger.is_some() {
+        return Err("A trigger task cannot use a codemode pre-check.".to_owned());
+    }
+    Ok(())
+}
 
 /// Extract the JS codemode source code carried by a trigger, if any.
 pub fn trigger_codemode_code(trigger: Option<&ScheduledTaskTrigger>) -> Option<&str> {
@@ -127,10 +207,10 @@ pub(crate) fn resolve_run_and_expiry(
         None => existing.and_then(|e| e.run_at),
     };
     if trigger.is_some() && run_at.is_some() {
-        return Err("A scheduled task cannot have both a trigger and a one-shot run time.".to_owned());
+        return Err(TRIGGER_AND_RUN_AT.to_owned());
     }
     if bot_id.is_some() && run_at.is_some() {
-        return Err("A Bot routine uses routineSchedule instead of a one-shot run time.".to_owned());
+        return Err(BOT_AND_RUN_AT.to_owned());
     }
 
     let expires_at = match input.expires_at {
@@ -164,19 +244,13 @@ pub(crate) fn resolve_run_and_expiry(
         if let Some(run_at) = run_at
             && expires_at < run_at
         {
-            return Err("Expiry time must be at or after the one-shot run time.".to_owned());
+            return Err(EXPIRY_BEFORE_RUN_AT.to_owned());
         }
     }
 
-    if let Some(ScheduledTaskTrigger::Watch {
-        source: ScheduledTaskWatchSource::Codemode { .. },
-        every_seconds: Some(secs),
-        ..
-    }) = trigger
-        && *secs < 60
-    {
+    if is_sub_minute_codemode_watch(trigger) {
         let Some(expires_at) = expires_at else {
-            return Err("A sub-minute codemode watch requires an expiresAt deadline.".to_owned());
+            return Err(SUB_MINUTE_NEEDS_EXPIRY.to_owned());
         };
         if expires_at > now_ms.saturating_add(SUB_MINUTE_WATCH_MAX_EXPIRY_MS) {
             return Err("Sub-minute codemode watches must stop automatically within 24 hours.".to_owned());
@@ -196,20 +270,12 @@ pub(crate) fn resolve_precheck(
     let precheck = match &input.precheck {
         Some(None) => None,
         Some(Some(p)) => {
-            if p.code.trim().is_empty() || p.code.contains('\0') {
-                return Err("Provide JavaScript code for the check.".to_owned());
-            }
-            Some(p.clone())
+            Some(parse_scheduled_task_precheck(&serde_json::to_value(p).map_err(|error| error.to_string())?)?)
         }
         None => existing.and_then(|e| e.precheck.clone()),
     };
     if precheck.is_some() {
-        if mode != ScheduledTaskMode::Llm {
-            return Err("Only Ask Aiden tasks can use a codemode pre-check.".to_owned());
-        }
-        if trigger.is_some() {
-            return Err("A trigger task cannot use a codemode pre-check.".to_owned());
-        }
+        assert_precheck_shape(mode, trigger)?;
     }
     Ok(precheck)
 }

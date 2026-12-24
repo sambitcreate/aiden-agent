@@ -879,3 +879,40 @@ async fn a_routines_call_during_a_pause_finishes_a_cut_short_revision_from_its_o
         "the shown replacement took the old card's place"
     );
 }
+
+/// rust-only: main's "withdrawing a pending routine frees its slot without counting as a person
+/// decline" (bot-routine-proposals.test.ts); this tree's copy of that file is older
+#[tokio::test]
+async fn withdrawing_a_pending_routine_frees_its_slot_without_counting_as_a_person_decline() {
+    let f = Fixture::new(false);
+    let first = f.call(daily_plan("propose")).await.unwrap();
+    assert_eq!(f.pending_ids().len(), 1);
+
+    let withdraw = json!({ "action": "withdraw", "proposalId": first["proposalId"] });
+    let withdrawn = f.call(withdraw.clone()).await.unwrap();
+    assert_eq!((&withdrawn["ok"], &withdrawn["proposalId"]), (&json!(true), &first["proposalId"]));
+    assert!(f.pending_ids().is_empty());
+
+    // Withdrawing a second time returns not_pending.
+    let again = f.call(withdraw).await.unwrap();
+    assert_eq!((&again["ok"], &again["code"]), (&json!(false), &json!("not_pending")));
+
+    // The same idea may be suggested again at once.
+    let retry = f.call(daily_plan("propose")).await.unwrap();
+    assert_eq!(retry["ok"], true, "{retry}");
+}
+
+/// rust-only: a card whose Add routine already saved the routine can't be taken back
+#[tokio::test]
+async fn a_suggestion_already_added_is_not_withdrawn_and_an_unknown_one_is_refused() {
+    let f = Fixture::new(false);
+    let first = f.propose("Weekly meal plan", false).unwrap();
+    f.accept_cut_short(&first);
+    let refused = f.call(json!({ "action": "withdraw", "proposalId": first })).await.unwrap();
+    assert_eq!(refused["code"], "not_pending", "{refused}");
+    assert_eq!(f.routines.list(BOT).len(), 1);
+    assert_eq!(f.appended.lock().unwrap().last().unwrap().1["status"], "accepted");
+
+    let unknown = f.call(json!({ "action": "withdraw", "proposalId": UNMARKED })).await.unwrap();
+    assert_eq!(unknown["code"], "not_found");
+}

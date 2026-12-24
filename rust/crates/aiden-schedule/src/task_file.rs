@@ -17,6 +17,7 @@ use aiden_json::{Object, Value};
 
 use crate::run_ledger::versioned_records;
 use crate::store_validation::check_stored_task;
+use crate::trigger::{parse_scheduled_task_precheck, parse_scheduled_task_trigger};
 use crate::types::ScheduledTask;
 
 /// `schedules.json`.
@@ -26,10 +27,22 @@ pub const SCHEDULE_TASKS_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Shown on a task that only a newer app can run, and returned when it is edited or turned on here.
 pub const TASK_NEEDS_NEWER_APP: &str = "This automation uses an option this version of Aiden can't run yet. It stays off here, and its saved settings are kept.";
-const TRIGGER_UNREADABLE: &str = "Needs attention: its trigger could not be read. Pick a schedule or a new trigger.";
+/// What a task that can't run as it is stored says before the reason.
+pub(crate) const NEEDS_ATTENTION: &str = "Needs attention: ";
 
-/// Top-level task options that decide when a task runs and that this app does not run end-to-end yet.
-const UNSUPPORTED_OPTIONS: [&str; 1] = ["precheck"];
+/// Shown on a task `aiden serve` has no way to start, and returned when it is edited or turned on there.
+pub const TASK_NEEDS_DESKTOP_APP: &str =
+    "This automation runs in the desktop app only. It stays off here, and its saved settings are kept.";
+
+/// The program that runs the tasks. A task it can't start stays off there, and unchanged on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScheduleHost {
+    #[default]
+    Desktop,
+    /// `aiden serve`: schedules, pre-checks and JavaScript watches, but none of the triggers that
+    /// need the desktop app's connectors, link receiver or page checks.
+    Server,
+}
 
 const FILE_OPTIONS: VersionedJsonOptions = VersionedJsonOptions {
     schema_version: 1,
@@ -51,14 +64,18 @@ struct TaskSource {
     known: Object,
     /// The task as loaded or last written.
     task: ScheduledTask,
-    needs_newer_app: bool,
-    /// The task and record the last write replaced, for a save that is undone.
-    replaced: Option<(ScheduledTask, Object)>,
+    /// Why this program can't run the task, whatever its owner chose.
+    kept_off: Option<&'static str>,
+    /// Why the task can't run as it is stored, until somebody saves it again.
+    problem: Option<String>,
+    /// The task, record and problem the last write replaced, for a save that is undone.
+    replaced: Option<(ScheduledTask, Object, Option<String>)>,
 }
 
 /// The stored task records, and the file they came from (none for an in-memory store).
 #[derive(Default)]
 pub(crate) struct TaskFile {
+    host: ScheduleHost,
     file: Option<VersionedJsonFile>,
     sources: HashMap<String, TaskSource>,
     /// Stored records no task could be read from.
@@ -67,7 +84,7 @@ pub(crate) struct TaskFile {
 
 impl TaskFile {
     /// Read `<profile_dir>/schedules.json`.
-    pub(crate) fn open(profile_dir: &Path, now_ms: i64) -> (Self, Vec<ScheduledTask>) {
+    pub(crate) fn open(profile_dir: &Path, host: ScheduleHost, now_ms: i64) -> (Self, Vec<ScheduledTask>) {
         let path = profile_dir.join(SCHEDULE_TASKS_FILE);
         let (file, document) = VersionedJsonFile::open(&path, FILE_OPTIONS);
         if let Some(refusal) = file.refusal() {
@@ -80,7 +97,7 @@ impl TaskFile {
                 file.active_path().display()
             );
         }
-        let mut tasks = Self { file: Some(file), ..Self::default() };
+        let mut tasks = Self { host, file: Some(file), ..Self::default() };
         let loaded = tasks.adopt(document, now_ms);
         (tasks, loaded)
     }
@@ -91,7 +108,7 @@ impl TaskFile {
         self.unreadable.clear();
         let mut tasks = Vec::new();
         for value in document.and_then(|document| versioned_records(document, "tasks")).unwrap_or_default() {
-            match read_task(&value, now_ms) {
+            match read_task(&value, self.host, now_ms) {
                 Some((id, source)) if !self.sources.contains_key(&id) => {
                     tasks.push(source.task.clone());
                     self.sources.insert(id, source);
@@ -118,16 +135,21 @@ impl TaskFile {
         Some(self.adopt(document, now_ms))
     }
 
-    /// Whether only a newer app can run this task.
-    pub(crate) fn needs_newer_app(&self, id: &str) -> bool {
-        self.sources.get(id).is_some_and(|source| source.needs_newer_app)
+    /// Why this program can't run the task.
+    pub(crate) fn kept_off(&self, id: &str) -> Option<&'static str> {
+        self.sources.get(id).and_then(|source| source.kept_off)
     }
 
-    /// Publish `tasks`.
-    pub(crate) fn write(&mut self, tasks: &[ScheduledTask]) -> Result<(), String> {
+    /// Why the task can't be turned on: this program can't run it, or nobody can as it is stored.
+    pub(crate) fn why_off(&self, id: &str) -> Option<&str> {
+        self.sources.get(id).and_then(|source| source.kept_off.or(source.problem.as_deref()))
+    }
+
+    /// Publish `tasks`. `saved` is the one a person saved, if that is what changed.
+    pub(crate) fn write(&mut self, tasks: &[ScheduledTask], saved: Option<&str>) -> Result<(), String> {
         let mut records = Vec::with_capacity(tasks.len());
         for task in tasks {
-            records.push(self.record_of(task)?);
+            records.push(self.record_of(task, saved == Some(task.id.as_str()))?);
         }
         if let Some(file) = &mut self.file {
             let stored: Vec<Value> =
@@ -142,18 +164,28 @@ impl TaskFile {
         for (task, record) in tasks.iter().zip(records) {
             let source = match previous.remove(&task.id) {
                 Some(source) if source.task == *task => source,
-                Some(source) => TaskSource {
-                    known: if source.needs_newer_app { source.known } else { known_fields(task)? },
-                    record,
-                    task: task.clone(),
-                    needs_newer_app: source.needs_newer_app,
-                    replaced: Some((source.task, source.record)),
-                },
+                Some(source) => {
+                    let problem = match &source.replaced {
+                        Some((replaced, _, problem)) if replaced == task => problem.clone(),
+                        _ if saved == Some(task.id.as_str()) => None,
+                        _ => source.problem.clone(),
+                    };
+                    let kept = source.kept_off.is_some() || problem.is_some();
+                    TaskSource {
+                        known: if kept { source.known } else { known_fields(task)? },
+                        record,
+                        task: task.clone(),
+                        kept_off: source.kept_off,
+                        problem,
+                        replaced: Some((source.task, source.record, source.problem)),
+                    }
+                }
                 None => TaskSource {
                     known: known_fields(task)?,
                     record,
                     task: task.clone(),
-                    needs_newer_app: false,
+                    kept_off: None,
+                    problem: None,
                     replaced: None,
                 },
             };
@@ -163,20 +195,21 @@ impl TaskFile {
     }
 
     /// The record to store for `task`: what is stored now, with the fields that changed.
-    fn record_of(&self, task: &ScheduledTask) -> Result<Object, String> {
+    fn record_of(&self, task: &ScheduledTask, saved: bool) -> Result<Object, String> {
         let Some(source) = self.sources.get(&task.id) else {
             return known_fields(task);
         };
         if source.task == *task {
             return Ok(source.record.clone());
         }
-        if let Some((replaced, record)) = &source.replaced
+        if let Some((replaced, record, _)) = &source.replaced
             && replaced == task
         {
             return Ok(record.clone());
         }
-        // A task this app keeps off is compared as shown here, so "off" is never stored for it.
-        let before = if source.needs_newer_app { known_fields(&source.task)? } else { source.known.clone() };
+        // A task that stays off here is compared as shown, so neither "off" nor why is stored for it.
+        let kept = source.kept_off.is_some() || (source.problem.is_some() && !saved);
+        let before = if kept { known_fields(&source.task)? } else { source.known.clone() };
         let after = known_fields(task)?;
         let mut record = source.record.clone();
         for key in before.keys().filter(|key| !after.contains_key(key)) {
@@ -185,9 +218,11 @@ impl TaskFile {
         for (key, value) in after.iter().filter(|(key, value)| before.get(key) != Some(value)) {
             record.insert(key.clone(), value.clone());
         }
-        if !source.needs_newer_app && task.trigger.is_none() {
-            // A trigger that could not be read goes once the person saves the task another way.
-            record.remove("trigger");
+        if saved {
+            // What could not be read goes once the person saves the task without it.
+            for key in START_FIELDS.iter().filter(|key| !after.contains_key(key)) {
+                record.remove(key);
+            }
         }
         if source.task.prompt != task.prompt {
             // Approved for the old prompt only (TS `normalizeInput`).
@@ -204,60 +239,80 @@ fn known_fields(task: &ScheduledTask) -> Result<Object, String> {
     }
 }
 
-fn read_task(value: &Value, now_ms: i64) -> Option<(String, TaskSource)> {
-    let record = value.as_object()?.clone();
-    let needs_newer_app = uses_unsupported_option(&record);
-    let mut trigger_error = None;
-    let parsed = match aiden_json::from_value_ref::<ScheduledTask>(value) {
-        Ok(task) => task,
-        Err(_) => {
-            // Drop unreadable trigger/precheck so the task stays listed (off) while preserving disk bytes.
-            let mut fallback = record.clone();
-            let removed_trigger = fallback.remove("trigger").is_some();
-            let removed_precheck = needs_newer_app && fallback.remove("precheck").is_some();
-            if !removed_trigger && !removed_precheck {
-                return None;
-            }
-            if removed_trigger && !needs_newer_app {
-                trigger_error = Some(TRIGGER_UNREADABLE);
-            }
-            aiden_json::from_value(Value::Object(fallback)).ok()?
+/// The fields that decide when a task runs.
+const START_FIELDS: [&str; 4] = ["trigger", "runAt", "expiresAt", "precheck"];
+
+/// Takes out what the strict parsers of main's `normalizeStoredTask` refuse, so the task is still
+/// listed (off), and returns why the first one was refused.
+fn drop_unreadable_start(record: &mut Object) -> Option<String> {
+    let mut problem = None;
+    for key in START_FIELDS {
+        let Some(value) = record.get(key).filter(|value| !value.is_null()) else { continue };
+        let timestamp = |label: &str| match value.as_i64() {
+            Some(0..=MAX_SAFE_INTEGER) => Ok(()),
+            _ => Err(format!("{label} must be a valid timestamp.")),
+        };
+        let json = || serde_json::from_str(&aiden_json::to_string(value)).unwrap_or_default();
+        let read = match key {
+            "trigger" => parse_scheduled_task_trigger(&json()).map(drop),
+            "runAt" => timestamp("One-shot run time"),
+            "expiresAt" => timestamp("Expiry time"),
+            _ => parse_scheduled_task_precheck(&json()).map(drop),
+        };
+        if let Err(error) = read {
+            record.remove(key);
+            problem.get_or_insert(error);
         }
-    };
-    if parsed.id.is_empty() {
-        return None;
     }
-    let known = known_fields(&parsed).ok()?;
-    let mut task = parsed;
-    crate::bot_routine::sanitize_stored_bot_routine_read_scope(&mut task);
-    let problem = if needs_newer_app {
-        Some(TASK_NEEDS_NEWER_APP.to_owned())
-    } else if let Some(error) = trigger_error {
-        Some(error.to_owned())
-    } else {
-        check_stored_task(&task, now_ms)
-    };
-    if let Some(problem) = problem {
-        task.enabled = false;
-        task.next_run_at = None;
-        task.last_error = Some(problem);
-    }
-    let id = task.id.clone();
-    Some((id, TaskSource { record, known, task, needs_newer_app, replaced: None }))
+    problem
 }
 
-/// Whether the record decides when it runs with something this app does not run end-to-end yet.
-fn uses_unsupported_option(record: &Object) -> bool {
-    let set = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
-    if UNSUPPORTED_OPTIONS.iter().any(|option| set(record.get(option))) {
-        return true;
+/// `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+fn read_task(value: &Value, host: ScheduleHost, now_ms: i64) -> Option<(String, TaskSource)> {
+    let record = value.as_object()?.clone();
+    let kept_off = why_kept_off(&record, host);
+    let mut readable = record.clone();
+    let unreadable = drop_unreadable_start(&mut readable);
+    let mut task =
+        aiden_json::from_value_ref::<ScheduledTask>(&Value::Object(readable.clone())).ok().or_else(|| {
+            // An approval that can't be read is no approval; the task still shows, off if it needs one.
+            for key in ["scriptBinding", "codemodeBinding", "precheckBinding"] {
+                readable.remove(key);
+            }
+            aiden_json::from_value(Value::Object(readable)).ok()
+        })?;
+    if task.id.is_empty() {
+        return None;
     }
-    let Some(trigger) = record.get("trigger").filter(|trigger| trigger.is_object()) else { return false };
-    let kind = trigger.get("kind").and_then(Value::as_str);
+    let known = known_fields(&task).ok()?;
+    crate::bot_routine::sanitize_stored_bot_routine_read_scope(&mut task);
+    let problem = match (kept_off, unreadable) {
+        (Some(_), _) => None,
+        (None, Some(error)) => Some(error),
+        (None, None) => check_stored_task(&task, now_ms).err(),
+    };
+    let problem = problem.map(|error| format!("{NEEDS_ATTENTION}{error}"));
+    if let Some(reason) = kept_off.or(problem.as_deref()) {
+        task.enabled = false;
+        task.next_run_at = None;
+        task.last_error = Some(reason.to_owned());
+    }
+    let id = task.id.clone();
+    Some((id, TaskSource { record, known, task, kept_off, problem, replaced: None }))
+}
+
+/// Why `host` can't start the task: what decides when it runs is unknown here, or belongs to the desktop app.
+fn why_kept_off(record: &Object, host: ScheduleHost) -> Option<&'static str> {
+    let trigger = record.get("trigger").filter(|trigger| trigger.is_object())?;
     let source = trigger.get("source").and_then(|source| source.get("type")).and_then(Value::as_str);
-    match kind {
-        Some("watch") => source.is_some_and(|source| !matches!(source, "url" | "script")),
-        Some("webhook" | "connector") => false,
-        _ => kind.is_some(),
+    match (trigger.get("kind").and_then(Value::as_str)?, source) {
+        ("watch", Some("codemode") | None) => None,
+        ("watch", Some("url" | "script")) | ("webhook" | "connector" | "mcp_event", _) => match host {
+            ScheduleHost::Desktop => None,
+            ScheduleHost::Server => Some(TASK_NEEDS_DESKTOP_APP),
+        },
+        _ => Some(TASK_NEEDS_NEWER_APP),
     }
 }

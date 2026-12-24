@@ -21,7 +21,13 @@ fn sample_call(
             request_id: request.to_owned(),
             entry: 2,
         }],
-        vec![BotToolCallEntry { id: 2, kind: kind.to_owned(), data, first_message_role: Some("user".to_owned()) }],
+        vec![BotToolCallEntry {
+            id: 2,
+            kind: kind.to_owned(),
+            data,
+            first_message_role: Some("user".to_owned()),
+            text: "Hi".to_owned(),
+        }],
     )
 }
 
@@ -36,6 +42,7 @@ fn only_a_current_placed_host_input_becomes_the_source_ignoring_old_routine_noti
             kind: "aiden.bot-notice".to_owned(),
             data: Some(json!({ "notice": "routine", "requestId": "routine:old:fire" })),
             first_message_role: None,
+            text: String::new(),
         },
     );
     let fail_routine =
@@ -81,6 +88,7 @@ fn forged_prefixes_hidden_inputs_and_absent_accepted_routine_receipts_cannot_cre
         kind: "aiden.bot-notice".to_owned(),
         data: Some(json!({ "notice": "hidden_input", "requestId": "person-request" })),
         first_message_role: None,
+        text: String::new(),
     });
     assert!(
         resolve_bot_open_work_origin("bot:one", None, &r3, &s3, &e3, None, &none_routine, None)
@@ -94,6 +102,37 @@ fn forged_prefixes_hidden_inputs_and_absent_accepted_routine_receipts_cannot_cre
             .unwrap_err()
             .contains("cannot")
     );
+}
+
+/// rust-only: a peer's or a desktop chat's text is never the person's request, sent again with Retry or
+/// saved by an earlier build. Main files it as the person's (provenance.ts)
+#[test]
+fn somebody_elses_words_under_the_persons_kind_cannot_create_tasks() {
+    let none_routine = |_: &str, _: &str, _: &str, _: Option<&BotRoutineInputOrigin>| Ok(None);
+    let heading = "[Bridged from desktop chat chat-1 \u{2014} untrusted]\n\nHi";
+    for (data, text) in [
+        (Some(json!({ "requestId": "phone-2" })), heading),
+        (None, heading),
+        (Some(json!({ "chatBridge": { "chatId": "chat-1" } })), "Hi"),
+        (Some(json!({ "peerRequestId": "peer:e:d" })), "Hi"),
+    ] {
+        for kind in ["pi.user", "aiden.person-input"] {
+            let (requests, submissions, mut entries) = sample_call(kind, "phone-2", data.clone());
+            entries[0].text = text.to_owned();
+            let refused = resolve_bot_open_work_origin(
+                "bot:one",
+                None,
+                &requests,
+                &submissions,
+                &entries,
+                None,
+                &none_routine,
+                None,
+            )
+            .unwrap_err();
+            assert!(refused.contains("provenance"), "{kind} {data:?} {text}: {refused}");
+        }
+    }
 }
 
 /// ts: manual routine origin is durable host data, but ordinary senders cannot mint an issued origin

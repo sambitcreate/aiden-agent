@@ -239,8 +239,9 @@ fn parse_chat_file_strict(raw: &str, expected_chat_id: &str) -> Result<ChatFileV
             return Err("This chat's MCP apps file has an unsupported shape.".to_owned());
         }
         // Stored CSP lists must already be canonical: nothing may be dropped on read.
-        let canonical_connect =
-            parse_mcp_app_domains(Some(&Value::Array(record.csp.connect_domains.iter().cloned().map(Value::String).collect())));
+        let canonical_connect = parse_mcp_app_domains(Some(&Value::Array(
+            record.csp.connect_domains.iter().cloned().map(Value::String).collect(),
+        )));
         let canonical_resource = parse_mcp_app_domains(Some(&Value::Array(
             record.csp.resource_domains.iter().cloned().map(Value::String).collect(),
         )));
@@ -532,10 +533,7 @@ impl McpAppStore {
             .enumerate()
             .filter(|(_, app)| {
                 admitted(&app.server_id)
-                    && app
-                        .model_context
-                        .as_ref()
-                        .is_some_and(|mc| mc.revision > app.delivered_revision.unwrap_or(0))
+                    && app.model_context.as_ref().is_some_and(|mc| mc.revision > app.delivered_revision.unwrap_or(0))
             })
             .map(|(idx, _)| idx)
             .collect();

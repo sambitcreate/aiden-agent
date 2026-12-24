@@ -745,6 +745,10 @@ data: {"text":"hello"}"#
             .await
     });
     slow_arrived.notified().await;
+    // Paused time jumps to the next timer whenever the runtime waits on the real socket, which can
+    // end the quiet period before the bytes arrive. It never does while a blocking task runs.
+    let (steady, held) = std::sync::mpsc::channel::<()>();
+    let holding = tokio::task::spawn_blocking(move || held.recv().is_ok());
     tokio::time::pause();
     tokio::time::advance(Duration::from_millis(25_000)).await;
     let tx = slow_tx_slot.lock().unwrap().clone().unwrap();
@@ -756,6 +760,8 @@ data: {"text":"hello"}"#
     frame_rx.recv().await.unwrap();
     let _ignored = tx.send(None);
     tokio::time::resume();
+    drop(steady);
+    holding.await.unwrap();
     let end = slow_handle.await.unwrap().unwrap();
     assert_eq!(end.reason, PeerStreamEndReason::Eof);
 

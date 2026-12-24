@@ -21,6 +21,7 @@ pub mod execution_policy;
 pub mod guard;
 pub mod link_listener;
 pub mod link_trigger;
+pub mod mcp_events;
 pub mod mcp_push;
 pub mod notification;
 pub mod notification_gate;

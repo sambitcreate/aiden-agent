@@ -408,10 +408,9 @@ impl ToolExecutionApi {
         self.storage.memo_get(self.task_id, name)
     }
 
-    /// Scan all committed entries of the calling conversation (newest first).
+    /// Every committed entry of the calling conversation (newest first), compacted ones included.
     pub fn entries(&self) -> Result<Vec<EntryRecord>, DurableError> {
-        let page = self.storage.scan_entries(&self.conversation_id, EntryScanOrder::Descending, 100_000, None)?;
-        Ok(page.items)
+        self.storage.all_entries(&self.conversation_id)
     }
 
     /// Lookup committed submissions by request id, in order.

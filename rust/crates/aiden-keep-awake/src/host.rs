@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::controller::IdleSeconds;
 
+/// Whether the host runs on battery.
+pub type OnBattery = Arc<dyn Fn() -> bool + Send + Sync>;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -76,6 +79,52 @@ pub fn system_idle_seconds(now: Arc<dyn Fn() -> i64 + Send + Sync>) -> IdleSecon
     })
 }
 
+/// How long a battery answer stands before it is read again.
+const BATTERY_FRESH_MS: i64 = 10_000;
+
+#[derive(Default)]
+struct BatteryState {
+    /// The last answer and when it was read.
+    answer: Option<(i64, bool)>,
+    reading: bool,
+}
+
+/// Whether the host runs on battery. A caller gets the last answer at once; the reading itself asks
+/// a system tool, so it runs on its own thread and calls `changed` when the answer is new. Until the
+/// first one, the host counts as on battery.
+pub fn system_on_battery(now: Arc<dyn Fn() -> i64 + Send + Sync>, changed: Arc<dyn Fn() + Send + Sync>) -> OnBattery {
+    on_battery_from(now, read_on_battery, changed)
+}
+
+fn on_battery_from(
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    read: impl Fn() -> bool + Clone + Send + Sync + 'static,
+    changed: Arc<dyn Fn() + Send + Sync>,
+) -> OnBattery {
+    let state: Arc<Mutex<BatteryState>> = Arc::default();
+    Arc::new(move || {
+        let mut current = lock(&state);
+        let fresh = current.answer.is_some_and(|(at, _)| (0..BATTERY_FRESH_MS).contains(&now().saturating_sub(at)));
+        if !fresh && !current.reading {
+            let (state, now, read, changed) =
+                (Arc::clone(&state), Arc::clone(&now), read.clone(), Arc::clone(&changed));
+            let reading = std::thread::Builder::new().name("aiden-power-source".to_owned()).spawn(move || {
+                let answer = read();
+                let previous = {
+                    let mut current = lock(&state);
+                    current.reading = false;
+                    current.answer.replace((now(), answer))
+                };
+                if previous.map(|(_, answer)| answer) != Some(answer) {
+                    changed();
+                }
+            });
+            current.reading = reading.is_ok();
+        }
+        current.answer.is_none_or(|(_, on_battery)| on_battery)
+    })
+}
+
 fn mac_on_battery() -> Option<bool> {
     let output =
         command_stdout("/usr/bin/pmset", &["-g", "batt"]).or_else(|| command_stdout("pmset", &["-g", "batt"]))?;
@@ -110,8 +159,7 @@ fn linux_on_battery() -> Option<bool> {
     (discharging || online).then_some(discharging && !online)
 }
 
-/// Whether the host runs on battery now.
-pub fn system_on_battery() -> bool {
+fn read_on_battery() -> bool {
     if cfg!(target_os = "macos") {
         mac_on_battery()
     } else if cfg!(target_os = "linux") {
@@ -120,4 +168,50 @@ pub fn system_on_battery() -> bool {
         None
     }
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_battery_answer_is_read_off_the_callers_thread_and_kept_for_a_while() {
+        let clock = Arc::new(AtomicI64::new(1_000));
+        let battery = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let caller = std::thread::current().id();
+        let (changed_tx, changed) = mpsc::channel();
+        let on_battery = {
+            let (clock, battery, reads) = (Arc::clone(&clock), Arc::clone(&battery), Arc::clone(&reads));
+            let read = move || {
+                assert_ne!(std::thread::current().id(), caller);
+                reads.fetch_add(1, Ordering::SeqCst);
+                battery.load(Ordering::SeqCst)
+            };
+            on_battery_from(
+                Arc::new(move || clock.load(Ordering::SeqCst)),
+                read,
+                Arc::new(move || changed_tx.send(()).unwrap()),
+            )
+        };
+        let wait = || changed.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(on_battery(), "unknown counts as on battery");
+        wait();
+        assert!(!on_battery());
+
+        // Unplugged: the last answer stands until it is old, and the new one is announced.
+        battery.store(true, Ordering::SeqCst);
+        clock.fetch_add(BATTERY_FRESH_MS - 1, Ordering::SeqCst);
+        assert!(!on_battery());
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        clock.fetch_add(1, Ordering::SeqCst);
+        assert!(!on_battery(), "the caller never waits for the reading");
+        wait();
+        assert!(on_battery());
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
 }

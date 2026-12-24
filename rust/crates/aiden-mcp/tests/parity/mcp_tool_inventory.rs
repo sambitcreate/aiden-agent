@@ -984,13 +984,13 @@ async fn inventory_cache_reuses_a_watched_listchanged_clients_tools_until_the_se
 }
 
 /// A capability source and notification source for cache tests.
-struct FakeClient {
+pub(crate) struct FakeClient {
     capabilities: Value,
     listener: Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>,
 }
 
 impl FakeClient {
-    fn new(capabilities: Value) -> Arc<Self> {
+    pub(crate) fn new(capabilities: Value) -> Arc<Self> {
         Arc::new(Self { capabilities, listener: Mutex::new(None) })
     }
 

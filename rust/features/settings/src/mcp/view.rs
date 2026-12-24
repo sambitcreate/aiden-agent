@@ -32,11 +32,12 @@ use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::mcp::detail;
+use crate::mcp::probe::{save_preset, test_editor, test_preset};
 use crate::mcp::{
     McpAuthorizeResult, McpDisableState, McpEditorState, McpHostCall, McpPendingLaunchApproval,
     McpProviderAuthHandlers, McpRemoveState, McpSaveOptions, McpSecretFieldDraft, PresetHostingMode, PresetSetupState,
-    format_test_status_toast, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon,
-    mcp_provider_auth_fields, mcp_shareable_providers, new_secret_value, provider_connection,
+    mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon, mcp_provider_auth_fields,
+    mcp_shareable_providers, new_secret_value, provider_connection,
 };
 use crate::widgets::field;
 use crate::{Look, SettingsHost};
@@ -162,7 +163,7 @@ fn close_editor_dialog(host: &mut dyn SettingsHost) -> Option<McpEditorState> {
 }
 
 /// Takes the preset setup dialog and leaves its modal layer.
-fn close_setup_dialog(host: &mut dyn SettingsHost) -> Option<PresetSetupState> {
+pub(super) fn close_setup_dialog(host: &mut dyn SettingsHost) -> Option<PresetSetupState> {
     let ui = host.settings_ui_mut();
     let mut setup = ui.mcp.setup.take()?;
     setup.dialog.close(&mut ui.layers);
@@ -1360,27 +1361,11 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         "mcp-editor-test-field",
         "Test",
         None,
-        Button::new("mcp-editor-test", if editor.testing { "Connecting…" } else { "Test connection" })
+        Button::new("mcp-editor-test", if editor.testing.is_some() { "Connecting…" } else { "Test connection" })
             .variant(Variant::Filled)
             .size(Size::Small)
-            .disabled(editor.testing || editor.name.text.trim().is_empty() || metadata_err.is_some())
-            .on_press(|h: &mut H, _tx| {
-                let Some(draft) = h.settings_ui().mcp.editing.as_ref().map(McpEditorState::build) else { return };
-                if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                    ed.testing = true;
-                }
-                let result = h.mcp_test_draft(&draft, None);
-                if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                    ed.testing = false;
-                }
-                match result {
-                    Ok(status) => match format_test_status_toast(&status) {
-                        Ok(msg) => h.toast_success(&msg, None),
-                        Err(msg) => h.toast_error(&msg, None),
-                    },
-                    Err(err) => h.toast_error(&err, None),
-                }
-            })
+            .disabled(editor.testing.is_some() || editor.name.text.trim().is_empty() || metadata_err.is_some())
+            .on_press(|h: &mut H, tx| test_editor(h, tx))
             .build(p, t),
         FieldLayout::Trailing,
         look,
@@ -2022,7 +2007,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
 
     if setup.existing.is_some() {
         let next_enabled = !setup.enabled;
-        let busy = setup.saving || setup.testing || setup.authorizing || setup.toggling;
+        let busy = setup.saving.is_some() || setup.testing.is_some() || setup.authorizing || setup.toggling;
         let mut sw = switch(
             "mcp-preset-enable-switch",
             &format!("Enable {}", preset.name),
@@ -2078,12 +2063,12 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         let installed = setup.mac_app.as_ref().is_some_and(|m| m.installed && m.command.is_some());
         let open = setup.mac_app.as_ref().is_some_and(|m| m.open);
         let ready = if setup.existing.is_some() { installed } else { installed && open };
-        setup.saving || setup.testing || !available || !ready
+        setup.saving.is_some() || setup.testing.is_some() || !available || !ready
     } else {
         let cred_ready =
             mcp_preset_credential_ready(&preset.auth, has_key_for_draft, &setup.api_key.text, setup.authorized);
-        setup.saving
-            || setup.testing
+        setup.saving.is_some()
+            || setup.testing.is_some()
             || setup.authorizing
             || setup.toggling
             || !available
@@ -2386,7 +2371,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                             Button::new("mcp-preset-remove-key", "Remove saved key")
                                 .variant(Variant::Transparent)
                                 .size(Size::Small)
-                                .disabled(setup.saving || setup.testing)
+                                .disabled(setup.saving.is_some() || setup.testing.is_some())
                                 .on_press(|h: &mut H, _tx| preset_clear_key(h))
                                 .build(p, t),
                         ),
@@ -2421,7 +2406,11 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                         setup.needs_sign_in,
                         setup.has_session,
                         setup.signing_out,
-                        setup.saving || setup.testing || setup.toggling || !available || effective_url.is_empty(),
+                        setup.saving.is_some()
+                            || setup.testing.is_some()
+                            || setup.toggling
+                            || !available
+                            || effective_url.is_empty(),
                         |h: &mut H, _tx| preset_authorize(h),
                         |h: &mut H, _tx| {
                             if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
@@ -2465,41 +2454,19 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
     let credential_ready =
         mcp_preset_credential_ready(&preset.auth, has_key_for_draft, &setup.api_key.text, setup.authorized);
     let mut test_row = row().gap(8.0).items_center().child(
-        Button::new("mcp-preset-test", if setup.testing { "Connecting…" } else { "Test connection" })
+        Button::new("mcp-preset-test", if setup.testing.is_some() { "Connecting…" } else { "Test connection" })
             .variant(Variant::Filled)
             .size(Size::Small)
             .disabled(
-                setup.saving
-                    || setup.testing
+                setup.saving.is_some()
+                    || setup.testing.is_some()
                     || setup.authorizing
                     || setup.toggling
                     || !available
                     || (!is_mac_app
                         && (setup.name.text.trim().is_empty() || effective_url.is_empty() || !credential_ready)),
             )
-            .on_press(|h: &mut H, _tx| {
-                let Some(st) = h.settings_ui().mcp.setup.clone() else { return };
-                let draft = st.build();
-                let key = match &st.state.preset.auth {
-                    McpPresetAuth::ApiKey { .. } if !st.api_key.text.trim().is_empty() => Some(st.api_key.text.trim()),
-                    _ => None,
-                };
-                match h.mcp_test_draft(&draft, key) {
-                    Ok(status) => {
-                        if !status.connected
-                            && st.state.preset.transport() == "stdio"
-                            && let Some(s) = h.settings_ui_mut().mcp.setup.as_mut()
-                        {
-                            s.mac_app_test_failed = true;
-                        }
-                        match format_test_status_toast(&status) {
-                            Ok(msg) => h.toast_success(&msg, None),
-                            Err(msg) => h.toast_error(&msg, None),
-                        }
-                    }
-                    Err(err) => h.toast_error(&err, None),
-                }
-            })
+            .on_press(|h: &mut H, tx| test_preset(h, tx))
             .build(p, t),
     );
     if credential_ready && preset.auth != McpPresetAuth::None {
@@ -2536,7 +2503,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         DialogActions {
             key: MCP_PRESET_DIALOG_KEY,
             cancel_label: Some("Cancel"),
-            confirm_label: Some(if setup.saving {
+            confirm_label: Some(if setup.saving.is_some() {
                 "Saving…"
             } else if setup.existing.is_some() {
                 "Save"
@@ -2547,70 +2514,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
             confirm_disabled,
             confirm_destructive: false,
             on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| close_preset_setup(h)),
-            on_confirm: Box::new(|h: &mut H, tx: &mut Tx| {
-                let Some(st) = h.settings_ui().mcp.setup.clone() else { return };
-                let was_new = st.existing.is_none();
-                let record = st.build();
-                let opts =
-                    McpSaveOptions { approve_launch: st.state.preset.transport() == "stdio", from_editor: false };
-                match h.mcp_save(&record, opts) {
-                    McpHostCall::Ready(Ok(_)) => {
-                        if let Some(s) = h.settings_ui_mut().mcp.setup.as_mut() {
-                            s.confirmed = true;
-                        }
-                        // `persistKey()`: a pasted key is stored after the record, then cleared.
-                        let mut outcome: Result<Option<String>, String> = Ok(None);
-                        if matches!(st.state.preset.auth, McpPresetAuth::ApiKey { .. })
-                            && !st.api_key.text.trim().is_empty()
-                        {
-                            match h.mcp_set_preset_key(&st.state.server_id, st.api_key.text.trim()) {
-                                Ok(has_key) => {
-                                    if let Some(s) = h.settings_ui_mut().mcp.setup.as_mut() {
-                                        s.has_key = has_key;
-                                        s.api_key = TextEdit::default().secure();
-                                    }
-                                }
-                                Err(err) => outcome = Err(err),
-                            }
-                        }
-                        if outcome.is_ok() && st.enabled {
-                            outcome = match h.mcp_status(&record.id) {
-                                Ok(status) if status.connected => {
-                                    Ok(Some(format!("Connected — {} tools available.", status.tool_count)))
-                                }
-                                Ok(status) => Err(status.error.unwrap_or_else(|| {
-                                    "Saved, but the connection is not ready. Try connecting again.".to_owned()
-                                })),
-                                Err(err) => Err(err),
-                            };
-                        }
-                        match outcome {
-                            Ok(connected) => {
-                                if let Some(msg) = connected {
-                                    h.toast_success(&msg, None);
-                                }
-                                close_setup_dialog(h);
-                                if was_new {
-                                    tx.focus(connector_tile_key(&record.id), true);
-                                }
-                            }
-                            Err(msg) => {
-                                if let Some(s) = h.settings_ui_mut().mcp.setup.as_mut() {
-                                    s.connection_error = Some(msg.clone());
-                                }
-                                h.toast_error(&msg, None);
-                            }
-                        }
-                    }
-                    McpHostCall::Ready(Err(err)) => {
-                        if let Some(s) = h.settings_ui_mut().mcp.setup.as_mut() {
-                            s.connection_error = Some(err.clone());
-                        }
-                        h.toast_error(&err, None);
-                    }
-                    McpHostCall::Pending => {}
-                }
-            }),
+            on_confirm: Box::new(|h: &mut H, tx: &mut Tx| save_preset(h, tx)),
         },
         &setup.dialog,
         p,

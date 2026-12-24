@@ -3798,10 +3798,11 @@ impl BotSessionExecution for SessionExecution {
         let bot_id = bot_id.to_owned();
         let request_id = input.request_id.clone().unwrap_or_else(|| random_uuid());
         let routine_origin = input.routine_origin.as_ref().map(crate::bot_proactive_tools::routine_origin_for_claim);
+        let peer_origin = input.peer_origin.clone();
         Box::pin(async move {
             let claim_input = BotRoutineClaimInput {
                 request_id: request_id.clone(),
-                peer_origin: None,
+                peer_origin,
                 routine_origin,
                 connector_server_id: bot_connector_inventory_server(),
                 connector_restriction: bot_connector_execution_restriction(),

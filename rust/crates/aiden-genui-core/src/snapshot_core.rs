@@ -4,6 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use aiden_core::{Clock as _, SystemClock};
 use aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES;
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
@@ -335,14 +336,18 @@ pub fn snapshot_attachment(chat_id: &str, message_id: &str, snapshot: &CapturedS
 }
 
 type CaptureFn = Arc<dyn Fn(&SnapshotVisual, &CancelSignal, &VisualSnapshotJob) -> Option<CapturedImage> + Send + Sync>;
-type PreviewCaptureFn =
-    Arc<dyn Fn(&SnapshotVisual, &CancelSignal, &VisualCaptureContext) -> Result<Option<CapturedPreviewImage>, String> + Send + Sync>;
+type PreviewCaptureFn = Arc<
+    dyn Fn(&SnapshotVisual, &CancelSignal, &VisualCaptureContext) -> Result<Option<CapturedPreviewImage>, String>
+        + Send
+        + Sync,
+>;
 type StoreFn = Arc<dyn Fn(&str, &str, Vec<CapturedSnapshot>) + Send + Sync>;
 
 struct PreviewEntry {
     job: VisualPreviewJob,
     outer_signal: Option<CancelSignal>,
-    deadline: std::time::Instant,
+    /// On the queue's own clock.
+    deadline: Duration,
     tx: std::sync::mpsc::Sender<VisualPreviewOutcome>,
 }
 
@@ -366,6 +371,7 @@ pub struct VisualSnapshotQueue {
     timeout: Duration,
     preview_timeout: Duration,
     preview_deadline: Duration,
+    clock: Arc<SystemClock>,
 }
 
 impl VisualSnapshotQueue {
@@ -394,6 +400,7 @@ impl VisualSnapshotQueue {
             timeout: Duration::from_millis(timeout_ms),
             preview_timeout: Duration::from_millis(VISUAL_PREVIEW_TIMEOUT_MS),
             preview_deadline: Duration::from_millis(VISUAL_PREVIEW_DEADLINE_MS),
+            clock: Arc::new(SystemClock::new()),
         }
     }
 
@@ -429,7 +436,7 @@ impl VisualSnapshotQueue {
             return VisualPreviewOutcome::Cancelled;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let deadline = std::time::Instant::now() + self.preview_deadline;
+        let deadline = self.clock.monotonic() + self.preview_deadline;
         let should_spawn = {
             let Ok(mut st) = self.state.0.lock() else { return VisualPreviewOutcome::Unavailable };
             if st.disposed || st.cancelled_chats.contains(&job.chat_id) {
@@ -450,7 +457,7 @@ impl VisualSnapshotQueue {
             if signal.is_some_and(CancelSignal::is_aborted) {
                 return VisualPreviewOutcome::Cancelled;
             }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let remaining = deadline.saturating_sub(self.clock.monotonic());
             if remaining.is_zero() {
                 return VisualPreviewOutcome::Timeout {
                     timeout_ms: self.preview_deadline.as_millis() as u64,
@@ -496,7 +503,7 @@ impl VisualSnapshotQueue {
             let mut kept_previews = VecDeque::with_capacity(st.previews.len());
             while let Some(entry) = st.previews.pop_front() {
                 if entry.job.chat_id == chat_id {
-                    let _ = entry.tx.send(VisualPreviewOutcome::Unavailable);
+                    drop(entry.tx.send(VisualPreviewOutcome::Unavailable));
                 } else {
                     kept_previews.push_back(entry);
                 }
@@ -516,7 +523,7 @@ impl VisualSnapshotQueue {
         if let Ok(mut st) = self.state.0.lock() {
             st.disposed = true;
             while let Some(entry) = st.previews.pop_front() {
-                let _ = entry.tx.send(VisualPreviewOutcome::Unavailable);
+                drop(entry.tx.send(VisualPreviewOutcome::Unavailable));
             }
             st.pending.clear();
             if let Some(sig) = &st.current_signal {
@@ -543,6 +550,7 @@ impl VisualSnapshotQueue {
         let timeout = self.timeout;
         let preview_timeout = self.preview_timeout;
         let preview_deadline = self.preview_deadline;
+        let clock = Arc::clone(&self.clock);
         std::thread::spawn(move || {
             let run_waiting_previews = || {
                 loop {
@@ -555,19 +563,19 @@ impl VisualSnapshotQueue {
                     };
                     let Some(entry) = entry else { return };
                     if entry.outer_signal.as_ref().is_some_and(CancelSignal::is_aborted) {
-                        let _ = entry.tx.send(VisualPreviewOutcome::Cancelled);
+                        drop(entry.tx.send(VisualPreviewOutcome::Cancelled));
                         continue;
                     }
                     if state.0.lock().is_ok_and(|st| st.disposed || st.cancelled_chats.contains(&entry.job.chat_id)) {
-                        let _ = entry.tx.send(VisualPreviewOutcome::Unavailable);
+                        drop(entry.tx.send(VisualPreviewOutcome::Unavailable));
                         continue;
                     }
-                    let remaining = entry.deadline.saturating_duration_since(std::time::Instant::now());
+                    let remaining = entry.deadline.saturating_sub(clock.monotonic());
                     if remaining.is_zero() {
-                        let _ = entry.tx.send(VisualPreviewOutcome::Timeout {
+                        drop(entry.tx.send(VisualPreviewOutcome::Timeout {
                             timeout_ms: preview_deadline.as_millis() as u64,
                             queued: true,
-                        });
+                        }));
                         continue;
                     }
                     let limit = preview_timeout.min(remaining);
@@ -583,7 +591,7 @@ impl VisualSnapshotQueue {
                     let timer_timed_out = Arc::clone(&timed_out);
                     let timer_done = Arc::clone(&done);
                     std::thread::spawn(move || {
-                        let start = std::time::Instant::now();
+                        let clock = SystemClock::new();
                         let (l, c) = &*timer_done;
                         while let Ok(g) = l.lock() {
                             if *g {
@@ -593,13 +601,13 @@ impl VisualSnapshotQueue {
                                 timer_signal.abort();
                                 return;
                             }
-                            let left = limit.saturating_sub(start.elapsed());
+                            let left = limit.saturating_sub(clock.monotonic());
                             if left.is_zero() {
                                 timer_timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
                                 timer_signal.abort();
                                 return;
                             }
-                            let _ = c.wait_timeout(g, left.min(Duration::from_millis(25)));
+                            drop(c.wait_timeout(g, left.min(Duration::from_millis(25))));
                         }
                     });
                     let ctx = VisualCaptureContext { chat_id: entry.job.chat_id.clone(), preview: true };
@@ -641,7 +649,7 @@ impl VisualSnapshotQueue {
                             }
                         }
                     };
-                    let _ = entry.tx.send(outcome);
+                    drop(entry.tx.send(outcome));
                 }
             };
 

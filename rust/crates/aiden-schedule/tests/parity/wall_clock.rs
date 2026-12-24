@@ -213,32 +213,38 @@ async fn one_shot_run_at_completes_after_running_and_expires_at_records_expired_
     core.start().await.unwrap();
 
     // 1. One-shot `runAt` task without cron.
-    let one_shot = store
-        .save(&ScheduledTaskInput {
-            name: "One shot".to_owned(),
-            mode: Some(ScheduledTaskMode::Llm),
-            cron: String::new(),
-            timezone: Some("UTC".to_owned()),
-            prompt: Some("Remind me once.".to_owned()),
-            run_at: Some(Some(BASE_NOW + 60_000)),
-            ..ScheduledTaskInput::default()
-        })
+    let one_shot = core
+        .save(
+            ScheduledTaskInput {
+                name: "One shot".to_owned(),
+                mode: Some(ScheduledTaskMode::Llm),
+                cron: String::new(),
+                timezone: Some("UTC".to_owned()),
+                prompt: Some("Remind me once.".to_owned()),
+                run_at: Some(Some(BASE_NOW + 60_000)),
+                ..ScheduledTaskInput::default()
+            },
+            ServiceMutationOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(one_shot.next_run_at, Some(BASE_NOW + 60_000));
     assert!(one_shot.enabled);
 
     // 2. Expiring cron task (`expiresAt` in 30s).
-    let expiring = store
-        .save(&ScheduledTaskInput {
-            name: "Short lived".to_owned(),
-            mode: Some(ScheduledTaskMode::Llm),
-            cron: "0 9 * * *".to_owned(),
-            timezone: Some("UTC".to_owned()),
-            prompt: Some("Daily.".to_owned()),
-            expires_at: Some(Some(BASE_NOW + 30_000)),
-            ..ScheduledTaskInput::default()
-        })
+    let expiring = core
+        .save(
+            ScheduledTaskInput {
+                name: "Short lived".to_owned(),
+                mode: Some(ScheduledTaskMode::Llm),
+                cron: "0 9 * * *".to_owned(),
+                timezone: Some("UTC".to_owned()),
+                prompt: Some("Daily.".to_owned()),
+                expires_at: Some(Some(BASE_NOW + 30_000)),
+                ..ScheduledTaskInput::default()
+            },
+            ServiceMutationOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -649,17 +655,14 @@ async fn pre_claim_refusal_backs_off_and_wake_notifier_fires_on_save_and_complet
     core.start().await.unwrap();
     let before_save = wakes.load(Ordering::SeqCst);
 
-    // Save a script task with no verifier (fails pre-claim SCRIPT_REVIEW_REQUIRED -> M6).
-    let script_task = core
+    let task = core
         .save(
             ScheduledTaskInput {
-                name: "Unverified script".to_owned(),
-                mode: Some(ScheduledTaskMode::Script),
-                cron: String::new(),
+                name: "Claim write fails".to_owned(),
+                mode: Some(ScheduledTaskMode::Llm),
+                cron: "0 * * * *".to_owned(),
                 timezone: Some("UTC".to_owned()),
-                script: Some("check.sh".to_owned()),
-                permission: Some(aiden_schedule::types::ScheduledTaskPermission::Full),
-                run_at: Some(Some(BASE_NOW + 10_000)),
+                prompt: Some("Go.".to_owned()),
                 ..ScheduledTaskInput::default()
             },
             ServiceMutationOptions::default(),
@@ -669,24 +672,39 @@ async fn pre_claim_refusal_backs_off_and_wake_notifier_fires_on_save_and_complet
     // M7: saving a task immediately signals the wake notifier.
     assert!(wakes.load(Ordering::SeqCst) > before_save, "save must wake timer driver");
 
-    // Fire at runAt: pre-claim refusal records backoff so a second scan 1s later does NOT re-record an error.
-    clock.store(BASE_NOW + 10_000, Ordering::SeqCst);
-    let _ = core.process_due(false).await.unwrap();
-    let mut settled = false;
-    for _ in 0..40 {
-        if !store.runs(&script_task.id, 10).await.is_empty() {
-            settled = true;
-            break;
+    // main schedule-service-core.test.ts "pre-claim failure backs off exponentially instead of
+    // retrying every 3 seconds": the first two claims can't be written.
+    let due = task.next_run_at.unwrap();
+    let fail_claims = Arc::new(AtomicUsize::new(2));
+    let failing = Arc::clone(&fail_claims);
+    let id = task.id.clone();
+    store.set_before_commit(Some(Arc::new(move |draft: &[ScheduledTask]| {
+        let claim = draft.iter().any(|task| task.id == id && task.next_run_at.is_some_and(|at| at > due));
+        if claim && failing.load(Ordering::SeqCst) > 0 {
+            failing.fetch_sub(1, Ordering::SeqCst);
+            return Err("claim write failed".to_owned());
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(settled, "initial script refusal should record one run");
-    let runs_after_first = store.runs(&script_task.id, 10).await.len();
-
-    clock.store(BASE_NOW + 11_000, Ordering::SeqCst);
-    let second = core.process_due(false).await.unwrap();
-    assert_eq!(second.direct_dispatched, 0, "M6: pre-claim failure must back off for 60s");
-    assert_eq!(store.runs(&script_task.id, 10).await.len(), runs_after_first);
+        Ok(())
+    })));
+    let scan = async |at: i64| {
+        clock.store(at, Ordering::SeqCst);
+        core.process_due(false).await.unwrap();
+        while core.try_is_running(&task.id) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        store.runs(&task.id, 10).await.len()
+    };
+    assert_eq!(scan(due).await, 1, "the first failure is recorded once");
+    assert_eq!(store.runs(&task.id, 10).await[0].error.as_deref(), Some("claim write failed"));
+    assert_eq!(scan(due + 30_000).await, 1, "still inside the first 60 seconds");
+    assert_eq!(scan(due + 60_000).await, 2, "the second try fails too");
+    assert_eq!(scan(due + 120_000).await, 2, "still inside the next 120 seconds");
+    let before_run = wakes.load(Ordering::SeqCst);
+    scan(due + 180_000).await;
+    assert_eq!(exec.runs.lock().unwrap().len(), 1, "the third try claims the fire and runs it");
+    assert!(store.get(&task.id).await.unwrap().next_run_at.unwrap() > due + 180_000);
+    assert!(wakes.load(Ordering::SeqCst) > before_run, "a finished run wakes the timer driver");
 }
 
 #[tokio::test]
@@ -696,16 +714,19 @@ async fn enabling_past_or_expired_task_is_refused_and_enabling_valid_clears_comp
     let (store, core) = new_harness(Arc::clone(&clock), Arc::clone(&exec));
     core.start().await.unwrap();
 
-    let one_shot = store
-        .save(&ScheduledTaskInput {
-            name: "Past one-shot".to_owned(),
-            mode: Some(ScheduledTaskMode::Llm),
-            cron: String::new(),
-            timezone: Some("UTC".to_owned()),
-            prompt: Some("Once.".to_owned()),
-            run_at: Some(Some(BASE_NOW + 30_000)),
-            ..ScheduledTaskInput::default()
-        })
+    let one_shot = core
+        .save(
+            ScheduledTaskInput {
+                name: "Past one-shot".to_owned(),
+                mode: Some(ScheduledTaskMode::Llm),
+                cron: String::new(),
+                timezone: Some("UTC".to_owned()),
+                prompt: Some("Once.".to_owned()),
+                run_at: Some(Some(BASE_NOW + 30_000)),
+                ..ScheduledTaskInput::default()
+            },
+            ServiceMutationOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -722,16 +743,19 @@ async fn enabling_past_or_expired_task_is_refused_and_enabling_valid_clears_comp
     assert_eq!(err, "One-shot run time must be in the future.");
 
     // M8: attempting to re-enable an expired cron task must fail.
-    let expiring = store
-        .save(&ScheduledTaskInput {
-            name: "Expired cron".to_owned(),
-            mode: Some(ScheduledTaskMode::Llm),
-            cron: "0 * * * *".to_owned(),
-            timezone: Some("UTC".to_owned()),
-            prompt: Some("Cron.".to_owned()),
-            expires_at: Some(Some(BASE_NOW + 60_000)),
-            ..ScheduledTaskInput::default()
-        })
+    let expiring = core
+        .save(
+            ScheduledTaskInput {
+                name: "Expired cron".to_owned(),
+                mode: Some(ScheduledTaskMode::Llm),
+                cron: "0 * * * *".to_owned(),
+                timezone: Some("UTC".to_owned()),
+                prompt: Some("Cron.".to_owned()),
+                expires_at: Some(Some(BASE_NOW + 60_000)),
+                ..ScheduledTaskInput::default()
+            },
+            ServiceMutationOptions::default(),
+        )
         .await
         .unwrap();
     clock.store(BASE_NOW + 65_000, Ordering::SeqCst);
@@ -740,17 +764,20 @@ async fn enabling_past_or_expired_task_is_refused_and_enabling_valid_clears_comp
     assert_eq!(exp_err, "Expiry time must be in the future.");
 
     // M8: enabling a future task clears any stale `completed_at`.
-    let future_task = store
-        .save(&ScheduledTaskInput {
-            name: "Future one-shot".to_owned(),
-            mode: Some(ScheduledTaskMode::Llm),
-            cron: String::new(),
-            timezone: Some("UTC".to_owned()),
-            prompt: Some("Later.".to_owned()),
-            enabled: Some(false),
-            run_at: Some(Some(BASE_NOW + 300_000)),
-            ..ScheduledTaskInput::default()
-        })
+    let future_task = core
+        .save(
+            ScheduledTaskInput {
+                name: "Future one-shot".to_owned(),
+                mode: Some(ScheduledTaskMode::Llm),
+                cron: String::new(),
+                timezone: Some("UTC".to_owned()),
+                prompt: Some("Later.".to_owned()),
+                enabled: Some(false),
+                run_at: Some(Some(BASE_NOW + 300_000)),
+                ..ScheduledTaskInput::default()
+            },
+            ServiceMutationOptions::default(),
+        )
         .await
         .unwrap();
     store

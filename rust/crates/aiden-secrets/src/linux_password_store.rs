@@ -263,8 +263,7 @@ fn encode_dbus_address_path(socket_path: &str) -> String {
         if unreserved {
             encoded.push(b as char);
         } else {
-            use std::fmt::Write as _;
-            let _ = write!(encoded, "%{b:02X}");
+            encoded.push_str(&format!("%{b:02X}"));
         }
     }
     encoded

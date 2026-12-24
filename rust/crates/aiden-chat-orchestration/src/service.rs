@@ -24,7 +24,7 @@ use aiden_agent_runtime::{
 };
 use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval_block_reason};
 use aiden_approvals::rules::{RuleMatch, ToolApprovalRuleBook, ToolApprovalRuleTarget};
-use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreError};
+use aiden_chats::store::{AppendMeta, ChatStore};
 use aiden_compaction::{
     AccountedSummaryRuntime, CompactionEvent, CompactionListener, CompactionSettings, Coordinator, CoordinatorOptions,
     ProviderRetry, SummaryAccounting, SummaryRequestMeta, SummaryRuntimePort,
@@ -47,10 +47,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::admission::run_input::PersonWroteHook;
 use crate::admission::{
-    ActiveGenerations, AppendUserMessageError, AppendUserMessageMeta, ChatRunInputAdmission, ChatRunInputAdmissionDeps,
-    ChatRunInputAdmissionRequest, ChatRunInputAdmissionResult, ChatRunInputMode, OwedChatInput, OwedInputHold,
-    QueueBlocked, QueueDispatchError, QueueReceipt, RunInputAdmissionError, RunInputGeneration, RunInputMessage,
-    RunInputQueue, RunInputRejectionReason, RunInputScreening, RunInputStore,
+    ActiveGenerations, ChatRunInputAdmission, ChatRunInputAdmissionDeps, ChatRunInputAdmissionRequest,
+    ChatRunInputAdmissionResult, ChatRunInputMode, OwedChatInput, OwedInputHold, QueueBlocked, QueueDispatchError,
+    QueueReceipt, RunInputAdmissionError, RunInputGeneration, RunInputQueue, RunInputRejectionReason,
+    RunInputScreening,
 };
 use crate::generation::pi_turn::{PendingPiTurn, PiTurnSlot};
 use crate::generation::turn_prep::{PiTurnContextPreparation, TurnPreparationOptions};
@@ -71,6 +71,7 @@ use crate::turn_prompt_cache::{
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 mod codemode_host;
+mod run_input_store;
 mod stop;
 
 use codemode_host::TurnCodemodeHost;
@@ -981,60 +982,6 @@ impl ActiveGenerations for ServiceActiveGenerations {
     }
 }
 
-struct ChatStoreRunInputStore {
-    store: Arc<ChatStore>,
-    service: Weak<Inner>,
-}
-
-#[async_trait]
-impl RunInputStore for ChatStoreRunInputStore {
-    async fn append_user_message(
-        &self,
-        chat_id: &str,
-        message: &RunInputMessage,
-        meta: AppendUserMessageMeta<'_>,
-    ) -> Result<(), AppendUserMessageError> {
-        let mut obj = Object::new();
-        obj.insert("id", Value::from(message.id.clone()));
-        obj.insert("role", Value::from("user"));
-        obj.insert("content", Value::from(message.content.clone()));
-        if let Some(notice) = &message.notice {
-            obj.insert("notice", notice.clone());
-        }
-        if let Some(crate::admission::ChatInputSource::Voice) = message.input_source {
-            obj.insert("inputSource", Value::from("voice"));
-        }
-        if message.from_lead_chat {
-            obj.insert("fromLeadChat", Value::from(true));
-        }
-        self.store
-            .append_message(
-                chat_id,
-                &Value::Object(obj),
-                AppendMeta { is_current: Some(meta.is_current), reject_feature_owned: false, ..AppendMeta::default() },
-            )
-            .map(|_| {
-                if let Some(inner) = self.service.upgrade() {
-                    inner.input_committed(chat_id);
-                }
-            })
-            .map_err(|err| match err {
-                ChatStoreError::ReconciliationRequired { .. } => AppendUserMessageError::ReconciliationRequired,
-                other => AppendUserMessageError::Failed(other.to_string()),
-            })
-    }
-
-    async fn read_chat_message_ids(&self, chat_id: &str) -> Result<Option<Vec<String>>, String> {
-        let chat = self.store.get(chat_id).map_err(|e| e.to_string())?;
-        Ok(chat.map(|obj| {
-            obj.get("messages")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned)).collect())
-                .unwrap_or_default()
-        }))
-    }
-}
-
 /// `durability.beforeQueuedUser` (llm-client.ts): queued guidance the harness reads without a
 /// host-committed visible message is saved to the visible chat first, and its id returned.
 struct ChatStoreQueuedUser {
@@ -1315,7 +1262,7 @@ impl GenerationService {
             let admission = ChatRunInputAdmission::new(ChatRunInputAdmissionDeps {
                 active: Arc::new(ServiceActiveGenerations(weak.clone())),
                 is_chat_deleting,
-                store: Arc::new(ChatStoreRunInputStore { store, service: weak }),
+                store: Arc::new(run_input_store::ChatStoreRunInputStore { store, service: weak }),
                 on_person_wrote: Some(on_person_wrote),
                 now: Arc::new(move || clock.now_ms() as f64),
                 new_message_id: Arc::new(move || format!("message_{}", ids.uuid())),
