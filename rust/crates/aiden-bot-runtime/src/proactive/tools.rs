@@ -11,7 +11,7 @@ use std::sync::Arc;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bots::ingress::bot_history_tool_taints;
-use aiden_bots::mcp_inventory::{BotMcpRemoteTool, bot_composio_service_descriptor};
+use aiden_bots::mcp_inventory::bot_composio_service_descriptor;
 use aiden_bots::open_work::provenance::input_holds_others_words;
 use aiden_bots::proactive::{
     BOT_AWAIT_EVENT_TOOL_NAME, BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_NO_UPDATE_CONSUMED_ENTRY_KIND,
@@ -205,8 +205,8 @@ pub fn routine_call_approved_read(
     let Ok(Some(approved)) = lookup(bot_id, task_id) else { return false };
     let Ok(mcp_tools) = (facts.mcp_tools)() else { return false };
     let Some(grant) = mcp_tools.get(tool_name) else { return false };
-    let descriptor: Option<BotMcpRemoteTool> =
-        facts.mcp_tool_descriptor.as_ref().and_then(|f| f(tool_name).ok().flatten());
+    // A descriptor that can't be read may say the tool changes things (bot-tool-assembly.ts:526-530).
+    let Ok(descriptor) = facts.mcp_tool_descriptor.as_ref().map_or(Ok(None), |f| f(tool_name)) else { return false };
     let is_composio = descriptor.as_ref() == Some(&bot_composio_service_descriptor());
     let destructive = descriptor
         .as_ref()

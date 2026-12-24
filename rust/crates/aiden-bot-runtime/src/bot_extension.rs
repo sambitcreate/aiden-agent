@@ -4637,12 +4637,9 @@ impl AgentTool for BotMemoryAgentTool {
 pub fn bot_memory_agent_tool(
     bot_id: impl Into<String>,
     memory: Arc<dyn aiden_bots::memory::service::BotMemoryAccess>,
+    options: aiden_bots::memory::tool::BotMemoryToolOptions,
 ) -> Arc<dyn AgentTool> {
-    let tool = aiden_bots::memory::tool::create_bot_memory_tool(
-        bot_id,
-        memory,
-        aiden_bots::memory::tool::BotMemoryToolOptions::new(),
-    );
+    let tool = aiden_bots::memory::tool::create_bot_memory_tool(bot_id, memory, options);
     let declaration = tool.declaration();
     let parameters = to_aiden(&declaration.parameters);
     Arc::new(BotMemoryAgentTool { declaration, parameters, tool })

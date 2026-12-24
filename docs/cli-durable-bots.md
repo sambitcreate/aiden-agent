@@ -10,7 +10,7 @@ The daemon owns the CLI profile for its lifetime. A Bot's SQLite database and me
 
 The shared core has no Electron singleton wiring. The bundle build audits the transitive durable-host graph and rejects platform/Electron imports, except DataStore's existing lazy desktop default-root fallback. Every CLI DataStore consumer supplies its own root; the existing Electron stub fails loudly if the fallback is reached. Real bundle tests execute the durable runtime from outside the repository, exercising this boundary and the bundled native helper.
 
-Each model request re-admits the Bot and resolves its current credentials before dispatch. Its signal follows revocation. Each tool effect rebuilds the exact granted tool under a fresh admission; offered tools do not retain released authority. All MCP calls require an explicit approval in this host. The Rust host (`rust/apps/aiden-server`) asks only when the person sent the message: a turn started by a routine or by another Bot has nobody to answer, so it runs a connection tool only if it is one of that routine's approved reads, and otherwise refuses the call at once instead of waiting. Such a turn can't write the Bot's memory or start subagents, and a turn from another Bot can't use recall either. A routine that is paused, stopped or cancelled while it runs is recorded as skipped, failed or cancelled, never as done, and Resume continues it as the same routine with the same limits and approved reads. Bot-message approvals keep the host-owned delivery deadline and expiry provenance; public approval responses omit private run/input ownership. Approvals can be answered from a paired phone or `aiden bots approve <wait-id> allow|deny`. Granted connection and file tools replay as unsafe; `message_bot` uses the shared durable replay receipt. No catalog refresh, provider connection, or background memory review is introduced.
+Each model request re-admits the Bot and resolves its current credentials before dispatch. Its signal follows revocation. Each tool effect rebuilds the exact granted tool under a fresh admission; offered tools do not retain released authority. All MCP calls require an explicit approval in this host. Bot-message approvals keep the host-owned delivery deadline and expiry provenance; public approval responses omit private run/input ownership. Approvals can be answered from a paired phone or `aiden bots approve <wait-id> allow|deny`. Granted connection and file tools replay as unsafe; `message_bot` uses the shared durable replay receipt. No catalog refresh, provider connection, or background memory review is introduced.
 
 ## Migration and recovery
 
@@ -33,7 +33,7 @@ For rollback, stop the daemon first, retain the whole profile, and move only `bo
 | Plan approval (`propose_plan`, `plan_step`, phase C) | Desktop and capability-gated paired phones | No plan tools, coverage or `bot:plans` capability |
 | Allow list (`bot:allowed`, phase D) | Desktop and capability-gated paired phones | Unavailable |
 | Bot memory tools, recall, person edits | Supported | Shared store and existing Remote endpoints |
-| Routines | Supported | Shared routine service/executor; a fire waits for the Bot's running turn; a paused or interrupted Bot and a repeated fire are skipped |
+| Routines | Supported | Shared routine service/executor; paused turns are skipped |
 | Pause and unpause (the person's switch) | Supported | `aiden bots pause` and `unpause` through the shared core and its pause file: a running turn is stopped and waits for Resume or Dismiss after unpause. Paired devices see a paused Bot as unavailable, and an open session stream hears the change at once. Devices can't pause or unpause a CLI Bot (those routes need `bot:handoffs`) |
 | Hand-offs, `sign_in`, Bot rules, Bot computers | Supported (Bot computers on Apple silicon only) | Unavailable; `bot:handoffs` is not advertised |
 | Starter presets | Supported | Shared crash-safe starter and creation-key store |
@@ -70,3 +70,13 @@ Open work’s protected store/tool and linked execution helpers are shared-core 
 Routine-model configuration and its `bot:routine-models` management capability are also wired by the Electron host only. Shared scheduler claim hooks remain optional so the CLI keeps its current model defaults and existing durable routine flow. The standalone CLI does not offer the desktop’s protected routine grants or unconfirmed-cost acknowledgement controls.
 
 Bot peers and their `bot:peers` capability are also Electron-host features. The CLI does not install the pair authority or delivery actor, expose pair/exchange management, or offer `message_peer`. Paired clients leave those controls unavailable for a CLI host.
+
+## Rust app
+
+This section is about the Rust server (`rust/apps/aiden-server`). Everything above describes the TypeScript CLI, and the Rust server differs from it here:
+
+- **Routines need durable Bots.** Without them a routine run fails and says to run `aiden bots enable-durable`. Each run adds the routine's saved notes and matching open waits to its prompt, and has the per-run spending limit. A `[SILENT]` reply is recorded as `silent`.
+- **When a routine runs.** One that fires while its Bot is running a turn waits for that turn. A fire that already ran is skipped, and so is one while the Bot is paused or waits for Resume. A routine that is paused, stopped or cancelled while it runs is recorded as skipped, failed or cancelled, never as done. Resume continues it as the same routine, with the same limit and approved reads.
+- **Turns nobody is watching.** Approvals are asked for only when the person sent the message. A turn started by a routine or another Bot runs a connection tool only if it is one of that routine's approved reads. Any other call that needs approval is refused at once instead of waiting. Such a turn can't write the Bot's memory or start subagents, and a turn from another Bot can't use recall.
+- **Cleanup.** Removing a routine or a Bot clears its waits and notes.
+- **Not there yet.** Bots on the Rust server aren't offered `routines`, `await_event`, `routine_no_update`, `routine_notes` or `wake_up`. A message the person sends to a Bot that is running a turn is refused instead of queued. Resume doesn't send the interrupted message's attachments again.

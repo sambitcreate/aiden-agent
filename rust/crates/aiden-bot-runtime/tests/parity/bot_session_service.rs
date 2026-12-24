@@ -1557,7 +1557,7 @@ async fn an_open_session_keeps_its_memory_snapshot_reopening_after_the_idle_clos
         let (memory, bot_id) = (Arc::clone(&memory), bot_id.to_owned());
         let registry = DurableRegistry::new();
         registry.on_before_request(Arc::new(move |_, mut request, _| {
-            let section = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true));
+            let section = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true, false));
             Box::pin(async move {
                 request.system_prompt = Some(section.map_err(|error| error.to_string())?);
                 Ok(request)

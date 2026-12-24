@@ -44,6 +44,7 @@ use aiden_bot_runtime::sqlite_preflight::{
 };
 use aiden_bot_runtime::tool_adapter::adapt_bot_tool_candidate;
 use aiden_bot_runtime::tools::BotToolCall;
+use aiden_bots::mcp_inventory::BotMcpRemoteTool;
 use aiden_bots::proactive::{
     BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_NO_UPDATE_ENTRY_KIND, BotWaitStore, BotWaitStoreOptions, RoutineNoUpdateTracker,
 };
@@ -1100,4 +1101,14 @@ fn b20_approved_read_matches_tool_id_not_ambiguous_name() {
         ),
         "unapproved server srv-b exposing the same list_events name must be refused"
     );
+
+    // bot-tool-assembly.ts:526-530: a descriptor that can't be read may be a destructive tool's.
+    let mut allowed_with = |descriptor: Result<Option<BotMcpRemoteTool>, BotError>| {
+        let descriptor = std::sync::Mutex::new(Some(descriptor));
+        facts.mcp_tool_descriptor = Some(Arc::new(move |_| descriptor.lock().unwrap().take().unwrap()));
+        let name = "srv-a__list_events";
+        routine_call_approved_read(Some(&lookup), "bot:m1", name, &json!({}), &req_ids, true, &facts, &authority)
+    };
+    assert!(allowed_with(Ok(None)));
+    assert!(!allowed_with(Err(BotError::new("the connection closed"))));
 }

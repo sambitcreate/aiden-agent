@@ -85,7 +85,7 @@ fn parse_record(value: &Value, bot_id: &str) -> Option<BotWaitRecord> {
     }
     let note_raw = obj.get("note")?.as_str()?;
     let note = note_raw.trim();
-    if note.is_empty() || note_raw.chars().count() > BOT_WAIT_NOTE_MAX_CHARS {
+    if note.is_empty() || note_raw.encode_utf16().count() > BOT_WAIT_NOTE_MAX_CHARS {
         return None;
     }
     let created_at = obj.get("createdAt")?.as_f64().filter(|v| v.is_finite())? as i64;
@@ -202,7 +202,7 @@ impl BotWaitStore {
     /// Open a new durable wait for `bot_id`.
     pub fn open(&self, bot_id: &str, input: CreateBotWaitInput) -> Result<BotWaitRecord, String> {
         let note = input.note.trim();
-        if note.is_empty() || note.chars().count() > BOT_WAIT_NOTE_MAX_CHARS {
+        if note.is_empty() || note.encode_utf16().count() > BOT_WAIT_NOTE_MAX_CHARS {
             return Err(format!("Wait note must be 1–{BOT_WAIT_NOTE_MAX_CHARS} characters."));
         }
         let ttl_hours = input.ttl_hours.unwrap_or(BOT_WAIT_DEFAULT_TTL_HOURS);

@@ -55,6 +55,7 @@ use aiden_bots::memory::review::{person_turns, provenance_of_history};
 use aiden_bots::memory::service::{BotMemoryRuntime, create_bot_memory_service};
 use aiden_bots::memory::store::BotMemoryOperation;
 use aiden_bots::memory::store::{BotMemoryApplyOptions, FileBotMemoryStore};
+use aiden_bots::memory::tool::BotMemoryToolOptions;
 use aiden_bots::memory::tool::{bot_ingress_allows_tool, bot_ingress_refusal, with_bot_memory_ingress};
 use aiden_bots::memory::transcript::SubmissionRecord as MemorySubmissionRecord;
 use aiden_bots::memory::types::{BotMemoryEdit, BotMemoryEditInput, BotMemoryTarget};
@@ -1724,7 +1725,7 @@ fn runtime_memory_config(asked: &Arc<RuntimeAsked>, memory: Arc<dyn BotMemoryRun
         let memory = Arc::clone(&memory_section);
         Box::pin(async move {
             let snapshot = memory.snapshot(BOT).map_err(|error| error.to_string())?;
-            Ok(render_bot_memory_section(&snapshot, offered))
+            Ok(render_bot_memory_section(&snapshot, offered, false))
         })
     }));
     let memory_tail = Arc::clone(&memory);
@@ -1738,7 +1739,7 @@ fn runtime_memory_config(asked: &Arc<RuntimeAsked>, memory: Arc<dyn BotMemoryRun
         allows(name, &refs)
     }));
     let access = BotMemoryRuntime::as_access(Arc::clone(&memory));
-    let tool = bot_memory_agent_tool(BOT, access);
+    let tool = bot_memory_agent_tool(BOT, access, BotMemoryToolOptions::new());
     *asked.tools.lock().unwrap() = vec![BotToolCandidate::new(tool, Some(BotToolReplay::Unsafe))];
     config
 }

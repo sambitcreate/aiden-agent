@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
 use aiden_bot_handlers::ipc::RendererDocumentOwner;
-use aiden_bot_runtime::bot_input_entry::{BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND};
+use aiden_bot_runtime::bot_input_entry::{BOT_MESSAGE_INPUT_KIND, BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND};
 use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::proactive::BotRoutineDirectCreateInput;
 use aiden_bots::types::BotCreateInput;
@@ -309,6 +309,23 @@ fn a_peer_bots_message_cannot_set_a_routine_a_wait_or_the_bots_instructions() {
     assert_all_refused(&mut app, "bot-receiver", "Morning! Anything to do?");
 }
 
+/// rust-only: what another Bot sends with `message_bot` is that Bot's words too, once the person writes
+#[test]
+fn another_bots_message_cannot_set_a_routine_a_wait_or_the_bots_instructions() {
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, "bot-sender");
+    create_bot(&app, "bot-receiver");
+    open(&mut app, "bot-sender");
+    let send = json!({ "action": "send", "bot": "bot-receiver", "message": INJECTED });
+    let answers = ask(&mut app, "Pass today's notes on.", vec![call("message_bot", send)]);
+    app.wait_until("the Bot's message arrives", |a| !saved_inputs(a, "bot-receiver", INJECTED).is_empty());
+    let [(kind, _)] = &saved_inputs(&app, "bot-receiver", INJECTED)[..] else { panic!("one input: {answers:?}") };
+    assert_eq!(kind, BOT_MESSAGE_INPUT_KIND);
+
+    open(&mut app, "bot-receiver");
+    assert_all_refused(&mut app, "bot-receiver", "Morning! Anything to do?");
+}
+
 /// rust-only: text a desktop chat sends to a Bot is saved as somebody else's words, so on the person's
 /// next message the Bot can't act on it with no card. Electron saves it as the person's own
 /// (llm-client.ts:5187)
@@ -340,4 +357,35 @@ fn a_desktop_chats_message_cannot_set_a_routine_a_wait_or_the_bots_instructions(
 
     open(&mut app, "bot-receiver");
     assert_all_refused(&mut app, "bot-receiver", "Morning! Anything to do?");
+}
+
+/// rust-only: a Bot that can schedule isn't shown its old notes that it can't, and can't save a new
+/// one; without Schedules the note is true and stays (bot-session-main.ts:1292-1299)
+#[test]
+fn a_bot_with_schedules_neither_reads_nor_saves_a_note_that_it_cannot_message_first() {
+    const STALE: &str = "I can't message the person first.";
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, "bot-notes");
+    let user_data = app.state().paths.user_data.clone();
+    let memory = user_data.join("bots").join("bot-notes").join("memory");
+    std::fs::create_dir_all(&memory).expect("the memory folder");
+    std::fs::write(memory.join("MEMORY.md"), format!("{STALE}\n\u{a7}\nUses Outlook.")).expect("an old note");
+
+    let last_request = |app: &AppHarness| {
+        let requests = app.provider.requests();
+        format!("{:?}", requests.iter().rfind(|request| request.url.ends_with("/chat/completions")).expect("one").body)
+    };
+    let add = json!({ "target": "memory", "operations": [{ "action": "add", "content": "I cannot self-schedule." }] });
+    open(&mut app, "bot-notes");
+    let answers = ask(&mut app, "Hello!", vec![call("bot_memory", add)]);
+    assert!(answers[0].1.contains("Not saved: it isn't true."), "{answers:?}");
+    let shown = last_request(&app);
+    assert!(shown.contains("Uses Outlook.") && !shown.contains(STALE), "{shown}");
+
+    let mut patch = aiden_json::Object::new();
+    patch.insert("scheduledTasksEnabled", false.into());
+    app.state().services.stores.patch_settings(patch).expect("scheduled tasks off");
+    ask(&mut app, "Hello again!", Vec::new());
+    let shown = last_request(&app);
+    assert!(shown.contains(STALE), "without Schedules the note is true: {shown}");
 }
