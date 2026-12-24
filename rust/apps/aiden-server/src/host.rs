@@ -30,6 +30,8 @@ use aiden_remote_host::state::{
 };
 use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_server::chats::{ChatService, ChatServiceDeps, SummarySources, TurnRunner};
+use aiden_remote_server::push::PushSender;
+use aiden_remote_server::push::host::HostPush;
 use aiden_remote_server::router::{RequestLog, Router, RouterDeps};
 use aiden_remote_server::run_records::RunRecorders;
 use aiden_remote_server::server::{BindMode, ListenerOptions, RunningServer, TlsConfigCell};
@@ -109,6 +111,8 @@ pub struct HostOptions {
     pub tls_refresh_interval: Duration,
     /// The fresh-profile candidates (`None`: the profile's range; TS `portCandidates`).
     pub port_candidates: Option<Vec<u32>>,
+    /// Sends paired phones' alerts.
+    pub push_sender: Arc<dyn PushSender>,
 }
 
 /// TS `TLS_REFRESH_INTERVAL_MS`: a listener reloads its identity daily so the leaf renews
@@ -170,6 +174,7 @@ pub struct Host {
     pub host_feed: Arc<aiden_remote_host::host_feed::HostFeedService>,
     /// The phones' hint feed (`/inbox/events`).
     inbox_hints: aiden_remote_host::inbox_hints::InboxHints,
+    push: HostPush,
     /// Stops the run journal reporting to the hint feed.
     run_hints: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Keeps the chat index reporting to both feeds while the host lives.
@@ -840,7 +845,7 @@ impl Host {
         );
 
         let shutdown = CancellationToken::new();
-        let (mut extensions, host_feed, inbox_hints) =
+        let (mut extensions, host_feed, inbox_hints, push) =
             crate::remote_extensions::build(crate::remote_extensions::ServerRemoteDeps {
                 stores: stores.clone(),
                 ids: ids.clone(),
@@ -853,6 +858,8 @@ impl Host {
                 chats: Arc::clone(&chats),
                 env: aiden_core::EnvSnapshot::from_pairs(options.child_env.clone()),
                 now: now.clone(),
+                push_sender: Arc::clone(&options.push_sender),
+                runs: Arc::clone(&run_journal),
             })
             .map_err(failed)?;
         let chats_changed = || {
@@ -917,6 +924,7 @@ impl Host {
             tls,
             host_feed,
             inbox_hints,
+            push,
             run_hints: Mutex::new(Some(run_hints)),
             _chat_changes: chat_changes,
             current_tls,
@@ -1077,6 +1085,7 @@ impl Host {
             self.progress.revoke_device(device_id);
             self.host_feed.revoke_device(device_id);
             self.inbox_hints.service().revoke_device(device_id);
+            self.push.service().revoke_device(device_id);
         };
         end_subscriptions();
         struct NoopResource;
@@ -1147,7 +1156,7 @@ impl Host {
             resolve_endpoint_pin: None,
             tailscale: Arc::new(aiden_remote_server::access::NoTailscale),
             bonjour,
-            workspace_api: Some(aiden_remote_server::access::memoize_workspace_api(Arc::new(move |_| {
+            workspace_api: Some(self.push.while_served(Arc::new(move |_| {
                 let api = api.clone();
                 Box::pin(async move { Ok(api) })
             }))),
@@ -1167,6 +1176,7 @@ impl Host {
     pub async fn stop(&self, running: RunningServer, drain: Duration) {
         self.shutdown.cancel();
         self.inbox_hints.service().close();
+        self.push.service().suspend();
         if let Some(detach) = self.run_hints.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             detach();
         }
@@ -1477,6 +1487,7 @@ mod tests {
             identity_clock: None,
             tls_refresh_interval: TLS_REFRESH_INTERVAL,
             port_candidates: None,
+            push_sender: Arc::new(aiden_remote_server::push::RelaySender::from_env(&aiden_core::EnvSnapshot::empty())),
         };
         let host = Host::open(options).await.expect("open server host");
         host.credential_snapshot.sync().expect("installed snapshot listener syncs");

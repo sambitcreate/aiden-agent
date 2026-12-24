@@ -7,7 +7,7 @@
 //! - Stops listeners and Bonjour cleanly on quit (`stop_and_settle()`).
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_core::{Clock, Platform};
 use aiden_feature_settings::remote_access::{
@@ -39,6 +39,7 @@ use aiden_remote_server::access::{
     AccessStatus, BonjourFailure, BonjourInput, BonjourPublisher, RemoteAccessOptions, RemoteAccessService,
     ServedIdentity, SetupReview, SystemBonjour,
 };
+use aiden_remote_server::push::{PushSender, RelaySender};
 use aiden_remote_server::router::{RequestLog, RouterExtensions};
 use aiden_remote_server::server::BindMode;
 use aiden_remote_server::sse::SseTiming;
@@ -211,6 +212,7 @@ pub struct DesktopRemoteHost {
     /// Shared one-use Remote attachment store used across workspace chats and Bot sessions so
     /// capacity caps and device revocation apply uniformly.
     attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
+    push_sender: OnceLock<Arc<dyn PushSender>>,
 }
 
 /// NOTE R-sched-B: what the MCP server needs from the Remote runtime (`createRuntime`'s `state`,
@@ -255,6 +257,7 @@ impl DesktopRemoteHost {
             bots: Arc::default(),
             app_cards: Mutex::default(),
             attachments,
+            push_sender: OnceLock::new(),
         }
     }
 
@@ -518,6 +521,16 @@ impl DesktopRemoteHost {
         runtime.is_some_and(|runtime| runtime.respond_question_from_host(chat_id, prompt_id, response))
     }
 
+    /// What sends paired phones' alerts, for the life of the app.
+    pub fn push_sender(&self, env: &aiden_core::EnvSnapshot) -> Arc<dyn PushSender> {
+        Arc::clone(self.push_sender.get_or_init(|| Arc::new(RelaySender::from_env(env))))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_push_sender_for_test(&self, sender: Arc<dyn PushSender>) {
+        assert!(self.push_sender.set(sender).is_ok(), "set before the app starts");
+    }
+
     #[cfg(test)]
     pub(crate) fn runtime_for_test(&self) -> Option<Arc<crate::remote_api::DesktopRemoteRuntime>> {
         self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -563,6 +576,7 @@ impl DesktopRemoteHost {
         }
         if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             api.close_inbox_hints();
+            api.suspend_push();
         }
         if let Some(service) = service {
             runtime.block_on(service.stop_and_settle());
@@ -625,13 +639,17 @@ impl DesktopRemoteHost {
             }
             if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
                 api.disconnect_inbox_hints();
+                api.suspend_push();
             }
         }
         let applied = runtime.block_on(init.service.set_enabled(enabled)).map_err(|e| e.to_string());
-        if let Some(read_aloud) = &read_aloud
-            && (enabled || applied.is_err())
-        {
-            read_aloud.resume();
+        if enabled || applied.is_err() {
+            if let Some(read_aloud) = &read_aloud {
+                read_aloud.resume();
+            }
+            if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+                api.resume_push();
+            }
         }
         applied?;
         Ok(self.refresh_cached(runtime))
@@ -1008,6 +1026,8 @@ impl DesktopRemoteHost {
             extensions.host_feed_live = Some(runtime.host_feed());
             // `GET /inbox/events`: what changed, for paired phones (contract revision 74).
             extensions.inbox_hints = Some(runtime.inbox_hints(runtime_handle.clone()));
+            // `/device/push*`: alerts while the phone app is closed (contract revision 76).
+            extensions.push = Some(runtime.push(registry.clone(), &remote_instance_id, runtime_handle.clone()));
             extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
             let progress = runtime.chat_progress_service(Arc::clone(&registry), remote_instance_id.clone());
             extensions.progress_port =

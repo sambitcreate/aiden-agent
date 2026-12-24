@@ -115,7 +115,7 @@ fn changes_models(event: &ProviderEvent) -> bool {
 }
 
 /// The chats this host lists, once its API is served.
-struct ServedChats(Weak<DesktopRemoteRuntime>);
+pub(super) struct ServedChats(pub(super) Weak<DesktopRemoteRuntime>);
 
 impl InboxHintChatSource for ServedChats {
     fn host_feed_chats(&self) -> BoxFut<'_, HostResult<InboxHintChats>> {
@@ -204,6 +204,7 @@ impl DesktopRemoteRuntime {
         if let Some(hints) = self.inbox_hints.get() {
             hints.service().revoke_device(device_id);
         }
+        self.revoke_push_device(device_id);
     }
 }
 

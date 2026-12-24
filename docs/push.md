@@ -16,6 +16,8 @@ The sender, Remote API revision 76 (`push:alerts`) and the phones' seal code are
 
 A phone hears about a Bot message even when that Bot's chat is in front on the computer: that skips the computer's own banner only. Quiet hours and the daily limit still apply to both.
 
+In the Rust app, the desktop and `aiden serve` both send alerts, and only while Remote Access is on: turning it off, revoking the phone or quitting ends sends in flight. A run alerts by its chat's title, and never for a Bot's chat or a chat phones cannot see. On `aiden serve`, a finished routine waits for the Bot's quiet hours and daily limit as on the desktop; Bots there raise no "Needs you" cards, so only runs and routines alert.
+
 ## Settings
 
 | Setting | Effect |

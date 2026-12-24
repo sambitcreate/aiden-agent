@@ -10,6 +10,7 @@ use aiden_bots::delivery::{
     BotDeliveryLogError, BotDeliveryOutcome, BotDeliveryPublication, BotDeliveryRoutineTask, BotDeliveryRow,
     FnPublication, counted_today, decide_bot_delivery, in_quiet_hours, local_day, quiet_hours_end,
 };
+use aiden_bots::routine_notifications::{BotNotificationFeed, BotNotificationFeedDeps, BotNotificationFeedOptions};
 use aiden_bots::types::default_bot_interruptions;
 use tempfile::tempdir;
 
@@ -102,6 +103,7 @@ struct Harness {
     log: BotDeliveryLog,
     funnel: BotDeliveryFunnel,
     mac_calls: Arc<Mutex<Vec<BotDeliveryInput>>>,
+    push_calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl Harness {
@@ -116,6 +118,8 @@ impl Harness {
         let log = BotDeliveryLog::new(Arc::new(move || root.clone()), Arc::new(|| NOW));
         let mac_calls: Arc<Mutex<Vec<BotDeliveryInput>>> = Arc::new(Mutex::new(Vec::new()));
         let mc = mac_calls.clone();
+        let push_calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let pushed = push_calls.clone();
         let funnel = BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log: log.clone(),
             gate,
@@ -133,8 +137,9 @@ impl Harness {
             peer_pending: None,
             bot_name: None,
             in_front,
+            push: Some(Arc::new(move |input| pushed.lock().unwrap().push(input.dedupe_key.clone()))),
         });
-        Self { _dir: dir, log, funnel, mac_calls }
+        Self { _dir: dir, log, funnel, mac_calls, push_calls }
     }
 
     fn default_now() -> Self {
@@ -160,9 +165,9 @@ fn sends_a_routine_result_to_mac_telegram_and_the_phone_feed_once() {
     assert_eq!(rows[0].sent_at, Some(NOW));
 }
 
-/// ts: a message for a Bot whose chat is in front of the person pings nowhere and does not count toward the day
+/// ts: a message for a Bot whose chat is in front on desktop skips the Mac banner without silencing paired phones
 #[test]
-fn a_message_for_a_bot_whose_chat_is_in_front_of_the_person_pings_nowhere_and_does_not_count_toward_the_day() {
+fn a_message_for_a_bot_whose_chat_is_in_front_skips_the_banner_without_silencing_paired_phones() {
     let gate_asked = Arc::new(AtomicUsize::new(0));
     let ga = gate_asked.clone();
     let h = Harness::new(
@@ -175,33 +180,50 @@ fn a_message_for_a_bot_whose_chat_is_in_front_of_the_person_pings_nowhere_and_do
         Some(Arc::new(|bot_id| Ok(bot_id == "bot:scout"))),
     );
     let issue = BotDeliveryInput {
-        bot_id: "bot:scout".into(),
         class: BotDeliveryClass::Issue,
-        required_capability: None,
         dedupe_key: "issue:i1".into(),
         title: "Morning brief needs you".into(),
         body: "Sign in again.".into(),
         status: "info".into(),
         routine_task: None,
         request_id: None,
-        chat_id: None,
-        quiet: None,
-        publication: None,
+        ..routine_result()
     };
     assert_eq!(h.funnel.deliver(&issue).unwrap(), BotDeliveryOutcome::Suppressed);
     assert_eq!(h.funnel.deliver(&routine_result()).unwrap(), BotDeliveryOutcome::Suppressed);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 0);
     assert_eq!(gate_asked.load(Ordering::SeqCst), 0);
     assert_eq!(counted_today(&h.log.list("bot:scout").unwrap(), NOW - HOUR, NOW), 0);
-    assert_eq!(h.log.list("bot:scout").unwrap().len(), 2);
+    let rows = h.log.list("bot:scout").unwrap();
+    assert!(rows.len() == 2 && rows.iter().all(|row| row.banner_suppressed && !row.quiet && row.sent_at == Some(NOW)));
 
     let mut other = issue;
     other.bot_id = "bot:ada".into();
     assert_eq!(h.funnel.deliver(&other).unwrap(), BotDeliveryOutcome::Sent);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    let non_quiet: Vec<String> =
-        h.log.due(None, NOW + 1).unwrap().into_iter().filter(|r| !r.quiet).map(|r| r.bot_id).collect();
-    assert_eq!(non_quiet, vec!["bot:ada"]);
+    let phones = BotNotificationFeed::new(BotNotificationFeedDeps {
+        log: h.log.clone(),
+        bot_name: Arc::new(|_| Ok(Some("Scout".into()))),
+        issue_kind: None,
+        now: Arc::new(|| NOW + 1),
+    });
+    let listed = phones.list(None, BotNotificationFeedOptions { issues: true, ..Default::default() }).unwrap();
+    let mut bots: Vec<String> = listed.notifications.into_iter().map(|n| n.bot_id).collect();
+    bots.sort();
+    assert_eq!(bots, ["bot:ada", "bot:scout", "bot:scout"]);
+}
+
+/// ts: push fan-out still fires when desktop focus suppresses the local Mac banner
+#[test]
+fn push_fan_out_still_fires_when_desktop_focus_suppresses_the_local_mac_banner() {
+    let h = Harness::new(Arc::new(AlwaysNowGate), None, None, Some(Arc::new(|_| Ok(true))));
+    let focused = BotDeliveryInput { dedupe_key: "focused-1".into(), ..routine_result() };
+    let quiet = BotDeliveryInput { dedupe_key: "quiet-1".into(), quiet: Some(true), ..routine_result() };
+    for input in [&focused, &focused, &quiet] {
+        assert_ne!(h.funnel.deliver(input).unwrap(), BotDeliveryOutcome::Sent);
+    }
+    assert!(h.mac_calls.lock().unwrap().is_empty());
+    assert_eq!(*h.push_calls.lock().unwrap(), ["focused-1"], "once, and never for a quiet message");
 }
 
 /// ts: a chat probe that fails counts as not in front, so the person is still told
@@ -515,6 +537,7 @@ fn a_slept_through_morning_does_not_release_held_results_on_the_following_quiet_
             peer_pending: None,
             bot_name: None,
             in_front: None,
+            push: None,
         })
     };
     let input = routine_result();
@@ -559,6 +582,7 @@ fn several_results_competing_for_the_last_daily_slot_produce_one_result_and_one_
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     let handles: Vec<_> = ["a", "b", "c"]
         .into_iter()
@@ -603,6 +627,7 @@ fn an_overdue_group_released_on_a_full_budget_day_still_sends_its_issue() {
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     let mut held = routine_result();
     held.dedupe_key = "held".into();
@@ -717,6 +742,7 @@ fn a_peer_final_awaiting_the_delivery_gate_cannot_write_or_notify_a_replacement_
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     let input = BotDeliveryInput {
         bot_id: "bot:scout".into(),
@@ -776,6 +802,7 @@ fn quiet_hours_peer_results_revalidate_their_protected_original_root_after_reope
             peer_pending: None,
             bot_name: None,
             in_front: None,
+            push: None,
         })
     };
     let r1 = root.clone();
@@ -853,6 +880,7 @@ fn a_peer_final_held_past_quiet_hours_is_stopped_by_a_full_budget_and_its_root_s
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     let final_inp = BotDeliveryInput {
         bot_id: "bot:scout".into(),
@@ -922,6 +950,7 @@ fn run_shared_limit_note_case(second_is_defer: bool) {
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     let mk = |key: &str, root: &str| BotDeliveryInput {
         bot_id: "bot:scout".into(),
@@ -992,6 +1021,7 @@ fn a_final_suppressed_after_the_days_limit_note_went_out_settles_without_waiting
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     let mk = |key: &str, root: &str| BotDeliveryInput {
         bot_id: "bot:scout".into(),
@@ -1104,21 +1134,17 @@ fn run_retired_during_review_case(suppress_on_review: bool) {
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     funnel
         .deliver(&BotDeliveryInput {
-            bot_id: "bot:scout".into(),
             class: BotDeliveryClass::PeerResult,
-            required_capability: None,
             dedupe_key: "held-final".into(),
             request_id: Some("held-root".into()),
             title: "Peer result".into(),
             body: "Private old result".into(),
-            status: "succeeded".into(),
             routine_task: None,
-            chat_id: None,
-            quiet: None,
-            publication: None,
+            ..routine_result()
         })
         .unwrap();
     funnel.flush(NOW + HOUR).unwrap();
@@ -1270,6 +1296,7 @@ fn a_full_queue_of_200_owed_peer_finals_drains_without_digest_headroom_and_prese
             peer_pending: None,
             bot_name: None,
             in_front: None,
+            push: None,
         })
     };
     make_funnel(log.clone()).flush(NOW + HOUR).unwrap();
@@ -1373,6 +1400,7 @@ fn a_later_pending_row_re_arms_a_shared_passive_root_and_settlement_waits_for_ev
             })),
             bot_name: None,
             in_front: None,
+            push: None,
         })
     };
     log.append(

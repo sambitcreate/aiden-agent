@@ -1,21 +1,21 @@
 //! rust-only: what a host tells its push service, over the real run journal and service.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use aiden_bots::delivery::funnel::BotDeliveryInput;
 use aiden_bots::delivery::log::BotDeliveryClass;
 use aiden_json::json;
-use aiden_remote_crypto::{OsRandom, open_push_preview};
+use aiden_remote_crypto::OsRandom;
 use aiden_remote_host::HostResult;
 use aiden_remote_host::host_runs::{HostRunOptions, HostRunOrigin, HostRunRegistry};
 use aiden_remote_host::inbox_hints::{InboxHintChatSource, InboxHintChats};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::push::host::HostPush;
-use aiden_remote_server::push::{PushOutcome, PushSender, PushService, PushServiceDeps, RelaySendRequest};
+use aiden_remote_server::push::{PushService, PushServiceDeps};
 
+use super::relay::Relay;
 use super::service::{Phones, phone};
 
 struct Listed;
@@ -24,38 +24,6 @@ impl InboxHintChatSource for Listed {
     fn host_feed_chats(&self) -> BoxFut<'_, HostResult<InboxHintChats>> {
         let chats = vec![json!({ "id": "chat-1", "title": "Build fix" })];
         Box::pin(async { Ok((chats, HashSet::from(["chat-bot".to_owned()]))) })
-    }
-}
-
-#[derive(Default)]
-struct Relay {
-    off: AtomicBool,
-    sent: Mutex<Vec<(String, String)>>,
-}
-
-impl PushSender for Relay {
-    fn is_configured(&self) -> bool {
-        !self.off.load(Ordering::SeqCst)
-    }
-
-    fn send(&self, request: RelaySendRequest) -> BoxFut<'_, PushOutcome> {
-        let body = request.to_value();
-        let sealed = body.get("sealed").and_then(|sealed| sealed.as_str()).unwrap();
-        let preview = open_push_preview(&[3; 32], request.kind(), sealed).unwrap();
-        self.sent.lock().unwrap().push((preview.title, preview.body));
-        Box::pin(async { PushOutcome::Sent })
-    }
-}
-
-impl Relay {
-    async fn next(&self, count: usize) -> Vec<(String, String)> {
-        let filled = async {
-            while self.sent.lock().unwrap().len() < count {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), filled).await.expect("an alert");
-        std::mem::take(&mut *self.sent.lock().unwrap())
     }
 }
 

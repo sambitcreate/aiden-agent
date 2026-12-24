@@ -227,6 +227,7 @@ async fn host_options(paths: &Paths, env: &EnvSnapshot) -> HostOptions {
         identity_clock: None,
         tls_refresh_interval: crate::host::TLS_REFRESH_INTERVAL,
         port_candidates: None,
+        push_sender: Arc::new(aiden_remote_server::push::RelaySender::from_env(env)),
     }
 }
 

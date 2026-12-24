@@ -14,6 +14,7 @@ use aiden_remote_host::files::{AidenRemoteFileService, WorkspaceEnvironmentServi
 use aiden_remote_host::git::{RemoteGitOptions, RemoteGitService};
 use aiden_remote_host::handles::{HandleStore, SystemFilesystem};
 use aiden_remote_host::host_feed::{HostFeedOptions, HostFeedService, HostFeedState};
+use aiden_remote_host::host_runs::HostRunRegistry;
 use aiden_remote_host::inbox_hints::InboxHints;
 use aiden_remote_host::operations::contract::{IdempotencyLedger, LedgerOptions};
 use aiden_remote_host::ports::WorkspaceManagementPort;
@@ -25,6 +26,8 @@ use aiden_remote_host::workspace_application::{
 use aiden_remote_host::workspaces::{RemoteWorkspaceService, WorkspaceServiceOptions};
 use aiden_remote_proto::seamless_sync::InboxHintDomain;
 use aiden_remote_server::chats::ChatService;
+use aiden_remote_server::push::host::HostPush;
+use aiden_remote_server::push::{PushRoutes, PushSender, PushService, PushServiceDeps};
 use aiden_remote_server::router::RouterExtensions;
 use aiden_worktrees::remote_git_cache::RemoteWorkspaceGitCache;
 
@@ -52,11 +55,17 @@ pub struct ServerRemoteDeps {
     pub env: EnvSnapshot,
     /// Wall clock, epoch ms.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Sends paired phones' alerts.
+    pub push_sender: Arc<dyn PushSender>,
+    /// The runs phones hear about.
+    pub runs: Arc<HostRunRegistry>,
 }
 
-/// Builds the extension set, the live host feed and the phones' hint feed (a workspace change
-/// reaches both).
-pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedService>, InboxHints), String> {
+/// The extensions, the live host feed, the phones' hint feed and their alerts.
+pub type ServerRemote = (RouterExtensions, Arc<HostFeedService>, InboxHints, HostPush);
+
+/// Builds them all over the open profile; a workspace change reaches both feeds.
+pub fn build(deps: ServerRemoteDeps) -> Result<ServerRemote, String> {
     let platform =
         if cfg!(target_os = "macos") { aiden_git::ExecPlatform::Darwin } else { aiden_git::ExecPlatform::Linux };
     // NOTE R-git: the native-helper remover port, as Electron's `GitService` defaults.
@@ -131,6 +140,22 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         live_runs: None,
     }));
     let inbox_hints = InboxHints::start(Arc::clone(&deps.chats) as _, tokio::runtime::Handle::current());
+    let push = HostPush::new(
+        PushService::new(PushServiceDeps {
+            registry: Arc::clone(&deps.registry) as _,
+            sender: deps.push_sender,
+            random: Arc::clone(&deps.random),
+            now: Arc::clone(&deps.now),
+            instance_id: deps.instance_id.clone(),
+        }),
+        Arc::clone(&deps.chats) as _,
+        // This host runs no Bots.
+        Arc::new(|_: &str| None),
+        &deps.instance_id,
+        tokio::runtime::Handle::current(),
+    );
+    // Followed for the life of the host.
+    drop(push.follow_runs(&deps.runs));
     let owner_registry = Arc::new(WorkspaceOwnerRegistry::new());
     let files = Arc::new(AidenRemoteFileService::new(
         deps.instance_id.clone(),
@@ -254,6 +279,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         git: Some(remote_git),
         host_feed_live: Some(Arc::clone(&feed)),
         inbox_hints: Some(Arc::clone(inbox_hints.service())),
+        push: Some(PushRoutes::new(push.service().clone())),
         // `memorySettings` over this profile's settings (packages/cli `remote.ts`).
         memory_settings: Some(aiden_remote_server::catalog::ConfigMemorySettings::service(
             deps.stores.clone(),
@@ -262,7 +288,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         workspace_artifacts: Some(workspace_artifacts),
         ..RouterExtensions::default()
     };
-    Ok((extensions, feed, inbox_hints))
+    Ok((extensions, feed, inbox_hints, push))
 }
 
 struct ServerGitSummaries(Arc<RemoteWorkspaceGitCache>);

@@ -13,6 +13,7 @@ use tokio::runtime::Handle;
 
 use super::events::{AlertBot, PushEvent, event_for_bot_handoff, event_for_bot_issue, event_for_bot_routine};
 use super::service::{PushChats, PushService};
+use crate::access::WorkspaceApiBuilder;
 
 /// A Bot's display name, or `None` once it is deleted. May read the disk.
 pub type BotNameFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -70,6 +71,26 @@ impl HostPush {
             let change = push.service.note_run_change(summary, removed, chats, &|id| runs.pending_prompt(id));
             push.runtime.spawn(change);
         }))
+    }
+
+    /// `build`, with alerts sent only while its API is served.
+    pub fn while_served(&self, build: WorkspaceApiBuilder) -> WorkspaceApiBuilder {
+        let service = self.service.clone();
+        Arc::new(move |instance_id| {
+            let (service, api) = (service.clone(), build(instance_id));
+            Box::pin(async move {
+                let mut api = api.await?;
+                service.resume();
+                let settle = api.settle.take();
+                api.settle = Some(Arc::new(move || {
+                    service.suspend();
+                    settle
+                        .as_ref()
+                        .map_or_else(|| Box::pin(std::future::ready(())) as BoxFut<'static, ()>, |settle| settle())
+                }));
+                Ok(api)
+            })
+        })
     }
 
     /// Alerts about a Bot message the delivery funnel shows now (`setBotDeliveryPushSink`).

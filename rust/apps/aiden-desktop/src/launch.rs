@@ -12,7 +12,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 19] = [
+pub const ENV_NAMES: [&str; 21] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -35,6 +35,9 @@ pub const ENV_NAMES: [&str; 19] = [
     // Linux AppImage runtime mount/path facts (`app-updater-linux.ts`).
     "APPIMAGE",
     "APPDIR",
+    // Alerts on paired phones.
+    aiden_remote_server::push::client::PUSH_SWITCH_ENV,
+    aiden_remote_server::push::client::PUSH_RELAY_TOKEN_ENV,
 ];
 
 /// The desktop's own arguments (Rune's tooling flags are parsed by Rune).

@@ -9,7 +9,7 @@ use aiden_bot_runtime::bot_handoffs::BotHandoffs;
 use aiden_bots::bot_store::BotStore;
 use aiden_bots::delivery::funnel::BotDeliveryInput;
 use aiden_remote_server::push::host::HostPush;
-use aiden_remote_server::push::{PushRegistry, PushRoutes, PushSender, PushService, PushServiceDeps};
+use aiden_remote_server::push::{PushRegistry, PushRoutes, PushService, PushServiceDeps};
 
 use super::inbox_hints::ServedChats;
 use super::{DesktopRemoteRuntime, lock};
@@ -29,6 +29,7 @@ impl BotPushSink {
 }
 
 /// What this app's Bots tell the push service.
+#[derive(Clone)]
 pub struct BotPushSources {
     /// The Bots' names.
     pub bots: Arc<BotStore>,
@@ -106,5 +107,196 @@ impl DesktopRemoteRuntime {
         if let Some(push) = self.push.get() {
             push.host.service().revoke_device(device_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
+    use aiden_bot_runtime::contracts::{BotHandoffKind, BotHandoffSource};
+    use aiden_bots::delivery::log::BotDeliveryClass;
+    use aiden_bots::types::BotCreateInput;
+    use aiden_chats::store::NewChat;
+    use aiden_core::{EnvSnapshot, Platform};
+    use aiden_json::{Value, json};
+    use aiden_remote_crypto::open_push_preview;
+    use aiden_remote_host::state::{DeviceType, IssueDeviceInput};
+    use aiden_remote_host::util::BoxFut;
+    use aiden_remote_proto::Capability;
+    use aiden_remote_server::push::{PushOutcome, PushSender, RelaySendRequest};
+    use aiden_remote_server::run_records::RunRecordOrigin;
+    use base64::Engine as _;
+
+    use super::*;
+    use crate::app::App;
+    use crate::launch::{bootstrap, launch_env, test_profile};
+
+    /// Stands in for the relay: what each alert says, opened with the phone's key.
+    #[derive(Default)]
+    struct Relay(Mutex<Vec<(String, String)>>);
+
+    impl PushSender for Relay {
+        fn send(&self, request: RelaySendRequest) -> BoxFut<'_, PushOutcome> {
+            let body = request.to_value();
+            let sealed = body.get("sealed").and_then(Value::as_str).expect("a sealed preview");
+            let preview = open_push_preview(&[7; 32], request.kind(), sealed).expect("sealed for this phone");
+            lock(&self.0).push((preview.title, preview.body));
+            Box::pin(async { PushOutcome::Sent })
+        }
+    }
+
+    impl Relay {
+        /// The next alerts, `count` of them.
+        fn next(&self, count: usize) -> Vec<(String, String)> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while lock(&self.0).len() < count {
+                assert!(std::time::Instant::now() < deadline, "no alert: {:?}", lock(&self.0));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::mem::take(&mut *lock(&self.0))
+        }
+    }
+
+    fn message(bot_id: &str, key: &str, body: &str) -> BotDeliveryInput {
+        BotDeliveryInput {
+            bot_id: bot_id.to_owned(),
+            class: BotDeliveryClass::Issue,
+            required_capability: None,
+            dedupe_key: key.to_owned(),
+            title: "Needs you".to_owned(),
+            body: body.to_owned(),
+            status: "info".to_owned(),
+            routine_task: None,
+            request_id: None,
+            chat_id: None,
+            quiet: None,
+            publication: None,
+        }
+    }
+
+    fn handoff(bot_id: &str) -> BotHandoffRequest {
+        BotHandoffRequest {
+            bot_id: bot_id.to_owned(),
+            wait_id: "wait-1".to_owned(),
+            tool_call_id: "call-1".to_owned(),
+            kind: BotHandoffKind::Action,
+            action: "Approve the release".to_owned(),
+            why: None,
+            open: None,
+            origin: None,
+            target: None,
+            source: BotHandoffSource::Tool,
+            rule: None,
+            browser_target: None,
+            signal: None,
+        }
+    }
+
+    // rust-only: main's desktop host is wired in `aiden-remote-service-main.ts`, which has no test.
+    #[test]
+    fn a_registered_phone_hears_runs_and_bots_until_remote_access_is_off_or_it_is_revoked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = test_profile(dir.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).expect("chats dir");
+        bootstrap(&paths).expect("bootstrap profile");
+        let env = EnvSnapshot::from_pairs([("AIDEN_REMOTE_LOOPBACK_ONLY", "1")]);
+        let mut app = App::new(paths, launch_env(&env, Platform::MacOs, (1280.0, 800.0)));
+        let relay = Arc::new(Relay::default());
+        app.services.remote.set_push_sender_for_test(relay.clone());
+        app.start(Arc::new(|| {}));
+        let runtime = &app.services.background.as_ref().expect("the app started").runtime;
+        let remote = &app.services.remote;
+        let port = remote.set_enabled(runtime, true).expect("Remote Access on").status.lan_port;
+
+        let registry = remote.mcp_parts(runtime).expect("the state registry").registry;
+        // A phone pairs, then takes the grants an alert needs, then registers for alerts.
+        let register = |name: &str| {
+            let phone = runtime
+                .block_on(registry.issue_device(IssueDeviceInput {
+                    name: name.to_owned(),
+                    device_type: Some(DeviceType::Iphone),
+                    client_version: "1.0".to_owned(),
+                    capabilities: Some(vec![Capability::ChatRead, Capability::BotRead]),
+                    accepts_bot_capabilities: true,
+                    ..IssueDeviceInput::default()
+                }))
+                .expect("a paired phone");
+            let accepts = ["push:alerts", "runs:observe", "bot:issues", "bot:handoffs"];
+            let id = phone.device.id;
+            let upgraded = runtime.block_on(registry.upgrade_device_capabilities(&id, &accepts)).expect("saved");
+            assert!(upgraded.is_some(), "the phone takes the grants");
+            let registration = json!({
+                "platform": "ios", "apnsEnvironment": "production", "token": "a".repeat(64),
+                "previewKey": base64::engine::general_purpose::STANDARD.encode([7; 32]),
+                "preferences": {
+                    "needsAnswer": true, "responseReady": true, "runFailed": true, "botNeedsMe": true,
+                    "scheduledTasks": true, "showMessageText": true
+                }
+            });
+            let answer = Command::new("curl")
+                .args(["-s", "-k", "--max-time", "30", "-X", "PUT", "-H", "aiden-protocol-version: 1"])
+                .args(["-H", "content-type: application/json", "-H", "idempotency-key: push-register-0001"])
+                .arg("-H")
+                .arg(format!("authorization: Bearer {}", phone.credential))
+                .args(["--data-binary", &aiden_json::to_string(&registration)])
+                .arg(format!("https://127.0.0.1:{port}/api/aiden/v1/device/push"))
+                .output()
+                .expect("curl runs");
+            let answer = String::from_utf8_lossy(&answer.stdout).into_owned();
+            let enabled = aiden_json::parse(&answer).ok().and_then(|body| body.get("enabled").and_then(Value::as_bool));
+            assert_eq!(enabled, Some(true), "{answer}");
+            id
+        };
+        let phone = register("Test phone");
+        assert!(lock(&relay.0).is_empty(), "starting the app and registering a phone send nothing");
+
+        // A run of a chat, by its title.
+        let chat = NewChat { title: Some("Build fix".into()), ..NewChat::default() };
+        let chat = app.services.chats.create(chat).expect("a chat");
+        let chat_id = chat.get("id").and_then(Value::as_str).expect("a chat id").to_owned();
+        let run = |id: &str| {
+            app.services.run_records.begin(id, &chat_id, RunRecordOrigin::Renderer);
+            app.services.run_records.publish(id, "chat:done", &json!({}));
+        };
+        run("run-1");
+        assert_eq!(relay.next(1)[0].0, "Build fix");
+
+        // A Bot's message, also while its chat is in front here, and a step only a person can do.
+        let bots = &app.services.bots.runtime;
+        let bot = bots.bot_store.create(&BotCreateInput::new("Scout", "Watch the release.")).expect("a Bot").id;
+        bots.services.delivery_funnel.deliver(&message(&bot, "issue:1", "Sign in again.")).expect("delivered");
+        assert_eq!(relay.next(1), [("Scout".to_owned(), "Sign in again.".to_owned())]);
+        bots.services.set_window_focused(true);
+        bots.services.set_chat_in_front(Some(&bot));
+        bots.services.clear_recorded_banners();
+        bots.services.delivery_funnel.deliver(&message(&bot, "issue:2", "Still waiting.")).expect("delivered");
+        assert!(bots.services.recorded_banners().is_empty());
+        assert_eq!(relay.next(1), [("Scout".to_owned(), "Still waiting.".to_owned())]);
+        let waiting = bots.handoffs.request(handoff(&bot));
+        assert_eq!(relay.next(1), [("Scout".to_owned(), "A Bot needs you".to_owned())]);
+        drop(waiting);
+
+        // Off: nothing leaves this computer. On again: the next change does, and only that one.
+        remote.set_enabled(runtime, false).expect("Remote Access off");
+        run("run-2");
+        remote.set_enabled(runtime, true).expect("Remote Access on again");
+        bots.services.delivery_funnel.deliver(&message(&bot, "issue:3", "Back.")).expect("delivered");
+        assert_eq!(relay.next(1), [("Scout".to_owned(), "Back.".to_owned())]);
+
+        // A phone that is no longer paired hears nothing more; the other one does.
+        register("New phone");
+        remote.revoke_device(runtime, &phone).expect("revoked");
+        bots.services.delivery_funnel.deliver(&message(&bot, "issue:4", "One phone.")).expect("delivered");
+        assert_eq!(relay.next(1), [("Scout".to_owned(), "One phone.".to_owned())]);
+
+        // Quitting ends it.
+        remote.stop_and_settle(runtime.handle());
+        run("run-3");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(lock(&relay.0).is_empty(), "{:?}", lock(&relay.0));
     }
 }
