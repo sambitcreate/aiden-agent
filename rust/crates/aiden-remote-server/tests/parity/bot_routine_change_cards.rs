@@ -28,6 +28,9 @@ async fn a_routine_change_card_is_not_sent_to_a_paired_device() {
         "timezone": "UTC",
         "label": "Every day at 9:00 AM",
     });
+    let card = change["data"].as_object_mut().unwrap();
+    let time = ["schedule", "timezone"].map(|key| (key.to_owned(), card.remove(key).unwrap()));
+    card.insert("changeTo".to_owned(), time.into_iter().collect());
     let entries = vec![
         user(1, "Fix the failing routine"),
         proposal_entry(2, added, "Report", "Read the report.", "Every day at 8:00 AM"),

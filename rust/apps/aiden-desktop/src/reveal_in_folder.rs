@@ -118,9 +118,9 @@ pub fn reveal_item_in_folder(
 }
 
 /// Runs a D-Bus client with nothing of Aiden's environment but the local session bus.
-#[allow(clippy::disallowed_methods, reason = "process.env: the client needs the session's desktop bus address")]
 fn run_bus_client(program: &str, args: &[&str], timeout: Duration) -> Result<String, BoundedCommandError> {
-    let environment = std::env::vars().collect();
+    let session = aiden_core::EnvSnapshot::capture_all();
+    let environment = session.iter().map(|(key, value)| (key.to_owned(), value.to_owned())).collect();
     let mut command = Command::new(program);
     command
         .args(args)

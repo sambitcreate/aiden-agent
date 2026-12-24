@@ -6,12 +6,12 @@
 //! and accepting changes the routine only while it still reads as the card shows it.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{
-    BotRoutineProposalInput, BotRoutineProposalRecord, BotRoutineProposalRespondInput, BotRoutineProposalRespondResult,
-    BotRoutineProposalService, CreatedRoutineRef, NOT_AVAILABLE, ParsedContent, normalized_proposal_name,
-    waiting_records,
+    BotRoutineProposalEntryData, BotRoutineProposalInput, BotRoutineProposalRecord, BotRoutineProposalRespondInput,
+    BotRoutineProposalRespondResult, BotRoutineProposalService, CreatedRoutineRef, NOT_AVAILABLE, ParsedContent,
+    normalized_proposal_name, waiting_records,
 };
 use crate::routine_label::bot_routine_timezone_name;
 use crate::scheduled_routines::{
@@ -42,8 +42,8 @@ pub struct RoutineDefinition {
     pub timezone: String,
 }
 
-/// The routine a change card is about, as it was when the card was made. Rust only: the Electron
-/// app ignores the field and reads the card as one that adds a routine.
+/// The routine a change card is about, as it was when the card was made. Rust only: see
+/// [`stored_card`] for what the Electron app does with the card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRoutineProposalChange {
@@ -54,6 +54,45 @@ pub struct BotRoutineProposalChange {
     pub from: RoutineDefinition,
     /// When it runs before the change, in words.
     pub label: String,
+}
+
+/// Where a card in the conversation has the new time of a routine that changes.
+const CHANGE_TO: &str = "changeTo";
+const TIME_FIELDS: [&str; 2] = ["schedule", "timezone"];
+
+/// `card` as the conversation keeps it (DECISIONS.md item 43). The time of a change goes under
+/// `changeTo`, because the Electron app reads every card with a schedule as a routine to add, and
+/// accepting it there would leave the failing routine beside a second one. It leaves a card without
+/// a time out of the chat (`proposalOf`, main/services/bot-runtime/live-projection.ts:340-356).
+pub(super) fn stored_card(card: &BotRoutineProposalEntryData) -> Result<Value, String> {
+    let mut stored = serde_json::to_value(card).map_err(|error| error.to_string())?;
+    if card.change.is_some()
+        && let Some(fields) = stored.as_object_mut()
+    {
+        let time: Map<String, Value> =
+            TIME_FIELDS.iter().filter_map(|key| Some(((*key).to_owned(), fields.remove(*key)?))).collect();
+        fields.insert(CHANGE_TO.to_owned(), Value::Object(time));
+    }
+    Ok(stored)
+}
+
+/// A card from the conversation with its time where [`BotRoutineProposalEntryData`] has it. A change
+/// whose time is anywhere but under `changeTo` was not written by [`stored_card`].
+pub fn read_stored_card(stored: &Value) -> Option<Value> {
+    let mut card = stored.as_object()?.clone();
+    let time = card.remove(CHANGE_TO);
+    if card.contains_key("change") != time.is_some() {
+        return None;
+    }
+    if let Some(time) = time {
+        if TIME_FIELDS.iter().any(|key| card.contains_key(*key)) {
+            return None;
+        }
+        for key in TIME_FIELDS {
+            card.insert(key.to_owned(), time.get(key)?.clone());
+        }
+    }
+    Some(Value::Object(card))
 }
 
 /// How an accepted change ended.

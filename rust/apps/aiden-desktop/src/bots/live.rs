@@ -620,6 +620,7 @@ fn pane_entry(entry: &LiveTranscriptEntry) -> Result<BotTranscriptEntry, String>
                 "id": issue.id,
                 "botId": issue.bot_id,
                 "kind": issue.kind.as_str(),
+                "dedupeKey": issue.dedupe_key,
                 "title": issue.title,
                 "body": issue.body,
                 "routineId": issue.routine_id,

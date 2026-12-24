@@ -31,7 +31,7 @@ use crate::suggestion_budget::BOT_SUGGESTION_LIMIT_MESSAGE;
 
 mod change;
 
-pub use change::{BotRoutineProposalChange, RoutineChangeOutcome, RoutineDefinition, RoutineRepair};
+pub use change::{BotRoutineProposalChange, RoutineChangeOutcome, RoutineDefinition, RoutineRepair, read_stored_card};
 
 /// On-disk proposals filename (`BOT_ROUTINE_PROPOSALS_FILE`).
 pub const BOT_ROUTINE_PROPOSALS_FILE: &str = "routine-proposals.json";
@@ -936,6 +936,9 @@ impl BotRoutineProposalService {
             if obj.get("proposalId").and_then(Value::as_str) != Some(proposal_id) {
                 continue;
             }
+            // An unreadable change never falls back to adding a routine.
+            let card = read_stored_card(&entry.data).ok_or_else(not_found)?;
+            let Some(obj) = card.as_object() else { continue };
             let field = |key: &str| obj.get(key).unwrap_or(&Value::Null);
             let parse = || -> Result<ParsedContent, String> {
                 if let Some(trigger) = obj.get("trigger") {
@@ -954,7 +957,6 @@ impl BotRoutineProposalService {
                 Ok(ParsedContent::Scheduled { name, prompt, schedule, timezone, label })
             };
             let content = parse().map_err(|_| not_found())?;
-            // An unreadable change never falls back to adding a routine.
             let change: Option<BotRoutineProposalChange> = obj
                 .get("change")
                 .map(|change| serde_json::from_value(change.clone()))
@@ -1097,7 +1099,7 @@ impl BotRoutineProposalService {
             let mut next = recs.clone();
             next.push(record.clone());
             self.save(bot_id, &next)?;
-            let proposal_val = serde_json::to_value(&proposal).map_err(|e| e.to_string())?;
+            let proposal_val = change::stored_card(&proposal)?;
             append(BOT_ROUTINE_PROPOSAL_ENTRY_KIND, proposal_val)?;
             Ok(true)
         };
@@ -1178,7 +1180,7 @@ impl BotRoutineProposalService {
         let proposal = new_rec.entry_data();
         recs.push(new_rec);
         self.save(bot_id, &recs)?;
-        let proposal_val = serde_json::to_value(&proposal).map_err(|e| e.to_string())?;
+        let proposal_val = change::stored_card(&proposal)?;
         if let Err(err) = append(BOT_ROUTINE_PROPOSAL_ENTRY_KIND, proposal_val) {
             recs.retain(|r| r.proposal_id != new_pid);
             self.save(bot_id, &recs)?;

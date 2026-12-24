@@ -632,9 +632,10 @@ impl App {
         self.emit_window_controls_state(event);
     }
 
-    /// Whether the desktop menu bar is visible (hidden when Aiden draws its own Linux title bar).
+    /// Whether the desktop menu bar is visible: not when Aiden draws its own Linux title bar, nor
+    /// in a tiling window manager, where the main menu button stands in for it.
     pub fn menu_bar_visible(&self) -> bool {
-        self.window_chrome != aiden_shared::window_chrome::WindowChrome::Aiden
+        !self.shell.has_window_menu_button()
     }
 
     /// Applies an observed `app:window-state` update (`maximized`, `fullScreen`).

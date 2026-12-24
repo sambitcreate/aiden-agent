@@ -2,6 +2,7 @@
 //! (DECISIONS.md item 31a). In main it can only add a second one.
 
 use super::*;
+use aiden_bots::routine_proposals::read_stored_card;
 use aiden_bots::scheduled_routines::{BotRoutine, BotRoutineUpdateInput};
 
 /// The Bot's failing routine, and the request to fix it as the app saves it.
@@ -39,11 +40,20 @@ fn answer(f: &Fixture, id: &Value) -> Result<(String, Option<String>), String> {
     f.try_respond(id.as_str().unwrap(), "accept", None)
 }
 
+/// Whether Electron v0.74 shows this conversation entry (`proposalOf`,
+/// main/services/bot-runtime/live-projection.ts:340-356), always as a routine to add.
+fn electron_offers_to_add(stored: &Value) -> bool {
+    let words = ["proposalId", "name", "prompt", "label"].iter().all(|key| stored[*key].is_string());
+    words && (stored["trigger"].is_object() != (stored["schedule"].is_object() && stored["timezone"].is_string()))
+}
+
 /// The last card shown, and its status now.
 fn last_card(f: &Fixture) -> (Value, String) {
     let entries = f.appended.lock().unwrap();
     let card = entries.iter().rfind(|(kind, _)| kind == BOT_ROUTINE_PROPOSAL_ENTRY_KIND).unwrap().1.clone();
     drop(entries);
+    assert_eq!(electron_offers_to_add(&card), card.get("change").is_none(), "{card}");
+    let card = read_stored_card(&card).unwrap();
     (card, f.statuses().pop().unwrap())
 }
 
@@ -64,7 +74,7 @@ async fn a_repair_card_shows_both_versions_and_changes_that_routine_once_accepte
         card["change"],
         json!({
             "routineId": routine.id, "name": "Morning brief", "prompt": "Read the old feed.", "schedule": schedule,
-            "timezone": "Asia/Tokyo", "label": "Every day at 8:00 AM · Tokyo",
+            "timezone": "Asia/Tokyo", "label": "Every day at 8:00 AM · Japan Standard Time",
         })
     );
     // What the Bot left out stays, its timezone too.
