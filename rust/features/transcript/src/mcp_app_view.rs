@@ -1,337 +1,394 @@
-//! Rune UI view for `McpAppFrame` (`renderer/components/mcp-app-frame.tsx`).
-//!
-//! Draws:
-//! - An **Open app** card for stored/reopened/unattended apps (or when Inline visuals = Off).
-//! - Once opened:
-//!   - Optional rule-refusal notice callout above the app (`refusal_notice` — real reason shown
-//!     only in Aiden's own UI, never returned to the app).
-//!   - The sandboxed guest surface (`sandbox="allow-scripts"`) at its clamped height (`80..=1600 px`)
-//!     with keyboard focus ring (`guest_focused`), error callout, or loading well.
-//!   - At most one pending interactive ask card/chip below the app (`Tool` approval card showing
-//!     full `mcp_app_review_json` arguments + `Run`/`Deny`, `Message` chip, `Download` chip, or
-//!     `Fullscreen` chip), with the confirm button disabled until `is_armed(now_ms)`.
-//!   - Inline caption bar (`<title> · <serverName>` + `Expand <title>`).
+//! `McpAppSlot` and `McpAppFrame` as drawn (`renderer/components/mcp-app-frame.tsx`): a stored
+//! app's **Open app** card, or the running app's sandboxed page with Aiden's own UI around it. What
+//! the app asks for shows below its page, outside the guest: the only way it goes through.
 
-use aiden_icons::lucide;
+use aiden_icons::{Icon, lucide};
 use aiden_markdown::MarkdownTheme;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::pal::Tone;
-use aiden_ui::space::{S0_5, S1, S1_5, S2, S3, S4};
-use rune::{El, Tx, col, el, row, text};
+use aiden_ui::components::overlay::DialogLayer;
+use aiden_ui::pal::{Tone, to_shadow};
+use aiden_ui::shape::ShapeExt as _;
+use aiden_ui::space::{S1, S1_5, S2, S3, S4};
+use rune::{Align, El, LiveRegion, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::host::TranscriptHost;
-use crate::mcp_app_frame::{McpAppAsk, McpAppFrameState};
+use crate::mcp_app_frame::{
+    FrameToolApproval, McpAppAsk, McpAppAskKind, McpAppCalls, McpAppFrameState, confirm_ask, decline_ask,
+    finished_calls, note_width, open_app, set_expanded,
+};
+use crate::visuals::{caption, guest_focus_ring, visual_frame};
 
-/// Callbacks wired by the transcript host when rendering an MCP App frame.
-pub struct McpAppViewActions<H> {
-    /// User clicked **Open app** on a stored/reopened/unattended card.
-    pub on_open: Box<dyn Fn(&mut H, &str, &mut Tx)>,
-    /// User dismissed the rule-refusal notice above the app.
-    pub on_dismiss_refusal: Box<dyn Fn(&mut H, &str, &mut Tx)>,
-    /// User confirmed the active ask (`ask_id`).
-    pub on_confirm_ask: Box<dyn Fn(&mut H, &str, u64, &mut Tx)>,
-    /// User declined/dismissed the active ask (`ask_id`).
-    pub on_decline_ask: Box<dyn Fn(&mut H, &str, u64, &mut Tx)>,
-    /// User clicked Expand / Close.
-    pub on_toggle_expand: Box<dyn Fn(&mut H, &str, &mut Tx)>,
+/// `.approval-icon-tile`'s corner.
+const ICON_TILE_RADIUS: f32 = 14.0;
+/// `max-h-48`: a long message or argument list scrolls.
+const LONG_TEXT_HEIGHT: f32 = 192.0;
+
+/// The apps of `calls` in `chat_id`, in call order (`McpBotAppSlot`, `McpAppsForCalls`).
+pub fn slot<H: TranscriptHost + 'static>(
+    host: &H,
+    chat_id: &str,
+    calls: &McpAppCalls,
+    theme: &MarkdownTheme,
+) -> Vec<El> {
+    let frames = &host.transcript_ui().mcp_apps;
+    if !frames.has_apps(chat_id) {
+        return Vec::new();
+    }
+    frames.shown(chat_id, calls).into_iter().map(|frame| view(host, frame, theme)).collect()
 }
 
-/// Render one MCP App frame (`McpAppFrame`) using Aiden's existing semantic tokens and controls.
-pub fn mcp_app_view<H: TranscriptHost + 'static>(
+/// The apps of the tool calls in one activity row of this transcript (`McpAppSlot`).
+pub(crate) fn row_slot<H: TranscriptHost + 'static>(
     host: &H,
-    state: &McpAppFrameState,
+    generation_id: &str,
+    steps: &[aiden_protocol::AgentStep],
     theme: &MarkdownTheme,
-    now_ms: f64,
-    follow_up_busy: bool,
-    actions: McpAppViewActions<H>,
-) -> El {
-    let p = &theme.pal;
-    let t = &theme.ty;
-    let app_id = state.entry.id.clone();
-    let app_title = state.entry.title.clone();
-    let server_name = state.entry.server_name.clone();
-
-    if !state.opened {
-        let on_open = std::rc::Rc::new(actions.on_open);
-        let id_open = app_id.clone();
-        let open_btn = Button::<H>::new(format!("mcp-app-open-{app_id}"), "Open app")
-            .variant(Variant::Accent)
-            .size(Size::Small)
-            .reduced(theme.reduced_motion)
-            .on_press(move |h, tx| (on_open)(h, &id_open, tx))
-            .build(p, t);
-        return row()
-            .key(format!("mcp-app-card-{app_id}"))
-            .role("region")
-            .label(format!("{app_title} · {server_name}"))
-            .w_full()
-            .items_center()
-            .gap(S3)
-            .padding(S3)
-            .radius(RADII.card)
-            .fill(p.well)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(S0_5)
-                    .child(text(app_title).font(t.small_strong).color(p.text).truncate())
-                    .child(text(server_name).font(t.small).color(p.text3).truncate()),
-            )
-            .child(open_btn);
+) -> Vec<El> {
+    let chat_id = host.transcript().chat_id.as_str();
+    if generation_id.is_empty() || !host.transcript_ui().mcp_apps.has_apps(chat_id) {
+        return Vec::new();
     }
+    slot(host, chat_id, &finished_calls(generation_id, steps), theme)
+}
 
+fn view<H: TranscriptHost + 'static>(host: &H, frame: &McpAppFrameState, theme: &MarkdownTheme) -> El {
+    let (p, t) = (&theme.pal, &theme.ty);
+    let id = frame.entry.id.clone();
+    let title = frame.title().to_owned();
+    let line = format!("{title} · {}", frame.entry.server_name);
+    if !frame.opened {
+        let app_id = id.clone();
+        return chip(format!("mcp-app-{id}"), format!("{title} app"), p)
+            .child(icon(&lucide::APP_WINDOW, 16.0).color(p.text2).a11y_hidden())
+            .child(text(line).font(t.small).color(p.text2).truncate().grow(1.0).min_w(0.0))
+            .child(
+                Button::<H>::new(format!("mcp-app-open-{id}"), "Open app")
+                    .variant(Variant::Filled)
+                    .size(Size::Small)
+                    .reduced(theme.reduced_motion)
+                    .on_press(move |h: &mut H, _| open_app(h, &app_id))
+                    .build(p, t),
+            );
+    }
+    if host.transcript_ui().mcp_apps.expanded.as_deref() == Some(id.as_str()) {
+        // The section is in the top layer; nothing stays in the reading flow.
+        return el().key(format!("mcp-app-{id}-expanded-placeholder")).w_full();
+    }
     let mut section = col()
-        .key(format!("mcp-app-{app_id}"))
-        .role("region")
-        .label(format!("{app_title} · {server_name}"))
+        .key(format!("mcp-app-{id}"))
+        .role("figure")
+        .label(line.clone())
+        .description(format!("data-mcp-app={id}"))
+        .hover_group()
         .w_full()
-        .min_w(0.0)
-        .gap(S2);
+        .min_w(0.0);
+    if let Some(error) = frame.error.as_ref().filter(|_| frame.loaded.is_some()) {
+        section = section.child(red_callout(format!("mcp-app-{id}-error"), error, theme).mb(S2));
+    }
+    section =
+        section.child(boxed(host, frame, visual_frame(format!("mcp-app-{id}-frame"), frame.height as f32), theme));
+    section = section.children(frame.ask.as_ref().map(|ask| ask_view(host, frame, ask, theme)));
+    let app_id = id.clone();
+    let close_key = format!("mcp-app-close-{id}");
+    let expand = Button::<H>::new(format!("mcp-app-expand-{id}"), format!("Expand {title}"))
+        .icon(&lucide::MAXIMIZE_2)
+        .icon_only()
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .disabled(frame.loaded.is_none())
+        .reduced(theme.reduced_motion)
+        .on_press(move |h: &mut H, tx: &mut Tx| {
+            set_expanded(h, &app_id, true);
+            tx.focus(&close_key, false);
+        })
+        .build(p, t);
+    section.child(caption(format!("mcp-app-{id}-caption"), &line, vec![expand], theme))
+}
 
-    // Policy/hook refusal notice in Aiden's own UI above the app (never sent to the app).
-    let red = p.status[Tone::Red as usize];
-    if let Some(notice) = &state.refusal_notice {
-        let on_dismiss = std::rc::Rc::new(actions.on_dismiss_refusal);
-        let id_dismiss = app_id.clone();
-        let dismiss_btn = Button::<H>::new(format!("mcp-app-refusal-dismiss-{app_id}"), "Dismiss")
-            .icon(&lucide::X)
-            .icon_only()
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .reduced(theme.reduced_motion)
-            .on_press(move |h, tx| (on_dismiss)(h, &id_dismiss, tx))
-            .build(p, t);
-        section = section.child(
+/// `section.showPopover()` for the app shown full screen: the same page in the top layer under a
+/// title bar. Escape or Close returns it to its row.
+pub fn expanded_overlay<H: TranscriptHost + 'static>(
+    host: &H,
+    theme: &MarkdownTheme,
+    viewport: (f32, f32),
+) -> Option<El> {
+    let (p, t) = (&theme.pal, &theme.ty);
+    let frames = &host.transcript_ui().mcp_apps;
+    let frame = frames.frames.get(frames.expanded.as_ref()?)?;
+    let id = frame.entry.id.clone();
+    let title = frame.title().to_owned();
+    let collapse = {
+        let id = id.clone();
+        move |h: &mut H, tx: &mut Tx| {
+            set_expanded(h, &id, false);
+            tx.focus(format!("mcp-app-expand-{id}"), false);
+        }
+    };
+    let close = Button::<H>::new(format!("mcp-app-close-{id}"), format!("Close {title}"))
+        .icon(&lucide::X)
+        .icon_only()
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .reduced(theme.reduced_motion)
+        .on_press(collapse.clone())
+        .build(p, t);
+    let inset = (viewport.0 * 0.03).clamp(12.0, 40.0);
+    let mut section = col()
+        .key(format!("mcp-app-{id}-dialog"))
+        .role("dialog")
+        .label(title.clone())
+        .description(format!("data-mcp-app={id}"))
+        .absolute(inset, inset)
+        .size((viewport.0 - 2.0 * inset).max(0.0), (viewport.1 - 2.0 * inset).max(0.0))
+        .radius(RADII.dialog)
+        .clip_rounded(RADII.dialog)
+        .fill(p.popover)
+        .modal_tx(true, collapse)
+        .child(
             row()
-                .key(format!("mcp-app-refusal-{app_id}"))
-                .role("alert")
                 .w_full()
+                .min_h(56.0)
                 .items_center()
                 .gap(S2)
-                .padding(S2)
-                .radius(RADII.card)
-                .fill(red.surface)
-                .child(text(notice.clone()).font(t.small).color(red.ink).wrap().grow(1.0).min_w(0.0))
-                .child(dismiss_btn),
+                .px(20.0)
+                .py(S3)
+                .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
+                .child(
+                    text(title).role("heading").level(2).font(t.heading2).color(p.text).truncate().grow(1.0).min_w(0.0),
+                )
+                .child(close),
         );
+    if let Some(error) = frame.error.as_ref().filter(|_| frame.loaded.is_some()) {
+        section = section.child(red_callout(format!("mcp-app-{id}-error"), error, theme).mb(S2));
     }
+    let space = el().key(format!("mcp-app-{id}-dialog-frame")).w_full().grow(1.0).min_h(0.0);
+    section = section
+        .child(boxed(host, frame, space, theme))
+        .children(frame.ask.as_ref().map(|ask| ask_view(host, frame, ask, theme)));
+    for shadow in DialogLayer::Modal.elevation(p) {
+        section = section.box_shadow(to_shadow(shadow));
+    }
+    Some(el().key(format!("mcp-app-{id}-top-layer")).absolute(0.0, 0.0).size(viewport.0, viewport.1).child(section))
+}
 
-    // Main guest viewport.
-    let body = if let Some(guest) = state.guest_frame() {
+/// The box the app's page fills: the page, why it did not load, or the loading well.
+fn boxed<H: TranscriptHost + 'static>(host: &H, frame: &McpAppFrameState, space: El, theme: &MarkdownTheme) -> El {
+    let (p, t) = (&theme.pal, &theme.ty);
+    let id = frame.entry.id.clone();
+    let full = |key: String| col().key(key).w_full().h_full().items_center().justify_center();
+    let content = if let Some(guest) = frame.guest_frame() {
         let key = format!("html-guest-{}", guest.owner);
         match host.html_guest_surface(&guest) {
-            Some(surface) => el().key(key).role("document").label(app_title.clone()).w_full().h_full().child(surface),
-            None => col().key(key).role("status").w_full().h_full().px(S4).items_center().justify_center().child(
+            Some(surface) => el().key(key).role("document").label(guest.title).w_full().h_full().child(surface),
+            None => full(key).role("status").px(S4).child(
                 text(host.html_visual_unavailable().unwrap_or_else(|| "Loading app…".to_owned()))
                     .font(t.small)
                     .color(p.text2)
                     .wrap(),
             ),
         }
-    } else if let Some(err) = &state.error {
-        col()
-            .key(format!("mcp-app-error-{app_id}"))
-            .role("alert")
-            .w_full()
-            .h_full()
-            .padding(S3)
-            .fill(red.surface)
-            .items_center()
-            .justify_center()
-            .child(text(err.clone()).font(t.small).color(red.ink).wrap())
+    } else if let Some(error) = &frame.error {
+        red_callout(format!("mcp-app-{id}-error"), error, theme).h_full().justify_center()
     } else {
-        col()
-            .key(format!("mcp-app-loading-{app_id}"))
-            .w_full()
-            .h_full()
-            .fill(p.well)
-            .busy(true)
-            .items_center()
-            .justify_center()
-            .child(text("Loading app…").font(t.small).color(p.text3))
+        full(format!("mcp-app-{id}-loading")).radius(RADII.card).fill(p.well).busy(true).label("Loading app…")
     };
-
-    let mut frame_box = el()
-        .key(format!("mcp-app-frame-{app_id}"))
-        .w_full()
-        .h(state.height as f32)
-        .radius(RADII.card)
-        .clip_rounded(RADII.card)
-        .child(body);
-    if state.guest_focused {
-        frame_box = frame_box.border(aiden_ui::focus::RING_WIDTH, p.focus_ring);
-    }
-    section = section.child(frame_box);
-
-    // Single pending interactive ask card/chip below the app.
-    if let Some(ask) = &state.ask {
-        let on_confirm = std::rc::Rc::new(actions.on_confirm_ask);
-        let on_decline = std::rc::Rc::new(actions.on_decline_ask);
-        let ask_id = ask.ask_id();
-        let armed = ask.is_armed(now_ms);
-        match ask {
-            McpAppAsk::Tool { approval, .. } => {
-                let id_allow = app_id.clone();
-                let id_deny = app_id.clone();
-                let run_btn = Button::<H>::new(format!("mcp-app-ask-allow-{app_id}"), "Run")
-                    .variant(Variant::Accent)
-                    .size(Size::Small)
-                    .disabled(!armed)
-                    .reduced(theme.reduced_motion)
-                    .on_press(move |h, tx| (on_confirm)(h, &id_allow, ask_id, tx))
-                    .build(p, t);
-                let deny_btn = Button::<H>::new(format!("mcp-app-ask-deny-{app_id}"), "Deny")
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .reduced(theme.reduced_motion)
-                    .on_press(move |h, tx| (on_decline)(h, &id_deny, ask_id, tx))
-                    .build(p, t);
-                let tool_name = approval.tool.title.as_deref().unwrap_or(&approval.tool.name);
-                let mut card = col()
-                    .key(format!("mcp-app-ask-{app_id}"))
-                    .role("group")
-                    .label(format!("{app_title} wants to use a tool"))
-                    .w_full()
-                    .padding(S3)
-                    .gap(S2)
-                    .radius(RADII.card)
-                    .fill(p.well)
-                    .child(text(format!("{app_title} · {}", approval.server_name)).font(t.mini).color(p.text3))
-                    .child(text(format!("Run {tool_name}?")).font(t.small_strong).color(p.text));
-                if let Some(desc) = &approval.tool.description {
-                    card = card.child(text(desc.clone()).font(t.small).color(p.text2).wrap());
-                }
-                card = card
-                    .child(
-                        el().key(format!("mcp-app-arguments-{app_id}"))
-                            .w_full()
-                            .padding(S2)
-                            .radius(RADII.control)
-                            .fill(p.background)
-                            .child(text(approval.arguments.clone()).font(t.code).color(p.text2).wrap()),
-                    )
-                    .child(row().gap(S1_5).justify_end().child(deny_btn).child(run_btn));
-                section = section.child(card);
+    let framed = space
+        .on_layout_tx(move |h: &mut H, [_, _, width, _], tx| {
+            if width >= 1.0 {
+                note_width(h, &id, width);
             }
-            McpAppAsk::Message { text: msg_text, .. } => {
-                let label = if follow_up_busy { "Add to draft" } else { "Send" };
-                section = section.child(ask_chip(
-                    &app_id,
-                    &app_title,
-                    format!("“{msg_text}”"),
-                    label,
-                    armed,
-                    ask_id,
-                    on_confirm,
-                    on_decline,
-                    theme,
-                ));
-            }
-            McpAppAsk::Download { files, .. } => {
-                let count = files.len();
-                let prompt = if count == 1 {
-                    format!("{app_title} wants to save a file.")
-                } else {
-                    format!("{app_title} wants to save {count} files.")
-                };
-                section = section.child(ask_chip(
-                    &app_id, &app_title, prompt, "Save…", armed, ask_id, on_confirm, on_decline, theme,
-                ));
-            }
-            McpAppAsk::Fullscreen { .. } => {
-                section = section.child(ask_chip(
-                    &app_id,
-                    &app_title,
-                    format!("{app_title} asks to go full screen."),
-                    "Full screen",
-                    armed,
-                    ask_id,
-                    on_confirm,
-                    on_decline,
-                    theme,
-                ));
-            }
-        }
-    }
-
-    // Inline caption bar.
-    if !state.expanded {
-        let on_expand = std::rc::Rc::new(actions.on_toggle_expand);
-        let id_expand = app_id.clone();
-        let expand_btn = Button::<H>::new(format!("mcp-app-expand-{app_id}"), format!("Expand {app_title}"))
-            .icon(&lucide::MAXIMIZE_2)
-            .icon_only()
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .disabled(state.src.is_none())
-            .reduced(theme.reduced_motion)
-            .on_press(move |h, tx| (on_expand)(h, &id_expand, tx))
-            .build(p, t);
-        section = section.child(
-            row()
-                .key(format!("mcp-app-caption-{app_id}"))
-                .w_full()
-                .items_center()
-                .gap(S1)
-                .child(
-                    text(format!("{app_title} · {server_name}"))
-                        .font(t.small)
-                        .color(p.text3)
-                        .truncate()
-                        .grow(1.0)
-                        .min_w(0.0),
-                )
-                .child(expand_btn),
-        );
-    }
-
-    section
+            tx.live_only();
+        })
+        .child(content);
+    guest_focus_ring(framed, frame.guest_focused, p)
 }
 
-#[allow(clippy::too_many_arguments, reason = "internal UI chip builder")]
-fn ask_chip<H: TranscriptHost + 'static>(
-    app_id: &str,
-    app_title: &str,
-    prompt: String,
-    confirm_label: &str,
-    armed: bool,
-    ask_id: u64,
-    on_confirm: std::rc::Rc<Box<dyn Fn(&mut H, &str, u64, &mut Tx)>>,
-    on_decline: std::rc::Rc<Box<dyn Fn(&mut H, &str, u64, &mut Tx)>>,
-    theme: &MarkdownTheme,
-) -> El {
-    let p = &theme.pal;
-    let t = &theme.ty;
-    let id_ok = app_id.to_owned();
-    let id_no = app_id.to_owned();
-    let confirm_btn = Button::<H>::new(format!("mcp-app-ask-confirm-{app_id}"), confirm_label)
-        .variant(Variant::Accent)
-        .size(Size::Small)
-        .disabled(!armed)
-        .reduced(theme.reduced_motion)
-        .on_press(move |h, tx| (on_confirm)(h, &id_ok, ask_id, tx))
-        .build(p, t);
-    let dismiss_btn = Button::<H>::new(format!("mcp-app-ask-dismiss-{app_id}"), "Dismiss")
-        .icon(&lucide::X)
-        .icon_only()
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .reduced(theme.reduced_motion)
-        .on_press(move |h, tx| (on_decline)(h, &id_no, ask_id, tx))
-        .build(p, t);
+fn red_callout(key: String, message: &str, theme: &MarkdownTheme) -> El {
+    let red = theme.pal.status[Tone::Red as usize];
     row()
-        .key(format!("mcp-app-ask-{app_id}"))
+        .key(key)
+        .role("alert")
+        .w_full()
+        .px(S2)
+        .py(S1)
+        .radius(RADII.card)
+        .fill(red.surface)
+        .child(text(message.to_owned()).font(theme.ty.small).color(red.ink).wrap())
+}
+
+/// `.aiden-inline-visual-followup`.
+fn chip(key: String, label: String, p: &aiden_ui::Pal) -> El {
+    row()
+        .key(key)
         .role("group")
-        .label(format!("Request from {app_title}"))
+        .label(label)
         .w_full()
         .items_center()
         .gap(S2)
-        .padding(S2)
+        .mt(S1_5)
+        .pt(S1_5)
+        .pr(S1_5)
+        .pb(S1_5)
+        .pl(S3)
         .radius(RADII.card)
         .fill(p.well)
-        .child(text(prompt).font(t.small).color(p.text2).wrap().grow(1.0).min_w(0.0))
-        .child(confirm_btn)
-        .child(dismiss_btn)
+}
+
+fn ask_view<H: TranscriptHost + 'static>(
+    host: &H,
+    frame: &McpAppFrameState,
+    ask: &McpAppAsk,
+    theme: &MarkdownTheme,
+) -> El {
+    let (p, t) = (&theme.pal, &theme.ty);
+    let title = frame.title();
+    let id = frame.entry.id.as_str();
+    let armed = ask.is_armed(host.now_ms());
+    let quiet = |words: String| text(words).font(t.small).color(p.text2).wrap().grow(1.0).min_w(0.0);
+    let (glyph, words, confirm): (&'static Icon, El, &str) = match &ask.kind {
+        McpAppAskKind::Tool { approval, .. } => return tool_card::<H>(frame, ask.id, armed, approval, theme),
+        McpAppAskKind::Message { text: message, .. } => (
+            &lucide::MESSAGE_SQUARE,
+            // The whole message, as it would be sent: nothing clipped.
+            col()
+                .key(format!("mcp-app-{id}-message"))
+                .grow(1.0)
+                .min_w(0.0)
+                .max_h(LONG_TEXT_HEIGHT)
+                .scroll(ScrollSpec::default())
+                .label(format!("Message suggested by {title}: {message}"))
+                .child(text(format!("\u{201c}{message}\u{201d}")).font(t.small).color(p.text2).wrap()),
+            if host.transcript_ui().mcp_apps.follow_up_busy(&frame.chat_id) { "Add to draft" } else { "Send" },
+        ),
+        McpAppAskKind::Download { count, .. } => {
+            let files = if *count == 1 { "a file".to_owned() } else { format!("{count} files") };
+            (&lucide::DOWNLOAD, quiet(format!("{title} wants to save {files}.")), "Save…")
+        }
+        McpAppAskKind::Fullscreen => {
+            (&lucide::MAXIMIZE_2, quiet(format!("{title} asks to go full screen.")), "Full screen")
+        }
+    };
+    chip(format!("mcp-app-{id}-ask"), format!("Request from {title}"), p)
+        .child(icon(glyph, 16.0).color(p.text2).a11y_hidden())
+        .child(words.live_region(LiveRegion::Polite))
+        .child(confirm_button::<H>(id, ask.id, confirm, armed, theme).size(Size::Small).build(p, t))
+        .child(
+            decline_button::<H>(id, ask.id, "Dismiss", theme)
+                .icon(&lucide::X)
+                .icon_only()
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .build(p, t),
+        )
+}
+
+fn confirm_button<H: TranscriptHost + 'static>(
+    app_id: &str,
+    ask_id: u64,
+    label: &str,
+    armed: bool,
+    theme: &MarkdownTheme,
+) -> Button<H> {
+    let id = app_id.to_owned();
+    Button::<H>::new(format!("mcp-app-{app_id}-ask-confirm"), label)
+        .variant(Variant::Accent)
+        .disabled(!armed)
+        .reduced(theme.reduced_motion)
+        .on_press(move |h: &mut H, tx: &mut Tx| confirm_ask(h, &id, ask_id, tx))
+}
+
+fn decline_button<H: TranscriptHost + 'static>(
+    app_id: &str,
+    ask_id: u64,
+    label: &str,
+    theme: &MarkdownTheme,
+) -> Button<H> {
+    let id = app_id.to_owned();
+    Button::<H>::new(format!("mcp-app-{app_id}-ask-decline"), label)
+        .reduced(theme.reduced_motion)
+        .on_press(move |h: &mut H, _| decline_ask(h, &id, ask_id))
+}
+
+/// The approval card (`AskCard`) for a tool Aiden's policy would ask about.
+fn tool_card<H: TranscriptHost + 'static>(
+    frame: &McpAppFrameState,
+    ask_id: u64,
+    armed: bool,
+    approval: &FrameToolApproval,
+    theme: &MarkdownTheme,
+) -> El {
+    let (p, t) = (&theme.pal, &theme.ty);
+    let title = frame.title();
+    let id = frame.entry.id.as_str();
+    let tool = approval.tool.title.as_deref().unwrap_or(&approval.tool.name);
+    let centered = |words: String, ink: rune::Color| text(words).color(ink).align(Align::Center).wrap();
+    let mut card = col()
+        .key(format!("mcp-app-{id}-ask"))
+        .role("group")
+        .label(format!("{title} wants to use a tool"))
+        .w_full()
+        .mt(S2)
+        .padding(S4)
+        .squircle(RADII.composer)
+        .fill(p.popover)
+        .child(
+            col()
+                .w_full()
+                .items_center()
+                .child(
+                    row()
+                        .size(44.0, 44.0)
+                        .items_center()
+                        .justify_center()
+                        .squircle(ICON_TILE_RADIUS)
+                        .fill(p.fill_accent.rest)
+                        .a11y_hidden()
+                        .child(icon(&lucide::WRENCH, 20.0).color(p.fill_accent.foreground)),
+                )
+                .child(centered(format!("{title} · {}", approval.server_name), p.text3).font(t.small).mt(10.0))
+                .child(centered(format!("Run {tool}?"), p.text).font(t.strong).mt(2.0)),
+        );
+    if let Some(description) = approval.tool.description.as_ref().filter(|words| !words.is_empty()) {
+        card = card.child(text(description.clone()).font(t.small).color(p.text2).wrap().mt(S2));
+    }
+    card = card
+        .child(
+            // Every argument, as it will be sent: larger calls never reach a card.
+            col()
+                .key(format!("mcp-app-{id}-arguments"))
+                .label("Arguments")
+                .mt(S3)
+                .w_full()
+                .max_h(LONG_TEXT_HEIGHT)
+                .scroll(ScrollSpec::default())
+                .padding(S3)
+                .radius(RADII.card)
+                .fill(p.well)
+                .child(text(approval.arguments.clone()).font(t.mini.family(t.code.family)).color(p.text2).wrap()),
+        )
+        .child(
+            row()
+                .w_full()
+                .mt(14.0)
+                .gap(S2)
+                .child(
+                    decline_button::<H>(id, ask_id, "Deny", theme)
+                        .variant(Variant::Filled)
+                        .size(Size::Large)
+                        .build(p, t)
+                        .grow(1.0),
+                )
+                .child(
+                    confirm_button::<H>(id, ask_id, "Run", armed, theme)
+                        .size(Size::Large)
+                        .build(p, t)
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        );
+    for shadow in p.elevation.composer {
+        card = card.box_shadow(to_shadow(shadow));
+    }
+    card
 }

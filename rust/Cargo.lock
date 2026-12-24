@@ -1163,6 +1163,7 @@ dependencies = [
  "aiden-icons",
  "aiden-json",
  "aiden-rune-test",
+ "aiden-shared",
  "aiden-theme",
  "aiden-ui",
  "pretty_assertions",

@@ -19,6 +19,7 @@ mod interface_polish;
 mod link_open_dialog;
 mod link_opener;
 mod markdown_math;
+mod mcp_app_frame;
 mod message_attachments_snapshots;
 mod message_bubble;
 mod message_list_settle;

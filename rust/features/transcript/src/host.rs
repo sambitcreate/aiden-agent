@@ -361,6 +361,13 @@ pub trait TranscriptActions {
     fn html_guest_surface(&self, _frame: &crate::html_frame::HtmlGuestFrame) -> Option<rune::El> {
         None
     }
+    /// Something a connector app's frame in `chat_id` needs (`mcpAppsApi`), answered later through
+    /// [`crate::mcp_app_frame::deliver`]. The default leaves it outstanding.
+    fn mcp_app_request(&mut self, _chat_id: &str, _request: crate::mcp_app_frame::McpAppRequest) {}
+    /// The person confirmed a connector app's message in `chat_id` (`onPrompt`).
+    fn send_mcp_app_message(&mut self, _chat_id: &str, text: &str, tx: &mut Tx) {
+        self.send_visual_prompt(text, tx);
+    }
     /// Open Environment → Review focused on `focus_path` with optional `highlight_paths`
     /// (`OutcomeShelf` diff pill click in `TurnDeck`).
     fn open_review_focus(&mut self, _focus_path: Option<&str>, _highlight_paths: &[String], _tx: &mut Tx) {}
@@ -431,6 +438,22 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// the loading well until a preview arrives.
     fn html_visual_unavailable(&self) -> Option<String> {
         None
+    }
+    /// The chats on screen whose connector apps show (`McpAppsTranscriptProvider`): by default this
+    /// transcript's.
+    fn mcp_app_chats(&self) -> Vec<crate::mcp_app_frame::McpAppChat> {
+        let snap = self.transcript();
+        let chat = || crate::mcp_app_frame::McpAppChat {
+            chat_id: snap.chat_id.clone(),
+            accepts_messages: true,
+            follow_up_busy: snap.visual_follow_up_busy,
+            calls: None,
+        };
+        if snap.chat_id.is_empty() { Vec::new() } else { vec![chat()] }
+    }
+    /// What a connector app is told about this computer.
+    fn mcp_app_environment(&self) -> crate::mcp_app_frame::McpAppEnvironment {
+        crate::mcp_app_frame::McpAppEnvironment::default()
     }
     /// `BrowserRecordingCard` for a timeline step's `recording` recap (`BrowserRecordingRecapV1`),
     /// keyed `key`. `None` (the default) draws nothing.

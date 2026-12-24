@@ -25,6 +25,9 @@ pub mod image_generation;
 pub mod jump_button;
 pub mod link_open;
 pub mod list;
+pub mod mcp_app_frame;
+pub mod mcp_app_host;
+pub mod mcp_app_view;
 pub mod mermaid;
 // NOTE S-final2: `AgentNoticeCard`.
 pub mod notice_card;

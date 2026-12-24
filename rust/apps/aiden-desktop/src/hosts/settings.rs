@@ -804,7 +804,7 @@ impl SettingsHost for App {
         Ok(())
     }
     // A server may take its whole connect deadline to answer, so both checks run off the UI thread
-    // and settle through `AppEvent::McpProbeFinished`.
+    // and settle through `AppEvent::McpCheckFinished`.
     fn mcp_status(
         &mut self,
         server_id: &str,

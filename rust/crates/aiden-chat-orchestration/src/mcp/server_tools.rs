@@ -21,6 +21,7 @@ use aiden_mcp::schema::normalize_mcp_tool_input_schema;
 use aiden_mcp::server::McpServer;
 use aiden_mcp::turn::{McpRemoteToolEntry, build_mcp_tool, mcp_namespace};
 
+use super::apps::ToolApp;
 use super::reconnect::{LiveClientReconnector, ReconnectingResourceClient};
 use super::tool_catalogs::shows_resources;
 use super::{
@@ -267,6 +268,7 @@ impl LiveClientReconnector {
                 guard: guarded.guard.clone(),
                 inventory_cache: Arc::clone(&self.inventory_cache),
                 lease: lease.clone(),
+                app: self.connector_apps.then(|| ToolApp::of(raw_tool)).flatten(),
             }) as Arc<dyn AgentTool>);
         }
         BuiltMcpTools { tools, metadata, discovery }

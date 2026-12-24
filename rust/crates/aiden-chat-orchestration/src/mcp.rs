@@ -8,6 +8,7 @@
 //! - the person's own `status` (`mcp:status`) or `test_draft` (`mcp:testDraft`), which may also run
 //!   a command they just typed.
 
+mod apps;
 mod closing;
 pub mod controls;
 pub mod provider_auth;
@@ -65,6 +66,8 @@ use aiden_tools::tool_output_store::ToolOutputError;
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 
+pub use self::apps::McpAppServer;
+use self::apps::{AppCall, ToolApp};
 use self::closing::{McpClosings, StdioServers};
 use self::reconnect::LiveClientReconnector;
 use self::tool_catalogs::{McpToolCatalogs, public_tool_summaries, shows_resources};
@@ -277,6 +280,9 @@ pub struct McpManager {
     /// so a configured local command is the person's own and runs without a device approval
     /// (`createCliMcpPool`). The desktop always requires its device launch approval.
     config_approves_launch: bool,
+    /// Chat connections advertise the MCP Apps extension and keep calls that show an app: only the
+    /// desktop draws them.
+    connector_apps: bool,
     /// Where sealed connector values and preset keys live (`secrets`).
     secrets: Arc<Mutex<Option<Arc<dyn controls::McpSecretStore>>>>,
     /// Browser sign-in for remote servers (`mcp-oauth.ts`); without it an OAuth server is refused.
@@ -473,6 +479,7 @@ impl McpManager {
             diagnostics_writer: Mutex::new(None),
             diagnostics: OnceLock::new(),
             config_approves_launch: false,
+            connector_apps: false,
             secrets: Arc::new(Mutex::new(None)),
             oauth: Arc::new(Mutex::new(None)),
             provider_auth: Arc::new(Mutex::new(None)),
@@ -724,6 +731,14 @@ impl McpManager {
     #[must_use]
     pub fn with_cli_config_launches(mut self) -> Self {
         self.config_approves_launch = true;
+        self
+    }
+
+    /// For the desktop only: its chat connections advertise MCP Apps, and a finished call whose tool
+    /// declares one names it in its result `details` ([`aiden_mcp::apps::ledger`]).
+    #[must_use]
+    pub fn with_connector_apps(mut self) -> Self {
+        self.connector_apps = true;
         self
     }
 
@@ -1128,6 +1143,7 @@ impl McpManager {
             approvals: Arc::clone(&self.approvals),
             env: self.env.clone(),
             config_approves_launch: self.config_approves_launch,
+            connector_apps: self.connector_apps,
             secrets: Arc::clone(&self.secrets),
             oauth: Arc::clone(&self.oauth),
             provider_auth: Arc::clone(&self.provider_auth),
@@ -1838,6 +1854,8 @@ struct LiveMcpAgentTool {
     guard: McpToolCallGuard,
     inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
     lease: McpConfigurationLease,
+    /// The app the tool declares, when this manager's chats show apps.
+    app: Option<ToolApp>,
 }
 
 /// `projectComposioServiceInventory` over the guarded listing: the one service descriptor while
@@ -2246,6 +2264,10 @@ impl AgentTool for LiveMcpAgentTool {
         let cache = Arc::clone(&self.inventory_cache);
         let remote_name = self.remote_name.clone();
         let lease = self.lease.clone();
+        let app_arguments = self.app.as_ref().map(|_| arguments.clone());
+        // The raw answer of a tool that declares an app, for `ToolApp::capture`.
+        let answered: Arc<OnceLock<Value>> = Arc::default();
+        let answer = app_arguments.is_some().then(|| Arc::clone(&answered));
 
         let output = execute_mcp_agent_tool_async(
             async move {
@@ -2294,7 +2316,11 @@ impl AgentTool for LiveMcpAgentTool {
                             },
                         )
                         .await?;
-                        Ok(result.to_value())
+                        let result = result.to_value();
+                        if let Some(answer) = answer {
+                            answer.get_or_init(|| result.clone());
+                        }
+                        Ok(result)
                     })
                     .await
                     .map_err(|err| ToolOutputError::Detail(err.message().to_owned()))
@@ -2314,9 +2340,21 @@ impl AgentTool for LiveMcpAgentTool {
                 ToolContent::Image { mime_type, data } => Content::Image(ImageContent { data, mime_type }),
             })
             .collect();
+        let details = match (&self.app, &app_arguments, answered.get()) {
+            (Some(app), Some(arguments), Some(result)) => Some(app.capture(AppCall {
+                reconnector: &self.reconnector,
+                server: &self.server,
+                generation: self.generation,
+                client: self.client.as_ref(),
+                lease: &self.lease,
+                arguments,
+                result,
+            })),
+            _ => output.details,
+        };
         Ok(AgentToolResult {
             content,
-            details: output.details,
+            details,
             structured_content: output.structured_content,
             ..AgentToolResult::default()
         })

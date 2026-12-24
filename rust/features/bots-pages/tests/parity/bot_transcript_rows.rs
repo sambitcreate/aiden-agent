@@ -11,6 +11,7 @@ use aiden_feature_bots_pages::turns::{
     BotFileOperation, BotHandoffKind, BotHandoffOutcome, BotMessageKind, BotMessageStatusEntryData,
     BotMessageStatusOutcome, BotNoticeKind, BotPeerDirection, BotPeerMessageKind, BotTranscriptEntry,
 };
+use aiden_shared::mcp_apps::McpBotAppCall;
 
 fn user(id: &str, text: &str) -> BotTranscriptEntry {
     BotTranscriptEntry::User { id: id.to_owned(), text: text.to_owned(), image_count: 0, at: None }
@@ -728,4 +729,53 @@ fn bot_message_rows_start_separate_turns_and_preserve_display_only_saved_answers
     assert!(
         rows.iter().any(|r| matches!(r, BotTranscriptRow::BotMessageStatus { text: Some(t), .. } if t == "Read me"))
     );
+}
+
+/// ts: a turn's finished calls get one apps row above its answer at every activity level, with each call's window
+#[test]
+fn a_turns_finished_calls_get_one_apps_row_above_its_answer_at_every_activity_level_with_each_calls_window() {
+    let call = |id: &str, at: i64, call_id: &str| BotTranscriptEntry::Assistant {
+        id: id.to_owned(),
+        text: String::new(),
+        tool_calls: vec![BotTranscriptToolCall {
+            id: call_id.to_owned(),
+            name: "weather__forecast".to_owned(),
+            kind: BotToolPhase::App,
+            label: "Used Weather".to_owned(),
+            detail: None,
+            app: None,
+        }],
+        stop_reason: Some("toolUse".to_owned()),
+        at: Some(at),
+    };
+    let done = |id: &str, call_id: &str, ok: bool| BotTranscriptEntry::ToolResult {
+        id: id.to_owned(),
+        tool_call_id: call_id.to_owned(),
+        tool_name: "weather__forecast".to_owned(),
+        is_error: !ok,
+        status: if ok { BotToolResultStatus::Ok } else { BotToolResultStatus::Failed },
+        at: None,
+    };
+    let entries = vec![
+        user_at("u1", "Weather?", 100),
+        call("a1", 110, "call_0"),
+        done("r1", "call_0", true),
+        answer_at("a2", "Sunny.", 130),
+        user_at("u2", "Again?", 200),
+        // The provider reused the id; this call failed, so it has no app.
+        call("a3", 210, "call_0"),
+        done("r3", "call_0", false),
+        answer_at("a4", "Sorry.", 230),
+    ];
+    for level in [BotChatActivityLevel::Quiet, BotChatActivityLevel::Summary, BotChatActivityLevel::Detailed] {
+        let rows = bot_transcript_rows(&entries, None, &opts(false, level));
+        let apps: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].kind_name() == "mcp_apps").collect();
+        assert_eq!(apps.len(), 1, "{level:?}");
+        let calls = vec![McpBotAppCall { id: "call_0".to_owned(), since: Some(110), until: Some(210) }];
+        assert_eq!(rows[apps[0]], BotTranscriptRow::McpApps { id: "u1:apps".to_owned(), calls });
+        assert!(
+            matches!(&rows[apps[0] + 1], BotTranscriptRow::Assistant { id, .. } if id == "a2"),
+            "{level:?}: {rows:?}"
+        );
+    }
 }

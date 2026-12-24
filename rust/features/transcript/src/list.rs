@@ -571,6 +571,7 @@ fn reply_view<H: TranscriptHost + 'static>(
                                 ));
                             }
                         }
+                        out.extend(crate::mcp_app_view::row_slot::<H>(host, &timeline.generation_id, steps, theme));
                         if has_subagent_card && subagent_activity_key == Some(key.as_str()) {
                             out.extend(render_subagents(key));
                         }
@@ -1425,6 +1426,11 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     {
         root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
     }
+    if let Some(expanded) =
+        crate::mcp_app_view::expanded_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
+    {
+        root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
+    }
     if let Some(prompt) =
         crate::link_open::link_open_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
     {
@@ -1786,6 +1792,9 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
     }
     // `HtmlArtifactFrame` mounts, preview fetches, settle timers and theme pushes.
     if let Some(due) = crate::html_frame::sync(host) {
+        next = Some(next.map_or(due, |n| n.min(due)));
+    }
+    if let Some(due) = crate::mcp_app_frame::sync(host) {
         next = Some(next.map_or(due, |n| n.min(due)));
     }
     next

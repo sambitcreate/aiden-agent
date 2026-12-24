@@ -46,6 +46,7 @@ pub(super) struct LiveClientReconnector {
     pub(super) approvals: Arc<McpStdioApprovalStore>,
     pub(super) env: EnvSnapshot,
     pub(super) config_approves_launch: bool,
+    pub(super) connector_apps: bool,
     pub(super) secrets: Arc<Mutex<Option<Arc<dyn controls::McpSecretStore>>>>,
     pub(super) oauth: OAuthSlot,
     pub(super) provider_auth: Arc<Mutex<Option<Arc<provider_auth::McpProviderAuthService>>>>,
@@ -216,12 +217,13 @@ impl LiveClientReconnector {
         let watch_cache = Arc::clone(&self.inventory_cache);
         let close_cache = Arc::clone(&self.inventory_cache);
         let recent_failures = Arc::clone(&self.recent_failures);
+        let connector_apps = self.connector_apps;
         let end_activity = self.activity.begin(&server.id);
         let connected = self
             .clients
             .get_or_connect(
                 &server.id,
-                || McpClient::new(CLIENT_NAME, CLIENT_VERSION),
+                || McpClient::new(CLIENT_NAME, CLIENT_VERSION).with_mcp_apps(connector_apps),
                 move |client, connection_is_current, on_closed| {
                     // A closed client's inventory is never reused, even by a waiter that still holds
                     // the client. Registered before connect: closure during initialization must also

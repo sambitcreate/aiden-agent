@@ -1184,6 +1184,11 @@ fn active_turn_card<H: TranscriptHost + 'static>(
         }
     }
 
+    // The apps this turn's finished connector calls showed (`McpAppSlot`).
+    if let Some(tl) = timeline {
+        assistant_items.extend(crate::mcp_app_view::row_slot::<H>(host, &tl.generation_id, &tl.steps, theme));
+    }
+
     // Subagent chips attached to this reply (B2).
     if snap.subagents_enabled {
         if streaming && !snap.live_subagents.is_empty() {
