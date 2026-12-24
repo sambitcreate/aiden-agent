@@ -9,11 +9,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use aiden_core::utf16_prefix;
 use async_trait::async_trait;
 use tokio::sync::watch;
 
 use crate::chat_delivery::{ScheduledRunTrigger, TaskRunDeliveryOptions, TaskRunOutcome, TaskRunSkipReason};
-use crate::precheck::{PrecheckGateOutcome, PrecheckRunnerPort, PrecheckStateStore, evaluate_cron_precheck};
+use crate::precheck::{
+    PrecheckCommit, PrecheckGate, PrecheckRunnerPort, PrecheckStateStore, TurnAdmitted, gate_precheck, has_precheck,
+};
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
 
 /// TS `execution.run(task, runId, trigger)`: what started this run and what a watch saw change.
@@ -36,6 +39,9 @@ pub trait ScheduleRunDelivery: Send + Sync {
 #[async_trait]
 pub trait ScheduleExecutionSink: Send + Sync {
     async fn record_run(&self, run: ScheduledRun) -> Result<ScheduledRun, String>;
+    /// The run's record couldn't be written: the task itself still says when and how it ended
+    /// (`store.updateRuntime(task.id, { lastRunAt, lastResult, lastError })`).
+    async fn record_outcome_only(&self, _run: &ScheduledRun) {}
     /// `ipcMain.broadcast("schedule:updated", { taskId, run })`.
     fn broadcast_run(&self, task_id: &str, run: &ScheduledRun);
     /// TS `notify(task, error ?? output, chatId)` (`showScheduledNotification`).
@@ -69,13 +75,27 @@ fn counted_result(result: ScheduledRunResult) -> &'static str {
     }
 }
 
-type PrecheckHook = (Arc<dyn PrecheckRunnerPort>, Arc<PrecheckStateStore>);
+type PrecheckHook = (Arc<dyn PrecheckRunnerPort>, PrecheckStateStore);
 
-struct PendingPrecheckCommit {
-    runner: Arc<dyn PrecheckRunnerPort>,
-    state_store: Arc<PrecheckStateStore>,
-    next_record: crate::precheck::PrecheckStateRecord,
-    done: bool,
+/// How a run ended, before it is recorded.
+struct Ended {
+    result: ScheduledRunResult,
+    output: String,
+    error: Option<String>,
+    chat_id: Option<String>,
+    skip_reason: Option<String>,
+    /// Stopped with the chat's own Stop button.
+    stopped: bool,
+}
+
+impl Ended {
+    fn new(result: ScheduledRunResult) -> Self {
+        Self { result, output: String::new(), error: None, chat_id: None, skip_reason: None, stopped: false }
+    }
+
+    fn failed(error: &str) -> Self {
+        Self { error: Some(utf16_prefix(error, 4_096).to_owned()), ..Self::new(ScheduledRunResult::Error) }
+    }
 }
 
 /// TS `createScheduleExecution`.
@@ -86,7 +106,7 @@ pub struct ScheduledTaskExecution {
     run_id_source: Arc<dyn Fn() -> String + Send + Sync>,
     /// The Bot session and delivery ports Bot routine runs use (`createBotRoutineExecutor`).
     bot_host: std::sync::Mutex<Option<Arc<dyn crate::bot_routine::BotRoutineHost>>>,
-    /// Optional zero-token cron precheck runner + state store.
+    /// What runs a cron task's pre-check, and where its state is kept.
     precheck_runner: std::sync::Mutex<Option<PrecheckHook>>,
 }
 
@@ -106,8 +126,8 @@ impl ScheduledTaskExecution {
         }
     }
 
-    /// Install the zero-token cron precheck runner and its state store.
-    pub fn set_precheck_runner(&self, runner: Arc<dyn PrecheckRunnerPort>, state_store: Arc<PrecheckStateStore>) {
+    /// Installs what runs a cron task's pre-check; without it such a task's run is skipped.
+    pub fn set_precheck_runner(&self, runner: Arc<dyn PrecheckRunnerPort>, state_store: PrecheckStateStore) {
         *Self::lock(&self.precheck_runner) = Some((runner, state_store));
     }
 
@@ -180,188 +200,36 @@ impl ScheduledTaskExecution {
             return outcome;
         }
         let started_at = self.sink.now_ms();
-        let run_id = options.run_id.clone().unwrap_or_else(|| (self.run_id_source)());
         let trigger = options.trigger.clone();
-        let mut effective_event_text = options.event_text.clone();
-        let mut pending_precheck_commit: Option<PendingPrecheckCommit> = None;
-        if task.precheck.is_some() && task.trigger.is_none() {
-            let Some((runner, state_store)) = Self::lock(&self.precheck_runner).clone() else {
-                let run = ScheduledRun {
-                    id: run_id,
-                    task_id: task.id.clone(),
-                    started_at,
-                    finished_at: self.sink.now_ms(),
-                    result: ScheduledRunResult::Error,
-                    output: String::new(),
-                    error: Some("Pre-check runner is unavailable.".to_owned()),
-                    chat_id: task.chat_id.clone(),
-                    cancelled: None,
-                    skip_reason: None,
-                    by_hand: matches!(trigger, Some(ScheduledRunTrigger::Manual { .. })).then_some(true),
-                };
-                let run = match self.sink.record_run(run).await {
-                    Ok(recorded) => recorded,
-                    Err(failure) => {
-                        Self::lock(&self.cancels).remove(&task.id);
-                        return Err(failure);
-                    }
-                };
-                self.sink.report_scheduled_task_ran(analytics_trigger(trigger.as_ref()), counted_result(run.result));
-                if let Some(body) = run.error.as_deref() {
-                    self.sink.notify(&task, body, run.chat_id.as_deref());
-                }
-                self.sink.broadcast_run(&task.id, &run);
-                Self::lock(&self.cancels).remove(&task.id);
-                return Ok(run);
-            };
-            match evaluate_cron_precheck(&task, runner.as_ref(), state_store.as_ref(), started_at).await {
-                PrecheckGateOutcome::Proceed => {}
-                PrecheckGateOutcome::SkipSilent { output, .. } => {
-                    let run = ScheduledRun {
-                        id: run_id,
-                        task_id: task.id.clone(),
-                        started_at,
-                        finished_at: self.sink.now_ms(),
-                        result: ScheduledRunResult::Silent,
-                        output,
-                        error: None,
-                        chat_id: task.chat_id.clone(),
-                        cancelled: None,
-                        skip_reason: Some("precheck_silent".to_owned()),
-                        by_hand: matches!(trigger, Some(ScheduledRunTrigger::Manual { .. })).then_some(true),
-                    };
-                    let run = match self.sink.record_run(run).await {
-                        Ok(recorded) => recorded,
-                        Err(failure) => {
-                            Self::lock(&self.cancels).remove(&task.id);
-                            return Err(failure);
-                        }
-                    };
-                    self.sink.broadcast_run(&task.id, &run);
-                    Self::lock(&self.cancels).remove(&task.id);
-                    return Ok(run);
-                }
-                PrecheckGateOutcome::Error { error: err, unavailable } => {
-                    let bounded: String = err.chars().take(4_096).collect();
-                    let run = ScheduledRun {
-                        id: run_id,
-                        task_id: task.id.clone(),
-                        started_at,
-                        finished_at: self.sink.now_ms(),
-                        result: if unavailable { ScheduledRunResult::Skipped } else { ScheduledRunResult::Error },
-                        output: if unavailable { bounded.clone() } else { String::new() },
-                        error: Some(bounded),
-                        chat_id: task.chat_id.clone(),
-                        cancelled: None,
-                        skip_reason: None,
-                        by_hand: matches!(trigger, Some(ScheduledRunTrigger::Manual { .. })).then_some(true),
-                    };
-                    let run = match self.sink.record_run(run).await {
-                        Ok(recorded) => recorded,
-                        Err(failure) => {
-                            Self::lock(&self.cancels).remove(&task.id);
-                            return Err(failure);
-                        }
-                    };
-                    if run.result != ScheduledRunResult::Skipped {
-                        self.sink
-                            .report_scheduled_task_ran(analytics_trigger(trigger.as_ref()), counted_result(run.result));
-                        if let Some(body) = run.error.as_deref() {
-                            self.sink.notify(&task, body, run.chat_id.as_deref());
-                        }
-                    }
-                    self.sink.broadcast_run(&task.id, &run);
-                    Self::lock(&self.cancels).remove(&task.id);
-                    return Ok(run);
-                }
-                PrecheckGateOutcome::Wake { event_text, next_record, done } => {
-                    effective_event_text = Some(match effective_event_text {
-                        Some(existing) if !existing.is_empty() => format!("{existing}\n\n{event_text}"),
-                        _ => event_text,
-                    });
-                    pending_precheck_commit = Some(PendingPrecheckCommit { runner, state_store, next_record, done });
-                }
-            }
-        }
-
-        let mut cancelled_rx = cancel_rx.clone();
-        let delivery = Arc::clone(&self.delivery);
-        let delivery_task = task.clone();
-        let delivery_options = TaskRunDeliveryOptions {
-            trigger: trigger.clone(),
-            event_text: effective_event_text,
-            cancel: Some(cancel_rx.clone()),
+        let ended = self.settle(&task, &options, &cancel_rx).await;
+        // Stopped from the task list (the scheduler's cancel) or with the chat's Stop button.
+        let cancelled = *cancel_rx.borrow() || ended.stopped;
+        let result = match ended.result {
+            ScheduledRunResult::Error if *cancel_rx.borrow() => ScheduledRunResult::Blocked,
+            result => result,
         };
-        let (mut result, mut chat_id, mut output, mut error, mut stopped, mut skip_reason) =
-            (ScheduledRunResult::Error, None, String::new(), None, false, None);
-        // A cancelled run settles at once: the scheduler may be waiting for it (pause, delete,
-        // edit, the kill switch), so it must not wait on the chat to stop its turn.
-        let delivered = tokio::select! {
-            outcome = delivery.deliver(delivery_task, delivery_options) => outcome,
-            Ok(_) = cancelled_rx.wait_for(|cancelled| *cancelled) => {
-                Err("Scheduled task was cancelled.".to_owned())
-            }
-        };
-        match delivered {
-            Ok(
-                TaskRunOutcome::Ran { chat_id: id, execution } | TaskRunOutcome::FellBack { chat_id: id, execution },
-            ) => {
-                chat_id = Some(id);
-                result = execution.result;
-                output = execution.output;
-                error = execution.error;
-                stopped = execution.cancelled;
-            }
-            Ok(TaskRunOutcome::Skipped { reason, chat_id: id, output: text }) => {
-                chat_id = Some(id);
-                result = ScheduledRunResult::Skipped;
-                output = text;
-                skip_reason = Some(
-                    match reason {
-                        TaskRunSkipReason::ChatBusy => "chat_busy",
-                        TaskRunSkipReason::ChatBudget => "chat_budget",
-                    }
-                    .to_owned(),
-                );
-            }
-            Err(cause) => {
-                error = Some(cause.chars().take(4_096).collect());
-                if *cancel_rx.borrow() {
-                    result = ScheduledRunResult::Blocked;
-                }
-            }
-        }
-        let cancelled = *cancel_rx.borrow() || stopped;
         let run = ScheduledRun {
-            id: run_id,
+            id: options.run_id.clone().unwrap_or_else(|| (self.run_id_source)()),
             task_id: task.id.clone(),
             started_at,
             finished_at: self.sink.now_ms(),
             result,
-            output,
-            error,
-            chat_id,
+            output: ended.output,
+            error: ended.error,
+            chat_id: ended.chat_id,
             cancelled: (result == ScheduledRunResult::Blocked && cancelled).then_some(true),
-            skip_reason,
+            skip_reason: ended.skip_reason,
             // TS `...(trigger?.kind === "manual" ? { byHand: true } : {})`.
             by_hand: matches!(trigger, Some(ScheduledRunTrigger::Manual { .. })).then_some(true),
         };
-        let run = match self.sink.record_run(run).await {
+        let run = match self.sink.record_run(run.clone()).await {
             Ok(recorded) => recorded,
             Err(failure) => {
-                Self::lock(&self.cancels).remove(&task.id);
-                return Err(failure);
+                self.sink.warn(&format!("Failed to record scheduled run {} for task {}: {failure}", run.id, task.id));
+                self.sink.record_outcome_only(&run).await;
+                run
             }
         };
-        if let Some(PendingPrecheckCommit { runner, state_store, next_record, done }) = pending_precheck_commit
-            && matches!(run.result, ScheduledRunResult::Success | ScheduledRunResult::Silent)
-            && !cancelled
-        {
-            drop(state_store.save(&task.id, &next_record));
-            if done {
-                runner.complete_task(&task.id, run.finished_at).await;
-            }
-        }
         // A cancelled or skipped run is neither a success nor a failure, so it is not counted.
         if !cancelled && run.result != ScheduledRunResult::Skipped {
             self.sink.report_scheduled_task_ran(analytics_trigger(trigger.as_ref()), counted_result(run.result));
@@ -374,7 +242,103 @@ impl ScheduledTaskExecution {
         Self::lock(&self.cancels).remove(&task.id);
         Ok(run)
     }
+
+    /// The run's own work: the pre-check, then the chat or script.
+    async fn settle(
+        &self,
+        task: &ScheduledTask,
+        options: &ScheduledExecutionOptions,
+        cancel: &watch::Receiver<bool>,
+    ) -> Ended {
+        let mut task = task.clone();
+        let mut admitted = TurnAdmitted::default();
+        if has_precheck(&task) {
+            match self.precheck(&task, cancel).await {
+                Ok((prompt, hook)) => {
+                    task.prompt = Some(prompt);
+                    admitted = hook;
+                }
+                Err(ended) => return ended,
+            }
+        }
+        let options = TaskRunDeliveryOptions {
+            trigger: options.trigger.clone(),
+            event_text: options.event_text.clone(),
+            cancel: Some(cancel.clone()),
+            admitted,
+        };
+        // A cancelled run settles at once: the scheduler may be waiting for it (pause, delete,
+        // edit, the kill switch), so it must not wait on the chat to stop its turn.
+        let mut stop = cancel.clone();
+        let delivered = tokio::select! {
+            outcome = self.delivery.deliver(task, options) => outcome,
+            Ok(_) = stop.wait_for(|cancelled| *cancelled) => Err(CANCELLED.to_owned()),
+        };
+        match delivered {
+            Ok(TaskRunOutcome::Ran { chat_id, execution } | TaskRunOutcome::FellBack { chat_id, execution }) => Ended {
+                result: execution.result,
+                output: execution.output,
+                error: execution.error,
+                chat_id: Some(chat_id),
+                skip_reason: None,
+                stopped: execution.cancelled,
+            },
+            Ok(TaskRunOutcome::Skipped { reason, chat_id, output }) => {
+                let reason = match reason {
+                    TaskRunSkipReason::ChatBusy => "chat_busy",
+                    TaskRunSkipReason::ChatBudget => "chat_budget",
+                };
+                Ended {
+                    output,
+                    chat_id: Some(chat_id),
+                    skip_reason: Some(reason.to_owned()),
+                    ..Ended::new(ScheduledRunResult::Skipped)
+                }
+            }
+            Err(cause) => Ended::failed(&cause),
+        }
+    }
+
+    /// `Ok`: the model runs with this prompt. `Err`: the check already settled the run.
+    async fn precheck(
+        &self,
+        task: &ScheduledTask,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(String, TurnAdmitted), Ended> {
+        let Some((runner, store)) = Self::lock(&self.precheck_runner).clone() else {
+            let error = "Pre-checks aren't available here.".to_owned();
+            return Err(Ended { output: error.clone(), error: Some(error), ..Ended::new(ScheduledRunResult::Skipped) });
+        };
+        let saved = store.load(&task.id);
+        let mut stop = cancel.clone();
+        let outcome = tokio::select! {
+            outcome = runner.run_precheck(task, &saved) => outcome,
+            Ok(_) = stop.wait_for(|cancelled| *cancelled) => return Err(Ended::failed(CANCELLED)),
+        };
+        match gate_precheck(task, &saved, outcome) {
+            PrecheckGate::Failed { error, unavailable: true } => {
+                Err(Ended { output: error.clone(), error: Some(error), ..Ended::new(ScheduledRunResult::Skipped) })
+            }
+            PrecheckGate::Failed { error, unavailable: false } => Err(Ended::failed(&error)),
+            PrecheckGate::Quiet { record, done } => {
+                let commit = PrecheckCommit { runner, store, task_id: task.id.clone(), record, done };
+                Err(match commit.commit().await {
+                    Ok(()) => Ended {
+                        skip_reason: Some("precheck_silent".to_owned()),
+                        ..Ended::new(ScheduledRunResult::Silent)
+                    },
+                    Err(error) => Ended::failed(&error),
+                })
+            }
+            PrecheckGate::Wake { prompt, record, done } => {
+                let commit = PrecheckCommit { runner, store, task_id: task.id.clone(), record, done };
+                Ok((prompt, TurnAdmitted::with(commit)))
+            }
+        }
+    }
 }
+
+const CANCELLED: &str = "Scheduled task was cancelled.";
 
 /// The one `scheduled_task_ran` a finished run owes, for sinks that report through
 /// `aiden_analytics` (`scheduled_task_ran` in `events.rs`).

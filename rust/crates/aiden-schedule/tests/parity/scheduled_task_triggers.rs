@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aiden_schedule::codemode_triggers::TaskCompletion;
 use aiden_schedule::connector_trigger::{
     BotConnectorWatchError, ConnectorDiscovery, ConnectorRead, ConnectorSaveHost, ConnectorWatchBaseline,
     ConnectorWatchBinding, ConnectorWatchConnection, ConnectorWatchItem, ConnectorWatchToolAuthority,
@@ -142,6 +143,9 @@ impl TriggerRuntimeDeps for MockTriggerDeps {
             t.updated_at += 1;
         }
         Ok(())
+    }
+    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion) -> Result<(), String> {
+        Err("unused".into())
     }
     async fn notify_paused(&self, task: &ScheduledTask, error: &str, after_failures: bool) {
         self.cards.lock().unwrap().push((task.id.clone(), error.to_string(), after_failures));
@@ -1693,6 +1697,9 @@ impl TriggerRuntimeDeps for LinkDeps {
             task.updated_at += 1;
         }
         Ok(())
+    }
+    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion) -> Result<(), String> {
+        Err("unused".into())
     }
     async fn notify_paused(&self, task: &ScheduledTask, error: &str, after_failures: bool) {
         self.cards.lock().unwrap().push((task.id.clone(), error.to_string(), after_failures));

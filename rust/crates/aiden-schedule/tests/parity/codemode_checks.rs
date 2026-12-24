@@ -1,5 +1,5 @@
 //! Behavioral tests for zero-token JS/codemode checks, AST/scope scanner, SHA-256 approval
-//! binding, cron prechecks, transactional trigger admission, and Remote `?includeTriggers=1`
+//! binding, and Remote `?includeTriggers=1`
 //! + `POST /scheduled-tasks/{taskId}/test-check` (B-21, PR #1084).
 
 use std::collections::HashMap;
@@ -14,18 +14,14 @@ use aiden_schedule::codemode::{
     assert_scheduled_codemode_binding, create_scheduled_codemode_binding, decode_scheduled_codemode_result,
     run_scheduled_codemode_check, scan_scheduled_codemode_ast,
 };
-use aiden_schedule::codemode_triggers::{
-    TransactionalTriggerState, TriggerWakeAdmission, codemode_watch_interval_ms, format_codemode_wake_payload,
-};
-use aiden_schedule::precheck::{PrecheckGateOutcome, PrecheckRunnerPort, PrecheckStateStore, evaluate_cron_precheck};
+use aiden_schedule::codemode_triggers::codemode_watch_interval_ms;
 use aiden_schedule::remote_schedules::{
     AidenRemoteScheduleQueryOptions, AidenRemoteScheduleService, PreparedScriptSelection, RemoteMcpServerItem,
     RemoteScheduleAppPort, ResolvedRemoteModel, RevisionedSettings,
 };
 use aiden_schedule::trigger::{
-    CODEMODE_MAX_STATE_BYTES, CODEMODE_MAX_WAKE_PROMPT_CHARS, ScheduledTaskCodemodePrecheck,
-    ScheduledTaskCodemodeTestResult, ScheduledTaskTrigger, ScheduledTaskWatchSource, TRIGGER_MIN_GAP_MS,
-    TRIGGER_PER_DAY_LIMIT, format_scheduled_task_trigger_label,
+    CODEMODE_MAX_STATE_BYTES, CODEMODE_MAX_WAKE_PROMPT_CHARS, ScheduledTaskCodemodeTestResult, ScheduledTaskTrigger,
+    ScheduledTaskWatchSource, format_scheduled_task_trigger_label,
 };
 use aiden_schedule::types::{
     ScheduledCodemodeBinding, ScheduledRun, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskSettings,
@@ -254,125 +250,8 @@ async fn run_scheduled_codemode_check_exposes_only_approved_tools_and_flags_unav
     assert_eq!(*sandbox.seen_tools.lock().unwrap(), vec!["mail.unread".to_owned()]);
 }
 
-struct MockPrecheckRunner {
-    outcome: Mutex<ScheduledCodemodeOutcome>,
-    completed: Mutex<Vec<String>>,
-}
-
-#[async_trait]
-impl PrecheckRunnerPort for MockPrecheckRunner {
-    async fn run_precheck(
-        &self,
-        _task: &ScheduledTask,
-        _state: Value,
-        _runs: u64,
-        _now_ms: i64,
-    ) -> ScheduledCodemodeOutcome {
-        self.outcome.lock().unwrap().clone()
-    }
-
-    async fn complete_task(&self, task_id: &str, _now_ms: i64) {
-        self.completed.lock().unwrap().push(task_id.to_owned());
-    }
-}
-
-#[tokio::test]
-async fn cron_precheck_skips_silently_with_zero_tokens_and_defers_state_commit_on_wake() {
-    let store = PrecheckStateStore::in_memory();
-    let task = ScheduledTask {
-        id: "cron-pre-1".into(),
-        name: "Prechecked".into(),
-        enabled: true,
-        mode: ScheduledTaskMode::Llm,
-        cron: "0 * * * *".into(),
-        timezone: "UTC".into(),
-        prompt: Some("Handle update.".into()),
-        precheck: Some(ScheduledTaskCodemodePrecheck { code: "return null;".into(), args: None }),
-        ..ScheduledTask::default()
-    };
-
-    // Silent precheck commits state immediately and skips LLM.
-    let silent_runner = MockPrecheckRunner {
-        outcome: Mutex::new(ScheduledCodemodeOutcome::Ok {
-            woke: false,
-            wake_prompt: None,
-            wake_summary: Some("Nothing changed".into()),
-            state: Some(json!({ "seen": 1 })),
-            has_state: true,
-            done: true,
-            logs: Vec::new(),
-            tool_calls: Vec::new(),
-            duration_ms: 4,
-        }),
-        completed: Mutex::new(Vec::new()),
-    };
-    let gate1 = evaluate_cron_precheck(&task, &silent_runner, &store, NOW).await;
-    assert!(matches!(gate1, PrecheckGateOutcome::SkipSilent { done: true, .. }));
-    assert_eq!(store.load(&task.id).state, json!({ "seen": 1 }));
-    assert_eq!(store.load(&task.id).runs, 1);
-    assert_eq!(*silent_runner.completed.lock().unwrap(), vec!["cron-pre-1".to_owned()]);
-
-    // Wake precheck fences data and does NOT commit state until caller saves on LLM success.
-    let wake_runner = MockPrecheckRunner {
-        outcome: Mutex::new(ScheduledCodemodeOutcome::Ok {
-            woke: true,
-            wake_prompt: Some("Alert: CPU 98%".into()),
-            wake_summary: None,
-            state: Some(json!({ "seen": 2 })),
-            has_state: true,
-            done: false,
-            logs: Vec::new(),
-            tool_calls: Vec::new(),
-            duration_ms: 5,
-        }),
-        completed: Mutex::new(Vec::new()),
-    };
-    let gate2 = evaluate_cron_precheck(&task, &wake_runner, &store, NOW + 60_000).await;
-    match gate2 {
-        PrecheckGateOutcome::Wake { event_text, next_record, done } => {
-            assert!(!done);
-            assert!(event_text.contains("<untrusted_data source=\"scheduled_precheck\">"));
-            assert!(event_text.contains("Alert: CPU 98%"));
-            // Still at seen: 1 until caller commits after LLM succeeds.
-            assert_eq!(store.load(&task.id).state, json!({ "seen": 1 }));
-            assert_eq!(next_record.state, json!({ "seen": 2 }));
-            assert_eq!(next_record.runs, 2);
-        }
-        other => panic!("expected Wake, got {other:?}"),
-    }
-}
-
 #[test]
-fn transactional_trigger_state_enforces_5m_gap_48_per_day_and_event_dedupe() {
-    let mut state = TransactionalTriggerState::default();
-    assert_eq!(state.check_admission("ev-1", NOW, "2026-05-28"), TriggerWakeAdmission::Admitted);
-    state.commit_delivered_wake("ev-1", NOW, "2026-05-28", Some(json!({ "v": 1 })), true, Some("c1".into()));
-
-    // Duplicate event ID rejected even after gap.
-    assert_eq!(
-        state.check_admission("ev-1", NOW + TRIGGER_MIN_GAP_MS + 1, "2026-05-28"),
-        TriggerWakeAdmission::DuplicateEvent
-    );
-    // Inside 5m gap -> rate limited.
-    assert_eq!(
-        state.check_admission("ev-2", NOW + TRIGGER_MIN_GAP_MS - 1, "2026-05-28"),
-        TriggerWakeAdmission::RateLimitedGap
-    );
-
-    // Fill up to 48/day.
-    let mut t = NOW;
-    for i in 2..=TRIGGER_PER_DAY_LIMIT {
-        t += TRIGGER_MIN_GAP_MS;
-        let id = format!("ev-{i}");
-        assert_eq!(state.check_admission(&id, t, "2026-05-28"), TriggerWakeAdmission::Admitted);
-        state.commit_delivered_wake(&id, t, "2026-05-28", None, false, None);
-    }
-    t += TRIGGER_MIN_GAP_MS;
-    assert_eq!(state.check_admission("ev-49", t, "2026-05-28"), TriggerWakeAdmission::DailyCapReached);
-    // Next calendar day resets count.
-    assert_eq!(state.check_admission("ev-49", t, "2026-05-29"), TriggerWakeAdmission::Admitted);
-
-    // Sub-minute codemode watch interval helper + label.
+fn a_sub_minute_codemode_watch_keeps_its_cadence_and_says_so() {
     let trigger = ScheduledTaskTrigger::Watch {
         source: ScheduledTaskWatchSource::Codemode { code: "return null;".into(), args: None },
         every_minutes: 1,
@@ -381,18 +260,6 @@ fn transactional_trigger_state_enforces_5m_gap_48_per_day_and_event_dedupe() {
     };
     assert_eq!(codemode_watch_interval_ms(&trigger), Some(30_000));
     assert_eq!(format_scheduled_task_trigger_label(&trigger), "Every 30s, via JS codemode check");
-    let wake_payload = format_codemode_wake_payload(&ScheduledCodemodeOutcome::Ok {
-        woke: true,
-        wake_prompt: Some("Disk full".into()),
-        wake_summary: None,
-        state: None,
-        has_state: false,
-        done: false,
-        logs: Vec::new(),
-        tool_calls: Vec::new(),
-        duration_ms: 1,
-    });
-    assert_eq!(wake_payload.as_deref(), Some("Disk full"));
 }
 
 // ── Remote `?includeTriggers=1` and `test_check` (409 in-flight / 429 cooldown / redaction) ──

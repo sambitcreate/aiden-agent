@@ -34,6 +34,15 @@ pub fn set_os_online(online: bool) {
     OS_ONLINE.store(online, Ordering::SeqCst);
 }
 
+/// `powerMonitor.getSystemIdleState(..) === "locked"`, read from the window server's session; never
+/// on Linux, whose desktops have no one place to ask.
+pub(crate) fn is_screen_locked() -> bool {
+    #[cfg(target_os = "macos")]
+    return platform::screen_locked();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// `navigator.onLine` transitions: only offline -> online is an `online` event.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct OnlineTransitions {
@@ -278,6 +287,47 @@ mod platform {
 
     unsafe extern "C" {
         fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(allocator: *const c_void, text: *const c_char, encoding: u32) -> *const c_void;
+        fn CFDictionaryGetValue(dictionary: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFGetTypeID(value: *const c_void) -> usize;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(value: *const c_void) -> u8;
+        fn CFRelease(value: *const c_void);
+    }
+
+    /// The session dictionary's `CGSSessionScreenIsLocked`, which is absent while unlocked.
+    pub(super) fn screen_locked() -> bool {
+        const UTF8: u32 = 0x0800_0100;
+        // SAFETY: no arguments; a null result means there is no window-server session.
+        let session = unsafe { CGSessionCopyCurrentDictionary() };
+        if session.is_null() {
+            return false;
+        }
+        // SAFETY: a NUL-terminated key; a null allocator is the default allocator.
+        let key = unsafe { CFStringCreateWithCString(std::ptr::null(), c"CGSSessionScreenIsLocked".as_ptr(), UTF8) };
+        let mut locked = false;
+        if !key.is_null() {
+            // SAFETY: both references are live; the value is borrowed from `session` and read as a
+            // boolean only when it is one. `key` was created here and is released once.
+            unsafe {
+                let value = CFDictionaryGetValue(session, key);
+                locked =
+                    !value.is_null() && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0;
+                CFRelease(key);
+            }
+        }
+        // SAFETY: a "copy" function's result, released once.
+        unsafe { CFRelease(session) };
+        locked
     }
 
     extern "C" fn changed(_target: ReachabilityRef, flags: u32, info: *mut c_void) {

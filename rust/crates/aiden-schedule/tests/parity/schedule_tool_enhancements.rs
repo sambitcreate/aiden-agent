@@ -222,3 +222,141 @@ async fn schedule_task_tool_creates_one_shot_run_at_precheck_codemode_watch_and_
     assert!(matches!(saved_push.trigger, Some(ScheduledTaskTrigger::McpEvent { .. })));
     assert!(saved_push.codemode_binding.is_some());
 }
+
+#[test]
+fn a_time_without_an_offset_is_this_computers_and_a_bare_date_is_utc_midnight() {
+    let parse = |text: &str| parse_schedule_time_spec(&json!(text), "run_at", NOW);
+    // 2026-05-28T20:26:40Z is NOW.
+    assert_eq!(parse("2026-06-01").unwrap(), 1_780_272_000_000);
+    assert_eq!(parse("2026-06-01T10:30:15.25Z").unwrap(), 1_780_309_815_250);
+    assert_eq!(parse("2026-06-01 10:30+0530").unwrap(), 1_780_290_000_000);
+    let local = parse("2026-06-01T10:30").unwrap();
+    let zone = aiden_schedule::tz::system_timezone();
+    let offset = i64::from(aiden_schedule::tz::utc_offset_secs(&zone, local / 1_000).unwrap()) * 1_000;
+    assert_eq!(local + offset, 1_780_309_800_000);
+    assert_eq!(
+        parse("tomorrow").unwrap_err(),
+        "run_at must be an ISO-8601 timestamp or relative duration like \"in 20 minutes\" or \"in 2 hours\"."
+    );
+    assert!(parse("20 minutes ago").is_err());
+    assert!(parse("+20m").is_err());
+    assert_eq!(parse_schedule_time_spec(&json!(1.5), "run_at", NOW).unwrap_err(), "run_at must be a valid timestamp.");
+}
+
+async fn approval(
+    deps: &ToolTestDeps,
+    args: serde_json::Value,
+) -> Result<aiden_schedule::tool::PreparedScheduleApproval, String> {
+    let selection = ToolModelSelection {
+        provider_id: "openai".into(),
+        provider_name: "OpenAI".into(),
+        model: "gpt-5".into(),
+        model_name: "GPT-5".into(),
+        provider_fingerprint: Some("a".repeat(64)),
+    };
+    aiden_schedule::tool::prepare_standard_schedule_approval_in(&args, Some(&selection), deps, Some("ws-1"), None).await
+}
+
+#[tokio::test]
+async fn the_card_shows_the_code_a_task_would_run_without_asking_again() {
+    let deps = ToolTestDeps::new();
+    let card = approval(
+        &deps,
+        json!({
+            "action": "create",
+            "name": "Build watch",
+            "prompt": "Explain the failure.",
+            "timezone": "UTC",
+            "expires_at": NOW + 3_600_000,
+            // Snake case, and no minutes: what the tool's own description asks a model for.
+            "trigger": {
+                "kind": "watch",
+                "every_seconds": 90,
+                "source": { "type": "codemode", "code": "const r = await tools.read_file({ path: 'ci' }); // ok\u{202e}\nreturn null;" }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let prompt = card.details.prompt.unwrap();
+    assert!(
+        prompt.starts_with("Explain the failure.\n\n[Codemode check]\nApproved tools: read_file\nSHA-256: "),
+        "{prompt}"
+    );
+    assert!(
+        prompt.ends_with("Script preview:\nconst r = await tools.read_file({ path: 'ci' }); // ok\nreturn null;"),
+        "{prompt}"
+    );
+    let when = card.details.when_label.unwrap();
+    assert!(when.ends_with(" · stops May 28, 2026, 9:26 PM"), "{when}");
+    assert_eq!(card.details.next_run_at, 0);
+    assert!(card.summary.ends_with(" · codemode check tools: read_file"), "{}", card.summary);
+
+    let precheck = approval(
+        &deps,
+        json!({
+            "action": "create", "name": "Hourly", "cron": "0 * * * *", "timezone": "UTC", "prompt": "Sum up.",
+            "expires_at": NOW + 3_600_000, "precheck": { "code": "return null;" }
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(precheck.details.prompt.unwrap().contains("[Pre-check]\nApproved tools: none\n"));
+    assert!(
+        precheck.summary.ends_with(" · pre-check tools: none · stops May 28, 2026, 9:26 PM"),
+        "{}",
+        precheck.summary
+    );
+}
+
+#[tokio::test]
+async fn a_push_event_task_gets_full_access_to_its_own_server_and_no_project() {
+    let deps = ToolTestDeps::new();
+    let create = |extra: serde_json::Value| {
+        let mut args = json!({
+            "action": "create", "name": "Issues", "prompt": "Triage it.",
+            "trigger": { "kind": "mcp_event", "server_id": "github", "event": "issue", "resource_uri": "gh://aiden" }
+        });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+    let card = approval(&deps, create(json!({}))).await.unwrap();
+    assert_eq!(card.details.mcp_server_ids, ["github"]);
+    assert_eq!(card.details.permission, aiden_schedule::types::ScheduledTaskPermission::Full);
+    assert_eq!(card.details.workspace_id, None);
+
+    let refused = |extra: serde_json::Value| {
+        let (deps, args) = (&deps, create(extra));
+        async move { approval(deps, args).await.err().unwrap() }
+    };
+    assert_eq!(refused(json!({ "permission": "read-only" })).await, "MCP push event triggers require Full permission.");
+    assert_eq!(
+        refused(json!({ "workspaceId": "ws-1" })).await,
+        "Scheduled tasks must choose either one project or MCP servers, not both."
+    );
+}
+
+#[tokio::test]
+async fn editing_a_trigger_task_keeps_its_trigger_and_shows_it() {
+    let deps = Arc::new(ToolTestDeps::new());
+    let created = standard_tool(Arc::clone(&deps))
+        .execute(&json!({
+            "action": "create", "name": "Watch", "prompt": "Explain.",
+            "trigger": { "kind": "watch", "everyMinutes": 5, "source": { "type": "codemode", "code": "return null;" } }
+        }))
+        .await
+        .unwrap();
+    let id = created["task"]["id"].as_str().unwrap();
+    let card = approval(
+        &deps,
+        json!({
+            "action": "update", "id": id, "taskName": "Watch",
+            "expectedUpdatedAt": created["task"]["updatedAt"], "prompt": "Explain briefly."
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(card.details.cron, "");
+    assert!(card.details.when_label.is_some());
+    assert!(card.details.prompt.unwrap().starts_with("Explain briefly.\n\n[Codemode check]"));
+}

@@ -20,6 +20,7 @@ use aiden_remote_server::schedules::ScheduleServicePort;
 use aiden_schedule::application::{
     AppMcpServer, AppWorkspaceInfo, LifecycleSaveOptions, ScheduledTaskAppDeps, ScheduledTaskApplicationService,
 };
+use aiden_schedule::mcp_push::{McpPushEventDescriptor, list_mcp_push_events};
 use aiden_schedule::remote_schedules::{
     AidenRemoteScheduleService, PreparedScriptSelection, RemoteKeepAwakeHost, RemoteMcpServerItem,
     RemoteScheduleAppPort, ResolvedRemoteModel, RevisionedSettings, remote_keep_awake_revision,
@@ -36,6 +37,7 @@ use serde_json::{Map, Value};
 
 use crate::app::{AppEvent, UiEvent, UiSender};
 use crate::schedule_runtime::{ScheduleUiEvent, SchedulerHandle, scheduler_for};
+use crate::scheduled_ext::mcp_push_driver::McpClientPushAdapter;
 
 const STARTING: &str = "Aiden is still starting. Try again in a moment.";
 
@@ -305,14 +307,15 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
     async fn test_codemode(
         &self,
         input: aiden_schedule::application::AppTestCodemodeInput,
+        workspace: Option<&AppWorkspaceInfo>,
     ) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
-        let scheduler = self.scheduler()?;
-        crate::scheduled_ext::codemode_tools::test_desktop_codemode(
-            &scheduler.stores,
-            &scheduler.mcp,
-            input,
-        )
-        .await
+        self.scheduler()?.checks.test(input, workspace.map(|workspace| workspace.folder_path.as_path())).await
+    }
+
+    /// Through a connection that is already open; it never connects.
+    async fn list_mcp_events(&self, server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {
+        let Some(client) = self.scheduler()?.mcp.live_client_if_connected(server_id) else { return Ok(Vec::new()) };
+        list_mcp_push_events(server_id, &McpClientPushAdapter(client)).await
     }
 }
 

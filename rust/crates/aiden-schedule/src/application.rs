@@ -9,7 +9,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 
-use crate::codemode::{ScheduledCodemodeEventInput, create_scheduled_codemode_binding};
+use crate::codemode::{
+    CodemodeAstScanResult, ScheduledCodemodeEventInput, create_scheduled_codemode_binding, scan_scheduled_codemode_ast,
+};
 use crate::mcp_push::McpPushEventDescriptor;
 use crate::remote_schedules::{
     PreparedScriptSelection, RemoteMcpServerItem, RevisionedSettings, scheduled_settings_revision,
@@ -126,7 +128,13 @@ pub trait ScheduledTaskAppDeps: Send + Sync {
     }
     fn notify_changed(&self) {}
     fn chat_check_backs_changed(&self, _enabled: bool) {}
-    async fn test_codemode(&self, _input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
+    /// Runs a checked **Test check** request with the tools of `workspace`, or of the connectors
+    /// it names.
+    async fn test_codemode(
+        &self,
+        _input: AppTestCodemodeInput,
+        _workspace: Option<&AppWorkspaceInfo>,
+    ) -> Result<ScheduledTaskCodemodeTestResult, String> {
         Err("Codemode check testing is not available here.".to_owned())
     }
     async fn list_mcp_events(&self, _server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {
@@ -419,16 +427,34 @@ impl ScheduledTaskApplicationService {
             .collect()
     }
 
-    pub async fn test_codemode(&self, input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
-        if let Some(ids) = input.mcp_server_ids.as_deref()
-            && !ids.is_empty()
-        {
+    /// `testCodemode`: a script that doesn't parse says so before anything else is looked at.
+    pub async fn test_codemode(
+        &self,
+        mut input: AppTestCodemodeInput,
+    ) -> Result<ScheduledTaskCodemodeTestResult, String> {
+        if let CodemodeAstScanResult::Err { error, .. } = scan_scheduled_codemode_ast(&input.code) {
+            return Ok(ScheduledTaskCodemodeTestResult::refused(error));
+        }
+        input.workspace_id = input.workspace_id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+        let ids = input.mcp_server_ids.clone().unwrap_or_default();
+        if input.workspace_id.is_some() && !ids.is_empty() {
+            return Err("Scheduled tasks must choose either one project or MCP servers, not both.".to_owned());
+        }
+        let mut workspace = None;
+        if let Some(id) = input.workspace_id.as_deref() {
+            let found = self.deps.get_workspace(id).await.ok_or_else(|| format!("Workspace {id} not found."))?;
+            if !found.has_local_access() {
+                return Err("Scheduled tasks require a workspace with local access.".to_owned());
+            }
+            workspace = Some(found);
+        }
+        if !ids.is_empty() {
             if input.permission == ScheduledTaskPermission::ReadOnly {
                 return Err("MCP-enabled scheduled tasks require Full permission.".to_owned());
             }
-            validate_mcp_selection(&self.deps.list_mcp_servers().await, ids)?;
+            validate_mcp_selection(&self.deps.list_mcp_servers().await, &ids)?;
         }
-        self.deps.test_codemode(input).await
+        self.deps.test_codemode(input, workspace.as_ref()).await
     }
 
     pub async fn list_mcp_events(&self, server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {

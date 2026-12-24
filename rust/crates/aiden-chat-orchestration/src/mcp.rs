@@ -9,6 +9,7 @@
 pub mod controls;
 pub mod provider_auth;
 mod reconnect;
+mod scheduled;
 mod tool_catalogs;
 mod transport_factory;
 
@@ -257,6 +258,7 @@ pub struct McpManager {
     /// `peekBuiltTools` all see one object: each built tool's exposed wrapper, by its address.
     exposed: Arc<McpExposedTools>,
     activity: Arc<McpConnectionActivity>,
+    connected: Arc<scheduled::ConnectedListeners>,
     status_registry: McpLiveStatusRegistry,
     runtime: OnceLock<tokio::runtime::Runtime>,
     /// Set on `Drop` so no idle sweep or transparent reconnect starts during/after shutdown.
@@ -442,6 +444,7 @@ impl McpManager {
             recent_failures: Arc::new(McpRecentFailures::new(MCP_RECENT_FAILURE_MS, Arc::clone(&now_i64))),
             exposed: Arc::new(McpExposedTools::default()),
             activity: Arc::new(McpConnectionActivity::new(Arc::clone(&now_i64))),
+            connected: Arc::default(),
             status_registry,
             runtime: OnceLock::new(),
             closed: Arc::new(AtomicBool::new(false)),
@@ -1041,6 +1044,7 @@ impl McpManager {
             leases: Arc::clone(&self.leases),
             recent_failures: Arc::clone(&self.recent_failures),
             activity: Arc::clone(&self.activity),
+            connected: Arc::clone(&self.connected),
             status_registry: self.status_registry.clone(),
             approvals: Arc::clone(&self.approvals),
             env: self.env.clone(),
@@ -1253,6 +1257,7 @@ impl McpManager {
                 lock(&self.snapshots).insert(server.id.clone(), (Arc::as_ptr(&client) as usize, snapshot));
                 self.activity.touch(&server.id);
                 self.schedule_idle_sweep();
+                self.connected.notify(&server.id);
                 Ok((client, generation))
             })
             .await

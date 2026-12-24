@@ -105,6 +105,26 @@ pub struct ScheduledTaskCodemodeTestResult {
     pub error: Option<String>,
 }
 
+impl ScheduledTaskCodemodeTestResult {
+    /// A check that never ran.
+    pub(crate) fn refused(error: String) -> Self {
+        Self {
+            ok: false,
+            would_wake: false,
+            wake_prompt: None,
+            wake_summary: None,
+            next_state: None,
+            done: None,
+            logs: Vec::new(),
+            tool_calls: Vec::new(),
+            approved_tools: Vec::new(),
+            digest: None,
+            duration_ms: 0,
+            error: Some(error),
+        }
+    }
+}
+
 /// Filter on a webhook/link trigger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

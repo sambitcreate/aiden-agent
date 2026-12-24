@@ -6,12 +6,16 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use aiden_core::{utf16_len, utf16_prefix};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::codemode_triggers::base36;
 use crate::trigger::ScheduledTaskTrigger;
 
 /// Maximum UTF-8 JSON bytes allowed for `McpPushEventEnvelope.data`.
@@ -20,7 +24,9 @@ pub const MCP_PUSH_EVENT_MAX_DATA_BYTES: usize = 32 * 1024;
 pub const MCP_PUSH_EVENTS_MAX_RESOURCES: usize = 50;
 /// Maximum custom events enumerated from experimental `events/list`.
 pub const MCP_PUSH_EVENTS_MAX_CUSTOM: usize = 50;
-pub const MCP_PUSH_MAX_RESOURCE_PAGES: usize = 4;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
+const MCP_PUSH_MAX_RESOURCE_PAGES: usize = 4;
 const MAX_CURSOR_CHARS: usize = 512;
 const MAX_EVENT_ID_CHARS: usize = 180;
 const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
@@ -84,7 +90,11 @@ pub struct McpRpcFailure {
 
 impl McpRpcFailure {
     pub fn is_method_not_found(&self) -> bool {
-        self.code == Some(JSON_RPC_METHOD_NOT_FOUND) || self.message.to_ascii_lowercase().contains("method not found")
+        let message = self.message.to_lowercase();
+        self.code == Some(JSON_RPC_METHOD_NOT_FOUND)
+            || ["method not found", "not implemented", "unknown method", "unsupported method"]
+                .iter()
+                .any(|phrase| message.contains(phrase))
     }
 }
 
@@ -97,27 +107,72 @@ pub type ListenerDispose = Box<dyn FnOnce() + Send>;
 pub trait McpLiveClientLike: Send + Sync {
     fn is_connected(&self) -> bool;
     fn server_capabilities(&self) -> Option<Value>;
-    async fn request(&self, method: &str, params: Value) -> Result<Value, McpRpcFailure>;
+    async fn request(&self, method: &str, params: Option<Value>, timeout: Duration) -> Result<Value, McpRpcFailure>;
     fn on_notification(&self, method: &str, listener: Arc<dyn Fn(Value) + Send + Sync>) -> ListenerDispose;
     fn on_close(&self, listener: Arc<dyn Fn() + Send + Sync>) -> ListenerDispose;
 }
 
-/// Bound a JSON event payload to [`MCP_PUSH_EVENT_MAX_DATA_BYTES`] (32 KiB UTF-8).
-pub fn bound_event_data(raw: &Value) -> (Value, bool) {
-    let serialized = serde_json::to_string(raw).unwrap_or_else(|_| "null".to_owned());
+/// Bounds a JSON event payload to [`MCP_PUSH_EVENT_MAX_DATA_BYTES`]: a longer one becomes a small
+/// object with its start (`boundEventData`).
+fn bound_event_data(raw: Value) -> (Value, bool) {
+    let serialized = raw.to_string();
     if serialized.len() <= MCP_PUSH_EVENT_MAX_DATA_BYTES {
-        return (raw.clone(), false);
+        return (raw, false);
     }
-    let mut preview_len = (MCP_PUSH_EVENT_MAX_DATA_BYTES.saturating_sub(256)).min(serialized.len());
-    while preview_len > 0 && !serialized.is_char_boundary(preview_len) {
-        preview_len -= 1;
+    let original_bytes = serialized.len();
+    let mut budget = MCP_PUSH_EVENT_MAX_DATA_BYTES - 256;
+    loop {
+        let mut end = budget;
+        while !serialized.is_char_boundary(end) {
+            end -= 1;
+        }
+        let wrapped = json!({ "_truncated": true, "originalBytes": original_bytes, "preview": &serialized[..end] });
+        if wrapped.to_string().len() <= MCP_PUSH_EVENT_MAX_DATA_BYTES {
+            return (wrapped, true);
+        }
+        match (budget * 4 / 5).checked_sub(64) {
+            Some(smaller) => budget = smaller,
+            None => return (json!({ "_truncated": true, "originalBytes": original_bytes }), true),
+        }
     }
-    let summary = json!({
-        "truncated": true,
-        "originalBytes": serialized.len(),
-        "preview": &serialized[..preview_len],
-    });
-    (summary, true)
+}
+
+struct ListedResource {
+    uri: String,
+    name: String,
+    description: Option<String>,
+}
+
+fn non_blank<'a>(record: &'a Value, key: &str) -> Option<&'a str> {
+    record.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty())
+}
+
+/// `fetchBoundedResources`: at most 50 resources over at most 4 pages.
+async fn fetch_bounded_resources(client: &dyn McpLiveClientLike) -> Result<Vec<ListedResource>, McpRpcFailure> {
+    let mut resources = Vec::new();
+    let mut seen_cursors = HashSet::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MCP_PUSH_MAX_RESOURCE_PAGES {
+        let params = cursor.as_ref().map(|cursor| json!({ "cursor": cursor }));
+        let page = client.request("resources/list", params, REQUEST_TIMEOUT).await?;
+        for entry in page.get("resources").and_then(Value::as_array).into_iter().flatten() {
+            let Some(uri) = non_blank(entry, "uri") else { continue };
+            resources.push(ListedResource {
+                uri: uri.to_owned(),
+                name: non_blank(entry, "name").unwrap_or(uri).to_owned(),
+                description: non_blank(entry, "description").map(|text| text.trim().to_owned()),
+            });
+            if resources.len() >= MCP_PUSH_EVENTS_MAX_RESOURCES {
+                return Ok(resources);
+            }
+        }
+        let next = page.get("nextCursor").and_then(Value::as_str).filter(|next| !next.is_empty()).map(str::to_owned);
+        match next {
+            Some(next) if seen_cursors.insert(next.clone()) => cursor = Some(next),
+            _ => break,
+        }
+    }
+    Ok(resources)
 }
 
 /// Discover push events advertised by an ALREADY-CONNECTED MCP server.
@@ -144,64 +199,27 @@ pub async fn list_mcp_push_events(
 
     // 1. Subscribable resources via `resources/subscribe` + `resources/list` (up to 50 across <= 4 pages).
     if cap_bool("resources", "subscribe") {
-        let mut cursor: Option<String> = None;
-        let mut total_resources = 0usize;
-        for _ in 0..MCP_PUSH_MAX_RESOURCE_PAGES {
-            if total_resources >= MCP_PUSH_EVENTS_MAX_RESOURCES {
-                break;
-            }
-            let params = match &cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-            let Ok(page) = client.request("resources/list", params).await else {
-                break;
-            };
-            if let Some(items) = page.get("resources").and_then(Value::as_array) {
-                for item in items {
-                    if total_resources >= MCP_PUSH_EVENTS_MAX_RESOURCES {
-                        break;
-                    }
-                    let Some(uri) = item.get("uri").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let name = item.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-                    let desc = item.get("description").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-                    add(McpPushEventDescriptor {
-                        server_id: server_id.to_owned(),
-                        event: RESOURCE_UPDATED_NOTIFICATION.to_owned(),
-                        kind: McpPushEventKind::ResourceUpdated,
-                        description: desc.map(str::to_owned),
-                        resource_uri: Some(uri.to_owned()),
-                        resource_name: name.map(str::to_owned),
-                        args_schema: None,
-                        requires_resource_uri: Some(true),
-                    });
-                    total_resources += 1;
-                }
-            }
-            cursor = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            if cursor.is_none() {
-                break;
-            }
-        }
-        if total_resources == 0 {
+        // A page that fails hides the partial list, never the event itself.
+        let resources = fetch_bounded_resources(client).await.unwrap_or_default();
+        let mut resource_event = |uri: Option<String>, name: Option<String>, description: String| {
             add(McpPushEventDescriptor {
                 server_id: server_id.to_owned(),
                 event: RESOURCE_UPDATED_NOTIFICATION.to_owned(),
                 kind: McpPushEventKind::ResourceUpdated,
-                description: Some("Notifies when a subscribed MCP resource changes.".to_owned()),
-                resource_uri: None,
-                resource_name: None,
+                description: Some(description),
+                resource_uri: uri,
+                resource_name: name,
                 args_schema: None,
                 requires_resource_uri: Some(true),
             });
+        };
+        if resources.is_empty() {
+            resource_event(None, None, "Notifies when a subscribed MCP resource changes.".to_owned());
+        }
+        for resource in resources {
+            let description =
+                resource.description.unwrap_or_else(|| format!("Resource update notification for {}.", resource.name));
+            resource_event(Some(resource.uri), Some(resource.name), description);
         }
     }
 
@@ -244,7 +262,7 @@ pub async fn list_mcp_push_events(
     }
 
     // 3. Experimental `events/list` (silently ignore method-not-found).
-    match client.request("events/list", json!({})).await {
+    match client.request("events/list", Some(json!({})), REQUEST_TIMEOUT).await {
         Ok(result) => {
             let list = result.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
             let mut count = 0usize;
@@ -253,13 +271,8 @@ pub async fn list_mcp_push_events(
                     break;
                 }
                 let Some(obj) = item.as_object() else { continue };
-                let event_name = obj
-                    .get("event")
-                    .or_else(|| obj.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let Some(event_name) = event_name else { continue };
+                let event_name = non_blank(&item, "event").or_else(|| non_blank(&item, "name"));
+                let Some(event_name) = event_name.map(str::trim) else { continue };
                 let description = obj
                     .get("description")
                     .and_then(Value::as_str)
@@ -267,7 +280,7 @@ pub async fn list_mcp_push_events(
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
                 let args_schema =
-                    obj.get("argsSchema").or_else(|| obj.get("inputSchema")).and_then(Value::as_object).cloned();
+                    ["argsSchema", "inputSchema"].iter().find_map(|key| obj.get(*key)?.as_object()).cloned();
                 add(McpPushEventDescriptor {
                     server_id: server_id.to_owned(),
                     event: event_name.to_owned(),
@@ -281,7 +294,7 @@ pub async fn list_mcp_push_events(
                 count += 1;
             }
         }
-        Err(err) if err.is_method_not_found() => {}
+        // An experimental method a server doesn't have hides nothing found above.
         Err(_) => {}
     }
 
@@ -291,276 +304,284 @@ pub async fn list_mcp_push_events(
 /// Options for [`subscribe_mcp_push_event`].
 pub struct SubscribeMcpPushEventOptions {
     pub task_id: String,
+    pub trigger: ScheduledTaskMcpEvent,
+    pub client: Arc<dyn McpLiveClientLike>,
+    pub cursor: Option<String>,
+    pub on_event: Arc<dyn Fn(McpPushEventEnvelope) + Send + Sync>,
+    pub on_closed: Arc<dyn Fn(&str) + Send + Sync>,
+    pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+/// The `mcp_event` trigger's own fields (`ScheduledTaskMcpEventTrigger`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduledTaskMcpEvent {
     pub server_id: String,
     pub event: String,
     pub resource_uri: Option<String>,
     pub args: Option<Map<String, Value>>,
-    pub client: Arc<dyn McpLiveClientLike>,
-    pub cursor: Option<String>,
-    pub on_event: Arc<dyn Fn(McpPushEventEnvelope) + Send + Sync>,
-    pub on_closed: Option<Arc<dyn Fn(Option<String>) + Send + Sync>>,
-    pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-impl SubscribeMcpPushEventOptions {
-    /// Build options from a validated `ScheduledTaskTrigger::McpEvent`.
-    pub fn from_trigger(
-        task_id: String,
-        trigger: &ScheduledTaskTrigger,
-        client: Arc<dyn McpLiveClientLike>,
-        cursor: Option<String>,
-        on_event: Arc<dyn Fn(McpPushEventEnvelope) + Send + Sync>,
-        on_closed: Option<Arc<dyn Fn(Option<String>) + Send + Sync>>,
-        now: Arc<dyn Fn() -> i64 + Send + Sync>,
-    ) -> Result<Self, String> {
-        let ScheduledTaskTrigger::McpEvent { server_id, event, resource_uri, args, .. } = trigger else {
-            return Err("Expected an mcp_event trigger.".to_owned());
-        };
-        Ok(Self {
-            task_id,
+impl ScheduledTaskMcpEvent {
+    pub fn of(trigger: &ScheduledTaskTrigger) -> Option<Self> {
+        let ScheduledTaskTrigger::McpEvent { server_id, event, resource_uri, args, .. } = trigger else { return None };
+        Some(Self {
             server_id: server_id.clone(),
             event: event.clone(),
             resource_uri: resource_uri.clone(),
             args: args.clone(),
-            client,
-            cursor,
-            on_event,
-            on_closed,
-            now,
         })
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What ending the subscription has to tell the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum SubscribedMode {
     Resource,
     Custom,
+    #[default]
     Passive,
 }
 
-/// Active push-event subscription handle with idempotent `unsubscribe()`.
-pub struct McpPushEventSubscription {
-    active: Arc<AtomicBool>,
+/// The part of a subscription its listeners share.
+struct Shared {
+    options: SubscribeMcpPushEventOptions,
+    active: AtomicBool,
+    seq: AtomicU64,
     disposers: Mutex<Vec<ListenerDispose>>,
-    client: Arc<dyn McpLiveClientLike>,
+    subscription_id: Mutex<Option<String>>,
+}
+
+impl Shared {
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    fn keep(&self, dispose: ListenerDispose) {
+        self.disposers.lock().unwrap_or_else(PoisonError::into_inner).push(dispose);
+    }
+
+    fn detach(&self) {
+        let disposers = std::mem::take(&mut *self.disposers.lock().unwrap_or_else(PoisonError::into_inner));
+        for dispose in disposers.into_iter().rev() {
+            dispose();
+        }
+    }
+
+    fn subscription_id(&self) -> Option<String> {
+        self.subscription_id.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// `emitEnvelope`: the notification as one bounded event.
+    fn emit(&self, method: &str, params: &Value, payload: Option<&Value>) {
+        if !self.is_active() {
+            return;
+        }
+        let trigger = &self.options.trigger;
+        let text = |key: &str| params.get(key).and_then(Value::as_str);
+        let cursor = text("cursor").filter(|cursor| !cursor.is_empty() && utf16_len(cursor) <= MAX_CURSOR_CHARS);
+        let resource_uri =
+            text("uri").filter(|uri| !uri.is_empty()).map(str::to_owned).or_else(|| trigger.resource_uri.clone());
+        let now = (self.options.now)();
+        let timestamp =
+            params.get("timestamp").and_then(Value::as_f64).filter(|at| *at > 0.0).map_or(now, |at| at.floor() as i64);
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let explicit = ["id", "eventId"].iter().find_map(|key| non_blank(params, key)).map(str::trim);
+        let id = match (explicit, cursor) {
+            (Some(id), _) => id.to_owned(),
+            (None, Some(cursor)) => format!("cursor:{cursor}"),
+            (None, None) => format!(
+                "{}:{seq}:{}:{}",
+                self.options.task_id,
+                base36(u64::try_from(now).unwrap_or(0)),
+                &Uuid::new_v4().to_string()[..8]
+            ),
+        };
+        let (data, truncated) = match payload.unwrap_or(params) {
+            // A notification without params.
+            Value::Null if payload.is_none() => (json!({}), false),
+            raw => bound_event_data(raw.clone()),
+        };
+        (self.options.on_event)(McpPushEventEnvelope {
+            id: utf16_prefix(&id, MAX_EVENT_ID_CHARS).to_owned(),
+            server_id: trigger.server_id.clone(),
+            method: method.to_owned(),
+            timestamp,
+            cursor: cursor.map(str::to_owned),
+            resource_uri,
+            data,
+            truncated: truncated.then_some(true),
+        });
+    }
+
+    /// Whether a notification that names a subscription names another one.
+    fn names_other_subscription(&self, params: &Value) -> bool {
+        match (self.subscription_id(), params.get("subscriptionId").and_then(Value::as_str)) {
+            (Some(ours), Some(theirs)) => ours != theirs,
+            _ => false,
+        }
+    }
+}
+
+/// A live subscription; [`Self::unsubscribe`] ends it once.
+pub struct McpPushEventSubscription {
+    shared: Arc<Shared>,
     mode: SubscribedMode,
-    resource_uri: Option<String>,
-    subscription_id: Option<String>,
 }
 
 impl McpPushEventSubscription {
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::SeqCst)
+        self.shared.is_active()
     }
 
-    /// Idempotently detach all listeners and issue the matching MCP unsubscribe RPC if needed.
+    /// Detaches the listeners, then tells a server that is still connected (best effort).
     pub async fn unsubscribe(&self) {
-        if !self.active.swap(false, Ordering::SeqCst) {
+        if self.shared.active.swap(false, Ordering::SeqCst) {
+            self.shared.detach();
+            self.unsubscribe_remote().await;
+        }
+    }
+
+    async fn unsubscribe_remote(&self) {
+        let options = &self.shared.options;
+        if !options.client.is_connected() {
             return;
         }
-        let disposers: Vec<ListenerDispose> =
-            std::mem::take(&mut *self.disposers.lock().unwrap_or_else(PoisonError::into_inner));
-        for dispose in disposers {
-            dispose();
-        }
-        if !self.client.is_connected() {
-            return;
-        }
-        match self.mode {
-            SubscribedMode::Resource => {
-                if let Some(uri) = &self.resource_uri {
-                    drop(self.client.request("resources/unsubscribe", json!({ "uri": uri })).await);
+        let trigger = &options.trigger;
+        let (method, params) = match (self.mode, &trigger.resource_uri) {
+            (SubscribedMode::Resource, Some(uri)) => ("resources/unsubscribe", json!({ "uri": uri })),
+            (SubscribedMode::Custom, _) => {
+                let mut params = json!({ "event": trigger.event });
+                if let Some(id) = self.shared.subscription_id() {
+                    params["subscriptionId"] = Value::String(id);
                 }
+                ("events/unsubscribe", params)
             }
-            SubscribedMode::Custom => {
-                if let Some(id) = &self.subscription_id {
-                    drop(self.client.request("events/unsubscribe", json!({ "subscriptionId": id })).await);
-                }
+            _ => return,
+        };
+        drop(options.client.request(method, Some(params), UNSUBSCRIBE_TIMEOUT).await);
+    }
+}
+
+/// Subscribes to a push event stream on an ALREADY-CONNECTED MCP client.
+///
+/// Every listener is attached before the subscribe request, so an early event is never lost.
+pub async fn subscribe_mcp_push_event(
+    options: SubscribeMcpPushEventOptions,
+) -> Result<McpPushEventSubscription, String> {
+    let (client, trigger) = (Arc::clone(&options.client), options.trigger.clone());
+    if !client.is_connected() {
+        return Err(format!("MCP server \"{}\" is not connected.", trigger.server_id));
+    }
+    let cursor = options.cursor.clone();
+    let shared = Arc::new(Shared {
+        options,
+        active: AtomicBool::new(true),
+        seq: AtomicU64::new(0),
+        disposers: Mutex::default(),
+        subscription_id: Mutex::default(),
+    });
+    // The transport can go away while the request is under way.
+    let closing = Arc::clone(&shared);
+    shared.keep(client.on_close(Arc::new(move || {
+        if closing.active.swap(false, Ordering::SeqCst) {
+            closing.detach();
+            (closing.options.on_closed)("MCP server connection closed.");
+        }
+    })));
+
+    match attach(&shared, client.as_ref(), &trigger, cursor).await {
+        Ok(mode) => {
+            let subscription = McpPushEventSubscription { shared, mode };
+            if !subscription.is_active() {
+                // Closed meanwhile: a server that is still there must not keep an orphan.
+                subscription.shared.detach();
+                subscription.unsubscribe_remote().await;
             }
-            SubscribedMode::Passive => {}
+            Ok(subscription)
+        }
+        Err(failure) => {
+            shared.active.store(false, Ordering::SeqCst);
+            shared.detach();
+            Err(failure.message)
         }
     }
 }
 
-/// Subscribe to a push event stream on an ALREADY-CONNECTED MCP client.
-/// Attaches notification & close listeners BEFORE issuing subscribe RPCs so early events are never lost.
-pub async fn subscribe_mcp_push_event(
-    options: SubscribeMcpPushEventOptions,
-) -> Result<McpPushEventSubscription, String> {
-    if !options.client.is_connected() {
-        return Err(format!("MCP server \"{}\" is not connected.", options.server_id));
-    }
-
-    let active = Arc::new(AtomicBool::new(true));
-    let seq = Arc::new(AtomicU64::new(0));
-    let mut disposers: Vec<ListenerDispose> = Vec::new();
-
-    let emit = {
-        let active = Arc::clone(&active);
-        let seq = Arc::clone(&seq);
-        let task_id = options.task_id.clone();
-        let server_id = options.server_id.clone();
-        let default_uri = options.resource_uri.clone();
-        let on_event = Arc::clone(&options.on_event);
-        let now = Arc::clone(&options.now);
-        Arc::new(move |method: &str, params: Value, payload_override: Option<Value>| {
-            if !active.load(Ordering::SeqCst) {
-                return;
-            }
-            let obj = params.as_object();
-            let next_cursor = obj
-                .and_then(|o| o.get("cursor"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= MAX_CURSOR_CHARS)
-                .map(str::to_owned);
-            let resource_uri = obj
-                .and_then(|o| o.get("uri"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| default_uri.clone());
-            let ts =
-                obj.and_then(|o| o.get("timestamp")).and_then(Value::as_i64).filter(|&t| t > 0).unwrap_or_else(&*now);
-            let n = seq.fetch_add(1, Ordering::SeqCst) + 1;
-            let explicit_id = obj
-                .and_then(|o| o.get("id").or_else(|| o.get("eventId")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let raw_id = explicit_id.unwrap_or_else(|| match &next_cursor {
-                Some(c) => format!("cursor:{c}"),
-                None => format!("{task_id}:{n}:{:x}:{}", ts, &Uuid::new_v4().to_string()[..8]),
-            });
-            let id: String = raw_id.chars().take(MAX_EVENT_ID_CHARS).collect();
-            let raw_data = payload_override.unwrap_or(params);
-            let (data, truncated) = bound_event_data(&raw_data);
-            let envelope = McpPushEventEnvelope {
-                id,
-                server_id: server_id.clone(),
-                method: method.to_owned(),
-                timestamp: ts,
-                cursor: next_cursor,
-                resource_uri,
-                data,
-                truncated: truncated.then_some(true),
-            };
-            on_event(envelope);
-        })
+async fn attach(
+    shared: &Arc<Shared>,
+    client: &dyn McpLiveClientLike,
+    trigger: &ScheduledTaskMcpEvent,
+    cursor: Option<String>,
+) -> Result<SubscribedMode, McpRpcFailure> {
+    let listen = |method: &str, on: Box<dyn Fn(&Shared, &Value) + Send + Sync>| {
+        let listener = Arc::clone(shared);
+        shared.keep(client.on_notification(method, Arc::new(move |params: Value| on(&listener, &params))));
     };
 
-    // Attach close watcher before subscribe RPC.
-    {
-        let active = Arc::clone(&active);
-        let on_closed = options.on_closed.clone();
-        disposers.push(options.client.on_close(Arc::new(move || {
-            if active.swap(false, Ordering::SeqCst)
-                && let Some(cb) = &on_closed
-            {
-                cb(Some("MCP server disconnected.".to_owned()));
-            }
-        })));
-    }
-
-    let mode: SubscribedMode;
-    let mut subscription_id: Option<String> = None;
-
-    if options.event == RESOURCE_UPDATED_NOTIFICATION {
-        let Some(uri) = options.resource_uri.clone() else {
-            for d in disposers {
-                d();
-            }
-            return Err("Subscribing to resource updates requires a resourceUri.".to_owned());
-        };
-        let target_uri = uri.clone();
-        let emit_cb = Arc::clone(&emit);
-        disposers.push(options.client.on_notification(
+    if trigger.resource_uri.is_some() || trigger.event == RESOURCE_UPDATED_NOTIFICATION {
+        let wanted = trigger.resource_uri.clone();
+        listen(
             RESOURCE_UPDATED_NOTIFICATION,
-            Arc::new(move |params| {
-                let incoming_uri = params.get("uri").and_then(Value::as_str);
-                if incoming_uri.is_some_and(|u| u != target_uri) {
-                    return;
+            Box::new(move |shared, params| {
+                if wanted.is_none() || params.get("uri").and_then(Value::as_str) == wanted.as_deref() {
+                    shared.emit(RESOURCE_UPDATED_NOTIFICATION, params, None);
                 }
-                emit_cb(RESOURCE_UPDATED_NOTIFICATION, params, None);
             }),
-        ));
-        if let Err(err) = options.client.request("resources/subscribe", json!({ "uri": uri })).await {
-            active.store(false, Ordering::SeqCst);
-            for d in disposers {
-                d();
-            }
-            return Err(format!("Could not subscribe to resource \"{uri}\": {}", err.message));
-        }
-        mode = SubscribedMode::Resource;
-    } else if LIST_CHANGED_NOTIFICATIONS.contains(&options.event.as_str()) {
-        let method_name = options.event.clone();
-        let emit_cb = Arc::clone(&emit);
-        disposers.push(options.client.on_notification(
-            &options.event,
-            Arc::new(move |params| {
-                emit_cb(&method_name, params, None);
-            }),
-        ));
-        mode = SubscribedMode::Passive;
-    } else {
-        // Custom push event stream (listen on both direct notification method and `notifications/events/deliver`).
-        let expected_event = options.event.clone();
-        let emit_direct = Arc::clone(&emit);
-        let event_direct = expected_event.clone();
-        disposers.push(options.client.on_notification(
-            &expected_event,
-            Arc::new(move |params| {
-                emit_direct(&event_direct, params, None);
-            }),
-        ));
-        let emit_deliver = Arc::clone(&emit);
-        let event_deliver = expected_event.clone();
-        disposers.push(options.client.on_notification(
-            CUSTOM_EVENT_DELIVER_NOTIFICATION,
-            Arc::new(move |params| {
-                let matches_event = params.get("event").and_then(Value::as_str).is_none_or(|ev| ev == event_deliver);
-                if !matches_event {
-                    return;
-                }
-                let payload = params.get("data").cloned();
-                emit_deliver(&event_deliver, params, payload);
-            }),
-        ));
-
-        let mut sub_params = Map::new();
-        sub_params.insert("event".to_owned(), Value::String(expected_event.clone()));
-        if let Some(args) = &options.args {
-            sub_params.insert("args".to_owned(), Value::Object(args.clone()));
-        }
-        if let Some(cursor) = &options.cursor {
-            sub_params.insert("cursor".to_owned(), Value::String(cursor.clone()));
-        }
-        match options.client.request("events/subscribe", Value::Object(sub_params)).await {
-            Ok(res) => {
-                subscription_id =
-                    res.get("subscriptionId").or_else(|| res.get("id")).and_then(Value::as_str).map(str::to_owned);
-                mode = SubscribedMode::Custom;
-            }
-            Err(err) if err.is_method_not_found() => {
-                // Server emits the custom notification passively without `events/subscribe`.
-                mode = SubscribedMode::Passive;
-            }
-            Err(err) => {
-                active.store(false, Ordering::SeqCst);
-                for d in disposers {
-                    d();
-                }
-                return Err(format!("Could not subscribe to MCP event \"{}\": {}", expected_event, err.message));
-            }
-        }
+        );
+        let Some(uri) = &trigger.resource_uri else { return Ok(SubscribedMode::Passive) };
+        client.request("resources/subscribe", Some(json!({ "uri": uri })), REQUEST_TIMEOUT).await?;
+        return Ok(SubscribedMode::Resource);
     }
 
-    Ok(McpPushEventSubscription {
-        active,
-        disposers: Mutex::new(disposers),
-        client: options.client,
-        mode,
-        resource_uri: options.resource_uri,
-        subscription_id,
-    })
+    let event = trigger.event.clone();
+    listen(
+        &trigger.event,
+        Box::new(move |shared, params| {
+            if !shared.names_other_subscription(params) {
+                shared.emit(&event, params, None);
+            }
+        }),
+    );
+    if LIST_CHANGED_NOTIFICATIONS.contains(&trigger.event.as_str()) {
+        return Ok(SubscribedMode::Passive);
+    }
+    if trigger.event != CUSTOM_EVENT_DELIVER_NOTIFICATION {
+        let event = trigger.event.clone();
+        listen(
+            CUSTOM_EVENT_DELIVER_NOTIFICATION,
+            Box::new(move |shared, params| {
+                let named = params.get("event").and_then(Value::as_str);
+                let ours = shared.subscription_id();
+                let matches_subscription =
+                    ours.is_some() && params.get("subscriptionId").and_then(Value::as_str) == ours.as_deref();
+                if !params.is_object()
+                    || (!matches_subscription && named != Some(event.as_str()))
+                    || shared.names_other_subscription(params)
+                {
+                    return;
+                }
+                shared.emit(named.unwrap_or(&event), params, params.get("data"));
+            }),
+        );
+    }
+    let mut params = Map::new();
+    params.insert("event".to_owned(), Value::String(trigger.event.clone()));
+    if let Some(args) = &trigger.args {
+        params.insert("args".to_owned(), Value::Object(args.clone()));
+    }
+    if let Some(cursor) = cursor {
+        params.insert("cursor".to_owned(), Value::String(cursor));
+    }
+    match client.request("events/subscribe", Some(Value::Object(params)), REQUEST_TIMEOUT).await {
+        Ok(result) => {
+            let id = result.get("subscriptionId").and_then(Value::as_str).filter(|id| !id.is_empty());
+            *shared.subscription_id.lock().unwrap_or_else(PoisonError::into_inner) = id.map(str::to_owned);
+            Ok(SubscribedMode::Custom)
+        }
+        // A server may send the notification without a subscription.
+        Err(error) if error.is_method_not_found() && trigger.event.starts_with("notifications/") => {
+            Ok(SubscribedMode::Passive)
+        }
+        Err(error) => Err(error),
+    }
 }

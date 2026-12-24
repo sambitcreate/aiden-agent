@@ -200,7 +200,12 @@ pub enum ScheduledCodemodeOutcome {
     },
 }
 
-// ── Static JS tokenizer & AST/scope scanner ─────────────────────────────────────────────────────
+impl ScheduledCodemodeOutcome {
+    /// The check could not run right now; that is not a failed check.
+    pub fn unavailable(error: impl Into<String>) -> Self {
+        Self::Err { error: error.into(), unavailable: true, logs: Vec::new(), tool_calls: Vec::new(), duration_ms: 0 }
+    }
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -591,20 +596,7 @@ pub async fn test_scheduled_codemode_check(
     let (approved_tools, digest) = match scan {
         CodemodeAstScanResult::Ok { tools, digest } => (tools, digest),
         CodemodeAstScanResult::Err { error, .. } => {
-            return ScheduledTaskCodemodeTestResult {
-                ok: false,
-                would_wake: false,
-                wake_prompt: None,
-                wake_summary: None,
-                next_state: None,
-                done: None,
-                logs: Vec::new(),
-                tool_calls: Vec::new(),
-                approved_tools: Vec::new(),
-                digest: None,
-                duration_ms: 0,
-                error: Some(error),
-            };
+            return ScheduledTaskCodemodeTestResult::refused(error);
         }
     };
     options.skip_binding_check = true;
