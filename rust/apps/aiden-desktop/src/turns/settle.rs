@@ -21,7 +21,9 @@ impl App {
     /// Settles a run that ended, with `error` when it failed.
     pub(super) fn turn_ended(&mut self, chat_id: &str, stream_id: &str, end: &GenerationEnd, error: Option<String>) {
         let completed = error.is_none();
-        let taken_back = if completed { self.prompt_to_take_back(chat_id, end) } else { None };
+        // A quit leaves no composer to give the prompt back to, so it stays in the chat.
+        let quitting = self.services.quit.is_committed();
+        let taken_back = if completed && !quitting { self.prompt_to_take_back(chat_id, end) } else { None };
         let finished = self.finish_turn(chat_id, end, error);
         // The reference belongs to the reply this run saved, never to the one before it.
         if finished.reply_saved {

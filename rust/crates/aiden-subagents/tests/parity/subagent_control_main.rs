@@ -467,3 +467,52 @@ async fn retry_preparation_installed_once_and_fresh_registration_precedes_start(
     assert_eq!(st_snap.run_id, snapshot.run_id);
     controls.remove_retry_preparation().await;
 }
+
+/// Quitting: the plane's handlers hold the host that holds the plane, so it lets go of them.
+#[tokio::test]
+async fn detaching_the_host_frees_every_installed_handler() {
+    let controls = SubagentControlMainV2::new(None, None);
+    let host = Arc::new(());
+    let held = Arc::clone(&host);
+    controls
+        .install_retry_preparation(Arc::new(move |_request| {
+            let _held = &held;
+            Box::pin(async { Err("not used".to_owned()) })
+        }))
+        .await
+        .unwrap();
+    let held = Arc::clone(&host);
+    controls
+        .install_foreground_worktree_discard(Arc::new(move |_run_id, _force| {
+            let _held = &held;
+            Box::pin(async { Err("not used".to_owned()) })
+        }))
+        .await;
+    let held = Arc::clone(&host);
+    controls.register_detach_handler(
+        "chat-one",
+        "workspace-one",
+        Arc::new(move |_run_id| {
+            let _held = &held;
+            Box::pin(async { Err("not used".to_owned()) })
+        }),
+    );
+    let held = Arc::clone(&host);
+    controls
+        .register(SubagentControlRegistration {
+            snapshot: make_snapshot("run-one", SubagentRunStateV2::Running, 1),
+            owner_document_id: "document-one".to_owned(),
+            hooks: SubagentControlHooks {
+                revoke_approvals: Arc::new(move || {
+                    let _held = &held;
+                }),
+                ..SubagentControlHooks::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(Arc::strong_count(&host), 5);
+
+    controls.detach_host();
+    assert_eq!(Arc::strong_count(&host), 1, "nothing the plane installed still holds the host");
+}

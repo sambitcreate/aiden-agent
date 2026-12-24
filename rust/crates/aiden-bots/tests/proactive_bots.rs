@@ -16,14 +16,14 @@ use aiden_bots::proactive::{
     BOT_AWAIT_EVENT_TOOL_NAME, BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_APPROVED_READ_ACTIONS_MAX,
     BOT_ROUTINE_NO_UPDATE_TOOL_NAME, BOT_WAIT_NOTE_MAX_CHARS, BOT_WAITS_MAX_PER_BOT, BotRoutineDirectCreateInput,
     BotRoutineDirectPatchInput, BotWaitStore, BotWaitStoreOptions, CreateBotWaitInput, RoutineApprovedReadContext,
-    RoutineNoUpdateTracker, is_safe_read_only_action_slug, parse_bot_routine_approved_read_actions,
-    render_active_bot_waits, routine_approved_read_call_allowed,
+    RoutineNoUpdateTracker, is_safe_read_only_action_slug, parse_approved_reads_field,
+    parse_bot_routine_approved_read_actions, render_active_bot_waits, routine_approved_read_call_allowed,
 };
 use aiden_bots::scheduled_routines::{
     BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSchedule,
     BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineService, BotRoutineServiceDeps,
     BotRoutineSubmissionOutcome, BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps,
-    ScheduleStore, bot_routine_prompt_of,
+    ScheduleStore, bot_routine_prompt_of, parse_bot_routine_create, parse_bot_routine_update,
 };
 use aiden_schedule::settings::scheduled_settings_patch;
 use serde_json::json;
@@ -183,8 +183,8 @@ fn routine_read_scope_validates_slugs_and_enforces_composio_and_mcp_boundaries()
     assert!(!routine_approved_read_call_allowed(Some(&approved), Some(&json!({})), &mcp_wrong_server));
 }
 
-#[test]
-fn direct_routine_activation_tracks_model_authored_prompt_and_read_scope() {
+/// A routine service over a schedule kept in memory; nothing it fires runs.
+fn memory_routines() -> (ScheduleStore, BotRoutineService) {
     let store = ScheduleStore::memory(None);
     let scheduler = ScheduleServiceCore::new(ScheduleServiceCoreDeps {
         store: store.clone(),
@@ -203,6 +203,12 @@ fn direct_routine_activation_tracks_model_authored_prompt_and_read_scope() {
         routine_resumed: None,
         now: None,
     });
+    (store, service)
+}
+
+#[test]
+fn direct_routine_activation_tracks_model_authored_prompt_and_read_scope() {
+    let (store, service) = memory_routines();
 
     let created = service
         .create_direct(
@@ -218,8 +224,17 @@ fn direct_routine_activation_tracks_model_authored_prompt_and_read_scope() {
     assert!(store.get(&created.id).unwrap().model_authored_prompt);
 
     // Person grants approved read actions.
-    let with_reads =
-        service.set_approved_read_actions("bot:alpha", &created.id, vec!["gmail_fetch_emails".to_owned()]).unwrap();
+    let grant = BotRoutineUpdateInput {
+        bot_id: "bot:alpha".to_owned(),
+        id: created.id.clone(),
+        expected_updated_at: created.updated_at,
+        name: None,
+        schedule: None,
+        prompt: None,
+        timezone: None,
+        enabled: None,
+    };
+    let with_reads = service.update_with_reads(grant, Some(vec!["gmail_fetch_emails".to_owned()])).unwrap();
     assert_eq!(with_reads.approved_read_actions, Some(vec!["gmail_fetch_emails".to_owned()]));
     assert_eq!(service.approved_read_actions("bot:alpha", &created.id), Some(vec!["gmail_fetch_emails".to_owned()]));
 
@@ -406,4 +421,40 @@ fn ingress_and_keep_awake_settings_enforce_b20_rules() {
     let off_map = json!({ "keepAwakeForBotRoutines": false }).as_object().unwrap().clone();
     let off_patch = scheduled_settings_patch(&off_map, |tz| Ok(tz.to_owned())).unwrap();
     assert_eq!(off_patch.keep_awake_for_bot_routines, Some(None));
+}
+
+/// rust-only: approved reads go through the editor's request, create and update, and unsafe slugs are
+/// refused (v0.74 scheduled-bot-routines.test.ts:2391)
+#[test]
+fn person_configured_approved_read_actions_round_trip_through_parse_and_service() {
+    let new_routine = |name: &str, prompt: &str, reads: &[&str]| {
+        json!({
+            "botId": "bot-chef",
+            "name": name,
+            "schedule": { "kind": "daily", "time": "08:00" },
+            "prompt": prompt,
+            "approvedReadActions": reads,
+        })
+    };
+    let input = new_routine("Inbox brief", "Summarize unread mail.", &["gmail_fetch_emails", "calendar_list_events"]);
+    let create = parse_bot_routine_create(&input).unwrap();
+    let reads = parse_approved_reads_field(&input).unwrap();
+    let expected = Some(vec!["gmail_fetch_emails".to_owned(), "calendar_list_events".to_owned()]);
+    assert_eq!(reads, expected);
+    let refused = parse_approved_reads_field(&new_routine("Unsafe", "Send mail.", &["gmail_send_email"]));
+    assert!(refused.is_err_and(|error| error.contains("read-only")));
+
+    let (_, service) = memory_routines();
+    let created = service.create_with_reads(create, reads).unwrap();
+    assert_eq!(created.approved_read_actions, expected);
+
+    let change = json!({
+        "botId": "bot-chef",
+        "id": created.id,
+        "expectedUpdatedAt": created.updated_at,
+        "approvedReadActions": [],
+    });
+    let update = parse_bot_routine_update(&change).unwrap();
+    let updated = service.update_with_reads(update, parse_approved_reads_field(&change).unwrap()).unwrap();
+    assert_eq!(updated.approved_read_actions, None);
 }

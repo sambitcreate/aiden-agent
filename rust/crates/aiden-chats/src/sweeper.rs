@@ -201,6 +201,11 @@ impl ImageSweeper {
         self.schedule(None);
     }
 
+    /// Drops the planned sweep: quitting does not wait for it, and its marker brings it back.
+    pub fn stop(&self) {
+        self.clear_timer();
+    }
+
     fn clear_timer(&self) {
         let handle = self.timer_handle.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(handle) = handle {

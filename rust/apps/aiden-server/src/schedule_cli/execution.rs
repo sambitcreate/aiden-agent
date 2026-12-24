@@ -160,6 +160,32 @@ impl CliScheduleExecution {
         *self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner) = Some(executor);
     }
 
+    /// Runs `work` for a task, which a pause, save or removal of the task cancels like its own run.
+    pub(crate) async fn cancellable<F: Future>(
+        &self,
+        task_id: &str,
+        work: impl FnOnce(CancellationToken) -> F,
+    ) -> F::Output {
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        self.active.lock().unwrap_or_else(PoisonError::into_inner).insert(task_id.to_owned(), cancel_tx);
+        let cancel = CancellationToken::new();
+        let working = work(cancel.clone());
+        tokio::pin!(working);
+        let done = tokio::select! {
+            done = &mut working => Some(done),
+            Ok(_) = cancel_rx.wait_for(|cancelled| *cancelled) => None,
+        };
+        let done = match done {
+            Some(done) => done,
+            None => {
+                cancel.cancel();
+                working.await
+            }
+        };
+        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(task_id);
+        done
+    }
+
     pub(crate) fn set_wall_deadline(&self, deadline: Duration) {
         *self.wall_deadline.lock().unwrap_or_else(PoisonError::into_inner) = Some(deadline);
     }
@@ -177,55 +203,18 @@ impl ScheduleExecutionPort for CliScheduleExecution {
         Self: 'async_trait,
     {
         Box::pin(async move {
+            // A durable Bot's routine runs in its conversation, which records the run too.
+            if task.bot_id.is_some() {
+                let runs_routines = self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                if let Some(run) = runs_routines {
+                    let task_id = task.id.clone();
+                    return self.cancellable(&task_id, |cancel| run(task, run_id, trigger, cancel)).await;
+                }
+            }
+
             let started_at = SystemClock::new().now_ms();
             let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
             self.active.lock().unwrap_or_else(PoisonError::into_inner).insert(task.id.clone(), cancel_tx);
-
-            // Durable Bot routines delegate to the attached Bot routine executor.
-            if task.bot_id.is_some() {
-                let bot_exec = self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                if let Some(exec) = bot_exec {
-                    let cancel_tok = CancellationToken::new();
-                    let cancel_tok_c = cancel_tok.clone();
-                    let bridge = tokio::spawn(async move {
-                        if *cancel_rx.borrow() {
-                            cancel_tok_c.cancel();
-                            return;
-                        }
-                        while cancel_rx.changed().await.is_ok() {
-                            if *cancel_rx.borrow() {
-                                cancel_tok_c.cancel();
-                                break;
-                            }
-                        }
-                    });
-                    let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-                    let res = exec(task.clone(), run_id, trigger, cancel_tok).await;
-                    bridge.abort();
-                    self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-                    return match res {
-                        Ok(record) => self.store.record_run(record).await,
-                        Err(err) => {
-                            let finished_at = SystemClock::new().now_ms();
-                            self.store
-                                .record_run(ScheduledRun {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    task_id: task.id.clone(),
-                                    started_at,
-                                    finished_at,
-                                    result: ScheduledRunResult::Error,
-                                    output: String::new(),
-                                    error: Some(err),
-                                    chat_id: None,
-                                    cancelled: None,
-                                    skip_reason: None,
-                                    by_hand: by_hand.then_some(true),
-                                })
-                                .await
-                        }
-                    };
-                }
-            }
 
             let mut output = String::new();
             let mut cancelled_run = false;

@@ -293,3 +293,30 @@ fn cancelling_off_the_runtime_reports_the_cancel() {
     }
     assert_eq!(log.lock().unwrap().len(), 1);
 }
+
+/// Quitting: a listener or tool that holds the bus keeps neither itself nor the bus alive.
+#[test]
+fn closing_the_bus_lets_go_of_the_parts_that_hold_it() {
+    let (bus, _log) = setup();
+    let part = Arc::new(bus.clone());
+    let held = Arc::clone(&part);
+    bus.on_session(move |_| drop(held.current_session_id()));
+    let held = Arc::clone(&part);
+    bus.on_voice_input(move |_| drop(held.current_session_id()));
+    let held = Arc::clone(&part);
+    bus.on_voice_input_fence(move |_| drop(held.current_session_id()));
+    let held = Arc::clone(&part);
+    bus.register_tool(
+        "reads",
+        Arc::new(move |_args, _context| {
+            let session = held.current_session_id();
+            Box::pin(async move { Ok(Value::from(json!({ "session": session }))) })
+        }),
+    );
+    assert_eq!(Arc::strong_count(&part), 5);
+
+    bus.close();
+    assert_eq!(Arc::strong_count(&part), 1);
+    assert_eq!(bus.current_session_id(), None);
+    assert!(!bus.has_tool("reads"));
+}

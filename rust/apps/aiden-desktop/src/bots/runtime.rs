@@ -34,6 +34,7 @@ use super::learning::{bot_can_schedule, memory_tool_options};
 use super::pending_changes::PendingChanges;
 use super::remote_lists::RemoteBotFeed;
 use super::starter::SharedBotStarter;
+use super::startup::BotStartup;
 use super::tools::RuntimeMemoryAccess;
 use aiden_approvals::rules::ToolApprovalRuleBook;
 use aiden_bot_computers::types::BotComputerStopReason;
@@ -66,9 +67,7 @@ use aiden_bot_runtime::bot_extension::{
     bot_memory_agent_tool, install_bot_extension_runtime,
 };
 use aiden_bot_runtime::bot_handoffs::{BotHandoffs, create_bot_handoffs};
-use aiden_bot_runtime::bot_linked_work::LinkedWorkEvidenceKind;
 use aiden_bot_runtime::bot_pause_steps::{BotPauseStep, LegacyChatWorkHost};
-use aiden_bot_runtime::bot_peers_source::resolve_bot_peer_source;
 use aiden_bot_runtime::bot_questions::{BotQuestions, create_bot_questions};
 use aiden_bot_runtime::bot_session_service::{
     BotDeleteEffect, BotProtectedRoots, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions,
@@ -86,7 +85,7 @@ use aiden_bot_runtime::live_projection::{
     SessionLiveProjectionDeps, create_bot_run_starts, create_bot_turn_intents, create_session_live_projection,
     wire_bot_live_turn_intents,
 };
-use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
+use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::application_service::{
     AppApprovedFoldersPort, AppBotStorePort, AppLifecycleJournalPort, BotApplicationDeps, BotApplicationError,
     BotApplicationService, BotCapabilityStoreAppPort,
@@ -98,7 +97,6 @@ use aiden_bots::avatar_store::{
 };
 use aiden_bots::bot_store::{BotStore, BotStoreOptions};
 use aiden_bots::browser::forget_bot_browser_workspace;
-use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::capability::store::{BotCapabilityStore, BotCapabilityStoreOptions, create_bot_capability_store};
 use aiden_bots::connection_dismissals::{BotConnectionDismissalStore, BotConnectionDismissalStoreOptions};
 use aiden_bots::delivery::BotDeliveryLog;
@@ -121,13 +119,8 @@ use aiden_bots::memory::transcript::{MemoryConversation, Message as MemoryMessag
 use aiden_bots::mutation_gate::BotMutationGate;
 use aiden_bots::open_work::prompt::bot_open_work_prompt_tail;
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
-use aiden_bots::open_work::stop::{
-    BotLinkedWorkEvidence, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome,
-};
 use aiden_bots::open_work::store::{BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::pause_store::BotPauseStore;
-use aiden_bots::peers::authority::{BotPeerSourceAuthority, BotPeerSourceFacts, issue_bot_peer_source};
-use aiden_bots::peers::service::BotPeerMessage;
 use aiden_bots::plans::{
     BotPlans, BotPlansOptions, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState,
 };
@@ -152,22 +145,23 @@ use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
 use aiden_subagents::child_runtime::SubagentRuntimeRegistry;
 
-use super::agent_tools::{DesktopBotPeerHost, DesktopPeerAccepted, DesktopPeerSendRequest};
 use super::approved_folders::DesktopApprovedFolders;
 use super::authority::{
     DesktopBotCatalog, DesktopBotCatalogDeps, desktop_bot_authority, desktop_bot_capability_checkpoint,
 };
-use super::execution_issues::{execution_blocked, provider_error};
+use super::execution_issues::{ServicesSlot, execution_blocked, provider_error};
 pub use super::execution_port::DESKTOP_AUDIENCE_ID;
 use super::execution_port::{
     BotProviderRequest, CapabilityRoutineModels, DesktopBotAdmission, DesktopBotExecutionDeps, DesktopBotExecutionPort,
     canonical_chat_id, stream_bot_request, supported_levels,
 };
+use super::linked_work::DesktopLinkedWorkExecution;
 use super::tools::{
     BotHostEnv, BotStateChanges, DesktopBannerRecord, DesktopBannerSink, DesktopBotServices, DesktopBotToolContext,
     DesktopBotToolSources,
 };
 use crate::bot_computers::DesktopBotComputers;
+use crate::quit::LateSlot;
 use crate::remote_access::DesktopRemoteHost;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
@@ -455,7 +449,7 @@ struct BotDeleteDeps {
     pending_changes: Arc<PendingChanges>,
     app_service: BotApplicationService,
     /// Filled before any delete can run.
-    services: Arc<OnceLock<(DesktopBotToolContext, Arc<DesktopBotServices>)>>,
+    services: ServicesSlot,
 }
 
 fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
@@ -551,44 +545,6 @@ fn bot_pause_steps(
         }),
     };
     vec![stop_chats, stop_computer]
-}
-
-/// Linked work runs in the Bot's own session, which opens after the open-work service is built.
-struct DesktopLinkedWorkExecution {
-    sessions: Arc<OnceLock<BotSessionService>>,
-}
-
-impl DesktopLinkedWorkExecution {
-    fn sessions(&self) -> Result<BotSessionService, String> {
-        self.sessions.get().cloned().ok_or_else(|| "Bot conversations are still starting. Try again.".to_owned())
-    }
-}
-
-impl BotLinkedWorkExecutionPort for DesktopLinkedWorkExecution {
-    fn inspect(&self, bot_id: &str, submission_id: &str) -> Result<BotLinkedWorkInspection, String> {
-        let sessions = self.sessions()?;
-        super::peers::run_sync(async move { sessions.inspect_linked_work(bot_id, submission_id).await })
-    }
-
-    fn stop(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-        _intent_id: Option<&str>,
-    ) -> Result<BotLinkedWorkStopOutcome, String> {
-        let sessions = self.sessions()?;
-        super::peers::run_sync(async move { sessions.stop_linked_work(bot_id, submission_id).await })
-    }
-
-    fn evidence(&self, bot_id: &str, submission_id: &str, kind: &str) -> Result<Option<BotLinkedWorkEvidence>, String> {
-        let kind = match kind {
-            "source" => LinkedWorkEvidenceKind::Source,
-            "result" => LinkedWorkEvidenceKind::Result,
-            _ => return Err("Unknown evidence.".to_owned()),
-        };
-        let sessions = self.sessions()?;
-        super::peers::run_sync(async move { sessions.read_linked_work_evidence(bot_id, submission_id, kind).await })
-    }
 }
 
 /// Tells an open Bot chat that one of its waiting cards changed.
@@ -796,121 +752,6 @@ impl DesktopBannerSink for DesktopBotBannerSink {
     }
 }
 
-/// Real [`DesktopBotPeerHost`] backed by [`super::peers::DesktopBotPeersService`],
-/// [`resolve_bot_peer_source`], [`issue_bot_peer_source`], and `BotPeerService::catalog`/`accept`/`exchange`.
-struct DesktopBotPeerHostAdapter {
-    runtime: Weak<DesktopBotRuntime>,
-}
-
-#[async_trait::async_trait]
-impl DesktopBotPeerHost for DesktopBotPeerHostAdapter {
-    async fn discover(&self, bot_id: &str) -> Result<serde_json::Value, String> {
-        let runtime = self.runtime.upgrade().ok_or_else(|| "Bot runtime is no longer running.".to_owned())?;
-        let bot_id = bot_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let peers = super::peers::DesktopBotPeersService::shared(&runtime);
-            let catalog = peers.service().catalog(&bot_id)?;
-            serde_json::to_value(&catalog).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-
-    async fn accept(
-        &self,
-        bot_id: &str,
-        call: BotToolCall,
-        request: DesktopPeerSendRequest,
-    ) -> Result<DesktopPeerAccepted, String> {
-        let runtime = self.runtime.upgrade().ok_or_else(|| "Bot runtime is no longer running.".to_owned())?;
-        let active =
-            bot_execution_runtime().ok_or_else(|| "Messaging needs its actual calling Bot task.".to_owned())?;
-        let claim = active.claim().clone();
-        if claim.bot_id != bot_id {
-            return Err("This peer message belongs to another Bot.".to_owned());
-        }
-        let scope = bot_execution_scope(Some(bot_id));
-        let task_id = call
-            .task_id
-            .clone()
-            .or_else(|| scope.as_ref().map(|s| s.task_id.clone()))
-            .unwrap_or_else(|| claim.id.clone());
-        let scope_id = scope.as_ref().and_then(|s| s.scope_id.clone()).unwrap_or_else(|| claim.id.clone());
-        let run_request_ids = call.request_ids().map_err(|e| e.message().to_owned())?;
-        let conversation = runtime.sessions.conversation(bot_id).await?;
-        let submission = conversation.submission_by_request(&claim.request_id).map_err(|e| e.to_string())?;
-        let entries = conversation.all_entries().map_err(|e| e.to_string())?;
-        let routine_quiet = claim.delivery_quiet.unwrap_or(false);
-        let resolved = resolve_bot_peer_source(
-            bot_id,
-            &claim,
-            &task_id,
-            &scope_id,
-            &call.call_id,
-            &run_request_ids,
-            submission.as_ref(),
-            &entries,
-            routine_quiet,
-        )?;
-        let facts = BotPeerSourceFacts {
-            bot_id: resolved.bot_id,
-            bot_incarnation: resolved.bot_incarnation,
-            claim_id: resolved.claim_id,
-            request_id: resolved.request_id,
-            scope_id: resolved.scope_id,
-            task_id: resolved.task_id,
-            call_id: resolved.call_id,
-            submission_id: resolved.submission_id,
-            entry_id: resolved.entry_id,
-            quiet: resolved.quiet.then_some(true),
-            root: resolved.root,
-            peer: claim.peer.clone(),
-            watch: None,
-        };
-        let abort_signal = BotAbortSignal::new();
-        if call.signal.aborted() {
-            abort_signal.abort(call.signal.reason_or("This operation was aborted."));
-        }
-        let call_signal = call.signal.clone();
-        let token = issue_bot_peer_source(BotPeerSourceAuthority {
-            facts,
-            signal: abort_signal,
-            assert_current: Arc::new(move || {
-                if call_signal.aborted() { Err(call_signal.reason_or("This operation was aborted.")) } else { Ok(()) }
-            }),
-        });
-        let kind = request.kind.clone();
-        let message = BotPeerMessage {
-            peer_id: request.peer_id,
-            kind: request.kind,
-            title: request.title,
-            text: request.text,
-            exchange_id: request.exchange_id,
-        };
-        let owner = bot_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let peers = super::peers::DesktopBotPeersService::shared(&runtime);
-            let accepted = peers.accept(token, message)?;
-            let detail = peers.service().exchange(&owner, &accepted.exchange_id)?;
-            let (peer_bot_id, peer_name, at) = detail
-                .map(|d| (d.recipient.bot_id, d.recipient.name, d.created_at))
-                .unwrap_or_else(|| (String::new(), "Bot".to_owned(), runtime.tool_ctx.clock.now_ms()));
-            Ok(DesktopPeerAccepted {
-                exchange_id: accepted.exchange_id,
-                revision: accepted.revision,
-                state: accepted.state,
-                replayed: accepted.replayed,
-                peer_bot_id,
-                peer_name,
-                kind,
-                at,
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-}
-
 /// Callback for explicit Settings Composio watch / Calendar read inspection (`mcp:composioWatch:inspect`).
 #[cfg(any(test, debug_assertions))]
 pub type ComposioWatchInspector = Arc<dyn Fn(bool) -> Result<String, String> + Send + Sync>;
@@ -964,16 +805,19 @@ pub struct DesktopBotRuntime {
     /// The Bots a paired computer lists, while Remote Access holds them.
     pub(super) remote_feed: OnceLock<Weak<RemoteBotFeed>>,
     live_intents_disposer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(super) startup: BotStartup,
     pub event_routines: BotEventRoutineStore,
     pub bot_computers: Arc<DesktopBotComputers>,
     pub services: Arc<DesktopBotServices>,
     pub(super) tool_ctx: DesktopBotToolContext,
-    remote: Arc<OnceLock<Arc<DesktopRemoteHost>>>,
+    remote: Arc<LateSlot<Arc<DesktopRemoteHost>>>,
     pub(super) peers: PeersSlot,
     registries: Arc<Mutex<HashMap<String, DurableRegistry>>>,
     #[cfg(any(test, debug_assertions))]
     composio_watch_inspector: Mutex<Option<ComposioWatchInspector>>,
     extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>>,
+    /// Empties the slots that let the session and execution services reach parts built after them.
+    untie: Box<dyn Fn() + Send + Sync>,
 }
 
 impl DesktopBotRuntime {
@@ -1109,7 +953,7 @@ impl DesktopBotRuntime {
         let memory_store = Arc::new(FileBotMemoryStore::new(profile_dir.to_path_buf()));
         let memory = create_bot_memory_service(memory_store);
 
-        let linked_sessions: Arc<OnceLock<BotSessionService>> = Arc::default();
+        let linked_sessions: Arc<LateSlot<BotSessionService>> = Arc::default();
         let profile_for_ow = profile_dir.to_path_buf();
         let bot_store_for_ow = Arc::clone(&bot_store);
         let open_work_store = Arc::new(BotOpenWorkStore::new(BotOpenWorkStoreOptions {
@@ -1166,7 +1010,7 @@ impl DesktopBotRuntime {
         let chats_for_authority = Arc::clone(&chats);
         let shared_chats = Arc::clone(&chats);
         let peers_slot = PeersSlot::default();
-        let remote_slot: Arc<OnceLock<Arc<DesktopRemoteHost>>> = Arc::default();
+        let remote_slot: Arc<LateSlot<Arc<DesktopRemoteHost>>> = Arc::default();
         let approved_folders = Arc::new(DesktopApprovedFolders::new(
             profile_dir,
             config_dir,
@@ -1412,8 +1256,8 @@ impl DesktopBotRuntime {
         let exec_port = reply_clocks.releasing_with(base_exec_port);
         let registries: Arc<Mutex<HashMap<String, DurableRegistry>>> = Arc::default();
         let extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>> = Arc::default();
-        let tool_ctx_slot: Arc<OnceLock<(DesktopBotToolContext, Arc<DesktopBotServices>)>> = Arc::default();
-        let compaction_slot: Arc<OnceLock<BotCompactionSteering>> = Arc::default();
+        let tool_ctx_slot: ServicesSlot = Arc::default();
+        let compaction_slot: Arc<LateSlot<BotCompactionSteering>> = Arc::default();
 
         let build_registry = bot_registry_builder(
             Arc::clone(&bot_store),
@@ -1424,7 +1268,7 @@ impl DesktopBotRuntime {
         );
         let capability_for_model = Arc::clone(&capability_store);
         // The live view is built over the session service, whose changes it then follows.
-        let live_slot: Arc<OnceLock<SessionBotLiveProjection>> = Arc::default();
+        let live_slot: Arc<LateSlot<SessionBotLiveProjection>> = Arc::default();
         let live_for_state = Arc::clone(&live_slot);
         let authority_for_resume = Arc::clone(&authority);
         let app_for_resume = app_service.clone();
@@ -1549,7 +1393,7 @@ impl DesktopBotRuntime {
                         live.notify_state(bot_id, state.clone().into());
                     }
                     let Some((ctx, services)) = tool_ctx_for_state.get() else { return };
-                    let ended = services.run_state_changed(bot_id, state, &ctx.sessions, live_for_state.get());
+                    let ended = services.run_state_changed(bot_id, state, &ctx.sessions, live_for_state.get().as_ref());
                     services.plan_lifecycle.state_changed(bot_id, plan_session_state(state));
                     if ended && matches!(state, BotSessionState::Idle) {
                         services.memory_review.after_reply(bot_id);
@@ -1580,7 +1424,7 @@ impl DesktopBotRuntime {
             on_background_compaction_enter: None,
             before_compact: Some(Arc::new(move |bot_id, reason, memory_offered, conversation| {
                 let handle = locked(&handles_for_compact).get(&bot_id).cloned();
-                let steering = compaction_for_exec.get().cloned();
+                let steering = compaction_for_exec.get();
                 Box::pin(async move {
                     if let Some(handle) = handle {
                         let summary = handle.before_compact(&reason, conversation.as_ref()).await;
@@ -1614,7 +1458,7 @@ impl DesktopBotRuntime {
                     let Some(registry) = locked(&registries).get(&bot_id).cloned() else {
                         return Ok(Vec::new());
                     };
-                    let Some((ctx, services)) = tool_ctx_slot.get().cloned() else {
+                    let Some((ctx, services)) = tool_ctx_slot.get() else {
                         return Ok(Vec::new());
                     };
                     services.note_bot_run_progress(&bot_id);
@@ -1629,7 +1473,7 @@ impl DesktopBotRuntime {
                             .flatten()
                             .map(|b| b.name)
                             .unwrap_or_else(|| "Bot".to_owned());
-                        let steering = compaction_slot.get().cloned();
+                        let steering = compaction_slot.get();
                         let (_, _, handle) = prepare_bot_turn_runtime_inner(
                             &ctx, &services, &models, steering, &bot_id, &bot_name, &registry,
                         )
@@ -1647,7 +1491,7 @@ impl DesktopBotRuntime {
         })
         .expect("create_bot_execution_service should succeed");
         let sessions = execution.session().clone();
-        drop(linked_sessions.set(sessions.clone()));
+        linked_sessions.set(sessions.clone());
         let pause_store = sessions.pause_store();
 
         let tool_ctx = DesktopBotToolContext {
@@ -1682,9 +1526,9 @@ impl DesktopBotRuntime {
             connection_dismissals: Arc::clone(&connection_dismissals),
         };
         let services = DesktopBotServices::new(&tool_ctx);
-        drop(tool_ctx_slot.set((tool_ctx.clone(), Arc::clone(&services))));
+        tool_ctx_slot.set((tool_ctx.clone(), Arc::clone(&services)));
 
-        drop(compaction_slot.set(services.compaction_steering.clone()));
+        compaction_slot.set(services.compaction_steering.clone());
 
         let connect_cards = super::connect_cards::ConnectCards {
             stores: Arc::clone(&tool_ctx.stores),
@@ -1785,7 +1629,7 @@ impl DesktopBotRuntime {
                 eprintln!("aiden-desktop: Bot {bot_id} live view report: {error}");
             })),
         });
-        drop(live_slot.set(live_projection.clone()));
+        live_slot.set(live_projection.clone());
         let live = &live_projection;
         let live_card_stops: Vec<Box<dyn FnOnce() + Send>> = {
             let question =
@@ -1857,6 +1701,7 @@ impl DesktopBotRuntime {
             live_run_starts,
             starter: OnceLock::new(),
             remote_feed: OnceLock::new(),
+            startup: BotStartup::default(),
             live_intents_disposer: Mutex::new(Some(Box::new(move || {
                 disposer();
                 live_card_stops.into_iter().for_each(|stop| stop());
@@ -1871,11 +1716,17 @@ impl DesktopBotRuntime {
             #[cfg(any(test, debug_assertions))]
             composio_watch_inspector: Mutex::new(None),
             extension_handles,
+            untie: Box::new(move || {
+                linked_sessions.clear();
+                tool_ctx_slot.clear();
+                compaction_slot.clear();
+                live_slot.clear();
+            }),
         });
         runtime.services.attach_runtime(&runtime);
         drop(execution_peers.set(Arc::downgrade(&runtime)));
         runtime.services.set_banner_sink(Some(Arc::new(DesktopBotBannerSink { env: env.clone() })));
-        runtime.services.set_peer_host(Some(Arc::new(DesktopBotPeerHostAdapter { runtime: Arc::downgrade(&runtime) })));
+        runtime.services.set_peer_host(Some(super::peer_tool_host::peer_tool_host(&runtime)));
         runtime
     }
 
@@ -1980,11 +1831,9 @@ impl DesktopBotRuntime {
 
     /// Attach the launch environment and start following Bot messages once the app runs.
     pub fn attach_host(&self, env: BotHostEnv, remote: Arc<DesktopRemoteHost>) {
-        drop(self.remote.set(remote));
+        self.remote.set(remote);
         if self.tool_ctx.host_env.set(env).is_ok() {
-            let lifecycle = Arc::clone(&self.services.message_lifecycle);
-            // Recovery reads every open delivery; it must not hold up launch.
-            drop(std::thread::Builder::new().name("aiden-bot-messages".to_owned()).spawn(move || lifecycle.start()));
+            self.startup.follow_messages(Arc::clone(&self.services.message_lifecycle));
         }
     }
 
@@ -2000,15 +1849,40 @@ impl DesktopBotRuntime {
         self.catalog.invalidate_providers();
     }
 
-    /// Tear down live turn-intent subscriptions, background timers, extension handles, and the Bot
-    /// session host lock cleanly on shutdown.
-    pub fn shutdown(&self) {
+    /// Lets go of the attached model runtime and of the background timers' runtime, and unties the
+    /// services that hold each other.
+    pub fn detach(&self) {
+        // Done already, unless this is a crash.
+        self.stop_listening();
+        self.forget_sessions();
+        self.execution.abandon();
+        self.live_projection.abandon();
+        (self.untie)();
+        drop(locked(&self.pi_runtime).take());
+        self.remote.clear();
+        self.catalog.detach();
+        self.handoffs.close();
+        self.services.detach();
+    }
+
+    /// Ends the live turn-intent subscriptions and the background watchers. Nothing is written.
+    fn stop_listening(&self) {
         if let Some(dispose) = locked(&self.live_intents_disposer).take() {
             dispose();
         }
         self.services.shutdown();
+    }
+
+    fn forget_sessions(&self) {
         locked(&self.extension_handles).clear();
         locked(&self.registries).clear();
+    }
+
+    /// Tear down live turn-intent subscriptions, background timers, extension handles, and the Bot
+    /// session host lock cleanly on shutdown.
+    pub fn shutdown(&self) {
+        self.stop_listening();
+        self.forget_sessions();
         let execution = self.execution.clone();
         if let Ok(handle) = std::thread::Builder::new().name("aiden-bots-shutdown".to_owned()).spawn(move || {
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {

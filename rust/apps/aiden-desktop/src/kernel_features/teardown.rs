@@ -9,12 +9,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_core::{Clock as _, SystemClock};
 use aiden_kernel::{
     Feature, KernelBuilder, KernelError, KernelHost as _, Slot, TeardownEvent, TeardownOutcome, TeardownStep,
     TeardownWork,
 };
+use tokio::sync::oneshot::error::TryRecvError;
 
-use crate::app::{App, SHUTDOWN_GENERATION_GRACE_MS};
+use crate::app::{App, AppEvent, SHUTDOWN_GENERATION_GRACE_MS, UiEvent};
+use crate::schedule_runtime::ScheduleUiEvent;
+use crate::subagents_core::STOPPED_HELPERS_BUDGET;
+use crate::subagents_ui::BACKGROUND_RUN_BUDGET;
 
 /// `TEARDOWN_ORDER`.
 mod order {
@@ -34,14 +39,22 @@ mod order {
 /// The subsystems that end side by side.
 const SUBSYSTEMS: &str = "subsystems";
 
-/// `SHUTDOWN_CEILING_SLACK_MS`: what the hard ceiling allows beyond every step's whole budget.
+/// `SHUTDOWN_CEILING_SLACK_MS`: what the hard ceiling allows beyond the whole budget of every step
+/// and of [`crate::quit`]'s release after them.
 const CEILING_SLACK: Duration = Duration::from_secs(5);
 
 /// `PRE_SHUTDOWN_BUDGET_MS.computerUseSettings`.
 const COMPUTER_USE_SAVE_BUDGET: Duration = Duration::from_secs(5);
 
-/// How long subagent children may take to stop, within the step's budget.
-const SUBAGENT_STOP_MS: u64 = 6_000;
+/// How long the scheduled runs may take to record their end, within the step's budget
+/// (`SHUTDOWN_BUDGET_MS.schedule`).
+const SCHEDULED_RUNS_WAIT: Duration = Duration::from_millis(5_500);
+
+/// How much of [`SCHEDULED_RUNS_WAIT`] a run has once its reply ended, before it is cancelled.
+const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
+
+/// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
+const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
 
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -70,23 +83,23 @@ impl Feature<App> for Teardown {
 fn steps() -> Vec<TeardownStep<App>> {
     type Step = TeardownStep<App>;
     vec![
-        Step::on_host("work that starts work", order::LISTENERS, ms(500), stop_starting_work),
+        Step::on_host("work that starts work", order::LISTENERS, ms(2_000), stop_starting_work),
+        Step::on_host("background subagents", order::LISTENERS, BACKGROUND_RUN_BUDGET, stop_subagents),
         Step::on_worker("storage cleanup", order::STORAGE_AND_VOICE, ms(6_000), |s| s.storage.end_cleanup()),
         // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
         Step::on_host("Aiden Live", order::STORAGE_AND_VOICE, ms(3_000), |s| s.live.shutdown()),
         Step::on_worker("replies", order::GENERATIONS, ms(SHUTDOWN_GENERATION_GRACE_MS + 1_000), settle_replies),
+        Step::on_host("replies cut short", order::GENERATIONS, ms(6_000), save_replies_cut_short),
         Step::on_worker("finished replies", order::GENERATIONS, ms(2_000), save_finished_replies),
         // The checks and jobs bound their own stops.
         Step::on_host("background jobs", order::BACKGROUND_WORK, ms(6_000), |s| s.goals.shutdown_checks()),
         Step::on_host("follow-through", order::BACKGROUND_WORK, ms(1_000), |s| s.services.github.shutdown()),
-        Step::on_worker("subagents", order::SUBAGENTS, ms(SUBAGENT_STOP_MS + 1_000), stop_subagents),
-        Step::on_worker("subagent records", order::SUBAGENTS, ms(3_000), |s| {
-            let core = Arc::clone(&s.services.subagents_core);
+        // Their last words, their conversations and their runs.
+        Step::on_worker("subagents", order::SUBAGENTS, STOPPED_HELPERS_BUDGET + ms(500), |s| {
             // Without the background half nothing ran, so nothing waits to be written.
-            s.services.background.as_ref()?;
-            work(move || {
-                core.flush_persistence(ms(2_500));
-            })
+            let handle = s.services.background.as_ref()?.runtime.handle().clone();
+            let core = Arc::clone(&s.services.subagents_core);
+            work(move || core.save_stopped_helpers(&handle))
         }),
         Step::on_worker("spending and usage", order::ACCOUNTING_AND_ANALYTICS, ms(1_000), |s| {
             let (spending, usage) = (Arc::clone(&s.services.limits.spending), Arc::clone(&s.services.limits.usage));
@@ -112,7 +125,7 @@ fn steps() -> Vec<TeardownStep<App>> {
             s.services.updater.dispose();
         }),
         Step::on_worker("Bot startup", order::BOT_STARTUP_DRAIN, ms(2_000), |s| {
-            let started = s.services.bots.runtime().take_startup()?;
+            let started = s.services.bots.runtime.take_startup()?;
             work(move || drop(started.join()))
         }),
         Step::on_worker("Bot routines", order::BOT_STARTUP_DRAIN, ms(5_500), |s| {
@@ -154,9 +167,15 @@ fn steps() -> Vec<TeardownStep<App>> {
         Step::on_worker("devices", order::SUBSYSTEMS, ms(12_000), |s| s.devices.begin_shutdown()).in_group(SUBSYSTEMS),
         Step::on_worker("connectors", order::SUBSYSTEMS, ms(3_000), |s| {
             let mcp = Arc::clone(&s.services.mcp);
-            work(move || mcp.shutdown())
+            work(move || {
+                // `mcpManager.closeAllWithin(2_000)`: nothing that still holds it can connect again.
+                if !mcp.shutdown_within(CONNECTORS_WAIT) {
+                    eprintln!("aiden: MCP servers did not close within the shutdown budget");
+                }
+            })
         })
         .in_group(SUBSYSTEMS),
+        Step::on_worker("terminals", order::SUBSYSTEMS, ms(6_000), crate::terminal::shutdown).in_group(SUBSYSTEMS),
         Step::on_worker("Apple Foundation Models", order::SUBSYSTEMS, ms(2_000), |s| {
             let models = Arc::clone(&s.services.foundation_models);
             work(move || models.settle_stops())
@@ -178,10 +197,11 @@ fn stop_starting_work(s: &mut App) {
         // `llmClient.abortAll()`: no owed turn begins while the app is tearing down.
         background.service.shut_down_owed_turns();
     }
+    // `btwService.shutdown()`: a side question is not saved, so nothing waits for its answer.
+    s.services.btw.shutdown();
     // No goal round starts for a reply the quit itself ended.
     s.goals.engine.shutdown();
-    // `scheduleService.stop()`: no task starts and the running ones are cancelled.
-    s.scheduled.runtime.stop();
+    s.scheduled.runtime.begin_quit();
     aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
     s.keep_awake.stop();
     s.dictation.pill.stop_following();
@@ -202,21 +222,62 @@ fn settle_replies(s: &mut App) -> Option<TeardownWork> {
     })
 }
 
+/// Saves what every stopped reply had written. A reply is saved by the window it runs in, which no
+/// longer draws frames, so this takes the events a frame would have. The scheduled runs that
+/// waited for one of those replies record their end meanwhile (`scheduleService.stopAndSettle()`).
+fn save_replies_cut_short(s: &mut App) {
+    let clock = SystemClock::new();
+    let deadline = clock.monotonic() + SCHEDULED_RUNS_WAIT;
+    let mut runs = s.scheduled.runtime.settle_runs(SCHEDULED_RUNS_GRACE);
+    let service = s.services.background.as_ref().map(|background| background.service.clone());
+    loop {
+        // Read before the events: the end of a reply that is over by now is among them.
+        let replies_over = service.as_ref().is_none_or(|service| !service.has_unsettled_runs());
+        while let Ok(event) = s.services.events.try_recv() {
+            apply_while_quitting(s, event);
+        }
+        crate::schedule_runtime::poll(s);
+        // Closed counts as settled: the scheduler's runtime is gone.
+        let settled = runs.as_mut().is_none_or(|runs| runs.try_recv() != Err(TryRecvError::Empty));
+        if (settled && replies_over) || clock.monotonic() >= deadline {
+            return;
+        }
+        if let Ok(event) = s.services.events.recv_timeout(ms(10)) {
+            apply_while_quitting(s, event);
+        }
+    }
+}
+
+/// What still has to be saved, and what a scheduled run needs to finish. Everything else only
+/// changed a window that is gone, or would start new work.
+fn apply_while_quitting(s: &mut App, event: UiEvent) {
+    match event {
+        UiEvent::Turns(crate::turns::Event::StartOwed(_)) => {}
+        UiEvent::Turns(event) => crate::turns::apply_event(s, event),
+        UiEvent::App(AppEvent::Scheduled(
+            event @ (ScheduleUiEvent::ChatInfo { .. }
+            | ScheduleUiEvent::EnsureChat { .. }
+            | ScheduleUiEvent::Append { .. }
+            | ScheduleUiEvent::IsIdle { .. }),
+        )) => crate::schedule_runtime::apply_ui_event(s, event),
+        UiEvent::App(_) | UiEvent::Providers(_) => {}
+    }
+}
+
 /// `postTurnSettlement`: what the settled replies still had to save, then the chat list.
 fn save_finished_replies(s: &mut App) -> Option<TeardownWork> {
     let (settlement, chats) = (Arc::clone(&s.services.post_turn_settlement), Arc::clone(&s.services.chats));
     work(move || crate::turns::post_turn::shutdown(&settlement, &chats))
 }
 
-/// `subagentRuntimeRegistry.shutdown()`: the children were told to stop when the quit began.
-fn stop_subagents(s: &mut App) -> Option<TeardownWork> {
-    let handle = s.services.background.as_ref()?.runtime.handle().clone();
-    let children = s.services.subagents.runtime_registry();
-    work(move || {
-        if !handle.block_on(children.shutdown_with_timeout(SUBAGENT_STOP_MS)) {
-            eprintln!("aiden: a subagent did not stop before Aiden quit");
-        }
-    })
+/// `backgroundSubagentMain.shutdown(2_000)`, then `subagentRuntimeRegistry.abortAll()`: every
+/// helper is told to stop now, so the reply that waits for one can settle. The background runs are
+/// saved as interrupted first; a run whose helper is aborted before that is saved as failed.
+fn stop_subagents(s: &mut App) {
+    if let Some(runtime) = s.services.subagents_core.runtime_handle() {
+        s.services.subagents.interrupt_background_runs(&runtime);
+    }
+    s.services.subagents.abort_background_children_for_shutdown();
 }
 
 /// The chat list once more, for what ended after the replies did, then the diagnostics that
@@ -224,14 +285,19 @@ fn stop_subagents(s: &mut App) -> Option<TeardownWork> {
 fn final_flush(s: &mut App) -> Option<TeardownWork> {
     let chats = Arc::clone(&s.services.chats);
     let (journal, health) = (Arc::clone(&s.services.diagnostics), Arc::clone(&s.services.diagnostic_health));
-    let subagents = Arc::clone(&s.services.subagents_core.runtime_diagnostics);
+    let subagents = Arc::clone(&s.services.subagents_core);
+    let ran = s.services.background.is_some();
     work(move || {
+        if ran {
+            // What the Bots' own helpers still had to write.
+            subagents.flush_persistence(ms(500));
+        }
         if let Err(error) = chats.flush_index() {
             eprintln!("aiden: could not flush coalesced chat index on shutdown: {error}");
         }
         journal.flush(Some(ms(1_000)));
-        subagents.flush(Some(ms(1_000)));
-        health.flush(Some(ms(1_000)));
+        subagents.runtime_diagnostics.flush(Some(ms(500)));
+        health.flush(Some(ms(500)));
     })
 }
 
@@ -239,6 +305,9 @@ fn final_flush(s: &mut App) -> Option<TeardownWork> {
 /// Use's settings are saved. False, with everything still running, when they could not be: a grant
 /// the person took back must not return at the next launch.
 pub fn commit_quit(s: &mut App) -> bool {
+    if s.services.quit.is_committed() {
+        return true;
+    }
     let computer_use = Arc::clone(&s.services.computer_use);
     let (tx, saved) = channel();
     let spawned = std::thread::Builder::new()
@@ -252,9 +321,7 @@ pub fn commit_quit(s: &mut App) -> bool {
     if let Err(error) = outcome {
         eprintln!("aiden: Computer Use was not saved; Aiden stays open: {error}");
         s.services.computer_use.resume_after_cancelled_quit();
-        if std::mem::take(&mut s.update_quit_requested) {
-            s.post_exit_update.withdraw();
-        }
+        crate::updates_ui::restart_called_off(s);
         s.toast_error_now("Aiden is still open because Computer Use settings could not be saved.", None);
         return false;
     }
@@ -262,12 +329,19 @@ pub fn commit_quit(s: &mut App) -> bool {
     true
 }
 
+/// Quits, unless the quit could not be made final ([`commit_quit`]).
+pub(crate) fn quit(s: &mut App, tx: &mut rune::Tx) {
+    if commit_quit(s) {
+        tx.quit();
+    }
+}
+
 /// Runs every step (`App`'s drop). The hard ceiling, when `main.rs` attached one, is armed first.
 pub(crate) fn run(s: &mut App) {
     s.services.quit.commit();
     let ceiling = s.kernel.slots.peek(&QUIT_CEILING).cloned().flatten();
     if let Some(ceiling) = &ceiling {
-        ceiling.arm(s.kernel.teardown.worst_case() + CEILING_SLACK);
+        ceiling.arm(s.kernel.teardown.worst_case() + crate::quit::RELEASE_BUDGET + CEILING_SLACK);
     }
     s.run_teardown(&mut |event| match event {
         TeardownEvent::Started(label) => {
@@ -317,11 +391,7 @@ impl std::fmt::Debug for QuitCeiling {
 impl QuitCeiling {
     /// A ceiling that is not armed yet. `on_reached` runs at most once, on a thread of its own.
     pub fn new(on_reached: impl FnOnce(&[&'static str]) + Send + 'static) -> Self {
-        Self(Arc::new(Mutex::new(Ceiling {
-            on_reached: Some(Box::new(on_reached)),
-            running: Vec::new(),
-            armed: None,
-        })))
+        Self(Arc::new(Mutex::new(Ceiling { on_reached: Some(Box::new(on_reached)), running: Vec::new(), armed: None })))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Ceiling> {
@@ -386,6 +456,31 @@ mod tests {
         assert_eq!(reached.recv_timeout(Duration::from_secs(20)).unwrap(), ["devices"]);
     }
 
+    /// `btwService.shutdown()` in `llmClient.abortAll()` (llm-client.ts:11970).
+    #[test]
+    fn no_side_question_starts_once_aiden_is_quitting() {
+        let provider = aiden_fake_provider::FakeProvider::start().unwrap();
+        let (mut app, _dir) = crate::turns::tests::test_app_prepared(&provider, |_| {});
+        let chat = aiden_chats::store::NewChat {
+            id: Some("chat-a".to_owned()),
+            provider_id: Some("fake-lm".to_owned()),
+            model: Some("fake-model".to_owned()),
+            ..aiden_chats::store::NewChat::default()
+        };
+        app.services.chats.create(chat).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        stop_starting_work(&mut app);
+        app.services.btw.start_async(runtime.handle(), "chat-a".to_owned(), "One more thing?".to_owned(), 1);
+        let refused = loop {
+            let event = app.services.events.recv_timeout(Duration::from_secs(20)).expect("an answer");
+            if let UiEvent::Turns(crate::turns::Event::BtwStartSettled { result, .. }) = event {
+                break result.map(drop);
+            }
+        };
+        assert_eq!(refused, Err("Aiden is quitting.".to_owned()));
+    }
+
     #[test]
     fn a_disarmed_ceiling_never_ends_the_process() {
         let (tx, reached) = channel::<()>();
@@ -405,10 +500,14 @@ mod tests {
         let at = |label: &str| order.iter().position(|step| *step == label).unwrap();
         for (first, then) in [
             ("work that starts work", "replies"),
-            ("replies", "finished replies"),
+            ("replies", "replies cut short"),
+            ("replies cut short", "finished replies"),
             ("finished replies", "background jobs"),
-            ("subagents", "subagent records"),
-            ("subagent records", "spending and usage"),
+            ("work that starts work", "background subagents"),
+            // A reply waits for its helpers.
+            ("background subagents", "replies"),
+            ("finished replies", "subagents"),
+            ("subagents", "spending and usage"),
             ("spending and usage", "usage data"),
             ("usage data", "Remote Access"),
             ("Bot startup", "Bots"),

@@ -871,7 +871,7 @@ fn poll_closing(s: &mut App, tx: &mut Tx) -> bool {
 
 fn close(s: &mut App, request: CloseRequest, tx: &mut Tx) {
     match request {
-        CloseRequest::Quit => tx.quit(),
+        CloseRequest::Quit => crate::kernel_features::teardown::quit(s, tx),
         CloseRequest::Reset => crate::onboarding_reset::resume(s, tx),
         CloseRequest::Window => {
             if s.finish_close_request(tx) == rune::CloseResponse::Close {
@@ -881,7 +881,15 @@ fn close(s: &mut App, request: CloseRequest, tx: &mut Tx) {
     }
 }
 
+/// Whether a close or quit waits: for an answer, or for the last edit to be saved.
+pub(crate) fn is_closing(s: &App) -> bool {
+    s.create_images.closing.is_some()
+}
+
 fn stay(s: &mut App) {
+    // What an earlier question let go is an ordinary edit again.
+    s.create_images.discarded = false;
+    crate::updates_ui::restart_called_off(s);
     if s.create_images.closing.take().is_some_and(|closing| closing.request() == CloseRequest::Reset) {
         crate::onboarding_reset::held(s);
     }
@@ -900,13 +908,15 @@ fn go_on(s: &mut App, tx: &mut Tx) {
     };
     if goes {
         close(s, request, tx);
+    } else if !is_closing(s) {
+        stay(s);
     }
 }
 
 /// The menu's Quit, Cmd+Q and the system's quit: asks first when something would be lost.
 pub(crate) fn quit(s: &mut App, tx: &mut Tx) {
     if may_close(s, CloseRequest::Quit, tx) {
-        tx.quit();
+        crate::kernel_features::teardown::quit(s, tx);
     }
 }
 
@@ -980,9 +990,8 @@ pub(crate) fn close_dialog(s: &App) -> Option<El> {
     ))
 }
 
-/// Before the app goes: the last edit is saved, then runs end and their ledger closes. Runs before
-/// the studio asset store closes.
-pub(crate) fn shutdown(s: &mut App) {
+/// Before the app goes: the last edit is saved. [`stop_runs`] follows.
+pub(crate) fn save_before_quit(s: &mut App) {
     if s.create_images.guard.dirty && !s.create_images.discarded {
         let now = s.now();
         let (ui, layers) = s.images_parts();
@@ -999,9 +1008,18 @@ pub(crate) fn shutdown(s: &mut App) {
             }
         }
     }
-    if let Some((handle, studio)) = s.create_images.studio() {
-        let runtime = studio.runtime.clone();
-        finish(handle, async move { runtime.shutdown("app-quit").await });
-    }
-    s.create_images.owner.invalidate();
+}
+
+/// The runs end and their ledger closes, before the studio asset store does.
+pub(crate) fn stop_runs(s: &mut App) -> Option<aiden_kernel::TeardownWork> {
+    let owner = Arc::clone(&s.create_images.owner);
+    let Some((handle, studio)) = s.create_images.studio() else {
+        owner.invalidate();
+        return None;
+    };
+    let (handle, runtime) = (handle.clone(), studio.runtime.clone());
+    Some(Box::new(move || {
+        handle.block_on(runtime.shutdown("app-quit"));
+        owner.invalidate();
+    }))
 }

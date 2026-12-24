@@ -7,6 +7,7 @@
 
 mod active_bot_turns;
 pub mod bot_routines_proactive;
+mod bot_sessions;
 pub mod catalog;
 pub mod cli;
 mod daemon_memory;
@@ -28,4 +29,5 @@ pub mod serve_parity;
 pub mod serve_startup;
 pub mod service;
 pub mod step_recaps;
+mod stopping;
 pub mod turns;

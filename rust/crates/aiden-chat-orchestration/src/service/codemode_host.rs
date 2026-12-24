@@ -1,17 +1,18 @@
-//! What a turn's codemode scripts and tool search can see and call.
+//! The host behind a turn's `codemode` and `tool_search` tools.
 
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::AgentTool;
-use aiden_agent_runtime::RuntimeHarness;
+use aiden_agent_runtime::{RuntimeHarness, WeakRuntimeHarness};
 use aiden_json::Value;
 
 use super::lock;
 
-/// The turn as codemode and tool discovery see it.
+/// How the turn's code-mode and tool-search tools reach the turn they belong to.
 pub(super) struct TurnCodemodeHost {
     pub(super) tools: Vec<Arc<dyn AgentTool>>,
-    pub(super) harness: Arc<Mutex<Option<RuntimeHarness>>>,
+    /// Weak: the harness owns the tools that hold this host.
+    pub(super) harness: Arc<Mutex<Option<WeakRuntimeHarness>>>,
     /// `lateMcpDiscovery`: servers still discovering when the turn started.
     pub(super) late: Option<crate::mcp::McpLateTurnTools>,
 }
@@ -21,10 +22,14 @@ impl TurnCodemodeHost {
     /// (declared, deferred, and MCP tools admitted since the turn started); before that, the
     /// inventory the turn was built with.
     fn live_tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        match lock(&self.harness).as_ref() {
+        match self.harness() {
             Some(harness) => harness.callable_tools(),
             None => self.tools.clone(),
         }
+    }
+
+    fn harness(&self) -> Option<RuntimeHarness> {
+        lock(&self.harness).as_ref().and_then(WeakRuntimeHarness::upgrade)
     }
 }
 
@@ -58,7 +63,7 @@ impl aiden_agent_runtime::codemode::PiCodemodeHost for TurnCodemodeHost {
         args: Value,
         signal: aiden_agent_core::CancelSignal,
     ) -> aiden_agent_runtime::codemode::CodemodeExecuteFuture {
-        let harness = lock(&self.harness).clone();
+        let harness = self.harness();
         Box::pin(async move {
             let Some(harness) = harness else {
                 return aiden_agent_runtime::codemode::CodemodeToolOutcome {

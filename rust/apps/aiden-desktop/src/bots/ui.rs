@@ -1867,7 +1867,8 @@ fn bot_side_panel_view(
                         if let Some(routine) =
                             app.bots_ui.routines.iter().find(|routine| routine.id == routine_id).cloned()
                         {
-                            app.bots_ui.routine_editor = Some(RoutineEditorDraft::from_existing(&routine));
+                            app.bots_ui.routine_editor =
+                                Some(RoutineEditorDraft::from_existing(&routine, local_today(app)));
                             app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
                         }
                         app.sync();
@@ -2233,6 +2234,8 @@ fn handle_routine_editor_change(app: &mut App, change: RoutineEditorChange) {
             RoutineEditorChange::Time(value) => draft.time = value,
             RoutineEditorChange::Date(value) => draft.date = value,
             RoutineEditorChange::Timezone(value) => draft.timezone = value,
+            RoutineEditorChange::MonthDay(value) => draft.month_day = value,
+            RoutineEditorChange::ApprovedReads(value) => draft.approved_reads = value,
             RoutineEditorChange::Kind(kind) => {
                 draft.kind = kind;
                 draft.error = None;
@@ -2243,8 +2246,16 @@ fn handle_routine_editor_change(app: &mut App, change: RoutineEditorChange) {
     app.sync();
 }
 
-fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, &'static str> {
+/// Today in the person's own time zone (`YYYY-MM-DD`).
+fn local_today(app: &App) -> String {
+    let zone = aiden_schedule::tz::system_timezone();
+    let now = app.env.clock.now_ms().div_euclid(1_000);
+    aiden_schedule::tz::to_local_datetime(&zone, now).map(|now| now.date().to_string()).unwrap_or_default()
+}
+
+fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
     let schedule = draft.validate()?;
+    let reads = draft.approved_read_actions()?;
     let mut payload = serde_json::json!({
         "botId": bot_id,
         "name": draft.name.trim(),
@@ -2254,41 +2265,35 @@ fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<se
     let timezone = draft.timezone.trim();
     if !timezone.is_empty() {
         payload["timezone"] = serde_json::json!(timezone);
+    }
+    if draft.had_approved_reads || !reads.is_empty() {
+        payload["approvedReadActions"] = serde_json::json!(reads);
     }
     Ok(payload)
 }
 
-fn routine_update_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, &'static str> {
-    let schedule = draft.validate()?;
-    let id = draft.editing_id.clone().ok_or("This routine is not saved yet.")?;
-    let mut payload = serde_json::json!({
-        "botId": bot_id,
-        "id": id,
-        "expectedUpdatedAt": draft.expected_updated_at.unwrap_or(0),
-        "name": draft.name.trim(),
-        "schedule": schedule,
-        "prompt": draft.prompt.trim(),
-    });
-    let timezone = draft.timezone.trim();
-    if !timezone.is_empty() {
-        payload["timezone"] = serde_json::json!(timezone);
-    }
+fn routine_update_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
+    let mut payload = routine_create_payload(bot_id, draft)?;
+    payload["id"] = serde_json::json!(draft.editing_id.as_deref().ok_or("This routine is not saved yet.")?);
+    payload["expectedUpdatedAt"] = serde_json::json!(draft.expected_updated_at.unwrap_or(0));
     Ok(payload)
 }
 
 fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
     match action {
         BotRoutinesAction::OpenAdd => {
-            app.bots_ui.routine_editor = Some(RoutineEditorDraft::blank(aiden_schedule::tz::system_timezone()));
+            app.bots_ui.routine_editor =
+                Some(RoutineEditorDraft::blank(aiden_schedule::tz::system_timezone(), local_today(app)));
             app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
         }
         BotRoutinesAction::OpenDailyCheckIn => {
-            app.bots_ui.routine_editor = Some(RoutineEditorDraft::daily_checkin(aiden_schedule::tz::system_timezone()));
+            app.bots_ui.routine_editor =
+                Some(RoutineEditorDraft::daily_checkin(aiden_schedule::tz::system_timezone(), local_today(app)));
             app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
         }
         BotRoutinesAction::OpenEdit(id) => {
             if let Some(routine) = app.bots_ui.routines.iter().find(|routine| routine.id == id).cloned() {
-                app.bots_ui.routine_editor = Some(RoutineEditorDraft::from_existing(&routine));
+                app.bots_ui.routine_editor = Some(RoutineEditorDraft::from_existing(&routine, local_today(app)));
                 app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
             }
         }
@@ -2341,7 +2346,7 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
                 }
                 Err(message) => {
                     if let Some(editor) = &mut app.bots_ui.routine_editor {
-                        editor.error = Some(message.to_owned());
+                        editor.error = Some(message);
                     }
                 }
             }

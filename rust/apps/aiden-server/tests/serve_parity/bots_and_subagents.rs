@@ -2137,11 +2137,10 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     assert_eq!(requests.lock().unwrap().len(), before_resume, "startup scans do not auto-resume");
     let resumed = bots3.resume_durable(&bot_id, Some("resume-once")).await.unwrap();
     assert_eq!(resumed["kind"].as_str(), Some("completed"));
-    let after_resume = requests.lock().unwrap().len();
-    assert_eq!(after_resume, before_resume + 1);
+    assert_eq!(requests.lock().unwrap().len(), before_resume + 1);
     let resumed_dup = bots3.resume_durable(&bot_id, Some("resume-once")).await.unwrap();
     assert_eq!(resumed_dup["deduped"].as_bool(), Some(true));
-    assert_eq!(requests.lock().unwrap().len(), after_resume);
+    assert_eq!(requests.lock().unwrap().len(), before_resume + 1);
 
     // Crash again -> interrupted -> dismiss twice with 0 provider calls:
     let mut crashed_doc2: Value = serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
@@ -2153,7 +2152,8 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     let before_reopen = requests.lock().unwrap().len();
     let bots4 = open_live_bots(&dir, daemon).await;
     assert_eq!(bots4.durable_session_snapshot(&bot_id).await.unwrap()["status"].as_str(), Some("interrupted"));
-    assert!(bots4.send_durable(&bot_id, "Routine while interrupted", Some("paused-fire"), None).await.is_err());
+    // A routine never takes over an interrupted turn (parity.test.mjs:8240-8262).
+    assert!(bots4.send_durable(&bot_id, "Not now", Some("routine:task-1:paused-fire"), None).await.is_err());
     assert_eq!(bots4.durable_session_snapshot(&bot_id).await.unwrap()["status"].as_str(), Some("interrupted"));
     let d1 = bots4.dismiss_durable(&bot_id, Some("dismiss-once")).await.unwrap();
     assert_eq!(d1["dismissed"].as_bool(), Some(true));

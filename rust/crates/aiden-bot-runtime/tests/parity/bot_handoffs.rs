@@ -247,3 +247,18 @@ async fn cards_are_listed_oldest_first_per_bot_and_a_listener_that_throws_change
     let _ = tokio::join!(other, second);
     assert_eq!(*changes.lock().unwrap(), vec!["bot:ada", "bot:bea", "bot:ada", "bot:ada"]);
 }
+
+/// Quitting: a listener that holds the hand-offs does not keep them, or itself, alive.
+#[test]
+fn closing_lets_go_of_listeners_that_hold_the_hand_offs() {
+    let handoffs = create_bot_handoffs();
+    let held = std::sync::Arc::new(handoffs.clone());
+    let (changed, settled) = (std::sync::Arc::clone(&held), std::sync::Arc::clone(&held));
+    let change = handoffs.on_change(move |bot_id| drop(changed.pending(Some(bot_id))));
+    let ended = handoffs.on_settled(move |prompt, _| drop(settled.pending(Some(&prompt.bot_id))));
+    assert_eq!(std::sync::Arc::strong_count(&held), 3);
+
+    handoffs.close();
+    drop((change, ended));
+    assert_eq!(std::sync::Arc::strong_count(&held), 1);
+}

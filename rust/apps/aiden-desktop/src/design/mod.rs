@@ -453,6 +453,48 @@ mod tests {
         design.shutdown();
     }
 
+    /// A waiting card and the window it is shown in hold each other: closing the app over a card
+    /// nobody answered must end both, or the card's timer keeps the runtime's descriptors open.
+    #[test]
+    fn closing_the_app_ends_a_consent_card_nobody_answered() {
+        use aiden_design_canvas::app_server_a::app_consent::{
+            ConsentCard, ConsentRequestInput, DesignAppConsentBy, DesignAppConsentResult, ScaffoldConsentCard,
+            scaffold_consent_key,
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rt = test_runtime();
+        let design = DesktopDesignRuntime::new(&tmp.path().join("user-data"), rt.handle().clone());
+        design.set_primary_owner(design.create_window_owner("win-consent", None));
+        let window = Arc::downgrade(&design.primary_owner().expect("the window"));
+        let answer = {
+            let _guard = rt.enter();
+            design.app_consent.request(ConsentRequestInput {
+                key: scaffold_consent_key("ws"),
+                by: DesignAppConsentBy::Person,
+                request: ConsentCard::Scaffold(ScaffoldConsentCard {
+                    chat_id: "chat-1".to_owned(),
+                    workspace_id: "ws".to_owned(),
+                    folder: "design-app".to_owned(),
+                    mock_kind: "starter".to_owned(),
+                    shell_label: None,
+                    install_command: "npm ci".to_owned(),
+                    run_command: "npm run dev".to_owned(),
+                    scripts: Vec::new(),
+                    packages: Vec::new(),
+                    files: Vec::new(),
+                }),
+                owner: design.primary_app_owner(),
+                signal: None,
+            })
+        };
+
+        design.detach();
+        assert_eq!(rt.block_on(answer), DesignAppConsentResult::Unavailable);
+        drop(design);
+        assert!(window.upgrade().is_none(), "the unanswered card still holds its window");
+    }
+
     #[test]
     fn ipc_element_source_dispatch_resolves_workspace_file_and_refuses_secrets() {
         let tmp = tempfile::tempdir().expect("tempdir");

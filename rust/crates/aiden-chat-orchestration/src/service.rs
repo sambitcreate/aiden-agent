@@ -20,7 +20,7 @@ use aiden_agent_runtime::{
     Accounting, AppendEach, BeforeQueuedUser, CompletionRequest, ContinueEvent, Durability, EffectBinding,
     HarnessExtras, HarnessOptions, HostFaultKind, ModelRuntimePort, OutcomeKind, QueueOptions,
     QueueReceipt as RuntimeQueueReceipt, QueueRejection, RetryEvent, RunCallbacks, RunExtras, RunInput, RunOptions,
-    RuntimeHarness, SessionPort, TerminalOutcome,
+    RuntimeHarness, SessionPort, TerminalOutcome, WeakRuntimeHarness,
 };
 use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval_block_reason};
 use aiden_approvals::rules::{RuleMatch, ToolApprovalRuleBook, ToolApprovalRuleTarget};
@@ -72,6 +72,7 @@ use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 mod codemode_host;
 mod run_input_store;
+mod settling;
 mod stop;
 
 /// The visible text when a turn cannot be built.
@@ -1103,6 +1104,8 @@ struct Inner {
     /// Settled turns whose warmer waits for the host to save the reply.
     settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Runs that left `live` whose end the host has not been told yet. Raised under `live`'s lock.
+    settling: settling::Unreported,
     /// Settled turns whose host has not yet committed or rolled back their visible-turn lease.
     pending_pi_turns: Mutex<HashMap<String, PendingPiTurn>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
@@ -1175,6 +1178,7 @@ impl GenerationService {
             prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
             settling_caches: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
+            settling: settling::Unreported::default(),
             pending_pi_turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             thinking: Mutex::new(HashMap::new()),
@@ -1356,16 +1360,24 @@ impl GenerationService {
         }
     }
 
-    /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`).
+    /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`), except
+    /// one the person had already stopped: that one stays theirs and is not offered for resume.
     /// Shuts down owed turns before aborting live harnesses so no queued/owed turn starts during
     /// teardown, stops idle cache warmers, and closes pending approval waits. No reply starts
     /// afterwards.
     pub fn abort_all_for_shutdown(&self) {
         lock(&self.0.quit).commit();
         self.shut_down_owed_turns();
-        let harnesses: Vec<_> = lock(&self.0.live).values().map(|entry| entry.harness.clone()).collect();
-        for harness in harnesses {
-            harness.abort_for_shutdown();
+        let stops: Vec<_> = lock(&self.0.live)
+            .values()
+            .map(|entry| (entry.harness.clone(), entry.stop(GenerationCancellationOrigin::ApplicationShutdown)))
+            .collect();
+        for (harness, first) in stops {
+            if first {
+                harness.abort_for_shutdown();
+            } else {
+                harness.abort();
+            }
         }
         aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
         let pending: Vec<_> = lock(&self.0.approvals).drain().collect();
@@ -1373,11 +1385,11 @@ impl GenerationService {
     }
 
     /// `shutdown()`: stop every live run, then wait up to `grace` for them to settle. Returns
-    /// whether all of them did.
+    /// whether all of them did: the end of each one has been handed to the sink.
     pub async fn shutdown(&self, grace: std::time::Duration) -> bool {
         self.abort_all_for_shutdown();
         let settled = async {
-            while !lock(&self.0.live).is_empty() {
+            while self.has_unsettled_runs() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
@@ -1392,13 +1404,19 @@ impl GenerationService {
     /// Stops `stream_id` because its workspace's access, folder or record is changing
     /// (`cancelGeneration(id, "workspace-authority-change")`), whoever owns it.
     pub fn cancel_for_workspace_change(&self, stream_id: &str) {
+        self.cancel_as_host(stream_id, GenerationCancellationOrigin::WorkspaceAuthorityChange);
+    }
+
+    /// Stops a scheduled run's `stream_id` because its task was cancelled, or its scheduler stopped
+    /// (`cancelGeneration(id, "scheduled_task_cancel")`).
+    pub fn cancel_for_scheduled_task(&self, stream_id: &str) {
+        self.cancel_as_host(stream_id, GenerationCancellationOrigin::ScheduledTaskCancel);
+    }
+
+    fn cancel_as_host(&self, stream_id: &str, origin: GenerationCancellationOrigin) {
         let owner = lock(&self.0.live).get(stream_id).map(|live| live.owner.clone());
         if let Some(owner) = owner {
-            self.cancel(
-                stream_id,
-                &owner,
-                CancelOrigin::Lifecycle(GenerationCancellationOrigin::WorkspaceAuthorityChange),
-            );
+            self.cancel(stream_id, &owner, CancelOrigin::Lifecycle(origin));
         }
     }
 
@@ -1637,7 +1655,7 @@ impl GenerationService {
             deps.tools.mcp_turn(&params.chat_id, &turn_tools)
         };
         tools.extend(mcp_turn.tools.iter().filter(|tool| !unattended_turn.excludes(tool.name())).cloned());
-        let codemode_harness_slot: Arc<Mutex<Option<RuntimeHarness>>> = Arc::new(Mutex::new(None));
+        let codemode_harness_slot: Arc<Mutex<Option<WeakRuntimeHarness>>> = Arc::new(Mutex::new(None));
         let has_deferred_mcp = mcp_turn.tools.iter().any(|tool| {
             tool.codemode() == Some(true)
                 && !tool.always_declared()
@@ -2045,7 +2063,7 @@ impl GenerationService {
         if on_demand.is_some() {
             harness.set_declared_tools(first_tools);
         }
-        *lock(&codemode_harness_slot) = Some(harness.clone());
+        *lock(&codemode_harness_slot) = Some(harness.downgrade());
         let accepts_images = model.accepts_images();
         let show_local =
             lock(&self.0.show_local_model_reasoning).clone().map_or(deps.show_local_model_reasoning, |probe| probe());
@@ -2400,7 +2418,7 @@ impl GenerationService {
         outcome: &TerminalOutcome,
         context_transform: &GenerationContextTransform,
     ) {
-        let live = lock(&self.0.live).remove(stream_id);
+        let (_settling, live) = self.begin_settling(stream_id);
         // The host's sink saves the visible assistant while it handles the terminal event below;
         // the turn's visible-turn lease stays here until the host commits or rolls it back.
         if let Some(entry) = live.as_ref()
@@ -2420,15 +2438,21 @@ impl GenerationService {
         let late_guidance = undelivered.as_mut().and_then(|u| u.late.take());
         let undelivered_guidance = undelivered.as_ref().and_then(|u| queued_guidance_text(&u.messages));
         let accumulated = projector.accumulated();
-        let cancelled = outcome.kind == OutcomeKind::AppCancelled;
+        let emergency_error = (outcome.kind == OutcomeKind::Completed)
+            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
+            .flatten();
         let recorded_origin = live.as_ref().and_then(|l| *lock(&l.cancellation));
+        // `wasCancelled`: a Stop accepted after the model finished, but before the turn settled,
+        // still stopped the turn. A failure is reported as one either way.
+        let stopped_late = outcome.kind == OutcomeKind::Completed && emergency_error.is_none();
+        let cancelled = outcome.kind == OutcomeKind::AppCancelled || (stopped_late && recorded_origin.is_some());
         let origin = cancelled.then(|| recorded_origin.unwrap_or(GenerationCancellationOrigin::UserStop));
         let origin_wire =
             origin.and_then(|o| aiden_json::to_value(&o).ok()).and_then(|v| v.as_str().map(str::to_owned));
         let status = match outcome.kind {
-            OutcomeKind::Completed => "completed",
-            OutcomeKind::AppCancelled => "cancelled",
-            OutcomeKind::ProviderFailed(_) | OutcomeKind::HostFailed(_) => "failed",
+            _ if cancelled => "cancelled",
+            OutcomeKind::Completed if emergency_error.is_none() => "completed",
+            _ => "failed",
         };
         let (timeline, snapshot, steps) = projector.finish_timeline(status, origin_wire.as_deref());
         let empty_output = live.as_ref().is_some_and(|entry| {
@@ -2454,16 +2478,13 @@ impl GenerationService {
             public_tool_call_ids: Some(public_tool_call_ids),
             ..GenerationEnd::default()
         };
-        let emergency_error = (outcome.kind == OutcomeKind::Completed)
-            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
-            .flatten();
         // `decideGenerationTerminal`: the closed copy, never the provider's raw error body (that
         // stays in diagnostics); a completed run with nothing visible is an empty response.
         let body = match outcome.kind {
             OutcomeKind::Completed if emergency_error.is_some() => {
                 GenerationEventBody::Error { message: emergency_error.unwrap_or_default().to_owned(), end }
             }
-            OutcomeKind::Completed if accumulated.full.trim().is_empty() && steps == 0 => {
+            OutcomeKind::Completed if !cancelled && accumulated.full.trim().is_empty() && steps == 0 => {
                 GenerationEventBody::Error { message: EMPTY_RESPONSE.to_owned(), end }
             }
             OutcomeKind::Completed | OutcomeKind::AppCancelled => GenerationEventBody::Done(end),
@@ -2521,7 +2542,8 @@ impl GenerationService {
     /// A turn the person's `SessionStart` or `UserPromptSubmit` hooks refused before any model
     /// call: the run ends with the hook's message as its error and nothing to save.
     fn settle_refused(&self, stream_id: &str, owner: &GenerationOwner, projector: &Projector, message: String) {
-        if let Some(entry) = lock(&self.0.live).remove(stream_id) {
+        let (_settling, live) = self.begin_settling(stream_id);
+        if let Some(entry) = live {
             entry.cache.stop();
             entry.harness.abort();
         }

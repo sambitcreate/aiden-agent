@@ -133,6 +133,10 @@ pub struct BotRoutineProposalRecord {
     /// Decided timestamp (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<i64>,
+    /// `Some(false)` when the Bot wrote it in a conversation that had read no outside content. Rust
+    /// only: main keeps the field and never sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_outside: Option<bool>,
 }
 
 impl BotRoutineProposalRecord {
@@ -161,6 +165,9 @@ impl BotRoutineProposalRecord {
             if fields.get(key).is_some_and(|value| !value.is_string()) {
                 fields.shift_remove(key);
             }
+        }
+        if fields.get("readOutside").is_some_and(|value| !value.is_boolean()) {
+            fields.shift_remove("readOutside");
         }
         for key in ["createdAt", "decidedAt"] {
             match fields.get(key).map(Value::as_f64) {
@@ -208,6 +215,7 @@ impl BotRoutineProposalRecord {
             settled_by: None,
             superseded_by: None,
             decided_at: None,
+            read_outside: None,
         }
     }
 
@@ -241,6 +249,9 @@ pub struct BotRoutineProposalDecisionSummary {
     pub reason: Option<String>,
     /// Decided timestamp (ms).
     pub decided_at: i64,
+    /// [`BotRoutineProposalRecord::read_outside`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_outside: Option<bool>,
 }
 
 /// Pending proposal summary.
@@ -252,6 +263,8 @@ pub struct PendingProposalSummary {
     pub name: String,
     /// Display label.
     pub label: String,
+    /// [`BotRoutineProposalRecord::read_outside`].
+    pub read_outside: Option<bool>,
 }
 
 /// Backoff decision (`proposalBackoff`).
@@ -283,6 +296,8 @@ pub struct BotRoutineProposalInput {
     pub requested: bool,
     /// Whether this is a host-queued follow-up.
     pub host_follow_up: bool,
+    /// Whether the conversation it was written in had read outside content, when that is known.
+    pub read_outside: Option<bool>,
 }
 
 /// Result of `propose`.
@@ -916,6 +931,7 @@ impl BotRoutineProposalService {
                 status: if r.status == "accepted" { "accepted".into() } else { "dismissed".into() },
                 reason: r.decline_reason,
                 decided_at: r.decided_at.unwrap_or(0),
+                read_outside: r.read_outside,
             })
             .collect())
     }
@@ -929,6 +945,7 @@ impl BotRoutineProposalService {
                 proposal_id: r.proposal_id.clone(),
                 name: r.name.clone(),
                 label: r.when(),
+                read_outside: r.read_outside,
             })
             .collect())
     }
@@ -996,12 +1013,13 @@ impl BotRoutineProposalService {
                 until: None,
             });
         }
-        let record = BotRoutineProposalRecord::waiting(
+        let mut record = BotRoutineProposalRecord::waiting(
             (self.deps.new_id)(),
             content,
             reason.filter(|reason| !reason.is_empty()),
             (self.deps.now)(),
         );
+        record.read_outside = input.read_outside;
         let proposal = record.entry_data();
         let mut show = || -> Result<bool, String> {
             let mut next = recs.clone();
@@ -1082,6 +1100,9 @@ impl BotRoutineProposalService {
         let reason = reason.or_else(|| recs[idx].reason.clone()).filter(|reason| !reason.is_empty());
         let mut new_rec = BotRoutineProposalRecord::waiting((self.deps.new_id)(), content, reason, (self.deps.now)());
         new_rec.revises = Some(old_id.clone());
+        // Known clean only when both texts are: the Bot may have copied the old card.
+        new_rec.read_outside =
+            if recs[idx].read_outside == Some(false) { input.read_outside } else { recs[idx].read_outside };
         let new_pid = new_rec.proposal_id.clone();
         let proposal = new_rec.entry_data();
         recs.push(new_rec);

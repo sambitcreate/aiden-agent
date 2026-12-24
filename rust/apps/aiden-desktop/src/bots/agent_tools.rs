@@ -51,9 +51,6 @@ use serde_json::{Value, json};
 type Outcome = Result<AgentToolResult, ToolFailure>;
 type Run = Arc<dyn Fn(String, Object, CancelSignal) -> BoxFuture<'static, Outcome> + Send + Sync>;
 
-/// Resolves a peer input's Open Work origin.
-pub type PeerOriginFn = Arc<dyn Fn(&str) -> Result<BotOpenWorkOrigin, String> + Send + Sync>;
-
 /// One tool's declaration with the code a call runs.
 #[derive(Clone)]
 struct HostTool {
@@ -224,7 +221,7 @@ pub fn open_work_candidate(
     sessions: &BotSessionService,
     service: &Arc<BotOpenWorkService>,
     routines: Arc<dyn RoutineOriginLookupPorts>,
-    peer_origin: Option<PeerOriginFn>,
+    peers: Option<Arc<dyn DesktopBotPeerHost>>,
 ) -> BotToolCandidate {
     let declaration = open_work_tool_declaration();
     let shape = HostTool::declared(
@@ -237,21 +234,24 @@ pub fn open_work_candidate(
     let (bot_id, sessions, service) = (bot_id.to_owned(), sessions.clone(), Arc::clone(service));
     BotToolCandidate::bound(Arc::new(shape.clone()), Some(BotToolReplay::Safe), move |call| {
         let (bot_id, sessions, service) = (bot_id.clone(), sessions.clone(), Arc::clone(&service));
-        let (routines, peer_origin) = (Arc::clone(&routines), peer_origin.clone());
+        let (routines, peers) = (Arc::clone(&routines), peers.clone());
         shape.running(move |_id, arguments, _signal| {
             let (bot_id, sessions, service) = (bot_id.clone(), sessions.clone(), Arc::clone(&service));
-            let (routines, peer_origin, call) = (Arc::clone(&routines), peer_origin.clone(), call.clone());
+            let (routines, peers, call) = (Arc::clone(&routines), peers.clone(), call.clone());
             async move {
                 let args: BotOpenWorkToolArgs =
                     serde_json::from_value(arguments_to_serde(&arguments)).map_err(failed)?;
                 let conversation = conversation(&sessions, &bot_id, &call).await?;
                 // The run's own claim says whether a peer's final answer started it.
-                let is_peer_return = bot_execution_runtime()
-                    .and_then(|run| run.claim().peer.as_ref().map(|peer| peer.kind == "return"))
-                    .unwrap_or(false);
+                let peer = bot_execution_runtime().and_then(|run| run.claim().peer.clone());
+                let is_peer_return = peer.as_ref().is_some_and(|peer| peer.kind == "return");
+                // Resolved here: only the run's own task knows its claim.
+                let peer_origin = match &peers {
+                    Some(peers) if peer.is_some() => Some(peers.open_work_origin(&bot_id, &call).await),
+                    _ => None,
+                };
                 let text = off_thread(move || {
-                    let origin = peer_origin.as_ref();
-                    open_work(&bot_id, &conversation, &call, &service, &*routines, origin, is_peer_return, &args)
+                    open_work(&bot_id, &conversation, &call, &service, &*routines, peer_origin, is_peer_return, &args)
                 })
                 .await?;
                 Ok(AgentToolResult::text(text))
@@ -267,7 +267,7 @@ fn open_work(
     call: &BotToolCall,
     service: &Arc<BotOpenWorkService>,
     routines: &dyn RoutineOriginLookupPorts,
-    peer_origin: Option<&PeerOriginFn>,
+    peer_origin: Option<Result<BotOpenWorkOrigin, String>>,
     is_peer_return: bool,
     args: &BotOpenWorkToolArgs,
 ) -> Result<String, String> {
@@ -318,13 +318,15 @@ fn open_work(
     let routine_origin = |bot: &str, request: &str, _submission: &str, stored: Option<&BotRoutineInputOrigin>| {
         create_bot_open_work_routine_origin(routines, bot, request, stored)
     };
-    let peer = peer_origin.map(|origin| move |bot: &str| origin(bot));
+    let peer = move |_bot: &str| {
+        peer_origin.clone().unwrap_or_else(|| Err("This input is not protected peer work.".to_owned()))
+    };
     let tool = BotOpenWorkTool::new(
         bot_id,
         BotOpenWorkToolPorts {
             service: Arc::clone(service),
             routine_origin: &routine_origin,
-            peer_origin: peer.as_ref().map(|origin| origin as &dyn Fn(&str) -> Result<BotOpenWorkOrigin, String>),
+            peer_origin: Some(&peer),
         },
     );
     if call.signal.aborted() {
@@ -533,6 +535,8 @@ pub trait DesktopBotPeerHost: Send + Sync {
         call: BotToolCall,
         request: DesktopPeerSendRequest,
     ) -> Result<DesktopPeerAccepted, String>;
+    /// The exchange a peer-started run may file Open Work under (`botPeerOpenWorkOrigin`).
+    async fn open_work_origin(&self, bot_id: &str, call: &BotToolCall) -> Result<BotOpenWorkOrigin, String>;
 }
 
 const BOT_PEER_DESCRIPTION: &str = "List only this Bot's owner-approved peers and their routing descriptions. Send a bounded explicit request under the receiving Bot's own current rules. Acceptance means queued or waiting, never completed. Interim question/status/FYI needs a correlated exchange. Status/FYI is a quiet exchange-log update and does not start a model. The host returns the terminal result; never label arbitrary text as a terminal result. Do not send secrets or unrelated conversation history.";

@@ -47,6 +47,12 @@ use crate::routine_recovery::RoutineClaimCheck;
 use crate::system_prompt::escape_prompt_text;
 use crate::types::is_path_safe_bot_capability_id;
 
+mod host;
+mod replay;
+
+pub use replay::PendingFireReplays;
+use replay::{from_real_trigger, replayed_fire};
+
 /// The event payload a routine reads, in characters (`BOT_ROUTINE_EVENT_LIMITS.payloadChars`).
 const EVENT_PAYLOAD_CHARS: usize = 4_000;
 
@@ -847,6 +853,11 @@ impl ScheduleStore {
         })
     }
 
+    /// Turn a routine off from inside its own failing run, which keeps only its own fire.
+    pub fn pause_after_failed_run(&self, id: &str, active_run_id: &str) -> Result<(), String> {
+        run_schedule_future(self.inner.pause_after_failed_run(id, active_run_id)).map(drop)
+    }
+
     /// Update runtime fields (`next_run_at`, `last_run_at`, `last_result`, `last_error`) via `aiden-schedule`.
     pub fn update_runtime(
         &self,
@@ -1207,7 +1218,7 @@ pub struct BotRoutineHookEvent {
 pub struct BotRoutineAnalyticsEvent {
     /// `"bot_routine_ran"`.
     pub event: String,
-    /// `"manual" | "automatic" | "event" | "retry" | "catch_up"`.
+    /// `"manual" | "automatic" | "retry" | "catch_up"`, or the source of an event.
     pub trigger: String,
     /// `"success" | "failed"`.
     pub result: String,
@@ -1845,10 +1856,10 @@ impl BotRoutineExecutor {
         } else if durable_fire(&trigger) || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }) {
             request_id.clone()
         } else {
-            options.run_id.unwrap_or_default()
+            options.run_id.clone().unwrap_or_default()
         };
 
-        let run = self.deps.store.record_run(ScheduledRun {
+        let mut run = ScheduledRun {
             id: run_id,
             task_id: task.id.clone(),
             chat_id: None,
@@ -1862,14 +1873,27 @@ impl BotRoutineExecutor {
             failure: outcome.failure.clone(),
             claim_check: outcome.claim_check.clone(),
             fingerprint,
-        })?;
+        };
+        match self.deps.store.record_run(run.clone()) {
+            Ok(recorded) => run = recorded,
+            Err(error) => {
+                // The person still hears about a run that could not be written down.
+                eprintln!("aiden: could not record a run of the routine {}: {error}", task.id);
+                if run.id.is_empty() {
+                    run.id = options.run_id.unwrap_or_else(|| request_id.clone());
+                }
+            }
+        }
 
         if matches!(outcome.result.as_str(), "success" | "silent" | "error")
             && let Some(ref analytics) = self.deps.analytics
         {
             analytics(BotRoutineAnalyticsEvent {
                 event: "bot_routine_ran".into(),
-                trigger: trigger_kind(&trigger).into(),
+                trigger: match &trigger {
+                    ScheduledRunTrigger::Event { source, .. } => source.clone(),
+                    other => trigger_kind(other).to_owned(),
+                },
                 result: if outcome.result == "error" { "failed".into() } else { "success".into() },
             });
         }
@@ -1930,8 +1954,11 @@ impl BotRoutineExecutor {
             }
         }
 
-        if durable_fire(&trigger) && !outcome.uncertain {
-            let _ = (self.deps.store.settle_routine_fire(&task.id, &request_id)).ok();
+        if durable_fire(&trigger)
+            && !outcome.uncertain
+            && let Err(error) = self.deps.store.settle_routine_fire(&task.id, &request_id)
+        {
+            eprintln!("aiden: could not settle a run of the routine {}: {error}", task.id);
         }
         if let Some(ref bc) = self.deps.broadcast {
             bc(&task.id, bot_id, &run);
@@ -1981,19 +2008,7 @@ impl ScheduleExecutionPort for BotScheduleExecutionAdapter {
         trigger: RealScheduledRunTrigger,
     ) -> Result<RealScheduledRun, String> {
         let bot_task = from_real_task(task);
-        let bot_trigger = match trigger {
-            RealScheduledRunTrigger::Automatic { fire_time } => ScheduledRunTrigger::Automatic {
-                fire_time,
-                routine_timing: Some(BotRoutineTiming {
-                    scheduled_for: Some(fire_time),
-                    timezone: Some(bot_task.timezone.clone()),
-                }),
-            },
-            RealScheduledRunTrigger::Manual { key } => ScheduledRunTrigger::Manual { key },
-            RealScheduledRunTrigger::Event { event_id, source, payload } => {
-                ScheduledRunTrigger::Event { event_id, source, payload }
-            }
-        };
+        let bot_trigger = from_real_trigger(trigger, &bot_task.timezone);
         let signal = BotAbortSignal::new();
         self.signals.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_task.id.clone(), signal.clone());
         let deps = self.deps.clone();
@@ -2025,28 +2040,6 @@ impl ScheduleExecutionPort for BotScheduleExecutionAdapter {
     }
 }
 
-/// The task and trigger a durable receipt replays: the frozen prompt and timing, as the same kind
-/// of fire it was claimed as.
-fn pending_fire(task: &ScheduledTask, pending: &PendingRoutineFire) -> (ScheduledTask, ScheduledRunTrigger) {
-    let mut task = task.clone();
-    if let Some(prompt) = &pending.prompt_snapshot {
-        task.prompt = Some(prompt.clone());
-    }
-    let trigger = if pending.retry {
-        ScheduledRunTrigger::Retry {
-            request_id: pending.request_id.clone(),
-            failed_run_id: pending.failed_run_id.clone().unwrap_or_default(),
-            attempt: pending.attempt.unwrap_or(1),
-            verified_tool_free: pending.verified_tool_free,
-            observe_only: pending.observe_only,
-            routine_timing: pending.routine_timing.clone(),
-        }
-    } else {
-        ScheduledRunTrigger::Automatic { fire_time: pending.fire_time, routine_timing: pending.routine_timing.clone() }
-    };
-    (task, trigger)
-}
-
 /// Core scheduler bound directly to [`RealScheduleServiceCore`] (`aiden-schedule`).
 #[derive(Clone)]
 pub struct ScheduleServiceCore {
@@ -2054,6 +2047,8 @@ pub struct ScheduleServiceCore {
     adapter: Arc<BotScheduleExecutionAdapter>,
     inner: Arc<RealScheduleServiceCore>,
     manual_running: Arc<Mutex<HashSet<String>>>,
+    /// The host's own runtime, when `inner` is the service it runs all its tasks with.
+    host: Option<tokio::runtime::Handle>,
 }
 
 impl ScheduleServiceCore {
@@ -2070,7 +2065,7 @@ impl ScheduleServiceCore {
             adapter.clone(),
             Arc::new(NoopScheduleEvents),
         ));
-        Self { deps, adapter, inner, manual_running: Arc::new(Mutex::new(HashSet::new())) }
+        Self { deps, adapter, inner, manual_running: Arc::new(Mutex::new(HashSet::new())), host: None }
     }
 
     /// Borrow the underlying real `aiden-schedule` service core.
@@ -2135,14 +2130,7 @@ impl ScheduleServiceCore {
         let _ = self.drain_completed_runs();
         let now = self.now();
         // 1. Recover all durable pending routine fires first.
-        for task in self.deps.store.list() {
-            for pending in task.pending_routine_fires.clone() {
-                let (effective_task, trigger) = pending_fire(&task, &pending);
-                if let Ok(run) = self.run_direct(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
-                    out.push(run);
-                }
-            }
-        }
+        out.extend(self.retry_pending());
         // 2. If a pre-receipt protected claim hook is wired, claim due Bot routines before `aiden-schedule`
         //    writes `pendingRoutineFires` so the protected claim strictly precedes the scheduler receipt.
         if self.deps.claim_routine_execution.is_some() {
@@ -2215,20 +2203,6 @@ impl ScheduleServiceCore {
         self.fire_due(&task, due)
     }
 
-    /// Retry pending fires for all tasks (used by periodic retry loop).
-    pub fn retry_pending(&self) -> Vec<ScheduledRun> {
-        let mut out = Vec::new();
-        for task in self.deps.store.list() {
-            for pending in task.pending_routine_fires.clone() {
-                let (effective_task, trigger) = pending_fire(&task, &pending);
-                if let Ok(run) = self.run_direct(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
-                    out.push(run);
-                }
-            }
-        }
-        out
-    }
-
     /// Save a task via the real `aiden-schedule` service.
     pub fn save(
         &self,
@@ -2273,6 +2247,10 @@ impl ScheduleServiceCore {
     pub fn start_now(&self, task: &ScheduledTask, run_id: String) -> Result<(), String> {
         if self.is_running(&task.id) {
             return Err("This scheduled task is already running.".into());
+        }
+        if let Some(host) = &self.host {
+            self.start_now_on(host, &task.id, run_id);
+            return Ok(());
         }
         let signal = BotAbortSignal::new();
         {
@@ -2560,10 +2538,11 @@ fn parse_non_neg_int(value: &Value, label: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("Invalid {label}."))
 }
 
-/// Strictly parse routine create IPC payload (`parseBotRoutineCreate`).
+/// Strictly parse routine create IPC payload (`parseBotRoutineCreate`), less its approved reads
+/// ([`crate::proactive::parse_approved_reads_field`]).
 pub fn parse_bot_routine_create(value: &Value) -> Result<BotRoutineCreateInput, String> {
     let obj = value.as_object().ok_or("Invalid routine.")?;
-    check_allowed_keys(obj, &["botId", "name", "schedule", "prompt"], &["timezone"], "routine")?;
+    check_allowed_keys(obj, &["botId", "name", "schedule", "prompt"], &["timezone", "approvedReadActions"], "routine")?;
     let timezone = match obj.get("timezone") {
         Some(v) => Some(parse_text(v, "routine timezone", 120)?),
         None => None,
@@ -2580,13 +2559,14 @@ pub fn parse_bot_routine_create(value: &Value) -> Result<BotRoutineCreateInput, 
     })
 }
 
-/// Strictly parse routine update IPC payload (`parseBotRoutineUpdate`).
+/// Strictly parse routine update IPC payload (`parseBotRoutineUpdate`), less its approved reads
+/// ([`crate::proactive::parse_approved_reads_field`]).
 pub fn parse_bot_routine_update(value: &Value) -> Result<BotRoutineUpdateInput, String> {
     let obj = value.as_object().ok_or("Invalid routine update.")?;
     check_allowed_keys(
         obj,
         &["botId", "id", "expectedUpdatedAt"],
-        &["name", "schedule", "prompt", "timezone", "enabled"],
+        &["name", "schedule", "prompt", "timezone", "enabled", "approvedReadActions"],
         "routine update",
     )?;
     let expected_updated_at = parse_non_neg_int(&obj["expectedUpdatedAt"], "routine revision")?;
@@ -2726,6 +2706,15 @@ impl BotRoutineService {
 
     /// Create a new routine (`create`).
     pub fn create(&self, input: BotRoutineCreateInput) -> Result<BotRoutine, String> {
+        self.create_with_reads(input, None)
+    }
+
+    /// Creates a routine with the connector reads the person approves for its unattended runs.
+    pub fn create_with_reads(
+        &self,
+        input: BotRoutineCreateInput,
+        approved_read_actions: Option<Vec<String>>,
+    ) -> Result<BotRoutine, String> {
         self.require_bot(&input.bot_id)?;
         if let Some(ref pid) = input.source_proposal_id
             && let Some(existing) = self.find_by_source_proposal(&input.bot_id, pid)
@@ -2745,6 +2734,7 @@ impl BotRoutineService {
                 routine_schedule: Some(input.schedule),
                 source_proposal_id: input.source_proposal_id,
                 wake_up: input.wake_up,
+                approved_read_actions,
                 enabled: input.enabled,
                 ..Default::default()
             },
@@ -2758,6 +2748,16 @@ impl BotRoutineService {
 
     /// Update an existing routine (`update`).
     pub fn update(&self, input: BotRoutineUpdateInput) -> Result<BotRoutine, String> {
+        self.update_with_reads(input, None)
+    }
+
+    /// Updates a routine and, when given, replaces the connector reads the person approved for it. A
+    /// rewritten message without them drops the ones that were approved.
+    pub fn update_with_reads(
+        &self,
+        input: BotRoutineUpdateInput,
+        approved_read_actions: Option<Vec<String>>,
+    ) -> Result<BotRoutine, String> {
         self.require_bot(&input.bot_id)?;
         let existing = self.owned(&input.bot_id, &input.id)?;
         if existing.updated_at != input.expected_updated_at {
@@ -2778,8 +2778,8 @@ impl BotRoutineService {
                 source_proposal_id: existing.source_proposal_id.clone(),
                 wake_up: existing.wake_up.clone(),
                 model_authored_prompt: prompt_edited.then_some(false),
+                approved_read_actions,
                 enabled: input.enabled,
-                ..Default::default()
             },
             Some(existing.updated_at),
         )?;

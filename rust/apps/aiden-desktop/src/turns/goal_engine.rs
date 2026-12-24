@@ -104,6 +104,13 @@ pub struct GoalLinks {
 }
 
 impl GoalLinks {
+    /// Lets go of what [`GoalEngine::attach`] was given, which holds these links in turn.
+    fn detach(&self) {
+        drop(lock(&self.engine).take());
+        drop(lock(&self.pi).take());
+        drop(lock(&self.handle).take());
+    }
+
     /// The background runtime, once it runs.
     pub fn handle(&self) -> Option<tokio::runtime::Handle> {
         lock(&self.handle).clone()
@@ -987,6 +994,11 @@ impl GoalEngine {
         *lock(&self.links.pi) = Some(pi);
     }
 
+    /// Lets go of what [`Self::attach`] was given (`crate::quit`).
+    pub fn detach(&self) {
+        self.links.detach();
+    }
+
     /// Runs one `chats:goal:*` channel to completion. Only channels whose awaits are
     /// thread-safe reads may be driven from the UI thread (`get`, `set`, `pause`, `clear`,
     /// `proposal`, `dismissProposal`, `view`); `resume` may start a round and goes through
@@ -1339,7 +1351,8 @@ impl App {
             extensions: Arc::clone(&self.services.extensions),
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: Mutex::default(),
-            titles: self.services.titles.get().cloned(),
+            titles: self.services.titles.get(),
+            quit: self.services.quit.clone(),
             stores: Arc::clone(&self.services.stores),
         };
         let start_params = ChatGenerationStartParams {

@@ -182,6 +182,21 @@ pub fn restart_from_toast(s: &mut App) {
     s.sync();
 }
 
+/// The quit an update asked for did not go through (`updateInstall.withdraw()` and
+/// `announceSnapshot()` in main/index.ts): nothing installs when Aiden quits later, and every
+/// Restart button works again.
+pub(crate) fn restart_called_off(s: &mut App) {
+    if !std::mem::take(&mut s.update_quit_requested) {
+        return;
+    }
+    s.post_exit_update.withdraw();
+    s.settings_ui.update_watch.restarting = false;
+    s.settings_ui.about.update_busy = false;
+    s.settings_ui.update_banner.restarting = false;
+    s.settings_ui.update_banner.restarting_since_ms = None;
+    s.sync();
+}
+
 /// Compact live update pill data for `aiden-shell`'s top bar (`None` unless collapsed to pill).
 pub fn top_bar_pill(s: &App) -> Option<TopBarUpdatePill> {
     let watch = &s.settings_ui.update_watch;
