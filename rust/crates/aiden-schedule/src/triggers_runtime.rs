@@ -18,7 +18,9 @@ use tokio::sync::Semaphore;
 
 use crate::codemode_triggers::{base36, combine_held, day_key, watch_hash};
 use crate::connector_trigger::{ConnectorCheckOutcome, ConnectorWatchBaseline, TaskConnectorSource};
-use crate::link_trigger::{LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, signature_matches};
+use crate::link_trigger::{
+    LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, signature_matches,
+};
 use crate::script::{BoundScriptRunOptions, run_bound_scheduled_script, run_scheduled_script};
 use crate::trigger::{
     ScheduledTaskLinkFilter, ScheduledTaskTrigger, ScheduledTaskWatchSource, TRIGGER_MIN_GAP_MS, TRIGGER_PER_DAY_LIMIT,
@@ -1091,10 +1093,15 @@ impl Inner {
             };
         }
         let revision = routine.revision;
-        let every = routine.task.trigger.as_ref().and_then(crate::codemode_triggers::codemode_watch_interval_ms).unwrap_or_else(|| match &routine.task.trigger {
-            Some(ScheduledTaskTrigger::Watch { every_minutes, .. }) => u64::from(*every_minutes) * 60_000,
-            _ => 5 * 60_000,
-        });
+        let every = routine
+            .task
+            .trigger
+            .as_ref()
+            .and_then(crate::codemode_triggers::codemode_watch_interval_ms)
+            .unwrap_or_else(|| match &routine.task.trigger {
+                Some(ScheduledTaskTrigger::Watch { every_minutes, .. }) => u64::from(*every_minutes) * 60_000,
+                _ => 5 * 60_000,
+            });
         let checked_at = self.deps.now_ms();
         match &source {
             ScheduledTaskWatchSource::Url { url } => {
@@ -1168,7 +1175,9 @@ impl Inner {
                     }
                 }
             }
-            ScheduledTaskWatchSource::Codemode { .. } => self.check_codemode_watch(&routine, revision, checked_at, every).await,
+            ScheduledTaskWatchSource::Codemode { .. } => {
+                self.check_codemode_watch(&routine, revision, checked_at, every).await
+            }
             ScheduledTaskWatchSource::Script { script } => {
                 let resolved = match self.deps.resolve_script(&routine.task, script).await {
                     Ok(resolved) => resolved,

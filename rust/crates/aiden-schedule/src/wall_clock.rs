@@ -587,7 +587,8 @@ impl ScheduleServiceCore {
         let recorded = match self.store_ref().record_run_if(skipped.clone(), is_current).await {
             Ok(run) => run,
             Err(err) => {
-                self.events_ref().error_with(&format!("Could not record late skip for scheduled task {}.", task.id), &err);
+                self.events_ref()
+                    .error_with(&format!("Could not record late skip for scheduled task {}.", task.id), &err);
                 skipped
             }
         };
@@ -640,7 +641,8 @@ impl ScheduleServiceCore {
         let recorded = match self.store_ref().record_run_if(skipped.clone(), is_current).await {
             Ok(run) => run,
             Err(err) => {
-                self.events_ref().error_with(&format!("Could not record expired skip for scheduled task {}.", task.id), &err);
+                self.events_ref()
+                    .error_with(&format!("Could not record expired skip for scheduled task {}.", task.id), &err);
                 skipped
             }
         };

@@ -47,7 +47,11 @@ impl ScheduleToolDependencies for ToolTestDeps {
     async fn get(&self, id: &str) -> Result<Option<ScheduledTask>, String> {
         Ok(self.store.get(id).await)
     }
-    async fn save(&self, input: ScheduledTaskInput, _expected_updated_at: Option<i64>) -> Result<ScheduledTask, String> {
+    async fn save(
+        &self,
+        input: ScheduledTaskInput,
+        _expected_updated_at: Option<i64>,
+    ) -> Result<ScheduledTask, String> {
         let task = self.store.save(&input).await?;
         self.saved.lock().unwrap().push(task.clone());
         Ok(task)

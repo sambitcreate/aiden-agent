@@ -224,7 +224,7 @@ fn valid_json_path(value: &Value) -> Option<String> {
 
 fn valid_label(value: Option<&Value>, limit: usize) -> Option<String> {
     let text = value?.as_str()?.trim();
-    if text.is_empty() || text.chars().count() > limit || text.contains('\0') {
+    if text.is_empty() || aiden_core::utf16_len(text) > limit || text.contains('\0') {
         return None;
     }
     Some(text.to_owned())
@@ -306,7 +306,7 @@ fn validate_codemode_code(value: Option<&Value>) -> Result<String, String> {
     let Some(code) = value.and_then(Value::as_str) else {
         return Err("Provide JavaScript code for the check.".to_owned());
     };
-    if code.trim().is_empty() || code.chars().count() > CODEMODE_MAX_CODE_CHARS {
+    if code.trim().is_empty() || aiden_core::utf16_len(code) > CODEMODE_MAX_CODE_CHARS {
         return Err(format!("Check code must be between 1 and {CODEMODE_MAX_CODE_CHARS} characters."));
     }
     if code.contains('\0') {
@@ -414,7 +414,7 @@ fn parse_link_trigger(record: &serde_json::Map<String, Value>) -> Result<Schedul
                 let Some(equals) = row.get("equals").and_then(Value::as_str) else {
                     return Err("Invalid task trigger.".to_owned());
                 };
-                if equals.chars().count() > 500 {
+                if aiden_core::utf16_len(equals) > 500 {
                     return Err("Invalid task trigger.".to_owned());
                 }
                 let path = row

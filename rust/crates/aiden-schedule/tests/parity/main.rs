@@ -7,6 +7,7 @@ mod aiden_remote_approval_schedule;
 mod aiden_remote_schedules;
 mod automation_runtime_contract;
 mod codemode_checks;
+mod codemode_scan;
 mod mcp_push_and_gate;
 mod project_tool;
 mod schedule_chat_delivery;

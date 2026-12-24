@@ -58,7 +58,9 @@ fn parse_relative_duration_ms(input: &str) -> Option<i64> {
         while pos < bytes.len() && (bytes[pos].is_ascii_whitespace() || bytes[pos] == b',') {
             pos += 1;
         }
-        if body[pos..].len() >= 4 && body[pos..pos + 3].eq_ignore_ascii_case("and") && bytes[pos + 3].is_ascii_whitespace()
+        if body[pos..].len() >= 4
+            && body[pos..pos + 3].eq_ignore_ascii_case("and")
+            && bytes[pos + 3].is_ascii_whitespace()
         {
             pos += 4;
             while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
@@ -187,10 +189,8 @@ pub(crate) async fn resolve_tool_enhancements(
         && *secs < 60
         && effective_expires_at.is_none()
     {
-        return Err(
-            "A sub-minute codemode watch (every_seconds < 60) requires expires_at so it stops automatically."
-                .to_owned(),
-        );
+        return Err("A sub-minute codemode watch (every_seconds < 60) requires expires_at so it stops automatically."
+            .to_owned());
     }
 
     let precheck_input = match args.get("precheck") {

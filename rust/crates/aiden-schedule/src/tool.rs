@@ -1045,8 +1045,17 @@ async fn resolve_standard_schedule_approval(
         }
         if action == "update" {
             let changed = [
-                "name", "cron", "timezone", "mode", "prompt", "script",
-                "workspaceId", "clearWorkspace", "permission", "mcpServerIds", "notify",
+                "name",
+                "cron",
+                "timezone",
+                "mode",
+                "prompt",
+                "script",
+                "workspaceId",
+                "clearWorkspace",
+                "permission",
+                "mcpServerIds",
+                "notify",
             ]
             .iter()
             .any(|key| param(args, key).is_some())
@@ -1068,9 +1077,19 @@ async fn resolve_standard_schedule_approval(
             explicit_workspace
                 .map(str::to_owned)
                 .or_else(|| existing.as_ref().and_then(|t| t.workspace_id.clone()).filter(|w| !w.is_empty()))
-                .or_else(|| if action == "create" && !is_mcp_event { default_workspace_id.map(str::to_owned) } else { None })
+                .or_else(|| {
+                    if action == "create" && !is_mcp_event { default_workspace_id.map(str::to_owned) } else { None }
+                })
         };
-        let enh = crate::tool_options::resolve_tool_enhancements(args, existing.as_ref(), mode, effective_trigger.as_ref(), from, deps).await?;
+        let enh = crate::tool_options::resolve_tool_enhancements(
+            args,
+            existing.as_ref(),
+            mode,
+            effective_trigger.as_ref(),
+            from,
+            deps,
+        )
+        .await?;
         let trigger_script = match &effective_trigger {
             Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { script }, .. }) => {
                 Some(script.clone())
@@ -1187,7 +1206,11 @@ async fn resolve_standard_schedule_approval(
         let cron = if effective_trigger.is_some() || enh.effective_run_at.is_some() {
             String::new()
         } else {
-            bounded(required(str_param(args, "cron").or_else(|| existing.as_ref().map(|t| t.cron.as_str())), "cron")?, "cron", CRON_LIMIT)?
+            bounded(
+                required(str_param(args, "cron").or_else(|| existing.as_ref().map(|t| t.cron.as_str())), "cron")?,
+                "cron",
+                CRON_LIMIT,
+            )?
         };
         let timezone = validate_timezone(
             &str_param(args, "timezone")
@@ -1310,19 +1333,33 @@ async fn resolve_standard_schedule_approval(
         Some(None) => None,
         None => existing.as_ref().and_then(|t| t.trigger.clone()).filter(|_| action != "create" && action != "update"),
     };
-    let saved_run_at = input.run_at.flatten().or_else(|| existing.as_ref().and_then(|t| t.run_at).filter(|_| input.run_at.is_none()));
-    let cron = if saved_trigger.is_some() || saved_run_at.is_some() { String::new() } else { required(Some(&input.cron), "cron")? };
+    let saved_run_at =
+        input.run_at.flatten().or_else(|| existing.as_ref().and_then(|t| t.run_at).filter(|_| input.run_at.is_none()));
+    let cron = if saved_trigger.is_some() || saved_run_at.is_some() {
+        String::new()
+    } else {
+        required(Some(&input.cron), "cron")?
+    };
     let timezone = validate_timezone(&input.timezone.clone().unwrap_or_else(system_timezone))?;
-    let when_label = saved_trigger.as_ref().map(|t| match t {
-        ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. } => format!(
-            "{} · {}",
-            format_scheduled_task_trigger_label(t),
-            input.script_binding.as_ref().map_or_else(|| "Review required".to_owned(), script_location_label)
-        ),
-        _ => format_scheduled_task_trigger_label(t),
-    }).or_else(|| saved_run_at.map(|ts| format!("Once at {ts}")));
+    let when_label = saved_trigger
+        .as_ref()
+        .map(|t| match t {
+            ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. } => format!(
+                "{} · {}",
+                format_scheduled_task_trigger_label(t),
+                input.script_binding.as_ref().map_or_else(|| "Review required".to_owned(), script_location_label)
+            ),
+            _ => format_scheduled_task_trigger_label(t),
+        })
+        .or_else(|| saved_run_at.map(|ts| format!("Once at {ts}")));
     let mode = input.mode.unwrap_or(ScheduledTaskMode::Llm);
-    let next_run_at = if saved_trigger.is_some() { 0 } else if let Some(ts) = saved_run_at { ts } else { next_scheduled_run(&cron, &timezone, from)? };
+    let next_run_at = if saved_trigger.is_some() {
+        0
+    } else if let Some(ts) = saved_run_at {
+        ts
+    } else {
+        next_scheduled_run(&cron, &timezone, from)?
+    };
     let details = ScheduledTaskApprovalDetails {
         kind: "scheduled-task".into(),
         action: action.clone(),

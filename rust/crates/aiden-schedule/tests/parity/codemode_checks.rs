@@ -85,9 +85,7 @@ fn ast_scanner_extracts_dotted_tools_respects_shadowing_and_rejects_unsafe_const
     }
 
     // M10-2: Function parameter shadowing stays inside the function body and does NOT leak out.
-    let leaked = scan_scheduled_codemode_ast(
-        "function f(tools) { return null; } return tools.schedule_task({});",
-    );
+    let leaked = scan_scheduled_codemode_ast("function f(tools) { return null; } return tools.schedule_task({});");
     assert!(!leaked.is_ok(), "outer tools.schedule_task must be rejected: {leaked:?}");
 
     // M10-3: Invalid JS syntax like `const x = ;` is rejected.

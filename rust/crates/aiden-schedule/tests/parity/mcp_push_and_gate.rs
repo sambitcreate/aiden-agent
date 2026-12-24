@@ -519,7 +519,10 @@ fn notification_gate_normalizes_over_max_to_default_and_always_delivers_morning_
         utc_offset_minutes: 0,
     };
     let day = DAY_START_UTC + 10 * HOUR_MS;
-    assert!(matches!(gate.notify("t1", "Daily", true, "ok", None, &policy, day), NotificationGateAction::Deliver { .. }));
+    assert!(matches!(
+        gate.notify("t1", "Daily", true, "ok", None, &policy, day),
+        NotificationGateAction::Deliver { .. }
+    ));
     assert_eq!(gate.sent_today(), 1);
     // Defer 2 items during same-day quiet window? Use same-day quiet hours 12:00-14:00 so sent_today stays at cap (1).
     let same_day_policy = NotificationGatePolicy {
