@@ -1610,6 +1610,15 @@ impl RuntimeHarness {
         self.0.agent.set_messages(messages);
     }
 
+    /// Replaces the tools the next run declares and can call. Held-back tools join them as the
+    /// model loads them, so the preflight measures only what a request carries.
+    pub fn set_declared_tools(&self, tools: Vec<Arc<dyn AgentTool>>) {
+        if let Some(opts) = lock(&self.0.context_projection_options).as_mut() {
+            opts.tools.clone_from(&tools);
+        }
+        self.0.agent.set_tools(tools);
+    }
+
     /// `executeNestedToolCall(parentToolCallId, name, args, signal)`: runs a tool called from a
     /// codemode script through the same validation, approval, effect-durability, redaction, and
     /// termination-fence pipeline as top-level tool calls, serialized per parent.
