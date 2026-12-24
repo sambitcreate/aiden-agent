@@ -316,6 +316,7 @@ impl Drop for Background {
             self.remote.stop_and_settle(self.runtime.handle());
             self.foundation_models.settle_stops();
         }
+        crate::quit::end_runtime(&mut self.runtime);
     }
 }
 
@@ -404,7 +405,7 @@ pub struct Services {
     pub background: Option<Background>,
     pub pi_runtime: Option<PiRuntime>,
     /// `forkSummaryService`: summarizes a fork's source after the cut (set in `start`).
-    pub fork_summaries: Arc<std::sync::OnceLock<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
+    pub fork_summaries: Arc<crate::quit::LateSlot<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
     /// `interruptedWaits`: approvals and questions a reply was waiting on when Aiden quit or
     /// crashed (`interrupted-waits-main.ts`).
     pub interrupted_waits: Arc<InterruptedWaits>,
@@ -423,7 +424,7 @@ pub struct Services {
     /// `detachedPrompts`: prompts a window left behind, kept for the Inbox's Unavailable rows.
     pub detached_prompts: Arc<aiden_chat_orchestration::pending_attention::DetachedPromptLog>,
     /// `chatTitleService`: a first turn's model-generated title (set in `start`).
-    pub titles: Arc<std::sync::OnceLock<aiden_chat_orchestration::title::ChatTitleService>>,
+    pub titles: Arc<crate::quit::LateSlot<aiden_chat_orchestration::title::ChatTitleService>>,
     pub limits: Limits,
     pub web_tools: Arc<crate::turns::tools::WebToolsRuntime>,
     /// The bounded local diagnostics journal (`diagnostic-journal.ts`).
@@ -970,8 +971,10 @@ impl Services {
                 let engine = aiden_browser::engine::SidecarBrowserEngine::discover(None)
                     .with_profile_dir(paths.user_data.join("browser").join("engine-profile"))
                     .with_os_keychain();
-                // The e2e harness turns discovery off: tests inject a real engine explicitly.
-                if env.env_snapshot.get("AIDEN_BROWSER_ENGINE_DISCOVERY") == Some("off") {
+                // The e2e harness turns discovery off: tests inject a real engine explicitly. This
+                // crate's unit tests build the app without the harness, so they never get one:
+                // it would ask the person for the Keychain key.
+                if cfg!(test) || env.env_snapshot.get("AIDEN_BROWSER_ENGINE_DISCOVERY") == Some("off") {
                     engine.without_binary()
                 } else {
                     engine
@@ -1520,7 +1523,7 @@ impl App {
                 design: Arc::clone(&services.design),
                 folder_memory_moves: services.folder_memory_moves.clone(),
                 analytics: Arc::clone(&services.analytics),
-                chat_application: std::sync::OnceLock::new(),
+                chat_application: crate::quit::LateSlot::default(),
             },
         ));
         let mut app = Self {
@@ -1764,7 +1767,7 @@ impl App {
         }
         app.reload_providers();
         app.reconcile_mcp_credential_cleanup();
-        drop(app.workspace_changes.runtime.chat_application.set(app.chat_application()));
+        app.workspace_changes.runtime.chat_application.set(app.chat_application());
         crate::workspaces::prepare_no_workspace_chats(&app);
         app.reload_workspaces();
         // main/index.ts: recover staged artifacts, then the one-time legacy empty-chat cleanup,
@@ -2147,14 +2150,10 @@ impl App {
             self.services.sessions.pi_store(),
             runtime.handle().clone(),
         );
-        drop(self.services.fork_summaries.set(fork_summaries));
+        self.services.fork_summaries.set(fork_summaries);
         // `chatTitleService`: a first turn's title comes from the chat's model.
         if crate::turns::titles::chat_titles_enabled(&self.env) {
-            drop(self.services.titles.set(crate::turns::titles::desktop_chat_titles(
-                &self.services,
-                &self.env,
-                &pi_runtime,
-            )));
+            self.services.titles.set(crate::turns::titles::desktop_chat_titles(&self.services, &self.env, &pi_runtime));
         }
         self.services.remote.attach_runtime(remote_runtime);
         // NOTE R-sched-B: the MCP server starts only when it was left on (`runtime.mcp.initialize()`).
@@ -3838,20 +3837,7 @@ impl App {
                         return false;
                     }
                 }
-                AppEvent::Subagents(event) => {
-                    let manifest = match &event {
-                        crate::subagents_ui::SubagentsEvent::Snapshot { snapshot, .. } => {
-                            let run_id = match snapshot {
-                                aiden_subagents::wire::SubagentRunSnapshot::V1(s) => s.run_id.as_str(),
-                                aiden_subagents::wire::SubagentRunSnapshot::V2(s) => s.run_id.as_str(),
-                            };
-                            self.services.subagents.manifest_for_run(run_id)
-                        }
-                        _ => None,
-                    };
-                    self.services.subagents_core.on_subagents_event_with_manifest(&event, manifest);
-                    self.handle_subagents_event(event);
-                }
+                AppEvent::Subagents(event) => self.handle_subagents_event(event),
                 AppEvent::Scheduled(event) => crate::schedule_runtime::apply_ui_event(self, event),
                 AppEvent::KeepAwakeChanged => crate::keep_awake::refresh_view(self),
                 AppEvent::CloseWorkspacePanes { workspace_id } => self.close_workspace_panes(&workspace_id),
@@ -4672,17 +4658,22 @@ pub use crate::turns::{LiveTurn, stored_message};
 
 impl Drop for App {
     fn drop(&mut self) {
+        let crashed = self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst);
+        if crashed {
+            self.services.subagents_core.stop_writing();
+        }
         // Before anything below withdraws a question a reply is waiting on.
         self.services.extensions.begin_quit();
-        // NOTE O-subcore6: no background subagent child outlives the app (TS quit shutdown).
-        self.services.subagents.abort_background_children_for_shutdown();
         self.services.bots.bubbles.close_all_overlays();
         // A simulated hard crash (`relaunch_after_crash`) skips every graceful step, including the
         // analytics run marker, so the next launch reports the unclean exit.
-        if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+        if crashed {
+            // NOTE O-subcore6: no background subagent child outlives the app.
+            self.services.subagents.abort_background_children_for_shutdown();
             // Electron's guest pages die with the app; the CEF engine is a separate process, so the
             // app ends it on every exit (a crash included) instead of leaving it running.
             self.services.browser.engine().shutdown();
+            self.release_services(false);
             return;
         }
         crate::kernel_features::teardown::run(self);
@@ -4716,6 +4707,7 @@ impl Drop for App {
         {
             self.post_exit_update.arm_install_only(service);
         }
+        self.release_services(true);
     }
 }
 
@@ -4936,6 +4928,14 @@ mod approval_chat_switch_tests {
             transcript_image_allow_address: None,
         };
         (tmp, App::new(paths, env))
+    }
+
+    #[test]
+    fn an_app_built_by_a_unit_test_never_starts_the_real_browser_engine() {
+        // The dev build's engine is found beside the test binary; it would ask for the Keychain.
+        let (_tmp, app) = test_app();
+        let engine = app.services.browser.engine();
+        assert!(engine.availability().is_err(), "a unit test's app must have no engine to start");
     }
 
     #[test]

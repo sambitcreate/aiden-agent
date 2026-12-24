@@ -789,7 +789,7 @@ fn handle_fork_summary_action(app: &mut App, after_message_id: &str, action: For
         other => other,
     };
     let Some(chat_id) = app.open_chat_id().map(str::to_owned) else { return };
-    let Some(service) = app.services.fork_summaries.get().cloned() else {
+    let Some(service) = app.services.fork_summaries.get() else {
         app.toast_error_now(FORK_SUMMARY_ACTION_ERROR, None);
         return;
     };

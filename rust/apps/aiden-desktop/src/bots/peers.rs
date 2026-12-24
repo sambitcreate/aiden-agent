@@ -444,19 +444,24 @@ impl BotPeerLinksPort for DesktopPeerLinks {
 #[derive(Default)]
 struct TokioPeerTimers {
     next: AtomicU64,
-    tasks: Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>,
+    /// The timers still waiting or running: a task takes itself out when it ends.
+    tasks: Arc<Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>>,
 }
 
 impl BotPeerWakeTimers for TokioPeerTimers {
     fn set(&self, callback: Box<dyn FnOnce() + Send>, ms: u64) -> u64 {
         let handle = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let waiting = Arc::clone(&self.tasks);
+        // Held until the task is listed, so one that ends at once still finds itself.
+        let mut tasks = lock(&self.tasks);
         let task = peer_runtime().handle().spawn(async move {
             if ms > 0 {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             callback();
+            drop(lock(&waiting).remove(&handle));
         });
-        lock(&self.tasks).insert(handle, task);
+        tasks.insert(handle, task);
         handle
     }
 
@@ -477,6 +482,17 @@ pub struct DesktopBotPeersService {
     service: BotPeerService,
     scheduler: BotPeerWakeScheduler,
     started: AtomicBool,
+    /// What the peer links call back into, which is `service` itself.
+    links_service: Arc<Mutex<Option<BotPeerService>>>,
+}
+
+impl Drop for DesktopBotPeersService {
+    /// The wake timers and the links refer back to the service, which would never be freed.
+    fn drop(&mut self) {
+        self.stop();
+        let service = lock(&self.links_service).take();
+        drop(service);
+    }
 }
 
 impl DesktopBotPeersService {
@@ -605,7 +621,13 @@ impl DesktopBotPeersService {
             timers: Arc::new(TokioPeerTimers::default()),
         });
 
-        Arc::new(Self { runtime: Arc::clone(runtime), service, scheduler, started: AtomicBool::new(false) })
+        Arc::new(Self {
+            runtime: Arc::clone(runtime),
+            service,
+            scheduler,
+            started: AtomicBool::new(false),
+            links_service: service_slot,
+        })
     }
 
     /// The real composed peer service.
