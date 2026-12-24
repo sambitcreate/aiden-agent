@@ -484,6 +484,19 @@ impl DesktopRemoteHost {
         *self.runtime_cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(runtime);
     }
 
+    /// Lets go of what `App::start` attached (`crate::quit`), after [`Self::stop_and_settle`].
+    pub fn detach(&self) {
+        fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
+            slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+        }
+        if let Some(runtime) = take(&self.runtime) {
+            runtime.detach();
+        }
+        drop(take(&self.runtime_cell));
+        drop((take(&self.inner), take(&self.mcp_api), take(&self.mcp_host)));
+        drop((take(&self.live_voice_config), take(&self.speech), take(&self.bots), take(&self.app_cards)));
+    }
+
     /// Whether `stream_id` is a paired phone's live run on this desktop: the window shows it, may
     /// stop it with host authority, and leaves its approvals and questions to the phone.
     pub fn is_phone_stream(&self, stream_id: &str) -> bool {
@@ -1081,9 +1094,12 @@ impl DesktopRemoteHost {
         service.set_router_extensions(extensions);
         // System notifications for connection requests: the same title/body the Electron app
         // shows, delivered through the platform backend.
-        let service_prompts = Arc::clone(&service);
+        // The service holds the notifier, so an owning reference back would keep both forever.
+        let service_prompts = Arc::downgrade(&service);
         let notifier = Arc::new(PairingRequestNotifier::new(PairingRequestNotifierDependencies {
-            list: Arc::new(move || service_prompts.list_pairing_requests()),
+            list: Arc::new(move || {
+                service_prompts.upgrade().map(|service| service.list_pairing_requests()).unwrap_or_default()
+            }),
             broadcast: Arc::new(|| {}),
             // Only a test binds loopback alone.
             system: if self.config.loopback_only {

@@ -1,0 +1,33 @@
+//! How the Bots' services end when the app closes.
+
+use super::{DesktopBotServices, locked};
+
+impl DesktopBotServices {
+    /// Stops the background timers and lets go of the runtime they ran on.
+    pub fn detach(&self) {
+        self.watchdog_slot.clear();
+        self.timers.clear();
+        self.learning.detach();
+        // A run the quit cut short still watches the live view, which keeps these services.
+        let cut_short = std::mem::take(&mut *locked(&self.active_runs));
+        drop(cut_short);
+        if let Some(stop) = locked(&self.handoff_unsub).take() {
+            stop.call();
+        }
+        if let Some(stop) = locked(&self.access_unsub).take() {
+            stop.call();
+        }
+    }
+
+    /// Stop background watchers cleanly on shutdown.
+    pub fn shutdown(&self) {
+        self.message_lifecycle.dispose();
+        self.timers.clear();
+        self.routine_preflight.dispose();
+        self.run_watchdog.dispose();
+        self.memory_review.shutdown();
+        if let Some(stop) = locked(&self.attention_stop).take() {
+            stop.stop();
+        }
+    }
+}

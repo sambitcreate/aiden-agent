@@ -61,5 +61,6 @@ mod shared_devices;
 mod ssh_device_host;
 mod ssh_device_script;
 mod ssh_host_store;
+mod stream_descriptors;
 mod stream_test_support;
 mod trackpad_scroll_end;

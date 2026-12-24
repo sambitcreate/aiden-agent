@@ -105,6 +105,7 @@ mod navigation_queue;
 mod no_workspace_chat;
 mod notice_delivery_wake;
 mod onboarding_lmstudio;
+mod open_files;
 mod owed_turn_approval;
 mod peer_project_clone;
 mod peer_project_clone_stop;

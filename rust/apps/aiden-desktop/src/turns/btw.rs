@@ -314,6 +314,11 @@ impl DesktopBtwService {
         *self.pi_runtime.lock().unwrap_or_else(PoisonError::into_inner) = Some(runtime);
     }
 
+    /// Lets go of the attached [`PiRuntime`] (`crate::quit`).
+    pub fn detach(&self) {
+        drop(self.pi_runtime.lock().unwrap_or_else(PoisonError::into_inner).take());
+    }
+
     /// Starts a side question on the tokio runtime and delivers its receipt/refusal to the UI thread.
     pub fn start_async(&self, handle: &tokio::runtime::Handle, chat_id: String, question: String, token: u64) {
         let service = Arc::clone(&self.service);

@@ -376,6 +376,15 @@ impl BotHandoffs {
         lock(&self.state).settled_listeners.push(Arc::clone(&listener));
         HandoffUnsubscribe { handoffs: self.clone(), kind: UnsubscribeKind::Settled(listener) }
     }
+
+    /// Lets go of every listener. Some hold these hand-offs in turn, so a closing host calls it.
+    pub fn close(&self) {
+        let listeners = {
+            let mut state = lock(&self.state);
+            (std::mem::take(&mut state.change_listeners), std::mem::take(&mut state.settled_listeners))
+        };
+        drop(listeners);
+    }
 }
 
 enum UnsubscribeKind {

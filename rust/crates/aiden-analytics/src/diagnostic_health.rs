@@ -240,8 +240,9 @@ pub struct DiagnosticHealth {
 
 impl Drop for DiagnosticHealth {
     fn drop(&mut self) {
-        // The last clone stops the writer; an in-flight file write finishes first.
-        if Arc::strong_count(&self.shared) != 1 {
+        // The last clone stops the writer; an in-flight file write finishes first. The writer holds
+        // `shared` too, so only `worker` counts the clones.
+        if Arc::strong_count(&self.worker) != 1 {
             return;
         }
         if let Ok(mut state) = self.shared.state.lock() {
