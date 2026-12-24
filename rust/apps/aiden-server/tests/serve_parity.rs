@@ -27,6 +27,7 @@ mod serve_parity {
     pub mod mcp_secret_masking;
     pub mod scheduled_checks;
     pub mod schedules_and_watchdog;
+    pub mod session_transfer;
     pub mod sessions_usage_and_cache;
     pub mod stores_and_lifecycle;
     pub mod support;

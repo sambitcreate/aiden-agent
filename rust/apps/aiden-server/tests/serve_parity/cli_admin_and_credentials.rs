@@ -72,9 +72,10 @@ async fn headless_command_output_survives_pipe_exceeding_kernel_buffer() {
     fs::create_dir_all(&agent_dir).unwrap();
     fs::set_permissions(&agent_dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::create_dir(&cwd).unwrap();
-    let mut mgr = SessionManager::create(&cwd, &agent_dir.join("sessions"));
+    let mut mgr = SessionManager::create(&cwd, &agent_dir.join("sessions")).unwrap();
     let preview = format!("needle {}", "x".repeat(1_500_000));
     mgr.append_message(json!({ "role": "user", "content": preview, "timestamp": 100 }));
+    mgr.persist().unwrap();
     // Spawn the REAL shipped `aiden-server` binary with stdout connected to an OS pipe!
     let output = run_real_aiden_binary(&agent_dir, &cwd, &["search", "needle"]);
     assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));

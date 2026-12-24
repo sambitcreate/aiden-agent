@@ -50,7 +50,26 @@ listing; no MCP OAuth in serve, as in TS), and the extensions (`ask_user_questio
 stream, todo, btw, advisor, `display_image`, the `AGENTS.md` refresher). Each run is owned by the paired device through
 `createRemoteChatGenerationOwner` (a hashed `remote:` document id, never the device id).
 
-Logs carry only the route category, status class, latency and error code.
+Logs carry only the route category, status class, latency and error code. `serve.log` keeps 10 MiB;
+what was in it before is in `serve.log.1`. Every key the server reads (stored providers, web search,
+images, voice and the environment) is masked in command output, provider errors and logs, also one
+without a known shape.
+
+## Commands on the agent folder
+
+These read and write `<agentDir>` in the formats of main's `packages/cli`:
+
+- `provider import <models.json>` adds to the configured providers, checks the result before it is
+  saved and prints only the ids. `remote devices` prints the public fields of each phone.
+- `worktree create|remove` uses the registry the desktop app uses (`managed-worktrees.json`) and
+  never removes changes that are not committed.
+- `mcp preset <id>` and `mcp add` save the server and print `{"saved":"<id>"}`. At startup an old
+  `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
+  else both files stay and `serve` says which servers to reconcile.
+- `search <words>` lists the sessions, imported ones too, whose title and first message have every
+  word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`.
+  `import <file>` reads such a file, a Pi journal, or a chat journal of the desktop app, at most
+  64 MiB, and writes a new Pi journal under `sessions/import-<id>/`. Neither changes its source.
 
 ## The Electron lease caveat
 

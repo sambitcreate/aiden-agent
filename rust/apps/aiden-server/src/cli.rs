@@ -15,11 +15,11 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use aiden_core::{Clock as _, EnvSnapshot, Platform, RandomIds, SystemClock};
 use aiden_json::Value;
@@ -63,7 +63,7 @@ use crate::serve_parity::providers_and_config::{
     CliAppControls, CliSpeech, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
     worktree_command,
 };
-use crate::serve_parity::sessions_usage_cache::{SessionManager, export_session, import_session, search_sessions};
+use crate::serve_parity::sessions_usage_cache::{export_session_file, import_session, search_sessions};
 use crate::serve_startup::{
     NoopBonjour, PairingDisplay, PairingTerminalOptions, ServeCommandContext, hooks_admin_command,
     render_pairing_terminal, schedule_admin_command, serve_command, workspace_admin_command,
@@ -1016,49 +1016,6 @@ fn run_git_command(cwd: &Path, rest: &[String], env: &EnvSnapshot) -> Result<ser
     }
 }
 
-const MAX_SESSION_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
-
-/// Takes a capped (<= 64 MiB), regular-file, mtime+size-verified UTF-8 snapshot of `source`
-/// (`snapshot` in `packages/cli/src/session-import.ts`).
-fn read_verified_session_snapshot(source: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(source).map_err(|e| format!("Cannot read {}: {e}", source.display()))?;
-    let before = file.metadata().map_err(|e| format!("Cannot stat {}: {e}", source.display()))?;
-    if !before.is_file() || before.len() > MAX_SESSION_SNAPSHOT_BYTES as u64 {
-        return Err("Import requires a regular file of at most 64 MiB.".to_owned());
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text).map_err(|e| format!("Cannot read {}: {e}", source.display()))?;
-    let after = file.metadata().map_err(|e| format!("Cannot stat {}: {e}", source.display()))?;
-    let before_mtime = before.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-    let after_mtime = after.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-    if before.len() != after.len() || before_mtime != after_mtime {
-        return Err("The source changed while being read. Retry when its writer is idle.".to_owned());
-    }
-    Ok(text)
-}
-
-fn export_session_via_private_snapshot(agent_dir: &Path, source: &Path, target: &Path) -> Result<(), String> {
-    let snapshot_text = read_verified_session_snapshot(source)?;
-    let staging = agent_dir.join("import-staging").join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    let snapshot_path = staging.join("snapshot.jsonl");
-    let res = (|| -> Result<(), String> {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&snapshot_path)
-            .map_err(|e| e.to_string())?;
-        out.write_all(snapshot_text.as_bytes()).map_err(|e| e.to_string())?;
-        drop(out);
-        let manager = SessionManager::open(&snapshot_path)?;
-        export_session(&manager, target)
-    })();
-    let _cleanup = std::fs::remove_dir_all(&staging);
-    res
-}
-
 async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSnapshot) -> Result<i32, String> {
     let cmd = argv.first().map_or("", String::as_str);
     let rest = if argv.len() > 1 { &argv[1..] } else { &[] };
@@ -1161,7 +1118,7 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
                 return Err("Provide an Aiden export or session journal.".to_owned());
             };
             let full = if Path::new(source).is_absolute() { PathBuf::from(source) } else { cwd.join(source) };
-            let val = import_session(agent_dir, cwd, &full)?;
+            let val = import_session(agent_dir, cwd, &full).await?;
             write_pretty_serde(&val)?;
             Ok(0)
         }
@@ -1185,8 +1142,8 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
                 }
                 None => PathBuf::from(format!("{}.aiden-chat.json", full.display())),
             };
-            export_session_via_private_snapshot(agent_dir, &full, &target)?;
-            write_pretty_serde(&serde_json::json!({ "output": target.to_string_lossy() }))?;
+            export_session_file(&full, &target)?;
+            write_pretty_serde(&serde_json::json!(target))?;
             Ok(0)
         }
         "speech" => {

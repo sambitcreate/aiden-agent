@@ -14,12 +14,12 @@ use super::support::{run_real_aiden_binary, temp_dir};
 /// A key of an invented provider: nothing about it looks like a credential.
 const PLAIN_KEY: &str = "plum-orchard-seventeen-lanterns";
 
-struct Cli {
-    dir: TempDir,
+pub(super) struct Cli {
+    pub(super) dir: TempDir,
 }
 
 impl Cli {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = temp_dir();
         for name in ["agent", "project"] {
             fs::create_dir(dir.path().join(name)).unwrap();
@@ -28,37 +28,37 @@ impl Cli {
         Self { dir }
     }
 
-    fn agent(&self) -> PathBuf {
+    pub(super) fn agent(&self) -> PathBuf {
         self.dir.path().join("agent")
     }
 
-    fn project(&self) -> PathBuf {
+    pub(super) fn project(&self) -> PathBuf {
         self.dir.path().join("project")
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(super) fn run(&self, args: &[&str]) -> Output {
         run_real_aiden_binary(&self.agent(), &self.project(), args)
     }
 
     /// Runs a command that must succeed and reads the JSON it prints.
-    fn json(&self, args: &[&str]) -> Value {
+    pub(super) fn json(&self, args: &[&str]) -> Value {
         let output = self.run(args);
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
     /// Runs a command that must fail and returns everything it printed.
-    fn refused(&self, args: &[&str]) -> String {
+    pub(super) fn refused(&self, args: &[&str]) -> String {
         let output = self.run(args);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&output.stdout));
         printed(&output)
     }
 
-    fn write(&self, relative: &str, value: &Value) {
+    pub(super) fn write(&self, relative: &str, value: &Value) {
         fs::write(self.dir.path().join(relative), serde_json::to_string_pretty(value).unwrap()).unwrap();
     }
 
-    fn read(&self, relative: &str) -> Value {
+    pub(super) fn read(&self, relative: &str) -> Value {
         serde_json::from_str(&fs::read_to_string(self.dir.path().join(relative)).unwrap()).unwrap()
     }
 }
