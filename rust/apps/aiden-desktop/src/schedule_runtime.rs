@@ -261,13 +261,11 @@ async fn ask<T>(ui: &UiSender, build: impl FnOnce(oneshot::Sender<T>) -> Schedul
     rx.await.ok()
 }
 
-// ── Desktop state ────────────────────────────────────────────────────────────────────────────
+mod pending_turns;
+use pending_turns::PendingTurn;
+pub(crate) use pending_turns::{poll, turn_settled};
 
-struct PendingTurn {
-    task_id: String,
-    stream_id: String,
-    finished: oneshot::Sender<TurnFinish>,
-}
+// ── Desktop state ────────────────────────────────────────────────────────────────────────────
 
 /// The scheduler's desktop half, owned by `App::scheduled`.
 #[derive(Default)]
@@ -1020,10 +1018,7 @@ fn start_turn(
     let stream_id = app.turns.live.get(chat_id).and_then(|live| live.stream_id.clone());
     match (started, stream_id) {
         (Ok(()), Some(stream_id)) => {
-            app.scheduled
-                .runtime
-                .pending
-                .insert(chat_id.to_owned(), PendingTurn { task_id: task.id.clone(), stream_id, finished });
+            app.scheduled.runtime.follow_turn(chat_id, task.id.clone(), stream_id, finished);
             app.sync();
             Ok(true)
         }
@@ -1041,46 +1036,6 @@ fn start_turn(
             if BUSY_REFUSALS.contains(&error.as_str()) { Ok(false) } else { Err(error) }
         }
     }
-}
-
-/// A turn ended (`chat:done` / `chat:error`): a scheduled one hands its answer to its run.
-pub(crate) fn turn_settled(app: &mut App, chat_id: &str, stream_id: &str, finish: TurnFinish) {
-    let matches = app.scheduled.runtime.pending.get(chat_id).is_some_and(|p| p.stream_id == stream_id);
-    if !matches {
-        return;
-    }
-    if let Some(pending) = app.scheduled.runtime.pending.remove(chat_id) {
-        lock(&TURN_POLICIES).remove(chat_id);
-        drop(pending.finished.send(finish));
-    }
-}
-
-/// Per frame: a scheduled turn that left the live map without a terminal event (its start was
-/// refused after admission) settles with the chat's turn error.
-pub(crate) fn poll(app: &mut App) -> bool {
-    let gone: Vec<String> = app
-        .scheduled
-        .runtime
-        .pending
-        .iter()
-        .filter(|(chat, pending)| {
-            app.turns.live.get(*chat).and_then(|live| live.stream_id.as_deref()) != Some(pending.stream_id.as_str())
-        })
-        .map(|(chat, _)| chat.clone())
-        .collect();
-    for chat_id in &gone {
-        if let Some(pending) = app.scheduled.runtime.pending.remove(chat_id) {
-            lock(&TURN_POLICIES).remove(chat_id);
-            let error = app
-                .turns
-                .turn_errors
-                .get(chat_id)
-                .cloned()
-                .unwrap_or_else(|| "The scheduled generation ended before it finished.".to_owned());
-            drop(pending.finished.send(TurnFinish { content: String::new(), error: Some(error), cancelled: false }));
-        }
-    }
-    !gone.is_empty()
 }
 
 /// TS `notify(task, body, chatId)`: the quiet hours and daily limit decide first.

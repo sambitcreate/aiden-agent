@@ -1,7 +1,8 @@
-//! Which chat a remote chat was forked from, and whether that holds its Send.
+//! A fork's lineage on a paired computer, as the open chat shows it (`RemoteChatLineage`).
 
+use aiden_feature_peers::remote_chat_view::RemoteChatLineageView;
 use aiden_json::Value;
-use aiden_peer::hosts::host_chat_adapter::{HostChatAdapter, HostChatCapability};
+use aiden_peer::hosts::host_chat_adapter::{HostChatAdapter as _, HostChatCapability};
 use aiden_peer::hosts::remote_host_adapter::map_host_fork_lineage;
 
 use super::{feed_row, lock, open_binding, row_title};
@@ -33,8 +34,18 @@ pub(super) fn current_lineage(app: &App, _key: &str, row: Option<&Value>) -> Opt
     lock(&app.peers.remote_ui.lineage).forked_from(listed.as_ref(), messages_window)
 }
 
-/// The row of the chat this one was forked from, while its host lists it.
-pub(super) fn lineage_source(app: &App, host_id: &str, forked_from: Option<&Value>) -> Option<(String, String)> {
-    let source_id = forked_from?.get("chatId").and_then(Value::as_str)?;
-    feed_row(app, host_id, source_id).map(|row| (source_id.to_owned(), row_title(&row)))
+/// The lineage line: the source chat's title comes from its own feed row, so the line changes when
+/// that row is renamed or gone (`sourceTitle` in `RemoteChatRoute`, `remote-chat-view.tsx:1717`).
+pub(super) fn lineage_view(app: &App, host_id: &str, forked_from: Option<&Value>) -> Option<RemoteChatLineageView> {
+    let source = forked_from?
+        .get("chatId")
+        .and_then(Value::as_str)
+        .and_then(|id| feed_row(app, host_id, id).map(|row| (id.to_owned(), row_title(&row))));
+    Some(RemoteChatLineageView {
+        label: match &source {
+            Some((_, title)) => aiden_transcript_core::chat_copy_view::forked_from_label(Some(title)),
+            None => "Forked from another chat".to_owned(),
+        },
+        source_chat_id: source.map(|(id, _)| id),
+    })
 }

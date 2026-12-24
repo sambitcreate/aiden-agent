@@ -385,6 +385,18 @@ fn held_completions_wait_for_release_after_their_first_chunk() {
 }
 
 #[test]
+fn silently_held_completions_say_nothing_before_the_release() {
+    let provider = FakeProvider::start().unwrap();
+    provider.hold_completions_silently();
+    let mut reader = send(&provider, "POST", "/v1/chat/completions", Some(&agent_completion("hello")));
+    read_head(&mut reader);
+    assert!(stays_quiet(&mut reader), "the first chunk waits for the release");
+    provider.release_completions();
+    assert!(read_frame(&mut reader).contains(E2E_ASSISTANT_RESPONSE));
+    assert!(read_frame(&mut reader).contains(r#""finish_reason":"stop""#));
+}
+
+#[test]
 fn a_tool_scenario_issues_its_calls_in_order_loading_held_back_tools_first() {
     let provider = FakeProvider::start().unwrap();
     let scenario = provider

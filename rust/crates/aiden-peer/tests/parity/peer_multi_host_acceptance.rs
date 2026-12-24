@@ -644,7 +644,10 @@ async fn a_mac_paired_by_setup_code_finds_follows_and_controls_another_macs_work
     assert!(studio.state.lock().unwrap().chats.contains_key(&bot_chat_1));
 
     // The link drops: the host feed retries locally from its cursor without dropping the supervisor.
-    let sequence_before = feed().unwrap().sequence;
+    // B's feed runs on other threads, so what the new chats changed must reach this Mac first.
+    studio.feed.refresh().await.unwrap();
+    let sequence_before = studio.feed.sequence();
+    until(|| feed().is_some_and(|f| f.sequence == sequence_before), None, "the feed's last events").await;
     let received_before = host.received.lock().unwrap().len();
     host.drop_connections();
     let feed_resume = || {

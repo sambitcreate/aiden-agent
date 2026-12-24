@@ -59,6 +59,7 @@ pub const PEER_HOST_STATE_CHANNEL: &str = "remote:peer-host-state";
 pub type ConnectionStateLookup = Arc<dyn Fn(&str) -> Option<PeerConnectionState> + Send + Sync>;
 
 pub use crate::manager_support::PeerManagerRegistry;
+use crate::manager_support::StreamWaiter;
 
 /// Broadcast callback `(channel, payload)` (`PeerHostManagerOptions::broadcast`).
 pub type PeerBroadcastFn = Arc<dyn Fn(&str, Value) + Send + Sync>;
@@ -113,16 +114,14 @@ impl Supervisor {
     }
 }
 
-struct StreamWaiter {
-    timer: Option<u64>,
-    tx: Option<oneshot::Sender<()>>,
-}
-
 struct ManagerState {
     supervisors: HashMap<String, Supervisor>,
     known: HashMap<String, PeerHostView>,
     generations: HashMap<String, u64>,
     waiters: HashMap<String, StreamWaiter>,
+    /// How many times each run stream was woken. A wake between looking a host up and waiting on it
+    /// has no waiter to reach, so the wait compares this instead of sleeping through it.
+    wakes: HashMap<String, u64>,
     dropped: HashSet<String>,
     announced: HashMap<String, String>,
     wake_timer: Option<u64>,
@@ -138,6 +137,7 @@ impl ManagerState {
             known: HashMap::new(),
             generations: HashMap::new(),
             waiters: HashMap::new(),
+            wakes: HashMap::new(),
             dropped: HashSet::new(),
             announced: HashMap::new(),
             wake_timer: None,
@@ -701,7 +701,7 @@ impl PeerHostManager {
         if let Some(id) = self.inner.detach_id.lock().unwrap_or_else(PoisonError::into_inner).take() {
             self.inner.registry.off_changed(id);
         }
-        let waiters_to_wake: Vec<oneshot::Sender<()>>;
+        let waiting: Vec<StreamWaiter>;
         {
             let mut st = self.inner.lock_state();
             if let Some(t) = st.wake_timer.take() {
@@ -711,23 +711,14 @@ impl PeerHostManager {
                 self.inner.clear_sup_timers(sup);
                 sup.token.cancel();
             }
-            waiters_to_wake = st
-                .waiters
-                .drain()
-                .filter_map(|(_, mut w)| {
-                    if let Some(t) = w.timer.take() {
-                        self.inner.timers.clear(t);
-                    }
-                    w.tx.take()
-                })
-                .collect();
+            waiting = st.waiters.drain().map(|(_, waiter)| waiter).collect();
         }
         self.inner.liveness.close();
         self.inner.route_policy.clear_all();
         self.inner.runs.close();
         self.inner.bot_sessions.close();
-        for tx in waiters_to_wake {
-            let _ignored = tx.send(());
+        for waiter in waiting {
+            waiter.finish(self.inner.timers.as_ref());
         }
         self.inner.ready_notify.notify_waiters();
         self.inner.sync_notify.notify_waiters();
@@ -958,13 +949,8 @@ impl ManagerInner {
         if let Some(t) = sup.final_discovery_timer.take() {
             self.timers.clear(t);
         }
-        if let Some(mut w) = sup.feed_waiter.take() {
-            if let Some(t) = w.timer.take() {
-                self.timers.clear(t);
-            }
-            if let Some(tx) = w.tx.take() {
-                let _ignored = tx.send(());
-            }
+        if let Some(waiter) = sup.feed_waiter.take() {
+            waiter.finish(self.timers.as_ref());
         }
     }
 
@@ -1409,13 +1395,8 @@ impl ManagerInner {
 
     fn wake_feed_waiter(&self, host_id: &str) {
         let waiter = self.lock_state().supervisors.get_mut(host_id).and_then(|s| s.feed_waiter.take());
-        if let Some(mut w) = waiter {
-            if let Some(t) = w.timer.take() {
-                self.timers.clear(t);
-            }
-            if let Some(tx) = w.tx.take() {
-                let _ignored = tx.send(());
-            }
+        if let Some(waiter) = waiter {
+            waiter.finish(self.timers.as_ref());
         }
     }
 
@@ -1429,13 +1410,8 @@ impl ManagerInner {
             if sup.generation != generation || sup.token.is_cancelled() {
                 return;
             }
-            if let Some(mut old) = sup.feed_waiter.take() {
-                if let Some(t) = old.timer.take() {
-                    self.timers.clear(t);
-                }
-                if let Some(old_tx) = old.tx.take() {
-                    let _ignored = old_tx.send(());
-                }
+            if let Some(old) = sup.feed_waiter.take() {
+                old.finish(self.timers.as_ref());
             }
             let weak = Arc::downgrade(self);
             let hid = host_id.to_owned();
@@ -1447,7 +1423,7 @@ impl ManagerInner {
                 }),
                 ms,
             );
-            sup.feed_waiter = Some(StreamWaiter { timer: Some(timer), tx: Some(tx) });
+            sup.feed_waiter = Some(StreamWaiter { timer: Some(timer), tx });
             sup.token.clone()
         };
         tokio::select! {
@@ -1751,17 +1727,23 @@ impl ManagerInner {
         }
     }
 
-    async fn wait_stream(self: &Arc<Self>, stream_key: &str, ms: Option<u64>) {
+    fn wakes_of(&self, stream_key: &str) -> u64 {
+        self.lock_state().wakes.get(stream_key).copied().unwrap_or_default()
+    }
+
+    /// Until the stream is woken or `ms` pass. `seen` is the wake count ([`Self::wakes_of`]) read
+    /// before deciding to wait; a wake since then ends the wait at once.
+    async fn wait_stream(self: &Arc<Self>, stream_key: &str, ms: Option<u64>, seen: Option<u64>) {
         let (tx, rx) = oneshot::channel();
         {
             let mut st = self.lock_state();
-            if let Some(mut old) = st.waiters.remove(stream_key) {
-                if let Some(t) = old.timer.take() {
-                    self.timers.clear(t);
-                }
-                if let Some(old_tx) = old.tx.take() {
-                    let _ignored = old_tx.send(());
-                }
+            if self.closed.load(Ordering::SeqCst)
+                || seen.is_some_and(|seen| seen != st.wakes.get(stream_key).copied().unwrap_or_default())
+            {
+                return;
+            }
+            if let Some(old) = st.waiters.remove(stream_key) {
+                old.finish(self.timers.as_ref());
             }
             let timer = ms.map(|delay| {
                 let weak = Arc::downgrade(self);
@@ -1775,23 +1757,19 @@ impl ManagerInner {
                     delay,
                 )
             });
-            st.waiters.insert(stream_key.to_owned(), StreamWaiter { timer, tx: Some(tx) });
+            st.waiters.insert(stream_key.to_owned(), StreamWaiter { timer, tx });
         }
         let _ignored = rx.await;
     }
 
     fn wake_stream_key(&self, key: &str) {
-        let tx_opt = {
+        let waiter = {
             let mut st = self.lock_state();
-            st.waiters.remove(key).and_then(|mut w| {
-                if let Some(t) = w.timer.take() {
-                    self.timers.clear(t);
-                }
-                w.tx.take()
-            })
+            *st.wakes.entry(key.to_owned()).or_default() += 1;
+            st.waiters.remove(key)
         };
-        if let Some(tx) = tx_opt {
-            let _ignored = tx.send(());
+        if let Some(waiter) = waiter {
+            waiter.finish(self.timers.as_ref());
         }
     }
 
@@ -1861,7 +1839,12 @@ impl ManagerInner {
         let mut parked = false;
         let mut probe = chat_target;
 
-        while alive() {
+        loop {
+            // Read before every check below, so nothing that wakes the stream after one is missed.
+            let seen = self.wakes_of(&stream_key);
+            if !alive() {
+                return;
+            }
             let connected_info = {
                 let st = self.lock_state();
                 st.supervisors
@@ -1871,7 +1854,7 @@ impl ManagerInner {
             };
             let Some((generation, sup_token, sup_view)) = connected_info else {
                 self.set_stream_state(&stream, PeerRunStreamState::Waiting);
-                self.wait_stream(&stream_key, None).await;
+                self.wait_stream(&stream_key, None, Some(seen)).await;
                 if parked {
                     parked = false;
                     probe = true;
@@ -1887,7 +1870,7 @@ impl ManagerInner {
                 let next_announced = self.lock_state().announced.get(&stream_key).cloned();
                 if next_announced.is_none() || next_announced == cur_run_id {
                     self.set_stream_state(&stream, PeerRunStreamState::Idle);
-                    self.wait_stream(&stream_key, None).await;
+                    self.wait_stream(&stream_key, None, Some(seen)).await;
                 }
                 parked = false;
                 probe = true;
@@ -2031,13 +2014,13 @@ impl ManagerInner {
                     }
                     failures += 1;
                     let delay = peer_backoff_delay(failures, || self.random());
-                    self.wait_stream(&stream_key, Some(delay)).await;
+                    self.wait_stream(&stream_key, Some(delay), None).await;
                 }
                 Ok(_) => {
                     probe = false;
                     failures += 1;
                     let delay = peer_backoff_delay(failures, || self.random());
-                    self.wait_stream(&stream_key, Some(delay)).await;
+                    self.wait_stream(&stream_key, Some(delay), None).await;
                 }
                 Err(cause) => {
                     if !alive() {
@@ -2049,7 +2032,7 @@ impl ManagerInner {
                     if was_recycled {
                         failures = 0;
                         let delay = peer_recycle_reconnect_delay(|| self.random());
-                        self.wait_stream(&stream_key, Some(delay)).await;
+                        self.wait_stream(&stream_key, Some(delay), None).await;
                         continue;
                     }
                     if blocked_reason(&cause, Some(&sup_view)).is_some() {
@@ -2074,7 +2057,7 @@ impl ManagerInner {
                     }
                     failures += 1;
                     let delay = peer_backoff_delay(failures, || self.random());
-                    self.wait_stream(&stream_key, Some(delay)).await;
+                    self.wait_stream(&stream_key, Some(delay), None).await;
                 }
             }
         }

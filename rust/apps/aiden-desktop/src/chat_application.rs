@@ -25,6 +25,54 @@ use aiden_json::{Object, Value};
 
 use crate::app::InterruptedWaits;
 
+impl crate::app::App {
+    /// The chat application service over this window's stores (`createChatApplicationService`).
+    pub fn chat_application(&self) -> aiden_chats::application::ChatApplicationService<DesktopChatApplicationDeps> {
+        self.chat_application_holding(None)
+    }
+
+    /// [`Self::chat_application`] for the deletion of a chat the caller already closed.
+    pub(crate) fn chat_application_holding(
+        &self,
+        held_deletion: Option<crate::turns::post_turn::HeldChatDeletion>,
+    ) -> aiden_chats::application::ChatApplicationService<DesktopChatApplicationDeps> {
+        let deps = Arc::new(DesktopChatApplicationDeps {
+            store: Arc::clone(&self.services.chats),
+            home: self.paths.home.clone(),
+            stores: Arc::clone(&self.services.stores),
+            generation: DesktopGenerationControl {
+                service: self.services.background.as_ref().map(|background| background.service.clone()),
+                admission: self.services.admission.clone(),
+                deleting: Arc::clone(&self.services.deleting_chats),
+                held_deletion: std::sync::Mutex::new(held_deletion),
+                moves: self.workspace_changes.chat_moves.clone(),
+                post_turn_settlement: Arc::clone(&self.services.post_turn_settlement),
+            },
+            display_images: Arc::clone(&self.services.display_image_artifacts),
+            effects: Arc::clone(&self.services.effects),
+            sessions: Arc::clone(&self.services.sessions),
+            memory: Arc::clone(&self.services.memory),
+            tool_outputs: Arc::clone(&self.services.tool_outputs),
+            interrupted_waits: Arc::clone(&self.services.interrupted_waits),
+            read_markers: Arc::clone(&self.read_marks.store),
+            triage: Arc::clone(&self.inbox.triage_store),
+            workspace_operations: Arc::clone(&self.workspace_changes.operations),
+            workspaces: Arc::clone(&self.workspace_changes.service),
+            generative_ui: Arc::clone(self.services.extensions.generative_ui_artifacts()),
+            subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal::new(Arc::clone(
+                &self.services.subagents_core,
+            )),
+            workspace_gate: DesktopWorkspaceMutationGate(Arc::clone(&self.workspace_changes.mutations)),
+            hooks: self.hooks.clone(),
+            acp_scratch: Arc::clone(&self.services.provider_services.acp_scratch),
+            hook_runtime: self.services.background.as_ref().map(|background| background.runtime.handle().clone()),
+            ambient_profiles: Arc::clone(&self.ambient_profiles),
+            design: Arc::clone(&self.services.design),
+        });
+        deps.service()
+    }
+}
+
 /// `llmClient`: the desktop's live generation service and the deletion gate it admits through.
 pub struct DesktopGenerationControl {
     /// The live generation service (`None` before the background half starts).
@@ -33,6 +81,8 @@ pub struct DesktopGenerationControl {
     pub admission: ChatTurnAdmission,
     /// `chatDeletionGate`.
     pub deleting: Arc<aiden_chats::deletion::ChatDeletionGate>,
+    /// The chat this service is about to delete, already closed by the caller.
+    pub(crate) held_deletion: std::sync::Mutex<Option<crate::turns::post_turn::HeldChatDeletion>>,
     /// `chatWorkspaceMutationGate`: a chat changing workspaces starts no reply.
     pub moves: aiden_chats::application::chat_workspace_gate::ChatWorkspaceMutationGate,
     /// `postTurnSettlementQueue`: drained before chat moves, attaches, and deletes (`#1165`).
@@ -76,7 +126,11 @@ impl ChatGenerationControl for DesktopGenerationControl {
     }
 
     fn begin_chat_deletion(&self, chat_id: &str) -> Release {
-        let release = self.deleting.begin_owned(chat_id).ok();
+        let held = self.held_deletion.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let release = match held {
+            Some(held) => held.into_release(),
+            None => self.deleting.begin_owned(chat_id).ok(),
+        };
         Box::new(move || {
             if let Some(release) = release {
                 release.release();
@@ -93,37 +147,6 @@ impl ChatGenerationControl for DesktopGenerationControl {
 
     fn drain_post_turn_settlement(&self, chat_id: &str) {
         crate::turns::post_turn::drain_blocking(&self.post_turn_settlement, chat_id);
-    }
-}
-
-/// A staged artifact store the desktop does not run (generative UI is v0.3+): it is always
-/// inspectable and holds nothing.
-pub struct EmptyStagedArtifacts;
-
-impl StagedArtifactStore for EmptyStagedArtifacts {
-    fn availability(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn has_pending(&self, _chat_id: &str) -> AppResult<bool> {
-        Ok(false)
-    }
-
-    fn delete_chat(&self, _chat_id: &str) -> AppResult<()> {
-        Ok(())
-    }
-}
-
-/// Private subagent history is v0.4: the delete's roll-forward boundary has no entries yet.
-pub struct NoSubagentRuns;
-
-impl ChatDeletionJournal for NoSubagentRuns {
-    fn complete_chat_deletion(&self, _chat_id: &str) -> AppResult<()> {
-        Ok(())
-    }
-
-    fn pending_chat_deletions(&self) -> AppResult<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 
@@ -184,8 +207,8 @@ pub struct DesktopChatApplicationDeps {
     pub workspace_operations: Arc<WorkspaceOperationRegistry>,
     /// `workspaceApplicationService`: hidden folders for chats moving to No workspace.
     pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
-    /// The staged generative-UI store (v0.3+): inspectable and empty.
-    pub empty_artifacts: EmptyStagedArtifacts,
+    /// `generativeUiArtifactStore`.
+    pub generative_ui: Arc<aiden_chats::generative_ui_store::GenerativeUiArtifactStore>,
     /// Private subagent history (v0.4): durable chat-deletion roll-forward journal.
     pub subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal,
     /// `workspaceMutationGate` (Attach is the desktop's own workspace flow).
@@ -250,7 +273,7 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
     }
 
     fn generative_ui_artifacts(&self) -> &dyn StagedArtifactStore {
-        &self.empty_artifacts
+        self.generative_ui.as_ref()
     }
 
     fn workspace_mutation_gate(&self) -> &dyn WorkspaceMutationAdmit {

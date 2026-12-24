@@ -1,8 +1,8 @@
 //! port-of: main/services/empty-chat-migration.test.ts
 
 //! Launch-time artifact recovery and legacy empty-chat migration
-//! (`main/index.ts` startup order): recover display images staged by an interrupted turn, then run
-//! the one-time empty-chat cleanup, before any renderer, schedule or remote client can write.
+//! (`main/index.ts` startup order): recover the display images and HTML visuals staged by an
+//! interrupted turn, then run the one-time empty-chat cleanup, before any renderer, schedule or remote client can write.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,6 +14,9 @@ use aiden_chats::display_image_store::{
 use aiden_chats::empty_chat_migration::{
     EmptyChatMigrationDeps, EmptyChatMigrationError, is_empty_chat_migration_state, is_legacy_empty_workspace_chat,
     migrate_empty_workspace_chats,
+};
+use aiden_chats::generative_ui_store::{
+    GenerativeUiArtifactStore, GenerativeUiStoreError, RecoveredHtmlMessage, RecoveryChat, StoreAvailability,
 };
 use aiden_chats::staged_recovery::{
     RecoveredArtifact, StagedArtifactRecoveryStore, StagedArtifactStartupRecovery, recover_staged_artifacts_at_startup,
@@ -63,6 +66,65 @@ impl StagedArtifactRecoveryStore for DisplayStoreAdapter {
     }
 }
 
+struct HtmlStoreAdapter {
+    store: Arc<GenerativeUiArtifactStore>,
+}
+
+impl StagedArtifactRecoveryStore for HtmlStoreAdapter {
+    fn pending_chat_ids(&self) -> Result<Vec<String>, String> {
+        self.store.pending_chat_ids().map_err(|error| error.to_string())
+    }
+
+    fn recover(
+        &self,
+        chats: &[Value],
+        append: &mut dyn FnMut(RecoveredArtifact) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let recovery_chats: Vec<RecoveryChat> = chats
+            .iter()
+            .filter_map(|chat| {
+                let chat = chat.as_object()?;
+                Some(RecoveryChat::of(chat.get("id").and_then(Value::as_str)?, chat))
+            })
+            .collect();
+        let adapter = |message: RecoveredHtmlMessage| -> Result<(), String> {
+            let artifacts = message.html_artifacts.iter().map(|artifact| artifact.to_value()).collect();
+            let mut payloads = Object::new();
+            payloads.insert("htmlArtifacts".to_owned(), Value::Array(artifacts));
+            append(RecoveredArtifact {
+                chat_id: message.chat_id,
+                created_at: message.created_at,
+                model: message.model,
+                payloads,
+            })
+        };
+        self.store.recover(&recovery_chats, adapter).map_err(|error: GenerativeUiStoreError| error.to_string())
+    }
+}
+
+/// `recoverStagedArtifactsAtStartup` for one store: what an interrupted turn staged becomes a
+/// reply marked interrupted, so the chat is not left blocked.
+fn recover_staged(app: &App, store: &dyn StagedArtifactRecoveryStore, payload_key: &str, what: &str) {
+    let chats = app.services.chats.clone();
+    let load_chat =
+        move |chat_id: &str| chats.get(chat_id).map(|chat| chat.map(Value::Object)).map_err(|error| error.to_string());
+    let chats = app.services.chats.clone();
+    let mut append_message = move |chat_id: &str, message: Value| {
+        chats.append_message(chat_id, &message, AppendMeta::default()).map(|_| ()).map_err(|error| error.to_string())
+    };
+    let mut on_error = |error: String| {
+        eprintln!("aiden: could not recover staged {what} artifacts; affected chats remain blocked: {error}");
+    };
+    recover_staged_artifacts_at_startup(&mut StagedArtifactStartupRecovery {
+        available: true,
+        store,
+        payload_key,
+        load_chat: &load_chat,
+        append_message: &mut append_message,
+        on_error: &mut on_error,
+    });
+}
+
 fn migration_datastore(app: &App) -> DataStore<Value> {
     let root = app.paths.user_data.clone();
     DataStore::new(
@@ -105,29 +167,17 @@ pub fn recover_and_migrate_at_launch(app: &mut App) {
         }
     };
     if display_available {
-        let adapter = DisplayStoreAdapter { store: display_store.clone() };
-        let chats = app.services.chats.clone();
-        let load_chat = move |chat_id: &str| {
-            chats.get(chat_id).map(|chat| chat.map(Value::Object)).map_err(|error| error.to_string())
-        };
-        let chats = app.services.chats.clone();
-        let mut append_message = move |chat_id: &str, message: Value| {
-            chats
-                .append_message(chat_id, &message, AppendMeta::default())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        };
-        let mut on_error = |error: String| {
-            eprintln!("aiden: could not recover staged image artifacts; affected chats remain blocked: {error}");
-        };
-        recover_staged_artifacts_at_startup(&mut StagedArtifactStartupRecovery {
-            available: true,
-            store: &adapter,
-            payload_key: "attachments",
-            load_chat: &load_chat,
-            append_message: &mut append_message,
-            on_error: &mut on_error,
-        });
+        recover_staged(app, &DisplayStoreAdapter { store: display_store.clone() }, "attachments", "image");
+    }
+    let html_store = Arc::clone(app.services.extensions.generative_ui_artifacts());
+    match html_store.availability() {
+        Ok(StoreAvailability::Available) => {
+            recover_staged(app, &HtmlStoreAdapter { store: html_store }, "htmlArtifacts", "HTML");
+        }
+        Ok(StoreAvailability::Unavailable { reason }) => {
+            eprintln!("aiden: generative UI artifact staging is unavailable: {reason}");
+        }
+        Err(error) => eprintln!("aiden: generative UI artifact staging could not be checked: {error}"),
     }
     migrate_empty_chats(app, &display_store, display_available);
     // `toolOutputStore.pruneExpired()` at launch (expired rows are also dropped on every `put`).

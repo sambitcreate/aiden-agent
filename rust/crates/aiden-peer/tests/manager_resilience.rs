@@ -301,23 +301,51 @@ fn snapshot(sequence: u64) -> String {
     format!("id: epoch_1:{sequence}\nevent: snapshot\ndata: {}", aiden_json::to_string(&data))
 }
 
+/// The feed's news that `run_id` started in `chat_id`.
+fn run_started(sequence: u64, run_id: &str, chat_id: &str) -> String {
+    let data = json!({
+        "protocolVersion": 1,
+        "streamId": "host",
+        "sequence": sequence,
+        "timestamp": "1970-01-01T00:00:02.000Z",
+        "type": "run.state",
+        "terminal": false,
+        "payload": { "chatId": chat_id, "runId": run_id, "state": "running", "unread": false },
+    });
+    format!("id: epoch_1:{sequence}\nevent: run.state\ndata: {}", aiden_json::to_string(&data))
+}
+
+/// What to do once, when the stream next falls idle.
+type OnIdle = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 /// A manager over a fake registry and clock, with what it told the windows.
 struct Harness {
     timers: Arc<FakeTimers>,
     manager: PeerHostManager,
     messages: Arc<Mutex<Vec<(String, Value)>>>,
     failures: Arc<Mutex<Vec<PeerHostFailureDiagnostic>>>,
+    /// Runs once, inside the manager's own call, when a run stream says it is idle.
+    on_idle: OnIdle,
 }
 
 impl Harness {
     async fn start(registry: Arc<dyn PeerManagerRegistry>, timers: Arc<FakeTimers>, random: f64) -> Self {
         let messages: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let failures: Arc<Mutex<Vec<PeerHostFailureDiagnostic>>> = Arc::default();
+        let on_idle = OnIdle::default();
         let (sent, failed, clock) = (Arc::clone(&messages), Arc::clone(&failures), Arc::clone(&timers));
+        let idle = Arc::clone(&on_idle);
         let manager = PeerHostManager::with_failure_log(
             PeerHostManagerOptions {
                 registry,
-                broadcast: Arc::new(move |channel, payload| lock(&sent).push((channel.to_owned(), payload))),
+                broadcast: Arc::new(move |channel, payload| {
+                    let is_idle = channel == PEER_RUN_FRAME_CHANNEL
+                        && payload.get("state").and_then(Value::as_str) == Some("idle");
+                    lock(&sent).push((channel.to_owned(), payload));
+                    if is_idle && let Some(run) = { lock(&idle).take() } {
+                        run();
+                    }
+                }),
                 now: Some(Arc::new(move || clock.now_ms())),
                 random: Some(Arc::new(move || random)),
                 timers: Some(timers.clone()),
@@ -326,7 +354,7 @@ impl Harness {
         );
         manager.when_ready().await;
         settle().await;
-        Self { timers, manager, messages, failures }
+        Self { timers, manager, messages, failures, on_idle }
     }
 
     fn status(&self) -> PeerHostStatus {
@@ -800,6 +828,29 @@ async fn real_registry_route_checks_back_off_reset_on_wake_and_cool_down_after_a
     assert_eq!(probes(), bounced.0 + 1);
     h.manager.close();
     registry.close();
+}
+
+/// `peer-host-manager.ts` `runStream`: a chat with no run waits for the feed to announce one. An
+/// announcement that lands after the stream looked and before it sleeps still starts the run's
+/// stream. In main both steps are one turn of the event loop; here they are two threads.
+#[tokio::test]
+async fn a_run_announced_while_its_chat_stream_goes_to_sleep_is_followed() {
+    const CURRENT: &str = "/chats/chat-1/runs/current/events";
+    let registry = ControlledRegistry::new(host_view("host_nap", PeerRouteKind::Lan, true));
+    let h = Harness::start(registry.clone(), FakeTimers::new(), 0.5).await;
+    let feed = registry.last(FEED);
+    feed.frame(&snapshot(1));
+    settle().await;
+    h.manager.run_subscribe("host_nap", &json!({ "chatId": "chat-1" }), Some(0), "win-1").await.expect("followed");
+    settle().await;
+    assert_eq!(registry.count(CURRENT), 1);
+
+    *lock(&h.on_idle) = Some(Box::new(move || feed.frame(&run_started(2, "run-9", "chat-1"))));
+    let no_run = transport_error(PeerTransportErrorCode::RequestFailed, Some(404));
+    registry.last(CURRENT).finish(Err(no_run)).await;
+    assert!(lock(&h.on_idle).is_none(), "the stream said it is idle and the run was announced");
+    assert_eq!(registry.count(CURRENT), 2, "the announced run is asked for at once");
+    h.manager.close();
 }
 
 /// `peer-bot-sessions.ts` `run`: a stream that waits for its host says why once the host is
