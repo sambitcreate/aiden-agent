@@ -112,7 +112,7 @@ impl AppProposalsUi {
     }
 
     pub(super) fn type_secret(&mut self, id: &str, field: &str, value: &str) {
-        let edit = TextEdit { text: value.to_owned(), ..TextEdit::default().secure() };
+        let edit = TextEdit::new(value).secure();
         self.secrets.insert((id.to_owned(), field.to_owned()), edit);
     }
 

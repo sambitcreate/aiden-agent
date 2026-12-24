@@ -144,8 +144,6 @@ async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
             Reply::Say("Changed."),
             Reply::Say("Digest."),
         ]);
-        let changed = host.say("Change my digest.");
-        host.wait_asked(1).await;
         // Due a second ago, so it runs as soon as the scheduler starts.
         let due_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 1_000;
         let mut task = serde_json::to_value(host.task()).unwrap();
@@ -153,6 +151,8 @@ async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
         atomic_json(&host.dir.join("schedules.json"), &json!({ "version": 1, "tasks": [task] })).unwrap();
         let scheduler = CliScheduler::open(host.dir.clone());
         host.bots.attach_scheduler(&scheduler);
+        let changed = host.say("Change my digest.");
+        host.wait_asked(1).await;
         scheduler.start().await.unwrap();
         host.wait_queued(1).await;
         due.notify_one();

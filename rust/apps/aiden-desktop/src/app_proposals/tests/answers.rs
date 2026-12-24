@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aiden_app_proposals::ProposalView;
 use aiden_core::Platform;
+use aiden_mcp::secrets::{mcp_field_secret_id, parse_mcp_field_secret_record};
 use aiden_remote_host::workspace_service::FolderCreationOptions;
 use aiden_shell_core::route::Route;
 use aiden_testkit::git::Repo;
@@ -39,10 +40,15 @@ fn a_new_server_never_replaces_one_saved_since_and_what_was_typed_waits_for_anot
     };
     let (mine, theirs) = (docs("Docs"), docs("Other docs"));
     let field = mine.secret_fields[0].key.clone();
+    // The settings name the key; its value is only in the key store.
     let token = |s: &App| {
         let servers = s.services.mcp.configured_servers();
-        let server = servers.iter().find(|server| server.id == "mcp-docs");
-        server.map(|server| (server.name.clone(), server.env.get("DOCS_TOKEN").cloned()))
+        let server = servers.iter().find(|server| server.id == "mcp-docs")?;
+        let marker = server.env.get("DOCS_TOKEN").expect("the key's name");
+        let kept = s.services.provider_services.key_store.get_key_strict(&mcp_field_secret_id(&server.id)).unwrap()?;
+        let kept = parse_mcp_field_secret_record(Some(&kept)).unwrap()?;
+        let entry = kept.bindings.into_values().find_map(|mut entries| entries.remove(marker))?;
+        Some((server.name.clone(), entry.value))
     };
 
     s.app_controls.proposals.type_secret(&theirs.id, &field, "synthetic-one");
@@ -52,7 +58,7 @@ fn a_new_server_never_replaces_one_saved_since_and_what_was_typed_waits_for_anot
     assert_eq!(outcome(&saved), "Saved \"Other docs\". Approve its command in Settings before it can start.");
     assert_eq!(s.app_controls.proposals.typed_secret(&theirs.id, &field), None, "an applied card keeps no secret");
     let before = token(&s);
-    assert_eq!(before, Some(("Other docs".to_owned(), Some("synthetic-one".to_owned()))));
+    assert_eq!(before, Some(("Other docs".to_owned(), "synthetic-one".to_owned())));
 
     s.app_controls.proposals.type_secret(&mine.id, &field, "synthetic-two");
     let (refused, error) = approve(&mut s, &mine);
@@ -65,7 +71,7 @@ fn a_new_server_never_replaces_one_saved_since_and_what_was_typed_waits_for_anot
     let removal = chat_with(&mut s, "aiden_manage_mcp", json!({ "action": "propose_remove", "serverId": "mcp-docs" }));
     assert_eq!(approve(&mut s, &removal.1).0.status, ProposalStatus::Approved);
     assert_eq!(approve(&mut s, &mine).0.status, ProposalStatus::Approved);
-    assert_eq!(token(&s), Some(("Docs".to_owned(), Some("synthetic-two".to_owned()))));
+    assert_eq!(token(&s), Some(("Docs".to_owned(), "synthetic-two".to_owned())));
 }
 
 #[test]

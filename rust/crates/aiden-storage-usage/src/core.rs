@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
 use futures_util::StreamExt as _;
@@ -158,9 +158,9 @@ struct Listing {
     partial: bool,
 }
 
-/// Lists `directory` and measures its files, until `until` or past `most` entries. `None` when it
+/// Lists `directory` and measures its files, for at most `left` and `most` entries. `None` when it
 /// cannot be opened. Symlinks are never followed.
-fn list(directory: &Path, until: Instant, most: usize) -> Option<Listing> {
+fn list(directory: &Path, left: &(SystemClock, Duration), most: usize) -> Option<Listing> {
     let mut listing = Listing::default();
     for entry in std::fs::read_dir(directory).ok()? {
         let Ok(entry) = entry else {
@@ -168,7 +168,7 @@ fn list(directory: &Path, until: Instant, most: usize) -> Option<Listing> {
             break;
         };
         listing.seen += 1;
-        if listing.seen > most || Instant::now() >= until {
+        if listing.seen > most || left.0.monotonic() >= left.1 {
             listing.partial = true;
             break;
         }
@@ -227,13 +227,16 @@ pub async fn measure_path_bytes(
             measured.truncated = true;
             break;
         }
-        let until = Instant::now() + Duration::from_millis(budget.remaining_ms());
+        let left = Arc::new((SystemClock::new(), Duration::from_millis(budget.remaining_ms())));
         let most = budget.limits.max_entries.saturating_sub(budget.entries);
         let batch = waiting.split_off(waiting.len().saturating_sub(DIRECTORY_CONCURRENCY));
         let mut listings = futures_util::stream::iter(batch)
-            .map(|(directory, depth)| async move {
-                let listing = tokio::task::spawn_blocking(move || list(&directory, until, most)).await;
-                (depth, listing.ok().flatten())
+            .map(|(directory, depth)| {
+                let left = Arc::clone(&left);
+                async move {
+                    let listing = tokio::task::spawn_blocking(move || list(&directory, &left, most)).await;
+                    (depth, listing.ok().flatten())
+                }
             })
             .buffered(DIRECTORY_CONCURRENCY);
         while let Some((depth, listing)) = listings.next().await {
