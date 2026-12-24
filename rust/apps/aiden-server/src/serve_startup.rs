@@ -246,6 +246,7 @@ use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
 use crate::stopping::{self, Surfaces};
 
+mod bot_delivery;
 mod bot_turn_run;
 mod bot_turns;
 mod routine_host;
@@ -4313,6 +4314,8 @@ pub struct CliBots {
     active_durable_turns: ActiveBotTurns,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     sessions: BotSessions,
+    /// What the Bots tell the person.
+    deliveries: Arc<bot_delivery::CliBotDeliveries>,
     /// Runs the Bots' routines once a scheduler is attached.
     routine_host: Mutex<Option<Arc<CliRoutineHost>>>,
     /// Ends the server's own Bot work.
@@ -4724,6 +4727,7 @@ impl CliBots {
         let active_durable_turns = ActiveBotTurns::default();
         let sessions = BotSessions::new(agent_dir, Arc::clone(&pauses), active_durable_turns.clone());
 
+        let deliveries = Arc::new(bot_delivery::CliBotDeliveries::new(agent_dir, &bot_store, Arc::clone(&clock) as _));
         let this = Self {
             agent_dir: agent_dir.to_path_buf(),
             env: env.clone(),
@@ -4745,6 +4749,7 @@ impl CliBots {
             pending_approvals: Arc::default(),
             sessions,
             routine_host: Mutex::default(),
+            deliveries,
             stopping: CancellationToken::new(),
             device_sse_cancels: Arc::default(),
             initialized: OnceCell::new(),
@@ -5375,6 +5380,7 @@ impl CliBots {
         let _ignored = self.capability_store.delete_bot_authority(bot_id);
         let _ignored = self.managed_workspace.delete_home(bot_id);
         let _ignored = self.pauses.forget_bot(bot_id);
+        let _ignored = self.deliveries.forget_bot(bot_id);
         let _ignored = self.avatars.delete_bot(bot_id);
         let _ignored = self.bump_anchor();
         self.sessions.forget(bot_id);
@@ -8405,6 +8411,8 @@ impl CliRemote {
             HostPush::new(service, listed, name, &instance_id, tokio::runtime::Handle::current())
         };
         let push_detach = push.follow_runs(&remote_run_journal);
+        bots.deliveries.set_push(Some(push.clone()));
+        let alerting = Arc::downgrade(&bots);
         let progress = Arc::new(
             ChatProgressService::new(
                 ChatProgressPorts {
@@ -8986,6 +8994,9 @@ impl CliRemote {
             _run_change_detach: Mutex::new(Some(Box::new(move || {
                 run_change_detach();
                 push_detach();
+                if let Some(bots) = alerting.upgrade() {
+                    bots.deliveries.set_push(None);
+                }
             }))),
         })
     }

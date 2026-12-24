@@ -165,7 +165,8 @@ fn sends_a_routine_result_to_mac_telegram_and_the_phone_feed_once() {
     assert_eq!(rows[0].sent_at, Some(NOW));
 }
 
-/// ts: a message for a Bot whose chat is in front on desktop skips the Mac banner without silencing paired phones
+/// rust-only: a message for a Bot whose chat is in front on desktop skips the Mac banner without silencing
+/// paired phones (main v0.74 `bot-delivery/funnel.test.ts:117-162`; this branch still has the older test)
 #[test]
 fn a_message_for_a_bot_whose_chat_is_in_front_skips_the_banner_without_silencing_paired_phones() {
     let gate_asked = Arc::new(AtomicUsize::new(0));
@@ -213,7 +214,8 @@ fn a_message_for_a_bot_whose_chat_is_in_front_skips_the_banner_without_silencing
     assert_eq!(bots, ["bot:ada", "bot:scout", "bot:scout"]);
 }
 
-/// ts: push fan-out still fires when desktop focus suppresses the local Mac banner
+/// rust-only: push fan-out still fires when desktop focus suppresses the local Mac banner
+/// (main v0.74 `bot-delivery/funnel.test.ts:1180-1200`)
 #[test]
 fn push_fan_out_still_fires_when_desktop_focus_suppresses_the_local_mac_banner() {
     let h = Harness::new(Arc::new(AlwaysNowGate), None, None, Some(Arc::new(|_| Ok(true))));

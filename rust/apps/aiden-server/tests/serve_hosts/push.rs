@@ -1,12 +1,21 @@
 //! rust-only: the `aiden serve` wiring of phone alerts (`/device/push*`, contract revision 76), which
 //! main keeps in `packages/cli/src/remote.ts` without a test.
 
+use std::path::Path;
 use std::sync::Arc;
 
-use aiden_core::EnvSnapshot;
+use aiden_bots::application_service::BotApplicationService;
+use aiden_bots::bot_store::{BotStore, BotStoreOptions};
+use aiden_bots::delivery::in_quiet_hours;
+use aiden_bots::types::{BotInterruptions, BotQuietHours, BotUpdateInput};
+use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_fake_provider::{E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Value, json};
 use aiden_remote_host::state::DeviceType;
+use aiden_remote_proto::Capability;
+use aiden_schedule::types::{
+    BotRoutineSchedule, ScheduledRunResult, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
+};
 
 use crate::client::Client;
 use crate::push_relay::{Relay, registration};
@@ -79,5 +88,120 @@ async fn a_server_without_a_relay_refuses_a_registration() {
     let (host, client) = start_host(&fixture, false, env).await;
     let phone = host.registry().issue_device(issue_input("Phone", DeviceType::Iphone, "test")).await.unwrap();
     assert_ne!(register(&client.unwrap(), &phone.credential).await.0, 200);
+    host.stop().await;
+}
+
+fn set_interruptions(bots: &BotApplicationService, fixture: &ServeFixture, id: &str, to: BotInterruptions) {
+    let dir = fixture.agent_dir.join("bot-service");
+    let bot = BotStore::new(BotStoreOptions::new(move || dir.clone())).get(id).unwrap().unwrap();
+    bots.update_bot(&BotUpdateInput {
+        id: bot.id,
+        expected_revision: bot.revision,
+        name: bot.name,
+        description: bot.description,
+        instructions: bot.instructions,
+        avatar: bot.avatar,
+        chat_activity: None,
+        interruptions: Some(to),
+        self_wake_ups: None,
+        accepts_bot_messages: None,
+        messages_other_bots: None,
+        thinking_level: None,
+    })
+    .unwrap();
+}
+
+/// Moves every message that still waits to a moment ago.
+fn make_deliveries_due(agent_dir: &Path) {
+    let mut moved = 0;
+    for bot in std::fs::read_dir(agent_dir.join("bots")).unwrap() {
+        let file = bot.unwrap().path().join("deliveries.json");
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let mut saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let now = SystemClock::new().now_ms();
+        for row in saved.as_array_mut().unwrap() {
+            if row.get("sentAt").is_none() {
+                row["createdAt"] = serde_json::json!(now - 2_000);
+                row["deliverAfter"] = serde_json::json!(now - 1_000);
+                moved += 1;
+            }
+        }
+        std::fs::write(&file, saved.to_string()).unwrap();
+    }
+    assert_eq!(moved, 1, "one message waits");
+}
+
+/// The deliveries of `packages/cli/src/bots.ts:618-690`: a finished routine alerts now, or once the
+/// Bot's quiet hours are over, also after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bots_routine_alerts_a_phone_and_waits_for_the_bots_quiet_hours() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let provider = fake_provider();
+    let fixture = ServeFixture::new(Some(&provider.base_url()));
+    let relay = Arc::new(Relay::default());
+    let (host, client) = start_host_alerting(&fixture, false, EnvSnapshot::default(), Some(relay.clone())).await;
+    let mut phone = issue_input("Phone", DeviceType::Iphone, "test");
+    phone.capabilities = Some(vec![Capability::ServerRead, Capability::ChatRead, Capability::BotRead]);
+    phone.accepts_bot_capabilities = true;
+    let phone = host.registry().issue_device(phone).await.unwrap();
+    assert_eq!(register(&client.unwrap(), &phone.credential).await.0, 200);
+
+    host.bots.acknowledge_notice(true).unwrap();
+    let bot = serde_json::json!({
+        "name": "Scout", "instructions": "", "providerId": LM_STUDIO_PROVIDER_ID, "model": E2E_MODEL_ID,
+    });
+    let bot = host.bots.create_bot(&bot).await.unwrap()["id"].as_str().unwrap().to_owned();
+    host.bots.command(&["enable-durable".to_owned()]).await.unwrap();
+    let quiet = |start: &str, end: &str| {
+        let quiet_hours = BotQuietHours { enabled: true, start: start.to_owned(), end: end.to_owned() };
+        BotInterruptions { quiet_hours, daily_limit: 5 }
+    };
+    let zone = aiden_schedule::tz::system_timezone();
+    let now = || SystemClock::new().now_ms();
+    let halves = [quiet("00:00", "12:00"), quiet("12:00", "00:00")];
+    let held = halves.into_iter().find(|half| in_quiet_hours(half, now(), &zone)).unwrap();
+    let never = BotInterruptions { quiet_hours: BotQuietHours { enabled: false, ..held.quiet_hours.clone() }, ..held };
+    set_interruptions(&host.bot_application, &fixture, &bot, never.clone());
+    let run_routine = async |prompt: &str, answer: &str| {
+        let reply = provider.enqueue_streamed_reply(prompt).unwrap();
+        reply.push(answer);
+        reply.finish(false);
+        let routine = ScheduledTaskInput {
+            name: "Brief".to_owned(),
+            mode: Some(ScheduledTaskMode::Llm),
+            prompt: Some(prompt.to_owned()),
+            cron: "0 9 * * *".to_owned(),
+            timezone: Some("UTC".to_owned()),
+            permission: Some(ScheduledTaskPermission::ReadOnly),
+            enabled: Some(true),
+            bot_id: Some(bot.clone()),
+            routine_schedule: Some(BotRoutineSchedule::Daily { time: "09:00".to_owned() }),
+            ..ScheduledTaskInput::default()
+        };
+        let routine = host.scheduler.save(routine, false).await.unwrap().id;
+        let run = host.scheduler.run_now(&routine, Some(prompt)).await.unwrap();
+        assert_eq!(run.result, ScheduledRunResult::Success, "{run:?}");
+    };
+    run_routine("Write the morning brief", "First brief.").await;
+    assert_eq!(relay.next(1).await, [("Scout".to_owned(), "First brief.".to_owned())]);
+
+    set_interruptions(&host.bot_application, &fixture, &bot, held);
+    run_routine("Write the evening brief", "Held brief.").await;
+    set_interruptions(&host.bot_application, &fixture, &bot, never);
+    host.stop().await;
+    assert!(relay.next(0).await.is_empty(), "the Bot keeps quiet");
+
+    // The message was due in quiet hours that are over by the time the server is back.
+    make_deliveries_due(&fixture.agent_dir);
+    let (host, _) = start_host_alerting(&fixture, false, EnvSnapshot::default(), Some(relay.clone())).await;
+    assert_eq!(relay.next(1).await, [("Scout".to_owned(), "Held brief.".to_owned())]);
+
+    let kept = || {
+        let bots = std::fs::read_dir(fixture.agent_dir.join("bots")).unwrap();
+        bots.filter(|bot| bot.as_ref().unwrap().path().join("deliveries.json").exists()).count()
+    };
+    assert_eq!(kept(), 1);
+    host.bots.delete_bot(&bot).await.unwrap();
+    assert_eq!(kept(), 0, "nothing the Bot said is kept");
     host.stop().await;
 }
