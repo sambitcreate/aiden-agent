@@ -12,9 +12,11 @@ mod serve_daemon_turns {
     pub mod extensions;
     pub mod memory_approvals;
     pub mod provider_billing;
+    pub mod recovery;
     pub mod run_command;
     pub mod runtime;
     pub mod support;
+    pub mod turn_content;
 }
 
 /// Real OS-process entry point invoked by the subprocess wrapper in `tests/serve_daemon_turns/runtime.rs`

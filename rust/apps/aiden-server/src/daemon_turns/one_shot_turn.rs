@@ -11,6 +11,8 @@ use aiden_pi_ai::types::ToolCall;
 use aiden_shared::bots::routine_schedule::format_utc_iso_ms;
 use aiden_tools::seam::ToolSpec;
 
+use super::compaction::CompactionReason;
+
 /// One thing that happened in the turn's session, in order.
 #[derive(Debug, Clone)]
 pub enum TurnEvent {
@@ -28,9 +30,16 @@ pub enum TurnEvent {
     /// A tool call starts.
     ToolStart(ToolCall),
     /// The history is about to be summarized.
-    CompactionStart,
+    CompactionStart {
+        /// Why.
+        reason: CompactionReason,
+    },
     /// The summary was written, or was not.
     CompactionEnd {
+        /// Why it was needed.
+        reason: CompactionReason,
+        /// The request that did not fit is sent again.
+        will_retry: bool,
         /// The summary, when one was written.
         summary: Option<String>,
         /// Context size before it.
@@ -38,6 +47,24 @@ pub enum TurnEvent {
         /// The turn was stopped meanwhile.
         aborted: bool,
         /// Why it failed.
+        error: Option<String>,
+    },
+    /// A request failed for a passing reason and is sent again after a wait.
+    RetryStart {
+        /// Which retry this is, from 1.
+        attempt: u32,
+        /// How many there may be.
+        max_attempts: u32,
+        /// How long it waits.
+        delay_ms: f64,
+        /// What the provider said.
+        error: String,
+    },
+    /// The retries ended: with a reply, or with the last error.
+    RetryEnd {
+        /// How many it took.
+        attempt: u32,
+        /// The error that remained.
         error: Option<String>,
     },
 }
@@ -63,16 +90,33 @@ impl TurnEvent {
                 "toolName": call.name,
                 "args": Value::Object(call.arguments.clone()),
             }),
-            Self::CompactionStart => json!({ "type": "compaction_start", "reason": "threshold" }),
-            Self::CompactionEnd { summary, tokens_before, aborted, error } => {
+            Self::CompactionStart { reason } => json!({ "type": "compaction_start", "reason": reason.as_str() }),
+            Self::RetryStart { attempt, max_attempts, delay_ms, error } => json!({
+                "type": "auto_retry_start",
+                "attempt": attempt,
+                "maxAttempts": max_attempts,
+                "delayMs": delay_ms,
+                "errorMessage": error,
+            }),
+            Self::RetryEnd { attempt, error } => {
+                let mut event = Object::new();
+                event.insert("type", Value::from("auto_retry_end"));
+                event.insert("success", Value::Bool(error.is_none()));
+                event.insert("attempt", Value::from(*attempt));
+                if let Some(error) = error {
+                    event.insert("finalError", Value::from(error.as_str()));
+                }
+                Value::Object(event)
+            }
+            Self::CompactionEnd { reason, will_retry, summary, tokens_before, aborted, error } => {
                 let mut event = Object::new();
                 event.insert("type", Value::from("compaction_end"));
-                event.insert("reason", Value::from("threshold"));
+                event.insert("reason", Value::from(reason.as_str()));
                 if let Some(summary) = summary {
                     event.insert("result", json!({ "summary": summary, "tokensBefore": tokens_before }));
                 }
                 event.insert("aborted", Value::Bool(*aborted));
-                event.insert("willRetry", Value::Bool(false));
+                event.insert("willRetry", Value::Bool(*will_retry));
                 if let Some(error) = error {
                     event.insert("errorMessage", Value::from(error.as_str()));
                 }

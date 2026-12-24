@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -37,6 +38,11 @@ async fn until(mut condition: impl FnMut() -> bool, label: &str) {
         }
     });
     assert!(waited.await.is_ok(), "Timed out waiting for {label}.");
+}
+
+/// A folder only this user can open, which the profile must be.
+fn private_dir(dir: &Path) {
+    fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
 }
 
 /// A profile, a task folder and a temp root of their own, so anything a run leaves behind shows.
@@ -103,7 +109,7 @@ impl Sandbox {
         let root = fs::canonicalize(guard.path()).unwrap();
         let [home, agent_dir, work, temp] = ["home", "agent", "work", "tmp"].map(|name| {
             let dir = root.join(name);
-            fs::create_dir(&dir).unwrap();
+            private_dir(&dir);
             dir
         });
         let provider = MockProviderServer::start(false);
@@ -492,10 +498,8 @@ async fn sigterm_while_the_run_waits_for_its_task() {
     let sandbox = Sandbox::new(Vec::new());
     let mut child = sandbox.start_with(&JSON, Start { task: None, ..Start::default() }).await;
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(b"Half a task").await.unwrap();
-    let pid = i32::try_from(child.id().unwrap()).unwrap();
-    let caught = || u64::from_str_radix(&ps(pid, "caught"), 16).unwrap_or(0);
-    until(|| caught() & (1 << (15 - 1)) != 0, "the run to listen for signals").await;
+    // More than a pipe holds, so the write ends only once the run is reading.
+    stdin.write_all(&vec![b'a'; 1024 * 1024]).await.unwrap();
     send(&child, Signal::TERM);
     let ended = finish(child).await;
     assert_eq!(ended.code, Some(143), "{}", ended.stderr);
@@ -826,7 +830,7 @@ async fn a_run_sends_no_analytics_with_consent_on_file() {
 async fn runs_work_beside_a_server_on_the_same_profile_and_beside_each_other() {
     let sandbox = Sandbox::new(Vec::new());
     let other = sandbox.root.join("other");
-    fs::create_dir(&other).unwrap();
+    private_dir(&other);
     let started: Ended = sandbox.command(&["serve", "--daemon", "--no-remote"]).output().await.unwrap().into();
     assert_eq!(started.code, Some(0), "{}", started.stderr);
     let first = sandbox.start(&MODEL).await;

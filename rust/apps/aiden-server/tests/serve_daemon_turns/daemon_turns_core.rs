@@ -1718,6 +1718,7 @@ async fn session_journal_persists_tool_results_compaction_and_surfaces_write_err
     let restarted = DaemonChats::new(&f.dir);
     f.server.push_step(large_prompt_reply("High context reply."));
     f.server.push_step(reply("Compacted summary: sentinel was read."));
+    f.server.push_step(reply("The turn asked what was read."));
     let t2 = begin_turn(
         &restarted,
         &f.workspace,
@@ -1741,7 +1742,14 @@ async fn session_journal_persists_tool_results_compaction_and_surfaces_write_err
         turn2_body.contains("journal-replay-sentinel"),
         "Turn 2 did not replay Turn 1 tool result from Pi journal: {turn2_body}"
     );
-    assert_eq!(restarted.compaction_summaries("journal-chat"), vec!["Compacted summary: sentinel was read."]);
+    // Only the newest message is kept, so the turn is split and its start is summarized too
+    // (pi-coding-agent 1.5.2 dist/core/compaction/compaction.js:703).
+    assert_eq!(
+        restarted.compaction_summaries("journal-chat"),
+        [
+            "Compacted summary: sentinel was read.\n\n---\n\n**Turn Context (split turn):**\n\nThe turn asked what was read."
+        ]
+    );
 
     // Turn 3 must project from the compaction summary instead of raw pre-compaction turns.
     f.server.push_step(reply("After compaction."));
