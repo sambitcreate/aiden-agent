@@ -9,6 +9,8 @@ mod e2e;
 mod lifetime;
 #[path = "serve_lifecycle/mcp_groups.rs"]
 mod mcp_groups;
+#[path = "serve_lifecycle/scheduled_watch.rs"]
+mod scheduled_watch;
 #[path = "serve_lifecycle/startup.rs"]
 mod startup;
 #[path = "serve_lifecycle/support.rs"]

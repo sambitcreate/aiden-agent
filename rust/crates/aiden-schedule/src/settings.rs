@@ -6,9 +6,9 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::types::{ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskQuietHours};
+use crate::types::{ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskQuietHours, ScheduledTaskSettings};
 
 /// Maximum integer accepted for `dailyNotificationLimit` (`0` = unlimited).
 pub const SCHEDULED_DAILY_NOTIFICATION_LIMIT_MAX: u32 = 50;
@@ -104,6 +104,67 @@ pub struct ScheduledSettingsPatch {
     pub scheduled_quiet_hours: Option<ScheduledTaskQuietHours>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_daily_notification_limit: Option<u32>,
+}
+
+impl ScheduledSettingsPatch {
+    /// The settings-file keys this patch changes and what to store; `None` removes the key.
+    pub fn stored(&self) -> Vec<(&'static str, Option<Value>)> {
+        let mut stored = Vec::new();
+        let mut set = |key, value: Option<Value>| stored.extend(value.map(|value| (key, Some(value))));
+        set("scheduledTasksEnabled", self.scheduled_tasks_enabled.map(Value::from));
+        set("scheduledDefaultMode", self.scheduled_default_mode.map(|mode| mode.as_str().into()));
+        set(
+            "scheduledDefaultPermission",
+            self.scheduled_default_permission.map(|permission| permission.as_str().into()),
+        );
+        set("scheduledDefaultMcpEnabled", self.scheduled_default_mcp_enabled.map(Value::from));
+        set("scheduledDefaultNotify", self.scheduled_default_notify.map(Value::from));
+        set("scheduledDefaultTimezone", self.scheduled_default_timezone.as_deref().map(Value::from));
+        let quiet = self.scheduled_quiet_hours.as_ref();
+        set(
+            "scheduledQuietHours",
+            quiet.map(|quiet| json!({ "enabled": quiet.enabled, "start": quiet.start, "end": quiet.end })),
+        );
+        set("scheduledDailyNotificationLimit", self.scheduled_daily_notification_limit.map(Value::from));
+        let switches = [
+            ("chatCheckBacks", self.chat_check_backs),
+            ("keepAwakeWhileWorking", self.keep_awake_while_working),
+            ("keepAwakeForBotRoutines", self.keep_awake_for_bot_routines),
+        ];
+        stored.extend(switches.into_iter().filter_map(|(key, value)| Some((key, value?.map(Value::from)))));
+        stored
+    }
+}
+
+/// TS `settingsValue(getSettings())`: the scheduled-task settings of the settings file `get` reads.
+/// A time zone this computer doesn't know falls back to its own.
+pub fn scheduled_settings_value(get: impl Fn(&str) -> Option<Value>) -> ScheduledTaskSettings {
+    let flag = |key| get(key).and_then(|value| value.as_bool());
+    let parsed = |key, mode: &str| get(key).is_some_and(|value| value.as_str() == Some(mode));
+    ScheduledTaskSettings {
+        enabled: flag("scheduledTasksEnabled") != Some(false),
+        default_mode: if parsed("scheduledDefaultMode", "script") {
+            ScheduledTaskMode::Script
+        } else {
+            ScheduledTaskMode::Llm
+        },
+        default_permission: if parsed("scheduledDefaultPermission", "full") {
+            ScheduledTaskPermission::Full
+        } else {
+            ScheduledTaskPermission::ReadOnly
+        },
+        default_mcp_enabled: flag("scheduledDefaultMcpEnabled") == Some(true),
+        default_notify: flag("scheduledDefaultNotify") != Some(false),
+        keep_awake_while_working: flag("keepAwakeWhileWorking") != Some(false),
+        keep_awake_for_bot_routines: flag("keepAwakeForBotRoutines") == Some(true),
+        default_timezone: get("scheduledDefaultTimezone")
+            .and_then(|timezone| crate::tz::validate_timezone(timezone.as_str()?).ok())
+            .unwrap_or_else(crate::tz::system_timezone),
+        chat_check_backs: flag("chatCheckBacks") != Some(false),
+        quiet_hours: get("scheduledQuietHours").and_then(|quiet| serde_json::from_value(quiet).ok()),
+        daily_notification_limit: get("scheduledDailyNotificationLimit")
+            .and_then(|limit| u32::try_from(limit.as_u64()?).ok()),
+    }
 }
 
 /// Parse an untrusted settings patch map into a validated sparse [`ScheduledSettingsPatch`].

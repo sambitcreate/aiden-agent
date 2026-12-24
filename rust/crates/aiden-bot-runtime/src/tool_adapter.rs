@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::durable_harness::{DurableTool, ToolExecutionApi, ToolExecutionControl, ToolExecutionResult, ToolReplay};
-use crate::error::BotSignal;
+use crate::durable_harness::{
+    DurableTool, EntryRecord, ToolExecutionApi, ToolExecutionControl, ToolExecutionResult, ToolReplay,
+};
+use crate::error::{BotError, BotResult, BotSignal};
 
 /// Outcome of an effect admission fence.
 pub enum BotEffectAdmission<T> {
@@ -178,7 +180,6 @@ pub fn adapt_aiden_tool(tool: AdaptedAgentTool, opts: AdaptOptions) -> DurableTo
 /// Mirrors `tool-adapter.ts`'s `callApi`: durable memo and request identities come from the
 /// real tool task, never from process memory, so a resumed call sees the same memo values.
 pub fn bot_tool_call_from_api(api: ToolExecutionApi, signal: BotSignal) -> crate::tools::BotToolCall {
-    use crate::error::{BotError, BotResult};
     use crate::tools::BotToolCall;
 
     let memo_api = api.clone();
@@ -210,14 +211,20 @@ pub fn bot_tool_call_from_api(api: ToolExecutionApi, signal: BotSignal) -> crate
         append_entry: Some(Arc::new(move |kind, data| {
             append_api.append_entry(kind, data).map(|_| ()).map_err(|error| BotError::new(error.to_string()))
         })),
-        entries: Some(Arc::new(move || {
-            let entries = entries_api.entries().map_err(|error| BotError::new(error.to_string()))?;
-            Ok(entries.into_iter().map(|entry| (entry.kind, entry.data.unwrap_or(Value::Null))).collect())
-        })),
-        full_entries: Some(Arc::new(move || {
-            full_entries_api.entries().map_err(|error| BotError::new(error.to_string()))
-        })),
+        entries: Some(Arc::new(move || call_entries(&entries_api))),
+        full_entries: Some(Arc::new(move || call_full_entries(&full_entries_api))),
     }
+}
+
+/// The calling conversation's committed entries, newest first, as [`BotToolCall::full_entries`].
+pub(crate) fn call_full_entries(api: &ToolExecutionApi) -> BotResult<Vec<EntryRecord>> {
+    api.entries().map_err(|error| BotError::new(error.to_string()))
+}
+
+/// [`call_full_entries`] reduced to each entry's kind and data ([`BotToolCall::entries`]).
+pub(crate) fn call_entries(api: &ToolExecutionApi) -> BotResult<Vec<(String, Value)>> {
+    let entries = call_full_entries(api)?;
+    Ok(entries.into_iter().map(|entry| (entry.kind, entry.data.unwrap_or(Value::Null))).collect())
 }
 
 /// Adapt one [`BotToolCandidate`] into a durable harness tool with its per-call binding wired

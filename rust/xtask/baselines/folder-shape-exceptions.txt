@@ -23,7 +23,6 @@ family rust/apps/aiden-desktop/tests/e2e mcp 5
 family rust/apps/aiden-desktop/tests/e2e peers 5
 family rust/apps/aiden-desktop/tests/e2e quick 4
 family rust/apps/aiden-desktop/tests/e2e remote 10
-family rust/apps/aiden-desktop/tests/e2e scheduled 3
 family rust/apps/aiden-desktop/tests/e2e settings 4
 family rust/apps/aiden-desktop/tests/e2e subagent 12
 family rust/apps/aiden-desktop/tests/e2e terminal 4

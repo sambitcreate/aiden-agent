@@ -1,5 +1,7 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod outside_content;
+
 use std::fs;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};

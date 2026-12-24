@@ -23,10 +23,10 @@ use crate::guard::{
 };
 use crate::run_ledger::{RUNS_PER_TASK, RunLedger, StoredRun};
 use crate::store_validation::{
-    assert_trigger_shape, compute_next_run_for_fields, resolve_codemode_bindings, resolve_precheck,
-    resolve_run_and_expiry,
+    assert_script_reviewed, assert_trigger_shape, compute_next_run_for_fields, resolve_codemode_bindings,
+    resolve_precheck, resolve_run_and_expiry, strict_trigger,
 };
-use crate::task_file::{TASK_NEEDS_NEWER_APP, TaskFile};
+use crate::task_file::{NEEDS_ATTENTION, ScheduleHost, TaskFile};
 use crate::trigger::{
     ScheduledTaskTrigger, ScheduledTaskWatchSource, TASK_CONNECTOR_NEEDS_SOURCE, validate_script_name,
 };
@@ -35,6 +35,8 @@ use crate::types::{
     ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
 };
 use crate::tz::{system_timezone, validate_timezone, year_in_timezone};
+
+mod chats;
 
 const STORED_OUTPUT_LIMIT: usize = 64 * 1024;
 const STORED_ERROR_LIMIT: usize = 4 * 1024;
@@ -59,7 +61,7 @@ fn next_task_revision(timestamp: i64, previous: Option<i64>) -> i64 {
     }
 }
 
-fn stored_trigger(trigger: ScheduledTaskTrigger) -> ScheduledTaskTrigger {
+pub(crate) fn stored_trigger(trigger: ScheduledTaskTrigger) -> ScheduledTaskTrigger {
     match trigger {
         ScheduledTaskTrigger::Connector { every_minutes, condition, source, .. } => {
             ScheduledTaskTrigger::Connector { every_minutes, condition, source, source_choice_id: None }
@@ -68,7 +70,7 @@ fn stored_trigger(trigger: ScheduledTaskTrigger) -> ScheduledTaskTrigger {
     }
 }
 
-fn assert_bot_routine_shape(task: &ScheduledTask, schedule: &BotRoutineSchedule) -> Result<(), String> {
+pub(crate) fn assert_bot_routine_shape(task: &ScheduledTask, schedule: &BotRoutineSchedule) -> Result<(), String> {
     let bot_id = task.bot_id.as_deref().unwrap_or_default();
     if !is_path_safe_bot_capability_id(bot_id, 160) {
         return Err("Invalid routine Bot.".to_owned());
@@ -142,7 +144,7 @@ fn normalize_input(
 
     let trigger = match &input.trigger {
         Some(None) => None,
-        Some(Some(t)) => Some(stored_trigger(t.clone())),
+        Some(Some(t)) => Some(stored_trigger(strict_trigger(t)?)),
         None => existing.and_then(|e| e.trigger.clone()),
     };
     let enabled = input.enabled.or_else(|| existing.map(|e| e.enabled)).unwrap_or(true);
@@ -250,12 +252,7 @@ fn normalize_input(
     let bound_script_name = script.as_deref().or(trigger_script.as_deref());
     let script_binding = if bound_script_name.is_some() { input.script_binding.clone() } else { None };
     if let Some(expected_name) = bound_script_name {
-        let matches = script_binding
-            .as_ref()
-            .is_some_and(|b| Path::new(&b.selection).file_name().and_then(|n| n.to_str()) == Some(expected_name));
-        if !matches {
-            return Err(SCRIPT_REVIEW_REQUIRED.to_owned());
-        }
+        assert_script_reviewed(script_binding.as_ref(), expected_name)?;
     }
 
     let (codemode_binding, precheck_binding) =
@@ -329,6 +326,8 @@ fn normalize_input(
         if (ex.last_error.as_deref() == Some(TASK_CONNECTOR_NEEDS_SOURCE)
             && !matches!(trigger, Some(ScheduledTaskTrigger::Connector { .. })))
             || (bound_script_name.is_some() && script_binding.is_some())
+            // What needed attention is checked again by this save.
+            || ex.last_error.as_deref().is_some_and(|error| error.starts_with(NEEDS_ATTENTION))
         {
             None
         } else {
@@ -337,10 +336,7 @@ fn normalize_input(
     });
 
     Ok(ScheduledTask {
-        id: existing
-            .map(|e| e.id.clone())
-            .or_else(|| clean_optional(input.id.as_deref(), 160))
-            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        id: existing.map_or_else(|| Uuid::new_v4().to_string(), |e| e.id.clone()),
         name,
         enabled,
         mode,
@@ -458,6 +454,8 @@ pub trait ScheduleStoreGate: Send + Sync {
 /// What a task-file mutation decided: publish the draft, or leave the file as it is.
 enum Mutation<R> {
     Commit(R),
+    /// A person saved this task (by id): what could not be read of it before is replaced.
+    Save(String, R),
     Skip(R),
 }
 
@@ -589,11 +587,15 @@ impl ScheduleStore {
         Self::open_with_now(profile_dir, system_now())
     }
 
-    /// [`ScheduleStore::open`] reading time from `now` (the desktop's launch clock), so task
-    /// revisions and `nextRunAt` follow the same clock the scheduler fires on.
+    /// [`ScheduleStore::open`] on the clock the scheduler fires on (the desktop's launch clock).
     pub fn open_with_now(profile_dir: &Path, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Self::open_as(ScheduleHost::Desktop, profile_dir, now)
+    }
+
+    /// [`ScheduleStore::open`] for the program that will run the tasks.
+    pub fn open_as(host: ScheduleHost, profile_dir: &Path, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         let runs = RunLedger::at(profile_dir, Arc::clone(&now));
-        Self::with_data(TaskFile::open(profile_dir, now()), runs, now)
+        Self::with_data(TaskFile::open(profile_dir, host, now()), runs, now)
     }
 
     /// Why the task file could not be read, in which case the store lists no tasks and refuses
@@ -647,6 +649,7 @@ impl ScheduleStore {
         &self,
         data: &mut StoreData,
         draft: Vec<ScheduledTask>,
+        saved: Option<&str>,
         is_current: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), String> {
         if !is_current() {
@@ -659,7 +662,7 @@ impl ScheduleStore {
         if !is_current() {
             return Err(RUNTIME_OWNER_INACTIVE.to_owned());
         }
-        data.file.write(&draft)?;
+        data.file.write(&draft, saved)?;
         data.tasks = draft;
         data.version += 1;
         let after = self.after_commit.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -684,12 +687,14 @@ impl ScheduleStore {
             guard.reload_if_changed((self.now)());
             let version = guard.version;
             let mut draft = guard.tasks.clone();
-            let result = match mutation(&mut draft, (self.now)())? {
+            let (result, saved) = match mutation(&mut draft, (self.now)())? {
                 Mutation::Skip(result) => return Ok(result),
-                Mutation::Commit(result) => result,
+                Mutation::Commit(result) => (result, None),
+                Mutation::Save(id, result) => (result, Some(id)),
             };
+            let saved = saved.as_deref();
             let Some(gate) = gate else {
-                self.commit_tasks(&mut guard, draft, is_current)?;
+                self.commit_tasks(&mut guard, draft, saved, is_current)?;
                 return Ok(result);
             };
             if !is_current() {
@@ -701,7 +706,7 @@ impl ScheduleStore {
             if guard.version != version {
                 continue;
             }
-            self.commit_tasks(&mut guard, draft, is_current)?;
+            self.commit_tasks(&mut guard, draft, saved, is_current)?;
             let committed = guard.tasks.clone();
             drop(guard);
             gate.after_tasks_commit(&committed).await;
@@ -709,12 +714,14 @@ impl ScheduleStore {
         }
     }
 
-    /// Refuse a change to when a task runs, or to what it runs, that only a newer app can honor.
-    async fn refuse_if_needs_newer_app(&self, id: &str) -> Result<(), String> {
-        if self.inner.lock().await.file.needs_newer_app(id) {
-            return Err(TASK_NEEDS_NEWER_APP.to_owned());
-        }
-        Ok(())
+    /// Refuse a change to a task this program can't run.
+    async fn refuse_if_kept_off(&self, id: &str) -> Result<(), String> {
+        self.inner.lock().await.file.kept_off(id).map_or(Ok(()), |reason| Err(reason.to_owned()))
+    }
+
+    /// Refuse to turn on a task that can't run as it is stored.
+    async fn refuse_if_not_runnable(&self, id: &str) -> Result<(), String> {
+        self.inner.lock().await.file.why_off(id).map_or(Ok(()), |reason| Err(reason.to_owned()))
     }
 
     /// TS `store.updateRuntime(id, patch)`: scheduler-owned fields only (`nextRunAt`, `enabled`,
@@ -735,7 +742,7 @@ impl ScheduleStore {
             gate.before_update_runtime(id).await?;
         }
         if patch.enabled == Some(true) {
-            self.refuse_if_needs_newer_app(id).await?;
+            self.refuse_if_not_runnable(id).await?;
         }
         self.update_tasks(
             |draft, now_ms| {
@@ -870,7 +877,7 @@ impl ScheduleStore {
             return Err("Scheduled task save was cancelled.".to_owned());
         }
         if let Some(id) = input.id.as_deref() {
-            self.refuse_if_needs_newer_app(id).await?;
+            self.refuse_if_kept_off(id).await?;
         }
         // TS `resolveProviderId(input.providerId)` before the write: the stored task keeps the
         // protected alias, never the id the renderer sent.
@@ -886,6 +893,9 @@ impl ScheduleStore {
                 |draft, now_ms| {
                     let existing_idx = input.id.as_deref().and_then(|id| draft.iter().position(|t| t.id == id));
                     let previous = existing_idx.map(|i| draft[i].clone());
+                    if let (Some(id), None) = (input.id.as_deref(), &previous) {
+                        return Err(format!("Scheduled task {id} not found."));
+                    }
                     if let Some(expected) = expected_updated_at
                         && previous.as_ref().map(|t| t.updated_at) != Some(expected)
                     {
@@ -899,7 +909,7 @@ impl ScheduleStore {
                     } else {
                         draft.push(task.clone());
                     }
-                    Ok(Mutation::Commit((task, previous)))
+                    Ok(Mutation::Save(task.id.clone(), (task, previous)))
                 },
                 &|| true,
             )
@@ -980,7 +990,10 @@ impl ScheduleStore {
 
     /// TS `changeEnabled`: returns the changed task and the task before the change.
     async fn change_enabled(&self, id: &str, enabled: bool) -> Result<(ScheduledTask, ScheduledTask), String> {
-        self.refuse_if_needs_newer_app(id).await?;
+        self.refuse_if_kept_off(id).await?;
+        if enabled {
+            self.refuse_if_not_runnable(id).await?;
+        }
         self.update_tasks(
             |draft, now_ms| {
                 let Some(task) = draft.iter_mut().find(|t| t.id == id) else {
@@ -1394,89 +1407,6 @@ impl ScheduleStore {
                 task.origin_chat_id = None;
                 task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
                 Ok(Mutation::Commit(Some(task.clone())))
-            },
-            &always_current,
-        )
-        .await
-    }
-
-    /// Clear a missing dedicated `chat_id` so the next run can recreate it.
-    pub async fn clear_chat_id(&self, id: &str) -> Result<Option<ScheduledTask>, String> {
-        self.update_tasks(
-            |draft, now_ms| {
-                let Some(task) = draft.iter_mut().find(|t| t.id == id) else {
-                    return Ok(Mutation::Skip(None));
-                };
-                task.chat_id = None;
-                task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
-                Ok(Mutation::Commit(Some(task.clone())))
-            },
-            &always_current,
-        )
-        .await
-    }
-
-    /// `releaseOriginChat(chatId)`: a deleted chat's tasks go back to their own chats. Returns their ids.
-    pub async fn release_origin_chat(&self, chat_id: &str) -> Result<Vec<String>, String> {
-        self.release_chat(chat_id, false).await
-    }
-
-    /// `releaseMovedChat(chatId)`: a chat moved to another workspace, so every task that posted into
-    /// it, or whose own chat it was, lets go of it. Returns their ids.
-    pub async fn release_moved_chat(&self, chat_id: &str) -> Result<Vec<String>, String> {
-        self.release_chat(chat_id, true).await
-    }
-
-    async fn release_chat(&self, chat_id: &str, own_chat: bool) -> Result<Vec<String>, String> {
-        self.update_tasks(
-            |draft, now_ms| {
-                let mut released = Vec::new();
-                for task in draft.iter_mut() {
-                    let posts = task.origin_chat_id.as_deref() == Some(chat_id);
-                    let owns = own_chat && task.chat_id.as_deref() == Some(chat_id);
-                    if !posts && !owns {
-                        continue;
-                    }
-                    if posts {
-                        task.origin_chat_id = None;
-                    }
-                    if owns {
-                        task.chat_id = None;
-                    }
-                    task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
-                    released.push(task.id.clone());
-                }
-                Ok(if released.is_empty() { Mutation::Skip(released) } else { Mutation::Commit(released) })
-            },
-            &always_current,
-        )
-        .await
-    }
-
-    /// Detach a chat that moved to a different workspace from any task posting into it or owning it.
-    pub async fn detach_moved_chat(&self, chat_id: &str, new_workspace_id: Option<&str>) -> Result<usize, String> {
-        self.update_tasks(
-            |draft, now_ms| {
-                let mut touched = 0usize;
-                for task in draft.iter_mut() {
-                    if task.workspace_id.as_deref() == new_workspace_id {
-                        continue;
-                    }
-                    let mut changed = false;
-                    if task.origin_chat_id.as_deref() == Some(chat_id) {
-                        task.origin_chat_id = None;
-                        changed = true;
-                    }
-                    if task.chat_id.as_deref() == Some(chat_id) {
-                        task.chat_id = None;
-                        changed = true;
-                    }
-                    if changed {
-                        task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
-                        touched += 1;
-                    }
-                }
-                Ok(if touched > 0 { Mutation::Commit(touched) } else { Mutation::Skip(0) })
             },
             &always_current,
         )

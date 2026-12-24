@@ -346,7 +346,7 @@ mod tests {
     use std::sync::Arc;
 
     use aiden_keep_awake::{KeepAwakeInput, due_soon_keep_awake_input};
-    use aiden_schedule::types::{ScheduledTask, ScheduledTaskWakeUp};
+    use aiden_schedule::types::{BotWakeUpMarker, ScheduledTask};
 
     use super::eligible_bot_due_items;
 
@@ -365,7 +365,7 @@ mod tests {
             bot_id: Some("bot:1".to_owned()),
             enabled: true,
             next_run_at: Some(now + 60_000),
-            wake_up: Some(ScheduledTaskWakeUp { fire_at: now + 60_000, reason: Some("check".to_owned()) }),
+            wake_up: Some(BotWakeUpMarker { generation: None, set_at: now }),
             ..ScheduledTask::default()
         };
         assert_eq!(eligible_bot_due_items(vec![routine.clone()], false).len(), 0);
@@ -374,10 +374,10 @@ mod tests {
 
         let due = eligible_bot_due_items(vec![routine], true);
         let ac_input = due_soon_keep_awake_input(Arc::new(Vec::new), Arc::new(move || due.clone()), Arc::new(|| false));
-        assert!(ac_input.need(now).is_some(), "AC power holds keep-awake for opted-in Bot routine");
+        assert_eq!(ac_input.read(now).reasons.len(), 1, "AC power holds keep-awake for opted-in Bot routine");
         let bat_due = eligible_bot_due_items(vec![wake_up], false);
         let bat_input =
             due_soon_keep_awake_input(Arc::new(Vec::new), Arc::new(move || bat_due.clone()), Arc::new(|| true));
-        assert!(bat_input.need(now).is_none(), "battery power never holds due-soon keep-awake");
+        assert!(bat_input.read(now).reasons.is_empty(), "battery power never holds due-soon keep-awake");
     }
 }

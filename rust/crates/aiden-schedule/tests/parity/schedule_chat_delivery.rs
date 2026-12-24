@@ -124,6 +124,7 @@ impl TaskRunChatDeliveryDeps for MockDeps {
         _task: &ScheduledTask,
         chat_id: &str,
         event_text: Option<&str>,
+        _admitted: &aiden_schedule::precheck::TurnAdmitted,
     ) -> Result<TaskRunExecution, String> {
         self.own_chat_runs.lock().unwrap().push(chat_id.to_string());
         self.own_chat_events.lock().unwrap().push(event_text.map(str::to_string));
@@ -603,8 +604,9 @@ async fn choosing_use_own_chat_while_run_waits_sends_run_to_own_chat() {
             task: &ScheduledTask,
             chat_id: &str,
             event_text: Option<&str>,
+            admitted: &aiden_schedule::precheck::TurnAdmitted,
         ) -> Result<TaskRunExecution, String> {
-            self.inner.run_in_own_chat(task, chat_id, event_text).await
+            self.inner.run_in_own_chat(task, chat_id, event_text, admitted).await
         }
         async fn report_own_chat_failure(
             &self,

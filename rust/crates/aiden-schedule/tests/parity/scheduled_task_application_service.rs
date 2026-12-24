@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use aiden_schedule::application::{
     AppMcpServer, AppWorkspaceInfo, LifecycleSaveOptions, ScheduledTaskAppDeps, ScheduledTaskApplicationService,
 };
-use aiden_schedule::remote_schedules::{RemoteMcpServerItem, scheduled_task_revision};
+use aiden_schedule::mcp_push::{McpPushEventDescriptor, McpPushEventKind};
+use aiden_schedule::remote_schedules::{RemoteMcpServerItem, scheduled_settings_revision, scheduled_task_revision};
 use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch};
 use aiden_schedule::trigger::{ScheduledTaskTrigger, ScheduledTaskWatchSource};
 use aiden_schedule::types::{
@@ -117,6 +118,12 @@ impl ScheduledTaskAppDeps for MockAppDeps {
             script: input.script,
             script_binding: input.script_binding,
             trigger: input.trigger.flatten(),
+            precheck: match input.precheck {
+                Some(precheck) => precheck,
+                None => existing.as_ref().and_then(|task| task.precheck.clone()),
+            },
+            codemode_binding: input.codemode_binding,
+            precheck_binding: input.precheck_binding,
             permission: input.permission.unwrap_or(ScheduledTaskPermission::ReadOnly),
             mcp_server_ids: input.mcp_server_ids,
             notify: input.notify.unwrap_or(true),
@@ -126,6 +133,18 @@ impl ScheduledTaskAppDeps for MockAppDeps {
         };
         tasks.insert(id, task.clone());
         Ok(task)
+    }
+    async fn list_mcp_events(&self, server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {
+        Ok(vec![McpPushEventDescriptor {
+            server_id: server_id.to_owned(),
+            event: "issue_opened".to_owned(),
+            kind: McpPushEventKind::Custom,
+            description: None,
+            resource_uri: None,
+            resource_name: None,
+            args_schema: None,
+            requires_resource_uri: Some(false),
+        }])
     }
     async fn remove_task(&self, id: &str, expected_updated_at: Option<i64>) -> Result<(), String> {
         self.saved_options.lock().unwrap().push(LifecycleSaveOptions { expected_updated_at, run_id: None });
@@ -376,8 +395,13 @@ async fn shared_service_carries_caller_owned_run_id_and_revision_checks_settings
 
     let current = svc.settings().await.unwrap();
     let patch = patch_json(serde_json::json!({ "enabled": false }));
-    assert!(svc.update_settings("rev_stale", patch.clone()).await.unwrap_err().contains("changed"));
-    let updated = svc.update_settings(&current.revision, patch).await.unwrap();
+    assert!(
+        svc.update_settings("rev_stale", patch.clone(), scheduled_settings_revision)
+            .await
+            .unwrap_err()
+            .contains("changed")
+    );
+    let updated = svc.update_settings(&current.revision, patch, scheduled_settings_revision).await.unwrap();
     assert!(!updated.value.enabled);
 }
 
@@ -516,6 +540,50 @@ async fn a_schedule_neither_lists_nor_saves_a_server_it_may_not_use() {
     svc.save(with(&["gmail"]), None, None).await.expect("a server any chat may use saves");
 }
 
+/// Main v0.74, main/services/scheduled-task-application-service.ts:262-268 and 451-459, and
+/// main/services/mcp-selection.ts:28-35: an event trigger may listen to a server kept for its own project.
+#[tokio::test]
+async fn an_event_trigger_may_use_a_server_kept_for_its_own_project_only() {
+    let tmp = TempDir::new().unwrap();
+    let kept = |workspace: &str| AppMcpServer {
+        id: "tracker".into(),
+        name: "Tracker".into(),
+        enabled: true,
+        allowed_workspace_ids: vec![workspace.into()],
+        ..Default::default()
+    };
+    let refused = "MCP server \"Tracker\" is restricted to a specific workspace and cannot be used here.";
+    let event = || ScheduledTaskTrigger::McpEvent {
+        server_id: "tracker".into(),
+        event: "issue_opened".into(),
+        resource_uri: None,
+        args: None,
+        code: None,
+    };
+    let input = |workspace: Option<&str>| ScheduledTaskInput {
+        cron: String::new(),
+        workspace_id: workspace.map(str::to_owned),
+        trigger: Some(Some(event())),
+        ..llm_input("On an event")
+    };
+    let service = |workspace: &str| {
+        let deps = MockAppDeps::new(vec![kept(workspace)], tmp.path().to_path_buf(), tmp.path().join("home"));
+        ScheduledTaskApplicationService::new(Arc::new(deps))
+    };
+    let elsewhere = service("workspace-2");
+    assert_eq!(elsewhere.save(input(Some("workspace-1")), None, None).await.unwrap_err(), refused);
+    let own = service("workspace-1");
+    assert_eq!(own.save(input(None), None, None).await.unwrap_err(), refused);
+    let saved = own.save(input(Some("workspace-1")), None, None).await.expect("its own project may");
+    assert_eq!(own.list_mcp_events("tracker").await.unwrap().len(), 1, "a kept server still says what it sends");
+
+    // The stored trigger counts when an edit doesn't name one; taking it away frees the task.
+    let moved = ScheduledTaskInput { id: Some(saved.id.clone()), trigger: None, ..input(None) };
+    assert_eq!(own.save(moved, None, None).await.unwrap_err(), refused);
+    let plain = ScheduledTaskInput { trigger: Some(None), cron: "0 9 * * *".into(), id: Some(saved.id), ..input(None) };
+    assert!(own.save(plain, None, None).await.unwrap().trigger.is_none());
+}
+
 /// ts: check-backs are on by default, and only a change of the switch reaches follow-through
 #[tokio::test]
 async fn check_backs_on_by_default_and_only_changes_reach_follow_through() {
@@ -526,19 +594,41 @@ async fn check_backs_on_by_default_and_only_changes_reach_follow_through() {
     assert!(initial.value.chat_check_backs);
 
     let off = svc
-        .update_settings(&initial.revision, patch_json(serde_json::json!({ "chatCheckBacks": false })))
+        .update_settings(
+            &initial.revision,
+            patch_json(serde_json::json!({ "chatCheckBacks": false })),
+            scheduled_settings_revision,
+        )
         .await
         .unwrap();
     assert!(!off.value.chat_check_backs);
     assert_ne!(off.revision, initial.revision);
 
-    let notify =
-        svc.update_settings(&off.revision, patch_json(serde_json::json!({ "defaultNotify": false }))).await.unwrap();
-    svc.update_settings(&notify.revision, patch_json(serde_json::json!({ "chatCheckBacks": false }))).await.unwrap();
+    let notify = svc
+        .update_settings(
+            &off.revision,
+            patch_json(serde_json::json!({ "defaultNotify": false })),
+            scheduled_settings_revision,
+        )
+        .await
+        .unwrap();
+    svc.update_settings(
+        &notify.revision,
+        patch_json(serde_json::json!({ "chatCheckBacks": false })),
+        scheduled_settings_revision,
+    )
+    .await
+    .unwrap();
     assert_eq!(*deps.check_back_switches.lock().unwrap(), vec![false]);
 
     let latest = svc.settings().await.unwrap();
-    svc.update_settings(&latest.revision, patch_json(serde_json::json!({ "chatCheckBacks": true }))).await.unwrap();
+    svc.update_settings(
+        &latest.revision,
+        patch_json(serde_json::json!({ "chatCheckBacks": true })),
+        scheduled_settings_revision,
+    )
+    .await
+    .unwrap();
     assert_eq!(*deps.check_back_switches.lock().unwrap(), vec![false, true]);
 }
 
@@ -552,7 +642,11 @@ async fn keep_awake_is_on_by_default_and_only_off_choice_is_stored() {
     assert!(initial.value.keep_awake_while_working);
 
     let off = svc
-        .update_settings(&initial.revision, patch_json(serde_json::json!({ "keepAwakeWhileWorking": false })))
+        .update_settings(
+            &initial.revision,
+            patch_json(serde_json::json!({ "keepAwakeWhileWorking": false })),
+            scheduled_settings_revision,
+        )
         .await
         .unwrap();
     assert!(!off.value.keep_awake_while_working);
@@ -560,7 +654,11 @@ async fn keep_awake_is_on_by_default_and_only_off_choice_is_stored() {
     assert_ne!(off.revision, initial.revision);
 
     let on = svc
-        .update_settings(&off.revision, patch_json(serde_json::json!({ "keepAwakeWhileWorking": true })))
+        .update_settings(
+            &off.revision,
+            patch_json(serde_json::json!({ "keepAwakeWhileWorking": true })),
+            scheduled_settings_revision,
+        )
         .await
         .unwrap();
     assert!(on.value.keep_awake_while_working);
@@ -604,4 +702,43 @@ async fn a_workspace_without_local_access_lists_binds_and_runs_no_scripts() {
     );
     assert!(deps.saved_options.lock().unwrap().is_empty(), "nothing was saved");
     svc.save(in_workspace("workspace-1"), None, None).await.expect("a workspace with local access saves");
+}
+
+/// `scheduled-task-application-service.ts:294-312`: the code a task runs is approved as it is when
+/// it is saved, whatever binding the caller sends, and a task without code has none.
+#[tokio::test]
+async fn saving_approves_the_code_as_it_is_and_ignores_the_callers_binding() {
+    use aiden_schedule::codemode::create_scheduled_codemode_binding;
+    use aiden_schedule::trigger::ScheduledTaskCodemodePrecheck;
+    let tmp = TempDir::new().unwrap();
+    let deps = Arc::new(MockAppDeps::new(vec![], tmp.path().to_path_buf(), tmp.path().join("home")));
+    let svc = ScheduledTaskApplicationService::new(deps);
+    let forged = create_scheduled_codemode_binding("return { wake: { prompt: 'x' } };", 1).unwrap();
+    let code = "return null;";
+    let input = ScheduledTaskInput {
+        precheck: Some(Some(ScheduledTaskCodemodePrecheck { code: code.to_owned(), args: None })),
+        precheck_binding: Some(forged.clone()),
+        codemode_binding: Some(forged.clone()),
+        ..llm_input("Checked")
+    };
+    let saved = svc.save(input, None, None).await.unwrap();
+    let approved = create_scheduled_codemode_binding(code, 1).unwrap().digest;
+    assert_eq!(saved.precheck_binding.as_ref().map(|binding| &binding.digest), Some(&approved));
+    assert!(saved.codemode_binding.is_none());
+
+    // An edit that leaves the pre-check alone still approves what is saved.
+    let rename = ScheduledTaskInput {
+        id: Some(saved.id.clone()),
+        precheck_binding: Some(forged.clone()),
+        ..llm_input("Renamed")
+    };
+    let renamed = svc.save(rename, None, None).await.unwrap();
+    assert_eq!(renamed.precheck_binding.map(|binding| binding.digest), Some(approved));
+    let cleared = ScheduledTaskInput {
+        id: Some(saved.id),
+        precheck: Some(None),
+        precheck_binding: Some(forged),
+        ..llm_input("Plain")
+    };
+    assert!(svc.save(cleared, None, None).await.unwrap().precheck_binding.is_none());
 }

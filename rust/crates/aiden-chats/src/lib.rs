@@ -60,8 +60,7 @@ pub use search::{
     persisted_chat_workspace_id, rank_chat_search_results, workspace_search_names,
 };
 pub use settlement::{
-    ChatSettlementMergeResult, ChatSettlementRejectionReason, ChatTurnSettlement, PendingSettlementResyncTarget,
-    apply_chat_turn_settlement, chat_includes_settlement_target,
+    ChatSettlementHead, ChatSettlementMerge, ChatSettlementRejection, ChatTurnSettlement, apply_chat_turn_settlement,
 };
 pub use store::{
     AppendMeta, ChatStore, ChatStoreError, ChatStoreIo, ChatStoreOptions, CopyForkSummary, CopyVisibleHistory,

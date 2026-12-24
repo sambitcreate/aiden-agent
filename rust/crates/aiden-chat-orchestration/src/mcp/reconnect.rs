@@ -41,6 +41,7 @@ pub(super) struct LiveClientReconnector {
     pub(super) leases: Arc<McpConfigurationLeaseRegistry>,
     pub(super) recent_failures: Arc<McpRecentFailures>,
     pub(super) activity: Arc<McpConnectionActivity>,
+    pub(super) connected: Arc<super::scheduled::ConnectedListeners>,
     pub(super) status_registry: McpLiveStatusRegistry,
     pub(super) approvals: Arc<McpStdioApprovalStore>,
     pub(super) env: EnvSnapshot,
@@ -281,6 +282,7 @@ impl LiveClientReconnector {
                 Arc::clone(&self.idle_sweep),
             );
         }
+        self.connected.notify(&server.id);
         Ok(client)
     }
 

@@ -1,11 +1,14 @@
 //! rust-only (S-final2): `forgetDeletedChat` → `endChatWorkspaceSession` — a chat whose hooks ran
 //! in this process gets its SessionEnd hooks when it is deleted, whether the window or a paired
-//! phone (`DELETE /chats/{id}` on the desktop-hosted Remote) deletes it.
+//! phone (`DELETE /chats/{id}` on the desktop-hosted Remote) deletes it. Work a reply left queued
+//! (`drainPostTurnSettlement`, #1165) still finds the chat on both paths.
 //!
 //! Loopback only (`AIDEN_REMOTE_LOOPBACK_ONLY=1`, curl `-k`); never the real Keychain.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_settings::remote_access::{RemoteBeginPairingResult, RemotePairingTransport};
@@ -80,6 +83,29 @@ fn wait_for_session_end(app: &mut AppHarness, marker: &PathBuf, chat_id: &str) {
     assert_eq!(payload["aiden_reason"], "chat_deleted");
 }
 
+/// Queues slow after-reply work that records whether it still found the chat.
+fn queue_slow_work(app: &AppHarness, chat_id: &str) -> Arc<OnceLock<bool>> {
+    let found = Arc::new(OnceLock::new());
+    let (seen, chats, id) = (Arc::clone(&found), Arc::clone(&app.state().services.chats), chat_id.to_owned());
+    app.state().services.post_turn_settlement.enqueue(
+        chat_id,
+        "slow-after-reply-work",
+        Arc::new(move || {
+            let (seen, chats, id) = (Arc::clone(&seen), Arc::clone(&chats), id.clone());
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                seen.set(chats.get(&id).is_ok_and(|chat| chat.is_some())).map_err(|_| "it ran twice".to_owned())
+            })
+        }),
+        aiden_chat_orchestration::PostTurnSettlementTaskOptions::default(),
+    );
+    found
+}
+
+fn chat_is_gone(app: &AppHarness, chat_id: &str) -> bool {
+    app.state().services.chats.get(chat_id).expect("read the chat").is_none()
+}
+
 #[test]
 fn deleting_a_chat_in_the_window_runs_its_session_end_hooks() {
     let mut app = launched();
@@ -88,10 +114,14 @@ fn deleting_a_chat_in_the_window_runs_its_session_end_hooks() {
     let chat_id = chat_with_a_turn(&mut app, "session-end-window-delete", "Hello before the window deletes me");
     assert!(!marker.exists(), "nothing ends while the chat lives");
 
+    let found = queue_slow_work(&app, &chat_id);
     let mut deleted = Ok(());
     let id = chat_id.clone();
     app.h.update(|s, _| deleted = aiden_shell::host::SidebarHost::delete_chat(s, &id));
     deleted.expect("the window deletes the chat");
+    assert_eq!(found.get(), None, "the window does not wait for the work");
+    app.wait_until("the chat is deleted", |a| chat_is_gone(a, &chat_id));
+    assert_eq!(found.get(), Some(&true), "the queued work ran first, with the chat still there");
     wait_for_session_end(&mut app, &marker, &chat_id);
 }
 
@@ -173,9 +203,12 @@ fn deleting_a_chat_from_a_paired_phone_runs_its_session_end_hooks() {
             other => aiden_json::to_string(other),
         })
         .unwrap_or_else(|| panic!("the chat has a revision: {body}"));
+    let found = queue_slow_work(&app, &chat_id);
     let mut headers = auth.clone();
     headers.push(("if-match".to_owned(), revision));
     let (status, body) = request(&format!("https://127.0.0.1:{port}{API}/chats/{chat_id}"), "DELETE", &headers, None);
     assert_eq!(status, 204, "the phone deletes the chat: {body}");
+    assert!(chat_is_gone(&app, &chat_id));
+    assert_eq!(found.get(), Some(&true), "the queued work ran first, with the chat still there");
     wait_for_session_end(&mut app, &marker, &chat_id);
 }

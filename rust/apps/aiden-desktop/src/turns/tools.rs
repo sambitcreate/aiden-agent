@@ -784,10 +784,13 @@ impl WorkspaceTools {
             // declared with the scheduling tools: the enabled connectors' exact ids for
             // `schedule_task.mcpServerIds`, without the ones this workspace switched off.
             if let Some(mcp) = &self.mcp {
-                tools.push(Arc::new(SpecTool(list_mcp_servers_tool(
-                    Arc::clone(mcp),
-                    mcp_workspace(self.stores.local.load().ok().as_ref(), workspace_id.as_deref()),
-                ))));
+                let workspace = mcp_workspace(self.stores.local.load().ok().as_ref(), workspace_id.as_deref());
+                let disabled = workspace.disabled.clone();
+                tools.push(Arc::new(SpecTool(list_mcp_servers_tool(Arc::clone(mcp), workspace))));
+                if permission.as_deref() != Some("none") {
+                    let events = crate::schedule_runtime::list_mcp_events_tool(&self.stores, Arc::clone(mcp), disabled);
+                    tools.extend(events.map(|spec| Arc::new(SpecTool(spec)) as Arc<dyn AgentTool>));
+                }
             }
         }
         // Chats that run other chats (`child_chats` at depth 0; `submit_result` inside a started chat with schema).

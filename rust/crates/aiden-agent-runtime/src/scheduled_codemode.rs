@@ -5,6 +5,7 @@
 //! tool-call cap, and JSON return-value extraction — zero LLM tokens.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aiden_json::Value;
@@ -48,6 +49,14 @@ pub trait QuickJsToolDispatcher: Send + Sync {
     async fn call_tool(&self, name: &str, args: Value) -> Result<Value, String>;
 }
 
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Execute `request.wrapped_code` inside an isolated QuickJS VM thread with `load("__aiden_input")`
 /// pre-populated and strict tool-call / timeout / memory limits.
 pub async fn run_quickjs_codemode_script(
@@ -73,6 +82,8 @@ pub async fn run_quickjs_codemode_script(
 
     let (events_tx, mut events_rx) = mpsc::unbounded_channel::<VmEvent>();
     let mut handle = start_vm(start, events_tx)?;
+    // A caller that stops waiting (its task changed) stops the script too.
+    let _stop = StopOnDrop(Arc::clone(&handle.stop));
     let deadline = tokio::time::sleep(Duration::from_millis(request.timeout_ms.max(1)));
     tokio::pin!(deadline);
 
@@ -217,7 +228,7 @@ fn parse_vm_error(payload: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     struct MockDispatcher {
         calls: AtomicUsize,

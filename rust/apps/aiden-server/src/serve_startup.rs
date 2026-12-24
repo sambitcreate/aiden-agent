@@ -4,7 +4,7 @@
 //! pairing-display,tailscale-setup-message}.ts` and the startup/discovery helpers of `remote.ts`
 //! and `reachability.ts`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -84,6 +84,7 @@ use aiden_bots::tool_authority::{
 use aiden_bots::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 use aiden_bots::{BotStore, BotStoreOptions};
 use aiden_chat_orchestration::mcp::McpManager;
+use aiden_chat_orchestration::scheduled_checks::mcp_binding_details;
 use aiden_chats::read_markers::ChatReadMarkerStore;
 use aiden_chats::store::{ChatStore, Subscription as ChatSubscription};
 use aiden_chats::triage::{
@@ -168,20 +169,20 @@ use aiden_schedule::application::{
 use aiden_schedule::cron::next_scheduled_runs;
 use aiden_schedule::remote_schedules::{
     AidenRemoteScheduleService, PreparedScriptSelection, RemoteMcpServerItem, RemoteScheduleAppPort,
-    ResolvedRemoteModel, RevisionedSettings,
+    ResolvedRemoteModel, RevisionedSettings, remote_keep_awake_revision, remote_scheduled_settings_revision,
 };
 use aiden_schedule::script::{
-    BoundScriptRunOptions, ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script,
-    list_scheduled_scripts, run_bound_scheduled_script,
+    ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script, list_scheduled_scripts,
 };
 use aiden_schedule::service::{
-    ScheduleExecutionPort, ScheduleServiceCore, ScheduleServiceEvents, ScheduledRunTrigger, ServiceMutationOptions,
+    ScheduleExecutionPort, ScheduleServiceCore, ScheduledRunTrigger, ServiceMutationOptions,
 };
-use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch};
+use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch, scheduled_settings_value};
 use aiden_schedule::store::{ScheduleStore, scheduled_task_script_name};
+use aiden_schedule::task_file::ScheduleHost;
+use aiden_schedule::tool::scheduled_mcp_server_binding_for;
 use aiden_schedule::types::{
-    ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
-    ScheduledTaskSettings,
+    ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskSettings,
 };
 use aiden_schedule::tz::{system_timezone, validate_timezone};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
@@ -211,12 +212,15 @@ use tokio::sync::OnceCell;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::active_bot_turns::{ActiveBotTurns, already_running};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
-    DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, ScheduledInferenceOptions,
-    ScheduledInferenceTask, delete_cli_bot_subagent_history, record_usages, run_scheduled_inference_with_options,
-    shared_cli_mcp_manager, usage_summary_for_range,
+    DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, delete_cli_bot_subagent_history, record_usages,
+    usage_summary_for_range,
 };
+use crate::schedule_cli::execution::{CliScheduleEvents, CliScheduleExecution};
+use crate::schedule_cli::provider_fingerprint;
+use crate::schedule_cli::watches::CliWatches;
 use crate::serve_analytics::{
     ServerAnalyticsContext, ServerAnalyticsRun, ServerStderr, resolve_server_launch, show_server_notice_in_terminal,
     start_server_analytics,
@@ -224,8 +228,7 @@ use crate::serve_analytics::{
 use crate::serve_hosts::{
     CLI_APPS_TOKEN_STDERR_WARNING, CliAppsCommandOutput, CliBackgroundSubagents, CliBackgroundSubagentsOptions,
     CliBotRoutineExecutorFn, CliChatNoticePoster, CliChatProgressPort, CliRemoteQuestionChat, CliSubagentBudgets,
-    CliSubagentRunInput, UNATTENDED_FULL_ACCESS_REQUIRED, answer_cli_remote_agent_question,
-    load_cli_mcp_servers_for_pool, run_cli_subagent, workspace_folder_missing_message,
+    CliSubagentRunInput, answer_cli_remote_agent_question, load_cli_mcp_servers_for_pool, run_cli_subagent,
 };
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
@@ -1400,13 +1403,13 @@ fn validate_access_tier(tier: &str) -> Result<&'static str, String> {
 /// `daemon_turns::CliWorkspace`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CliWorkspaceRecord {
-    id: String,
-    name: String,
-    folder_path: String,
+pub(crate) struct CliWorkspaceRecord {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) folder_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canonical_path: Option<String>,
-    access: String,
+    pub(crate) access: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scratch: Option<bool>,
     #[serde(default)]
@@ -1468,7 +1471,7 @@ fn workspace_file(agent_dir: &Path) -> PathBuf {
     agent_dir.join("workspaces.json")
 }
 
-fn load_workspaces(agent_dir: &Path) -> Result<Vec<CliWorkspaceRecord>, String> {
+pub(crate) fn load_workspaces(agent_dir: &Path) -> Result<Vec<CliWorkspaceRecord>, String> {
     let records: Vec<CliWorkspaceRecord> = read_json(&workspace_file(agent_dir))?.unwrap_or_default();
     for rec in &records {
         validate_access_tier(&rec.access)?;
@@ -1483,7 +1486,7 @@ fn save_workspaces(agent_dir: &Path, workspaces: &[CliWorkspaceRecord]) -> Resul
     atomic_json(&workspace_file(agent_dir), workspaces)
 }
 
-fn canonical_folder_matches(folder_path: &str) -> bool {
+pub(crate) fn canonical_folder_matches(folder_path: &str) -> bool {
     if folder_path.is_empty() {
         return false;
     }
@@ -1514,7 +1517,7 @@ type WorkspaceCancelFn = Arc<dyn Fn(String) -> BoxFut<'static, ()> + Send + Sync
 
 /// Live CLI workspace registry wired to generation cancellation and schedule revocation/restoration.
 #[derive(Clone)]
-struct CliWorkspaceRuntime {
+pub(crate) struct CliWorkspaceRuntime {
     agent_dir: PathBuf,
     cancel_generation: WorkspaceCancelFn,
     cancel_schedules: WorkspaceCancelFn,
@@ -1533,7 +1536,7 @@ impl CliWorkspaceRuntime {
         Self { agent_dir, cancel_generation, cancel_schedules, resume_schedules, before_workspace_mutation }
     }
 
-    fn offline(agent_dir: PathBuf) -> Self {
+    pub(crate) fn offline(agent_dir: PathBuf) -> Self {
         let noop: WorkspaceCancelFn = Arc::new(|_| Box::pin(async {}));
         Self::new(agent_dir, Arc::clone(&noop), Arc::clone(&noop), noop, None)
     }
@@ -1922,385 +1925,9 @@ pub async fn workspace_admin_command(agent_dir: &Path, args: &[String], env: &En
 // Real CLI Scheduler (`packages/cli/src/schedules.ts`)
 // =================================================================================================
 
-struct CliScheduleEvents {
-    stderr: OutputSink,
-}
-
-impl ScheduleServiceEvents for CliScheduleEvents {
-    fn broadcast(&self, _payload: Value) {}
-
-    fn warn(&self, message: &str) {
-        (self.stderr)(&format!("{message}\n"));
-    }
-
-    fn error(&self, message: &str) {
-        (self.stderr)(&format!("{message}\n"));
-    }
-
-    fn error_with(&self, message: &str, cause: &str) {
-        (self.stderr)(&format!("{message} {cause}\n"));
-    }
-}
-
-struct CliScheduleExecution {
-    agent_dir: PathBuf,
-    store: Arc<ScheduleStore>,
-    active: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
-    bot_routine_executor: Mutex<Option<CliBotRoutineExecutorFn>>,
-    mcp_manager: Mutex<Option<Arc<McpManager>>>,
-    wall_deadline: Mutex<Option<Duration>>,
-    env: EnvSnapshot,
-}
-
-impl Drop for CliScheduleExecution {
-    fn drop(&mut self) {
-        if let Some(mgr) = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            std::thread::spawn(move || drop(mgr));
-        }
-    }
-}
-
-impl CliScheduleExecution {
-    fn new(agent_dir: PathBuf, store: Arc<ScheduleStore>, env: EnvSnapshot) -> Self {
-        Self {
-            agent_dir,
-            store,
-            active: Mutex::new(HashMap::new()),
-            bot_routine_executor: Mutex::new(None),
-            mcp_manager: Mutex::new(None),
-            wall_deadline: Mutex::new(None),
-            env,
-        }
-    }
-
-    fn shared_mcp_manager(&self) -> Arc<McpManager> {
-        let mut guard = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(guard.get_or_insert_with(|| shared_cli_mcp_manager(&self.agent_dir, &self.env)))
-    }
-
-    fn set_bot_routine_executor(&self, executor: CliBotRoutineExecutorFn) {
-        *self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner) = Some(executor);
-    }
-
-    fn set_wall_deadline(&self, deadline: Duration) {
-        *self.wall_deadline.lock().unwrap_or_else(PoisonError::into_inner) = Some(deadline);
-    }
-
-    fn disconnect_mcp(&self) {
-        if let Some(mgr) = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            // `pool.close()`: a run that still holds the manager cannot connect again.
-            mgr.shutdown();
-        }
-    }
-}
-
-impl ScheduleExecutionPort for CliScheduleExecution {
-    fn run<'life0, 'async_trait>(
-        &'life0 self,
-        task: ScheduledTask,
-        run_id: Option<String>,
-        trigger: ScheduledRunTrigger,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ScheduledRun, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let started_at = SystemClock::new().now_ms();
-            let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-            self.active.lock().unwrap_or_else(PoisonError::into_inner).insert(task.id.clone(), cancel_tx);
-
-            // Durable Bot routines delegate to the attached Bot routine executor.
-            if task.bot_id.is_some() {
-                let bot_exec = self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                if let Some(exec) = bot_exec {
-                    let cancel_tok = CancellationToken::new();
-                    let cancel_tok_c = cancel_tok.clone();
-                    let bridge = tokio::spawn(async move {
-                        if *cancel_rx.borrow() {
-                            cancel_tok_c.cancel();
-                            return;
-                        }
-                        while cancel_rx.changed().await.is_ok() {
-                            if *cancel_rx.borrow() {
-                                cancel_tok_c.cancel();
-                                break;
-                            }
-                        }
-                    });
-                    let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-                    let res = exec(task.clone(), run_id, trigger, cancel_tok).await;
-                    bridge.abort();
-                    self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-                    return match res {
-                        Ok(record) => self.store.record_run(record).await,
-                        Err(err) => {
-                            let finished_at = SystemClock::new().now_ms();
-                            self.store
-                                .record_run(ScheduledRun {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    task_id: task.id.clone(),
-                                    started_at,
-                                    finished_at,
-                                    result: ScheduledRunResult::Error,
-                                    output: String::new(),
-                                    error: Some(err),
-                                    chat_id: None,
-                                    cancelled: None,
-                                    skip_reason: None,
-                                    by_hand: by_hand.then_some(true),
-                                })
-                                .await
-                        }
-                    };
-                }
-            }
-
-            let mut output = String::new();
-            let mut cancelled_run = false;
-            let mut precheck_event_text: Option<String> = None;
-            let mut pending_precheck: Option<crate::schedule_cli::CliPendingPrecheckCommit> = None;
-            if task.mode == ScheduledTaskMode::Llm && task.precheck.is_some() && task.trigger.is_none() {
-                let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-                let eff_run_id = run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                let shared_mcp_for_pre =
-                    task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty()).then(|| self.shared_mcp_manager());
-                match crate::schedule_cli::run_cli_cron_precheck(crate::schedule_cli::CliPrecheckRequest {
-                    agent_dir: &self.agent_dir,
-                    store: &self.store,
-                    task: &task,
-                    by_hand,
-                    run_id: &eff_run_id,
-                    started_at,
-                    env: &self.env,
-                    shared_mcp: shared_mcp_for_pre,
-                })
-                .await
-                {
-                    Ok(crate::schedule_cli::CliPrecheckStep::Proceed) => {}
-                    Ok(crate::schedule_cli::CliPrecheckStep::Recorded(recorded)) => {
-                        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-                        return Ok(recorded);
-                    }
-                    Ok(crate::schedule_cli::CliPrecheckStep::Wake { event_text, commit }) => {
-                        precheck_event_text = Some(event_text);
-                        pending_precheck = Some(commit);
-                    }
-                    Err(err) => {
-                        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-                        return Err(err);
-                    }
-                }
-            }
-            let exec_result: Result<(), String> = async {
-                let mcp_only_llm = task.mode == ScheduledTaskMode::Llm
-                    && task.workspace_id.as_deref().is_none_or(str::is_empty)
-                    && task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty());
-                let workspace = if mcp_only_llm {
-                    None
-                } else {
-                    let workspaces = load_workspaces(&self.agent_dir)?;
-                    let ws_id = task.workspace_id.as_deref().unwrap_or("");
-                    let Some(workspace) = workspaces.into_iter().find(|w| w.id == ws_id) else {
-                        return Err("Register and select a workspace before running a schedule.".to_owned());
-                    };
-                    if workspace.access != "full" {
-                        return Err(UNATTENDED_FULL_ACCESS_REQUIRED.to_owned());
-                    }
-                    if !Path::new(&workspace.folder_path).is_dir() {
-                        return Err(workspace_folder_missing_message(&workspace.name));
-                    }
-                    if !canonical_folder_matches(&workspace.folder_path) {
-                        return Err(UNATTENDED_FULL_ACCESS_REQUIRED.to_owned());
-                    }
-                    Some(workspace)
-                };
-                match task.mode {
-                    ScheduledTaskMode::Script => {
-                        let Some(workspace) = workspace else {
-                            return Err("Register and select a workspace before running a schedule.".to_owned());
-                        };
-                        if task.permission != ScheduledTaskPermission::Full {
-                            return Err("Script schedules require explicit full permission.".to_owned());
-                        }
-                        let ws_path = PathBuf::from(&workspace.folder_path);
-                        assert_scheduled_script_binding(
-                            task.script_binding.as_ref(),
-                            Some(Some(ws_path.as_path())),
-                            task.script.as_deref(),
-                        )?;
-                        let mut env_map = BTreeMap::new();
-                        for (k, v) in self.env.iter() {
-                            env_map.insert(k.to_owned(), v.to_owned());
-                        }
-                        let res = run_bound_scheduled_script(
-                            task.script_binding.as_ref(),
-                            BoundScriptRunOptions {
-                                cwd: ws_path,
-                                timeout_ms: Some(300_000),
-                                output_limit: None,
-                                cancel: Some(cancel_rx),
-                                group_probe: None,
-                                env: env_map,
-                            },
-                            None::<fn() -> std::future::Ready<()>>,
-                        )
-                        .await?;
-                        if res.aborted {
-                            cancelled_run = true;
-                            output = res.stdout;
-                            return Err("Scheduled script was cancelled.".to_owned());
-                        }
-                        if res.exit_code != Some(0) || res.timed_out || res.output_limit_exceeded {
-                            let detail = if res.stderr.trim().is_empty() {
-                                "cancelled, timed out, or exceeded output budget"
-                            } else {
-                                res.stderr.trim()
-                            };
-                            return Err(format!("Scheduled script failed: {detail}"));
-                        }
-                        output = res.stdout;
-                        Ok(())
-                    }
-                    ScheduledTaskMode::Llm => {
-                        let mut effective_prompt = task.prompt.clone().unwrap_or_default();
-                        if let Some(ev) = precheck_event_text.take() {
-                            effective_prompt = if effective_prompt.is_empty() { ev } else { format!("{effective_prompt}\n\n{ev}") };
-                        }
-                        if let ScheduledRunTrigger::Event { ref payload, .. } = trigger
-                            && !payload.is_empty()
-                        {
-                            let fenced = aiden_schedule::precheck::fence_precheck_wake_data(payload);
-                            effective_prompt = if effective_prompt.is_empty() { fenced } else { format!("{effective_prompt}\n\n{fenced}") };
-                        }
-                        let provider_id = task.provider_id.as_deref().unwrap_or("").trim();
-                        let model = task.model.as_deref().unwrap_or("").trim();
-                        if provider_id.is_empty() || model.is_empty() {
-                            return Err("Select an explicit provider and model for unattended inference.".to_owned());
-                        }
-                        let cancel_tok = CancellationToken::new();
-                        let cancel_tok_c = cancel_tok.clone();
-                        let bridge = tokio::spawn(async move {
-                            if *cancel_rx.borrow() {
-                                cancel_tok_c.cancel();
-                                return;
-                            }
-                            while cancel_rx.changed().await.is_ok() {
-                                if *cancel_rx.borrow() {
-                                    cancel_tok_c.cancel();
-                                    break;
-                                }
-                            }
-                        });
-                        let permission = if workspace.is_none() {
-                            "none"
-                        } else {
-                            match task.permission {
-                                ScheduledTaskPermission::Full => "full",
-                                ScheduledTaskPermission::ReadOnly => "read-only",
-                            }
-                        };
-                        let inference_task = ScheduledInferenceTask {
-                            id: task.id.clone(),
-                            prompt: effective_prompt,
-                            provider_id: provider_id.to_owned(),
-                            model: model.to_owned(),
-                            permission: Some(permission.to_owned()),
-                            web_search_enabled: task.web_search_enabled,
-                            mcp_server_ids: task.mcp_server_ids.clone().unwrap_or_default(),
-                        };
-                        let wall_deadline = *self.wall_deadline.lock().unwrap_or_else(PoisonError::into_inner);
-                        let shared_mcp = (!inference_task.mcp_server_ids.is_empty()).then(|| self.shared_mcp_manager());
-                        let opts = ScheduledInferenceOptions { wall_deadline, shared_mcp };
-                        let ws_path_buf = workspace.as_ref().map(|w| PathBuf::from(&w.folder_path));
-                        let res = run_scheduled_inference_with_options(
-                            &self.agent_dir,
-                            ws_path_buf.as_deref(),
-                            &inference_task,
-                            &self.env,
-                            cancel_tok,
-                            opts,
-                            || Ok(()),
-                        )
-                        .await;
-                        bridge.abort();
-                        output = res?;
-                        if let Some(commit) = pending_precheck {
-                            commit.commit(SystemClock::new().now_ms()).await;
-                        }
-                        Ok(())
-                    }
-                }
-            }
-            .await;
-
-            self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-            let finished_at = SystemClock::new().now_ms();
-            let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-            let run_id = run_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let record = match exec_result {
-                Ok(()) => ScheduledRun {
-                    id: run_id,
-                    task_id: task.id.clone(),
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Success,
-                    output,
-                    error: None,
-                    chat_id: None,
-                    cancelled: None,
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                },
-                Err(err) if cancelled_run => ScheduledRun {
-                    id: run_id,
-                    task_id: task.id.clone(),
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Blocked,
-                    output,
-                    error: Some(err),
-                    chat_id: None,
-                    cancelled: Some(true),
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                },
-                Err(err) => ScheduledRun {
-                    id: run_id,
-                    task_id: task.id.clone(),
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Error,
-                    output,
-                    error: Some(err),
-                    chat_id: None,
-                    cancelled: None,
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                },
-            };
-            self.store.record_run(record).await
-        })
-    }
-
-    fn cancel(&self, task_id: &str) -> bool {
-        if let Some(tx) = self.active.lock().unwrap_or_else(PoisonError::into_inner).get(task_id) {
-            tx.send(true).ok();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn cancel_all(&self) {
-        for tx in self.active.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            tx.send(true).ok();
-        }
-    }
-
-    fn runs_bot_routines(&self) -> bool {
-        self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner).is_some()
-    }
+/// The server's tasks. One only the desktop app can start stays off.
+fn open_schedules(agent_dir: &Path) -> ScheduleStore {
+    ScheduleStore::open_as(ScheduleHost::Server, agent_dir, Arc::new(|| SystemClock::new().now_ms()))
 }
 
 /// Unified CLI scheduler backed by `aiden-schedule`, `daemon_turns::run_scheduled_inference_with_options`,
@@ -2313,9 +1940,11 @@ pub struct CliScheduler {
     /// Core scheduling service.
     pub service: Arc<ScheduleServiceCore>,
     rearm: Arc<tokio::sync::Notify>,
+    pub(crate) watches: Arc<CliWatches>,
     ticker_cancel: CancellationToken,
     ticker_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     env: EnvSnapshot,
+    stderr: OutputSink,
 }
 
 impl CliScheduler {
@@ -2326,9 +1955,20 @@ impl CliScheduler {
 
     fn new(agent_dir: PathBuf, stderr: OutputSink, env: EnvSnapshot) -> Arc<Self> {
         protect_cli_hook_store(&agent_dir);
-        let store = Arc::new(ScheduleStore::open(&agent_dir));
-        let execution = Arc::new(CliScheduleExecution::new(agent_dir.clone(), Arc::clone(&store), env.clone()));
-        let events = Arc::new(CliScheduleEvents { stderr });
+        let store = Arc::new(open_schedules(&agent_dir));
+        let execution = Arc::new(CliScheduleExecution::new(
+            agent_dir.clone(),
+            Arc::clone(&store),
+            env.clone(),
+            Arc::clone(&stderr),
+        ));
+        let checks = Arc::clone(&execution.checks);
+        let rearm = Arc::new(tokio::sync::Notify::new());
+        let events = Arc::new(CliScheduleEvents {
+            stderr: Arc::clone(&stderr),
+            checks: Arc::clone(&checks),
+            rearm: Arc::clone(&rearm),
+        });
         let service = Arc::new(ScheduleServiceCore::new(
             Arc::clone(&store),
             Arc::clone(&execution) as Arc<dyn ScheduleExecutionPort>,
@@ -2345,18 +1985,23 @@ impl CliScheduler {
             let expected = scheduled_task_script_name(task);
             assert_scheduled_script_binding(task.script_binding.as_ref(), Some(folder.as_deref()), expected)
         })));
-        let rearm = Arc::new(tokio::sync::Notify::new());
         let wake_rearm = Arc::clone(&rearm);
         service.set_wake_notifier(Some(Arc::new(move || wake_rearm.notify_one())));
+        drop(execution.service.set(Arc::downgrade(&service)));
+        let warn_to = Arc::clone(&stderr);
+        let warn = Arc::new(move |message: &str| warn_to(&format!("{message}\n")));
+        let watches = CliWatches::new(&service, Arc::clone(&store), checks, warn);
         Arc::new(Self {
             agent_dir,
             store,
             execution,
             service,
             rearm,
+            watches,
             ticker_cancel: CancellationToken::new(),
             ticker_handle: Mutex::new(None),
             env,
+            stderr,
         })
     }
 
@@ -2372,7 +2017,7 @@ impl CliScheduler {
 
     /// Saves a scheduled task after enforcing CLI script binding and explicit-model guards.
     pub async fn save(&self, input: ScheduledTaskInput, bind_from_disk: bool) -> Result<ScheduledTask, String> {
-        self.save_input(input, bind_from_disk).await
+        self.save_input(input, bind_from_disk, None).await
     }
 
     /// Runs `task_id` immediately, recording the run result in [`Self::store`].
@@ -2399,18 +2044,15 @@ impl CliScheduler {
             .unwrap_or(true);
         self.service.start_with_settings(async move { Ok(enabled) }).await?;
         let now = SystemClock::new().now_ms();
-        let _ = self.service.process_due(false).await;
+        drop(self.service.process_due(false).await);
         let _ = self.service.pump_catch_up(now);
-        let handle = tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(
-            crate::schedule_cli::CliWallClockContext {
+        let handle =
+            tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(crate::schedule_cli::CliWallClockContext {
                 service: Arc::clone(&self.service),
-                store: Arc::clone(&self.store),
-                agent_dir: self.agent_dir.clone(),
-                env: self.env.clone(),
+                watches: Arc::clone(&self.watches),
                 rearm: Arc::clone(&self.rearm),
                 cancel: self.ticker_cancel.clone(),
-            },
-        ));
+            }));
         *self.ticker_handle.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         Ok(())
     }
@@ -2424,13 +2066,19 @@ impl CliScheduler {
         }
         self.service.stop_and_settle().await;
         let exec = Arc::clone(&self.execution);
-        drop(tokio::task::spawn_blocking(move || exec.disconnect_mcp()).await);
+        drop(tokio::task::spawn_blocking(move || exec.mcp.disconnect()).await);
     }
 
-    async fn save_input(&self, mut input: ScheduledTaskInput, bind_from_disk: bool) -> Result<ScheduledTask, String> {
+    pub(crate) async fn save_input(
+        &self,
+        mut input: ScheduledTaskInput,
+        bind_from_disk: bool,
+        expected_updated_at: Option<i64>,
+    ) -> Result<ScheduledTask, String> {
+        let options = ServiceMutationOptions { expected_updated_at, ..ServiceMutationOptions::default() };
         crate::schedule_cli::prepare_cli_save_input(&mut input)?;
         if input.bot_id.is_some() {
-            return self.service.save(input, ServiceMutationOptions::default()).await;
+            return self.service.save(input, options).await;
         }
         if input.mode == Some(ScheduledTaskMode::Script) {
             if input.permission != Some(aiden_schedule::types::ScheduledTaskPermission::Full) {
@@ -2468,14 +2116,23 @@ impl CliScheduler {
                 if input.enabled != Some(false) {
                     return Err("Enabled LLM schedules require an explicit provider and model.".to_owned());
                 }
-            } else if input.provider_fingerprint.is_none() {
-                let p = input.provider_id.as_deref().unwrap_or("");
-                let m = input.model.as_deref().unwrap_or("");
-                let digest = Sha256::digest(format!("{p}:{m}").as_bytes());
-                input.provider_fingerprint = Some(digest.iter().map(|b| format!("{b:02x}")).collect());
+            } else {
+                let provider = input.provider_id.as_deref().unwrap_or("").trim();
+                let model = input.model.as_deref().unwrap_or("").trim();
+                let fingerprint = provider_fingerprint(&self.agent_dir, &self.env, provider, model)?;
+                input.provider_fingerprint = Some(fingerprint);
             }
         }
-        self.service.save(input, ServiceMutationOptions::default()).await
+        // Approved as they are configured now; a later change stops the task.
+        let ids = input.mcp_server_ids.clone().unwrap_or_default();
+        let servers = if ids.is_empty() { Vec::new() } else { self.execution.mcp.shared().configured_servers() };
+        let bindings = ids.iter().map(|id| {
+            let server = servers.iter().find(|server| server.enabled && server.id == *id).cloned();
+            let server = server.ok_or("Choose an enabled scheduled MCP connection.")?;
+            Ok(scheduled_mcp_server_binding_for(&mcp_binding_details(server)))
+        });
+        input.mcp_server_bindings = Some(bindings.collect::<Result<Vec<_>, String>>()?);
+        self.service.save(input, options).await
     }
 
     /// Executes a `remote <subcommand>` control operation.
@@ -2494,7 +2151,7 @@ impl CliScheduler {
         match action {
             "list" => {
                 let tasks = if self.agent_dir.join("schedules.json").exists() {
-                    ScheduleStore::open(&self.agent_dir).list().await
+                    open_schedules(&self.agent_dir).list().await
                 } else {
                     self.store.list().await
                 };
@@ -2598,24 +2255,18 @@ impl CliScheduler {
                 serde_json::to_value(runs).map_err(|e| e.to_string())
             }
             "save" => {
-                let mut input: ScheduledTaskInput =
-                    require_json_file(value, "Provide a JSON file containing ScheduledTaskInput.")?;
-                input.script_binding = None;
-                input.codemode_binding = None;
-                input.precheck_binding = None;
-                let saved = self.save_input(input, true).await?;
+                let input = crate::schedule_cli::read_cli_task_file(value)?;
+                let saved = self.save_input(input, true, None).await?;
                 serde_json::to_value(saved).map_err(|e| e.to_string())
             }
             "validate" => Ok(crate::schedule_cli::validate_cli_task_file(
                 value.filter(|s| !s.is_empty()).ok_or("Provide a JSON file containing ScheduledTaskInput.")?,
             )),
             "test" => {
-                crate::schedule_cli::test_cli_task_codemode(
-                    &self.store,
-                    &self.agent_dir,
-                    value.filter(|s| !s.is_empty()).ok_or("Provide a task id.")?,
-                )
-                .await
+                let id = value.filter(|s| !s.is_empty()).ok_or("Provide a task id.")?;
+                let task = self.store.get(id).await.ok_or_else(|| format!("Scheduled task {id} not found."))?;
+                let tested = self.execution.checks.test(&task, SystemClock::new().now_ms()).await?;
+                serde_json::to_value(tested).map_err(|e| e.to_string())
             }
             "remove" => {
                 let id = value.filter(|s| !s.is_empty()).ok_or_else(|| SCHEDULE_USAGE.to_owned())?;
@@ -3790,11 +3441,6 @@ where
     )
 }
 
-struct ActiveDurableTurn {
-    submission_id: String,
-    cancel: CancellationToken,
-}
-
 struct DurableTurnParams<'a> {
     bot_id: &'a str,
     bot: &'a Value,
@@ -4622,7 +4268,7 @@ pub struct CliBots {
     inventory_leases: Arc<BotRuntimeInventoryLeaseRegistry>,
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
-    active_durable_turns: Arc<tokio::sync::Mutex<HashMap<String, ActiveDurableTurn>>>,
+    active_durable_turns: ActiveBotTurns,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     session_event_tx: tokio::sync::broadcast::Sender<(String, Value)>,
     device_sse_cancels: Arc<Mutex<HashMap<String, Vec<CancellationToken>>>>,
@@ -5048,7 +4694,7 @@ impl CliBots {
             inventory_leases,
             daemon_chats,
             chat_store,
-            active_durable_turns: Arc::default(),
+            active_durable_turns: ActiveBotTurns::default(),
             pending_approvals: Arc::default(),
             session_event_tx,
             device_sse_cancels: Arc::default(),
@@ -5954,8 +5600,7 @@ impl CliBots {
         });
         let mut doc = read_json::<Value>(&path)?.unwrap_or(default);
         // Crash recovery: if a previous process died with a running submission, surface `"interrupted"`.
-        let in_memory_active = self.active_durable_turns.try_lock().is_ok_and(|m| m.contains_key(bot_id));
-        if !in_memory_active
+        if !self.active_durable_turns.is_running(bot_id)
             && let Some(running) = doc.get("runningSubmission").and_then(Value::as_str).map(ToOwned::to_owned)
             && let Some(obj) = doc.as_object_mut()
         {
@@ -6209,15 +5854,11 @@ impl CliBots {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("sub_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]));
         let cancel = external_cancel.map_or_else(CancellationToken::new, |t| t.child_token());
-        {
-            let mut active = self.active_durable_turns.lock().await;
-            if active.contains_key(bot_id) {
-                return Err(format!("Bot {bot_id} already has a running turn."));
-            }
-            active.insert(
-                bot_id.to_owned(),
-                ActiveDurableTurn { submission_id: submission_id.clone(), cancel: cancel.clone() },
-            );
+        let running = self.active_durable_turns.begin(bot_id, &submission_id, &cancel)?;
+        // Again: the turn that just ended wrote its entries after the read above.
+        session = self.read_durable_session(bot_id)?;
+        if session.get("status").and_then(Value::as_str) == Some("interrupted") {
+            return Err("Bot turn was interrupted. Resume or dismiss before sending a new message.".to_owned());
         }
 
         if let Some(obj) = session.as_object_mut() {
@@ -6241,8 +5882,6 @@ impl CliBots {
                 cancel: &cancel,
             })
             .await;
-
-        self.active_durable_turns.lock().await.remove(bot_id);
 
         match run_res {
             Ok(outcome) => {
@@ -6294,6 +5933,7 @@ impl CliBots {
                     }
                 }
                 self.write_durable_session(bot_id, &updated)?;
+                drop(running);
                 self.signals.record_activity(bot_id, ts, json!({ "kind": "completed" })).await;
                 self.emit_remote_snapshot(bot_id);
                 Ok(json!({
@@ -6340,6 +5980,7 @@ impl CliBots {
                     }
                 }
                 let _ignored = self.write_durable_session(bot_id, &updated);
+                drop(running);
                 self.emit_remote_snapshot(bot_id);
                 if was_cancelled {
                     return Ok(json!({
@@ -7105,20 +6746,9 @@ impl CliBots {
 
         // 10. Reconstruct full conversation history (preserving user, assistant + toolCalls, and
         //     toolResult entries!) for multi-provider `aiden_pi_ai::Context`.
-        let mut system_parts = Vec::new();
-        if !instructions.trim().is_empty() {
-            system_parts.push(instructions.trim().to_owned());
-        }
-        if !memory_text.trim().is_empty() {
-            system_parts.push(format!("Bot memory:\n{}", memory_text.trim()));
-        }
-        if !locations.is_empty() {
-            system_parts.push(format!(
-                "Working directory: {}. Use only the offered tools within their granted locations.",
-                working_dir.display()
-            ));
-        }
-        let system_prompt = (!system_parts.is_empty()).then(|| system_parts.join("\n\n"));
+        let name = bot.get("name").and_then(Value::as_str).unwrap_or(bot_id);
+        let system_prompt =
+            crate::bot_routines_proactive::durable_bot_system_prompt(name, instructions, &working_dir, &memory_text);
 
         let supports_images = resolved.model.input.iter().any(|i| i == "image");
         let mut messages: Vec<Message> = Vec::new();
@@ -7158,7 +6788,7 @@ impl CliBots {
                 // Resolve fresh credentials/runtime for this round (handles live OAuth refresh).
                 let (_, _, round_resolved) = self.resolve_bound_bot_model(bot_id, bot)?;
                 let context = Context {
-                    system_prompt: system_prompt.clone(),
+                    system_prompt: Some(system_prompt.clone()),
                     messages: messages.clone(),
                     tools: (!declared_tools.is_empty()).then(|| declared_tools.clone()),
                 };
@@ -7380,12 +7010,7 @@ impl CliBots {
     }
 
     async fn stop_bot_active_turns(&self, bot_id: &str) -> Option<String> {
-        let interrupted = if let Some(active) = self.active_durable_turns.lock().await.get(bot_id) {
-            active.cancel.cancel();
-            Some(active.submission_id.clone())
-        } else {
-            None
-        };
+        let interrupted = self.active_durable_turns.cancel(bot_id);
         if let Ok(chats) = self.chat_store.list(None) {
             let bot_chat_ids: Vec<String> = chats
                 .iter()
@@ -7438,16 +7063,39 @@ impl CliBots {
                     let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
                     let rid = pro::cli_bot_routine_request_id(&task.id, &trigger, started, run_id.as_deref());
                     let bot_id = task.bot_id.as_deref().ok_or_else(|| "Routine task is missing botId.".to_owned())?;
-                    let prompt = pro::compose_cli_bot_routine_prompt(
-                        &bots.agent_dir,
-                        bot_id,
-                        &task.id,
-                        task.prompt.as_deref().unwrap_or(""),
-                    );
-                    let outcome = bots
-                        .send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel))
-                        .await
-                        .map(|val| val.get("reply").and_then(Value::as_str).unwrap_or("").to_owned());
+                    let skipped = |reason: &str| {
+                        Ok(pro::skipped_cli_bot_routine_run(task.id.clone(), rid.clone(), started, by_hand, reason))
+                    };
+                    // A fire waits its turn behind the Bot's running one: main's executor sends it
+                    // without `ifIdle`, so it queues (scheduled-bot-routines.ts:501-513).
+                    let sent = loop {
+                        tokio::select! {
+                            () = bots.active_durable_turns.idle(bot_id) => {}
+                            () = cancel.cancelled() => return Err("Routine was cancelled.".to_owned()),
+                        }
+                        if bots.is_paused(bot_id)? {
+                            return skipped("paused_by_person");
+                        }
+                        let session = bots.read_durable_session(bot_id)?;
+                        if session.get("status").and_then(Value::as_str) == Some("interrupted") {
+                            return skipped("bot_paused");
+                        }
+                        let prompt = pro::compose_cli_bot_routine_prompt(
+                            &bots.agent_dir,
+                            bot_id,
+                            &task.id,
+                            task.prompt.as_deref().unwrap_or(""),
+                        );
+                        let sent = bots.send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel.clone())).await;
+                        // Another waiting turn can start first; this fire then waits for that one too.
+                        if sent.as_ref().err() != Some(&already_running(bot_id)) {
+                            break sent;
+                        }
+                    };
+                    if sent.as_ref().is_ok_and(|val| val.get("deduped").and_then(Value::as_bool) == Some(true)) {
+                        return skipped("duplicate");
+                    }
+                    let outcome = sent.map(|val| val.get("reply").and_then(Value::as_str).unwrap_or("").to_owned());
                     let finished = SystemClock::new().now_ms();
                     Ok(pro::finalize_cli_bot_routine_outcome(task.id, rid, started, finished, by_hand, outcome))
                 })
@@ -7552,10 +7200,7 @@ impl CliBots {
 
     /// Stops all active durable Bot turns, pending approvals, and SSE streams.
     pub async fn stop(&self) {
-        let turns: Vec<ActiveDurableTurn> = self.active_durable_turns.lock().await.drain().map(|(_, t)| t).collect();
-        for t in turns {
-            t.cancel.cancel();
-        }
+        self.active_durable_turns.stop();
         let sse_cancels: Vec<CancellationToken> = self
             .device_sse_cancels
             .lock()
@@ -8693,7 +8338,7 @@ impl aiden_remote_host::memory_settings::MemorySettingsStore for CliMemorySettin
     }
 }
 
-fn build_cli_remote_schedule_port(
+pub(crate) fn build_cli_remote_schedule_port(
     scheduler: Arc<CliScheduler>,
     workspaces: Arc<CliWorkspaceRuntime>,
     agent_dir: PathBuf,
@@ -8713,36 +8358,7 @@ fn build_cli_remote_schedule_port(
         fn read_settings_sync(&self) -> ScheduledTaskSettings {
             let raw =
                 read_json::<Value>(&self.agent_dir.join("aiden.json")).ok().flatten().unwrap_or_else(|| json!({}));
-            let mut settings = ScheduledTaskSettings::default();
-            if let Some(enabled) = raw.get("scheduledTasksEnabled").and_then(Value::as_bool) {
-                settings.enabled = enabled;
-            }
-            if let Some(mode) =
-                raw.get("scheduledDefaultMode").and_then(Value::as_str).and_then(ScheduledTaskMode::parse)
-            {
-                settings.default_mode = mode;
-            }
-            if let Some(perm) =
-                raw.get("scheduledDefaultPermission").and_then(Value::as_str).and_then(ScheduledTaskPermission::parse)
-            {
-                settings.default_permission = perm;
-            }
-            if let Some(mcp) = raw.get("scheduledDefaultMcpEnabled").and_then(Value::as_bool) {
-                settings.default_mcp_enabled = mcp;
-            }
-            if let Some(notify) = raw.get("scheduledDefaultNotify").and_then(Value::as_bool) {
-                settings.default_notify = notify;
-            }
-            if let Some(tz) = raw.get("scheduledTasksTimezone").and_then(Value::as_str) {
-                settings.default_timezone = tz.to_owned();
-            }
-            if let Some(ka) = raw.get("scheduledTasksKeepAwake").and_then(Value::as_bool) {
-                settings.keep_awake_while_working = ka;
-            }
-            if let Some(cb) = raw.get("chatCheckBacksEnabled").and_then(Value::as_bool) {
-                settings.chat_check_backs = cb;
-            }
-            settings
+            scheduled_settings_value(|key| raw.get(key).cloned())
         }
     }
 
@@ -8807,13 +8423,13 @@ fn build_cli_remote_schedule_port(
         fn save_task<'life0, 'async_trait>(
             &'life0 self,
             input: ScheduledTaskInput,
-            _expected_updated_at: Option<i64>,
+            expected_updated_at: Option<i64>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ScheduledTask, String>> + Send + 'async_trait>>
         where
             'life0: 'async_trait,
             Self: 'async_trait,
         {
-            Box::pin(async move { self.scheduler.save_input(input, false).await })
+            Box::pin(async move { self.scheduler.save_input(input, false, expected_updated_at).await })
         }
 
         fn remove_task<'life0, 'life1, 'async_trait>(
@@ -8886,10 +8502,20 @@ fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
-                self.scheduler
-                    .service
-                    .run_now(id, ServiceMutationOptions { run_id: options.run_id, ..Default::default() })
-                    .await
+                let LifecycleSaveOptions { expected_updated_at, run_id } = options;
+                let mutation = ServiceMutationOptions { expected_updated_at, run_id, ..Default::default() };
+                let Some(run_id) = mutation.run_id.clone() else {
+                    return self.scheduler.service.run_now(id, mutation).await;
+                };
+                // A caller with its own run id is answered at once and reads the run's result later.
+                let task = self.scheduler.store.get(id).await.ok_or("Scheduled task not found.")?;
+                let (scheduler, id) = (Arc::clone(&self.scheduler), id.to_owned());
+                tokio::spawn(async move {
+                    if let Err(error) = scheduler.service.run_now(&id, mutation).await {
+                        (scheduler.stderr)(&format!("aiden: scheduled task {id} did not run: {error}\n"));
+                    }
+                });
+                Ok(ScheduledRun::started(task, run_id, SystemClock::new().now_ms()))
             })
         }
 
@@ -8927,46 +8553,19 @@ fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
-                let mut next = self.read_settings_sync();
-                if let Some(v) = patch.scheduled_tasks_enabled {
-                    next.enabled = v;
-                }
-                if let Some(v) = patch.scheduled_default_mode {
-                    next.default_mode = v;
-                }
-                if let Some(v) = patch.scheduled_default_permission {
-                    next.default_permission = v;
-                }
-                if let Some(v) = patch.scheduled_default_mcp_enabled {
-                    next.default_mcp_enabled = v;
-                }
-                if let Some(v) = patch.scheduled_default_notify {
-                    next.default_notify = v;
-                }
-                if let Some(v) = patch.scheduled_default_timezone {
-                    next.default_timezone = v;
-                }
-                if let Some(v) = patch.keep_awake_while_working {
-                    next.keep_awake_while_working = v.unwrap_or(true);
-                }
-                if let Some(v) = patch.chat_check_backs {
-                    next.chat_check_backs = v.unwrap_or(true);
-                }
                 let path = self.agent_dir.join("aiden.json");
                 let mut raw = read_json::<Value>(&path)?.unwrap_or_else(|| json!({}));
                 let Some(obj) = raw.as_object_mut() else {
                     return Err("aiden.json must be a JSON object.".to_owned());
                 };
-                obj.insert("scheduledTasksEnabled".to_owned(), json!(next.enabled));
-                obj.insert("scheduledDefaultMode".to_owned(), json!(next.default_mode.as_str()));
-                obj.insert("scheduledDefaultPermission".to_owned(), json!(next.default_permission.as_str()));
-                obj.insert("scheduledDefaultMcpEnabled".to_owned(), json!(next.default_mcp_enabled));
-                obj.insert("scheduledDefaultNotify".to_owned(), json!(next.default_notify));
-                obj.insert("scheduledTasksTimezone".to_owned(), json!(next.default_timezone));
-                obj.insert("scheduledTasksKeepAwake".to_owned(), json!(next.keep_awake_while_working));
-                obj.insert("chatCheckBacksEnabled".to_owned(), json!(next.chat_check_backs));
+                for (key, value) in patch.stored() {
+                    match value {
+                        Some(value) => drop(obj.insert(key.to_owned(), value)),
+                        None => drop(obj.remove(key)),
+                    }
+                }
                 atomic_json(&path, &raw)?;
-                Ok(next)
+                Ok(self.read_settings_sync())
             })
         }
 
@@ -9065,7 +8664,7 @@ fn build_cli_remote_schedule_port(
 
         fn save<'life0, 'life1, 'async_trait>(
             &'life0 self,
-            input: ScheduledTaskInput,
+            mut input: ScheduledTaskInput,
             expected_revision: Option<&'life1 str>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ScheduledTask, String>> + Send + 'async_trait>>
         where
@@ -9073,7 +8672,10 @@ fn build_cli_remote_schedule_port(
             'life1: 'async_trait,
             Self: 'async_trait,
         {
-            Box::pin(async move { self.app.save(input, None, expected_revision).await })
+            Box::pin(async move {
+                let selection = input.script_selection.take();
+                self.app.save(input, selection.as_deref(), expected_revision).await
+            })
         }
 
         fn remove<'life0, 'life1, 'life2, 'async_trait>(
@@ -9213,7 +8815,7 @@ fn build_cli_remote_schedule_port(
             &'life0 self,
             expected_revision: &'life1 str,
             patch: Map<String, Value>,
-            _keep_awake_revision: bool,
+            keep_awake_revision: bool,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<RevisionedSettings, String>> + Send + 'async_trait>,
         >
@@ -9223,8 +8825,10 @@ fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
+                let revision_of =
+                    if keep_awake_revision { remote_keep_awake_revision } else { remote_scheduled_settings_revision };
                 let parsed = scheduled_settings_patch(&patch, validate_timezone)?;
-                self.app.update_settings(expected_revision, parsed).await
+                self.app.update_settings(expected_revision, parsed, revision_of).await
             })
         }
 

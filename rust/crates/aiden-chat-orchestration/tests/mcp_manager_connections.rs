@@ -23,6 +23,8 @@ use tokio::sync::watch;
 
 #[path = "mcp_manager/failures_and_quit.rs"]
 mod failures_and_quit;
+#[path = "mcp_manager/scheduled_checks.rs"]
+mod scheduled_checks;
 #[path = "mcp_manager/tool_catalogs.rs"]
 mod tool_catalogs;
 

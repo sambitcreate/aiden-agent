@@ -4473,7 +4473,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             }),
             None,
         ));
-        tools.push(update_bot_candidate(bot_id, &self.ctx.sessions, &self.services.settings_changes));
+        tools.push(update_bot_candidate(bot_id, &self.services.settings_changes));
 
         // 8. Routine notes, quiet-turn signal, waits, routines, and wake-ups, once the routine host runs.
         tools.push(routine_no_update_candidate(bot_id, self.services.no_update_tracker.clone()));

@@ -84,7 +84,8 @@ fn extract_user_text(model: &[Value]) -> String {
     parts.join("\n")
 }
 
-fn entry_brings_outside_content(entry: &EntryRecord) -> bool {
+/// `entryBringsOutsideContent`: a tainting tool result, or an input the person alone did not write.
+pub fn entry_brings_outside_content(entry: &EntryRecord) -> bool {
     for message in &entry.model {
         if message.get("role").and_then(Value::as_str) == Some("toolResult")
             && message.get("toolName").and_then(Value::as_str).is_some_and(bot_history_tool_taints)
@@ -127,6 +128,11 @@ fn entry_brings_outside_content(entry: &EntryRecord) -> bool {
 /// Mirrors `updateBotReadOutside` in `main/services/bot-settings-changes/tool.ts`.
 /// `full_entries` is already newest-first (`EntryScanOrder::Descending`); fail-closed (`true`)
 /// whenever entries or run input ids cannot be read.
+///
+/// The scan stops at an entry only when a run input id names it. The Bot runtime names a run's inputs
+/// by request id (`runInputIds` in `bot-extension.ts`), never by entry id, so there, as in the
+/// Electron app, one outside read holds for the rest of the conversation: the page is still in the
+/// model's context on the next message.
 pub fn call_turn_read_outside(call: &BotToolCall) -> bool {
     let Some(read_entries) = &call.full_entries else {
         return true;

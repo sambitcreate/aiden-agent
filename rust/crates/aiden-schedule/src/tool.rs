@@ -7,6 +7,8 @@
 //! (`list_scheduled_tasks`, the create-only Assistant `schedule_task`,
 //! `edit_automation`) are in [`crate::assistant_tool`].
 
+mod approval;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,6 +25,7 @@ use crate::guard::{
 };
 use crate::presentation::format_scheduled_task_cadence;
 use crate::store::SCRIPT_REVIEW_REQUIRED;
+use crate::tool_options::normalize_trigger_input;
 use crate::trigger::{
     ScheduledTaskTrigger, ScheduledTaskWatchSource, format_scheduled_task_trigger_label, is_private_watch_address,
     parse_scheduled_task_trigger,
@@ -32,6 +35,8 @@ use crate::types::{
     ScheduledTaskMode, ScheduledTaskPermission,
 };
 use crate::tz::{system_timezone, validate_timezone};
+pub use approval::summarize_schedule_tool_call;
+use approval::{SavedTiming, standard_approval_summary};
 
 pub const SCHEDULE_TOOL_NAME: &str = "schedule_task";
 pub const LIST_SCHEDULED_TASKS_TOOL_NAME: &str = "list_scheduled_tasks";
@@ -46,11 +51,11 @@ pub(crate) const TASK_ID_LIMIT: usize = 160;
 pub(crate) const WORKSPACE_ID_LIMIT: usize = 160;
 pub(crate) const WORKSPACE_NAME_LIMIT: usize = 120;
 pub(crate) const MCP_SERVER_ID_LIMIT: usize = 160;
-const MCP_SERVER_NAME_LIMIT: usize = 120;
+pub(crate) const MCP_SERVER_NAME_LIMIT: usize = 120;
 const PROVIDER_ID_LIMIT: usize = 160;
-const PROVIDER_NAME_LIMIT: usize = 120;
+pub(crate) const PROVIDER_NAME_LIMIT: usize = 120;
 const MODEL_ID_LIMIT: usize = 256;
-const MODEL_NAME_LIMIT: usize = 256;
+pub(crate) const MODEL_NAME_LIMIT: usize = 256;
 /// The longest approval summary a phone can show in full.
 const SUMMARY_LIMIT: usize = 1_900;
 const NO_PROVIDER_SET: &str = "No provider set";
@@ -382,7 +387,7 @@ fn is_unsafe_display_char(cp: u32) -> bool {
 }
 
 /// `approvalDisplayValue`: one safe line for the approval card, quotes swapped for ″.
-fn approval_display_value(value: Option<&str>, limit: usize, fallback: &str) -> String {
+pub(crate) fn approval_display_value(value: Option<&str>, limit: usize, fallback: &str) -> String {
     let collapsed = value.map(|v| v.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "″"));
     let Some(candidate) = collapsed.filter(|c| !c.is_empty()) else {
         return fallback.to_owned();
@@ -393,7 +398,7 @@ fn approval_display_value(value: Option<&str>, limit: usize, fallback: &str) -> 
 }
 
 /// JS `string.slice(0, limit)` on UTF-16 units (never splitting a character).
-fn slice_utf16(value: &str, limit: usize) -> String {
+pub(crate) fn slice_utf16(value: &str, limit: usize) -> String {
     let mut units = 0;
     let mut out = String::new();
     for ch in value.chars() {
@@ -406,7 +411,7 @@ fn slice_utf16(value: &str, limit: usize) -> String {
     out
 }
 
-fn js_len(value: &str) -> usize {
+pub(crate) fn js_len(value: &str) -> usize {
     value.encode_utf16().count()
 }
 
@@ -452,7 +457,11 @@ fn verify_listed_task_identity(task: &ScheduledTask, expected_name: Option<&str>
     Ok(())
 }
 
-fn approval_schedule_label(cron: Option<&str>, timezone: Option<&str>, keeps_existing_timezone: bool) -> String {
+pub(crate) fn approval_schedule_label(
+    cron: Option<&str>,
+    timezone: Option<&str>,
+    keeps_existing_timezone: bool,
+) -> String {
     let explicit = approval_display_value(timezone, TIMEZONE_LIMIT, "");
     let resolved = if explicit.is_empty() { system_timezone() } else { explicit.clone() };
     let cadence = format_scheduled_task_cadence(cron.map(str::trim).unwrap_or(""), &resolved);
@@ -468,19 +477,19 @@ fn approval_schedule_label(cron: Option<&str>, timezone: Option<&str>, keeps_exi
 
 // ── Arguments ───────────────────────────────────────────────────────────────
 
-fn param<'a>(args: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn param<'a>(args: &'a Value, key: &str) -> Option<&'a Value> {
     args.get(key).filter(|v| !v.is_null())
 }
 
-fn str_param<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn str_param<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     param(args, key).and_then(Value::as_str)
 }
 
-fn bool_param(args: &Value, key: &str) -> Option<bool> {
+pub(crate) fn bool_param(args: &Value, key: &str) -> Option<bool> {
     param(args, key).and_then(Value::as_bool)
 }
 
-fn mcp_ids_param(args: &Value) -> Option<Vec<String>> {
+pub(crate) fn mcp_ids_param(args: &Value) -> Option<Vec<String>> {
     param(args, "mcpServerIds")
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
@@ -504,21 +513,26 @@ pub(crate) fn tool_trigger(value: Option<&Value>, assistant: bool) -> Result<Opt
     let Some(value) = value else {
         return Ok(None);
     };
-    let trigger = parse_scheduled_task_trigger(value)?;
+    let trigger = if assistant {
+        parse_scheduled_task_trigger(value)?
+    } else {
+        parse_scheduled_task_trigger(&normalize_trigger_input(value))?
+    };
     match trigger {
         ScheduledTaskTrigger::Connector { .. } => Err(
             "A task that runs when a connected app has news is set up in the task editor, where you choose its source with Find sources."
                 .to_owned(),
         ),
-        ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. } if assistant => {
+        ScheduledTaskTrigger::Watch {
+            source: ScheduledTaskWatchSource::Script { .. } | ScheduledTaskWatchSource::Codemode { .. },
+            ..
+        } if assistant => {
             Err("Aiden Assistant automations can watch a web address or run from a link, not run a script.".to_owned())
         }
-        ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Codemode { .. }, .. } if assistant => {
-            Err("Aiden Assistant automations cannot use codemode watches.".to_owned())
-        }
-        ScheduledTaskTrigger::McpEvent { .. } if assistant => {
-            Err("Aiden Assistant automations cannot use MCP push event triggers.".to_owned())
-        }
+        ScheduledTaskTrigger::McpEvent { .. } if assistant => Err(
+            "Aiden Assistant automations can watch a web address or run from a link, not subscribe to MCP push events."
+                .to_owned(),
+        ),
         ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Url { url }, every_minutes, .. } => {
             if is_private_watch_address(&url) {
                 return Err("A task Aiden proposes can't watch this computer or a private network address. The person can set that up in the task editor.".to_owned());
@@ -532,102 +546,6 @@ pub(crate) fn tool_trigger(value: Option<&Value>, assistant: bool) -> Result<Opt
             }))
         }
         other => Ok(Some(other)),
-    }
-}
-
-fn trigger_label_for_summary(value: Option<&Value>) -> Option<String> {
-    let value = value?;
-    Some(match parse_scheduled_task_trigger(value) {
-        Ok(trigger) => format_scheduled_task_trigger_label(&trigger),
-        Err(_) => "an invalid trigger".to_owned(),
-    })
-}
-
-fn approval_task_label(args: &Value) -> String {
-    let name = approval_display_value(str_param(args, "taskName"), NAME_LIMIT, "");
-    if !name.is_empty() {
-        return format!("\"{name}\"");
-    }
-    approval_display_value(str_param(args, "id"), TASK_ID_LIMIT, "?")
-}
-
-/// `summarizeScheduleToolCall`: the pending call's one-line summary, never its prompt or cron.
-pub fn summarize_schedule_tool_call(args: &Value) -> String {
-    let mcp_count = mcp_ids_param(args).map_or(0, |ids| ids.len());
-    let mode = str_param(args, "mode");
-    match args.get("action").and_then(Value::as_str) {
-        Some("create") => {
-            let when = trigger_label_for_summary(param(args, "trigger")).unwrap_or_else(|| {
-                approval_schedule_label(str_param(args, "cron"), str_param(args, "timezone"), false)
-            });
-            let access = if mode == Some("script") || str_param(args, "permission") == Some("full") || mcp_count > 0 {
-                "Full"
-            } else {
-                "read-only"
-            };
-            format!(
-                "Create scheduled task \"{}\" ({when}) with {access} access{}",
-                approval_display_value(str_param(args, "name"), NAME_LIMIT, "Untitled"),
-                if mcp_count > 0 { " and MCP tools" } else { "" }
-            )
-        }
-        Some("update") => {
-            let mut changes: Vec<String> = Vec::new();
-            if param(args, "name").is_some() {
-                changes.push("name".into());
-            }
-            if param(args, "cron").is_some() {
-                changes.push(format!(
-                    "schedule to {}",
-                    approval_schedule_label(str_param(args, "cron"), str_param(args, "timezone"), true)
-                ));
-            }
-            if param(args, "timezone").is_some() {
-                changes.push(format!(
-                    "timezone to {}",
-                    approval_display_value(str_param(args, "timezone"), TIMEZONE_LIMIT, "device default")
-                ));
-            }
-            if param(args, "prompt").is_some() {
-                changes.push("instructions".into());
-            }
-            if param(args, "script").is_some() {
-                changes.push("script".into());
-            }
-            if let Some(mode) = mode {
-                changes.push(format!("mode to {mode}"));
-            }
-            if param(args, "workspaceId").is_some() {
-                changes.push(format!(
-                    "project to {}",
-                    approval_display_value(str_param(args, "workspaceId"), WORKSPACE_ID_LIMIT, "none")
-                ));
-            } else if bool_param(args, "clearWorkspace") == Some(true) {
-                changes.push("project to none".into());
-            }
-            if let Some(permission) = str_param(args, "permission") {
-                changes.push(format!("access to {permission}"));
-            } else if mode == Some("script") || mcp_count > 0 {
-                changes.push("access to full".into());
-            }
-            if let Some(ids) = mcp_ids_param(args) {
-                changes.push(format!("{} MCP server{}", ids.len(), if ids.len() == 1 { "" } else { "s" }));
-            }
-            if let Some(notify) = bool_param(args, "notify") {
-                changes.push(format!("notifications {}", if notify { "on" } else { "off" }));
-            }
-            let label = approval_task_label(args);
-            if changes.is_empty() {
-                format!("Update scheduled task {label}")
-            } else {
-                format!("Update scheduled task {label}: {}", changes.join(", "))
-            }
-        }
-        Some("pause") => format!("Pause scheduled task {}", approval_task_label(args)),
-        Some("resume") => format!("Resume scheduled task {}", approval_task_label(args)),
-        Some("remove") => format!("Delete scheduled task {}", approval_task_label(args)),
-        Some("run_now") => format!("Run scheduled task {} now", approval_task_label(args)),
-        _ => "Manage scheduled tasks".to_owned(),
     }
 }
 
@@ -840,7 +758,7 @@ fn standard_selection(
     Ok(standard_default_selection(defaults))
 }
 
-fn script_location_label(binding: &ScheduledScriptBinding) -> String {
+pub(crate) fn script_location_label(binding: &ScheduledScriptBinding) -> String {
     format!("{} .aiden/scripts", if binding.location == "workspace" { "Workspace" } else { "Global" })
 }
 
@@ -931,70 +849,6 @@ struct PreparedStandard {
     summary: String,
 }
 
-fn standard_approval_summary(details: &ScheduledTaskApprovalDetails) -> String {
-    let verb = match details.action.as_str() {
-        "create" => "Create",
-        "update" => "Update",
-        "pause" => "Pause",
-        "resume" => "Resume",
-        "remove" => "Delete",
-        _ => "Run now",
-    };
-    let cadence = details
-        .when_label
-        .clone()
-        .unwrap_or_else(|| approval_schedule_label(Some(&details.cron), Some(&details.timezone), false));
-    let scope = if let Some(workspace_name) = &details.workspace_name {
-        format!(
-            "project {} ({})",
-            approval_display_value(Some(workspace_name), WORKSPACE_NAME_LIMIT, "unknown"),
-            approval_display_value(details.workspace_id.as_deref(), WORKSPACE_ID_LIMIT, "unknown")
-        )
-    } else if !details.mcp_server_names.is_empty() {
-        let servers: Vec<String> = details
-            .mcp_server_names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                format!(
-                    "{} ({})",
-                    approval_display_value(Some(name), MCP_SERVER_NAME_LIMIT, "unknown"),
-                    approval_display_value(
-                        details.mcp_server_ids.get(index).map(String::as_str),
-                        MCP_SERVER_ID_LIMIT,
-                        "unknown"
-                    )
-                )
-            })
-            .collect();
-        format!("MCP {}", servers.join(", "))
-    } else if details.permission == ScheduledTaskPermission::Full {
-        "global host".to_owned()
-    } else {
-        "no write or connector scope".to_owned()
-    };
-    let runtime = if details.mode == ScheduledTaskMode::Script {
-        format!("script {}", approval_display_value(details.script.as_deref(), PROMPT_LIMIT, "unknown"))
-    } else {
-        format!(
-            "{} / {}",
-            approval_display_value(Some(&details.provider_name), PROVIDER_NAME_LIMIT, "unknown"),
-            approval_display_value(Some(&details.model_name), MODEL_NAME_LIMIT, "unknown")
-        )
-    };
-    let legacy = if details.legacy_global_mcp { " · freezes legacy inherited MCP access" } else { "" };
-    let posts_in = match details.posts_in.as_deref() {
-        Some("this_chat") => " · posts in this chat",
-        Some("own_chat") => " · runs in its own chat",
-        _ => "",
-    };
-    format!(
-        "{verb} scheduled task \"{}\" · {cadence} · {} access · {scope} · {runtime}{legacy}{posts_in}",
-        approval_display_value(Some(&details.name), NAME_LIMIT, "Untitled"),
-        if details.permission == ScheduledTaskPermission::Full { "Full" } else { "Read-only" }
-    )
-}
-
 /// `resolveStandardScheduleApproval`: a sparse action resolved to the exact state shown for
 /// approval and then saved.
 #[allow(clippy::too_many_lines, reason = "one-to-one port of the TS resolver")]
@@ -1045,8 +899,17 @@ async fn resolve_standard_schedule_approval(
         }
         if action == "update" {
             let changed = [
-                "name", "cron", "timezone", "mode", "prompt", "script",
-                "workspaceId", "clearWorkspace", "permission", "mcpServerIds", "notify",
+                "name",
+                "cron",
+                "timezone",
+                "mode",
+                "prompt",
+                "script",
+                "workspaceId",
+                "clearWorkspace",
+                "permission",
+                "mcpServerIds",
+                "notify",
             ]
             .iter()
             .any(|key| param(args, key).is_some())
@@ -1068,9 +931,19 @@ async fn resolve_standard_schedule_approval(
             explicit_workspace
                 .map(str::to_owned)
                 .or_else(|| existing.as_ref().and_then(|t| t.workspace_id.clone()).filter(|w| !w.is_empty()))
-                .or_else(|| if action == "create" && !is_mcp_event { default_workspace_id.map(str::to_owned) } else { None })
+                .or_else(|| {
+                    if action == "create" && !is_mcp_event { default_workspace_id.map(str::to_owned) } else { None }
+                })
         };
-        let enh = crate::tool_options::resolve_tool_enhancements(args, existing.as_ref(), mode, effective_trigger.as_ref(), from, deps).await?;
+        let enh = crate::tool_options::resolve_tool_enhancements(
+            args,
+            existing.as_ref(),
+            mode,
+            effective_trigger.as_ref(),
+            from,
+            deps,
+        )
+        .await?;
         let trigger_script = match &effective_trigger {
             Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { script }, .. }) => {
                 Some(script.clone())
@@ -1120,12 +993,15 @@ async fn resolve_standard_schedule_approval(
         let mut mcp_server_ids: Vec<String> = Vec::new();
         if mode == ScheduledTaskMode::Llm {
             let requested_ids = mcp_ids_param(args);
+            if is_mcp_event && permission_param(args) == Some(ScheduledTaskPermission::ReadOnly) {
+                return Err("MCP push event triggers require Full permission.".to_owned());
+            }
             if requested_permission == ScheduledTaskPermission::ReadOnly
                 && requested_ids.as_ref().is_some_and(|ids| !ids.is_empty())
             {
                 return Err("MCP-enabled scheduled tasks require Full permission.".to_owned());
             }
-            let explicit = if requested_permission == ScheduledTaskPermission::ReadOnly {
+            let explicit = if requested_permission == ScheduledTaskPermission::ReadOnly && !is_mcp_event {
                 Some(Vec::new())
             } else {
                 let candidate = requested_ids.or_else(|| existing.as_ref().and_then(|t| t.mcp_server_ids.clone()));
@@ -1150,8 +1026,13 @@ async fn resolve_standard_schedule_approval(
                     .map(|s| s.server.id)
                     .collect();
             }
+            if let Some(ScheduledTaskTrigger::McpEvent { server_id, .. }) = &effective_trigger
+                && !mcp_server_ids.contains(server_id)
+            {
+                mcp_server_ids.push(server_id.clone());
+            }
         }
-        if workspace_id.is_some() && !mcp_server_ids.is_empty() {
+        if workspace_id.is_some() && (!mcp_server_ids.is_empty() || is_mcp_event) {
             return Err("Scheduled tasks must choose either one project or MCP servers, not both.".to_owned());
         }
         let existing_provider = existing.as_ref().and_then(|t| t.provider_id.as_ref());
@@ -1184,10 +1065,15 @@ async fn resolve_standard_schedule_approval(
             "name",
             NAME_LIMIT,
         )?;
-        let cron = if effective_trigger.is_some() || enh.effective_run_at.is_some() {
+        let has_non_cron_timing = effective_trigger.is_some() || enh.effective_run_at.is_some();
+        let cron = if has_non_cron_timing {
             String::new()
         } else {
-            bounded(required(str_param(args, "cron").or_else(|| existing.as_ref().map(|t| t.cron.as_str())), "cron")?, "cron", CRON_LIMIT)?
+            bounded(
+                required(str_param(args, "cron").or_else(|| existing.as_ref().map(|t| t.cron.as_str())), "cron")?,
+                "cron",
+                CRON_LIMIT,
+            )?
         };
         let timezone = validate_timezone(
             &str_param(args, "timezone")
@@ -1247,7 +1133,7 @@ async fn resolve_standard_schedule_approval(
             let bound = chat_binding_for_create(args, workspace_id.as_deref(), origin_chat_id, default_workspace_id)?;
             if let Some(chat_id) = bound {
                 // A trigger or one-shot run_at has no cron floor.
-                if trigger.is_none() && enh.effective_run_at.is_none() {
+                if !has_non_cron_timing {
                     let timezone = input.timezone.clone().unwrap_or_else(system_timezone);
                     if assert_chat_task_cadence(&input.cron, &timezone, from).is_err() {
                         return Err("This task would run more often than every 15 minutes, so it can't post into this chat. Choose a slower schedule, or set post_in_chat to false so it runs in its own chat.".to_owned());
@@ -1257,7 +1143,7 @@ async fn resolve_standard_schedule_approval(
             }
         }
         assert_safe_display_text(&input.name, "Task name", false)?;
-        if trigger.is_none() && enh.effective_run_at.is_none() {
+        if !has_non_cron_timing {
             assert_safe_display_text(&input.cron, "Cron schedule", false)?;
         }
     } else {
@@ -1305,24 +1191,21 @@ async fn resolve_standard_schedule_approval(
         defaults.as_ref().unwrap_or(&StandardDefaultModel::default()),
     )?;
     let scheduler_enabled = deps.is_scheduling_enabled().await;
-    let saved_trigger = match &input.trigger {
-        Some(Some(t)) => Some(t.clone()),
-        Some(None) => None,
-        None => existing.as_ref().and_then(|t| t.trigger.clone()).filter(|_| action != "create" && action != "update"),
-    };
-    let saved_run_at = input.run_at.flatten().or_else(|| existing.as_ref().and_then(|t| t.run_at).filter(|_| input.run_at.is_none()));
-    let cron = if saved_trigger.is_some() || saved_run_at.is_some() { String::new() } else { required(Some(&input.cron), "cron")? };
+    let saved = SavedTiming::of(&input, existing.as_ref());
+    let cron = if saved.has_non_cron() { String::new() } else { required(Some(&input.cron), "cron")? };
     let timezone = validate_timezone(&input.timezone.clone().unwrap_or_else(system_timezone))?;
-    let when_label = saved_trigger.as_ref().map(|t| match t {
-        ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. } => format!(
-            "{} · {}",
-            format_scheduled_task_trigger_label(t),
-            input.script_binding.as_ref().map_or_else(|| "Review required".to_owned(), script_location_label)
-        ),
-        _ => format_scheduled_task_trigger_label(t),
-    }).or_else(|| saved_run_at.map(|ts| format!("Once at {ts}")));
+    let when_label = saved.when_label(input.script_binding.as_ref(), &timezone);
+    let review = saved.codemode_review(&input, existing.as_ref());
     let mode = input.mode.unwrap_or(ScheduledTaskMode::Llm);
-    let next_run_at = if saved_trigger.is_some() { 0 } else if let Some(ts) = saved_run_at { ts } else { next_scheduled_run(&cron, &timezone, from)? };
+    let next_run_at = if saved.has_non_cron() { 0 } else { next_scheduled_run(&cron, &timezone, from)? };
+    let notes = saved.summary_notes(review.as_ref(), &timezone);
+    let prompt = if mode == ScheduledTaskMode::Llm {
+        let own = required(input.prompt.as_deref(), "prompt")?;
+        // The code that will run without asking again is part of what the card shows.
+        Some(review.as_ref().map(|review| review.approval_prompt(&own)).unwrap_or(own))
+    } else {
+        None
+    };
     let details = ScheduledTaskApprovalDetails {
         kind: "scheduled-task".into(),
         action: action.clone(),
@@ -1330,7 +1213,7 @@ async fn resolve_standard_schedule_approval(
         expected_updated_at,
         enabled: input.enabled.unwrap_or(true),
         name: required(Some(&input.name), "name")?,
-        prompt: if mode == ScheduledTaskMode::Llm { Some(required(input.prompt.as_deref(), "prompt")?) } else { None },
+        prompt,
         script: if mode == ScheduledTaskMode::Script {
             Some(format!(
                 "{} · {}",
@@ -1363,7 +1246,7 @@ async fn resolve_standard_schedule_approval(
         scheduler_enabled,
         posts_in: posts_in_for_approval(&action, &input, existing.as_ref(), origin_chat_id),
     };
-    let summary = standard_approval_summary(&details);
+    let summary = standard_approval_summary(&details, &notes);
     if js_len(&summary) > SUMMARY_LIMIT {
         return Err("The exact scheduled-task scope is too large to review safely. Use fewer or shorter MCP server identities, then try again.".to_owned());
     }
