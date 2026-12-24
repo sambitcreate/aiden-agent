@@ -677,6 +677,7 @@ fn mount_real_connector_host(
         resolve_issue,
         deliver,
         on_changed,
+        hooks: None,
         secrets: None,
         approvals: None,
         environment: EnvSnapshot::empty(),

@@ -3061,11 +3061,13 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines.rs"
+      "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines.rs",
+      "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines/run_ledger.rs",
+      "rust/crates/aiden-bots/tests/proactive_bots.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ba28ea14d04868646df740b822cd82007df2b2d34b3c8c672172e930b6642706"
+      "commit": "f50cd3847e",
+      "sha256": "a9a0f226fd50e318801e7a7642b2a57e258a76e371aa24793f20230bbabeb036"
     }
   },
   {
