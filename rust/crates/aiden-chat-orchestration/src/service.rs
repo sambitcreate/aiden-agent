@@ -71,6 +71,7 @@ use crate::turn_prompt_cache::{
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 mod codemode_host;
+mod command_run;
 mod run_input_store;
 mod settling;
 mod stop;
@@ -85,6 +86,7 @@ pub const INPUT_REFUSED: &str = "The response is not accepting input right now."
 pub const EMPTY_RESPONSE: &str = "The model returned an empty response. Try again.";
 
 pub use crate::model_catalog::ModelCatalog;
+pub use command_run::CommandRunEvent;
 
 /// The tools a chat's turn may call.
 pub trait ToolCatalog: Send + Sync {
@@ -296,18 +298,6 @@ pub trait PromptSource: Send + Sync {
 
     /// Optional observer of `run_command` calls, for their live output (`commandOutputHub`).
     fn on_command_run(&self, _chat_id: &str, _stream_id: &str, _event: CommandRunEvent<'_>) {}
-}
-
-/// What [`PromptSource::on_command_run`] hears of a turn's `run_command` calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandRunEvent<'a> {
-    /// The call runs now; the timeline shows it as `tool_call_id`.
-    Started { raw_tool_call_id: &'a str, tool_call_id: &'a str },
-    /// The call ended, however it did. `ran` is false when its tool was never called: the person
-    /// said no, a hook refused it, or its arguments were cut off.
-    Finished { raw_tool_call_id: &'a str, ran: bool },
-    /// The turn ended; nothing of it runs any more.
-    TurnEnded,
 }
 
 /// Streaming tool-call lifecycle event forwarded to [`PromptSource::on_tool_call_stream`].
