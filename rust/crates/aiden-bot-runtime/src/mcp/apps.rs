@@ -28,7 +28,8 @@ use aiden_mcp::identity::mcp_remote_tool_descriptor;
 use aiden_shared::mcp_apps::mcp_app_bot_id_of;
 use serde_json::Value;
 
-use crate::bot_tool_assembly::{BotAdmission, McpRuleFacts, page_text_bot_rule};
+use super::rule_facts::{McpRuleFacts, page_text_bot_rule};
+use crate::bot_tool_assembly::BotAdmission;
 use crate::tools::to_serde;
 
 const SERVER_REFUSED: &str = "This Bot isn't allowed to use this app's server.";

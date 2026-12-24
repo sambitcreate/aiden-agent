@@ -771,21 +771,21 @@ impl EngineManager {
         let width_pt = params.get("width").and_then(Value::as_f64).unwrap_or(1024.0).clamp(16.0, 4096.0) as f32;
         let height_pt = params.get("height").and_then(Value::as_f64).unwrap_or(720.0).clamp(16.0, 4096.0) as f32;
         let scale = params.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(1.0, 3.0) as f32;
-        let offline_only = params.get("offlineOnly").and_then(Value::as_bool).unwrap_or(false);
+        let reach = crate::page_reach::PageReach::from_params(&params);
         // `page.addInitScript(script)`: registered before the first navigation, so it runs at the
         // start of every document the tab loads (the script decides which frames it serves).
         let init_script = params.get("initScript").and_then(Value::as_str).map(str::to_owned);
         // NOTE O-browser9: `applyBrowserGuestIdentityHeaders` for `https://accounts.google.com`
         // (Firefox `User-Agent`, no `sec-ch-ua*`). Chromium adds the client hints after
         // `OnBeforeResourceLoad`, so the requests are paused through CDP `Fetch` instead.
-        let sign_in_user_agent = if offline_only {
+        let sign_in_user_agent = if reach.offline_only {
             None
         } else {
             params.get("signInUserAgent").and_then(Value::as_str).filter(|ua| !ua.is_empty()).map(str::to_owned)
         };
         // NOTE O-browser12: the guest identity (`session.setUserAgent(browserGuestUserAgent(...))`
         // + `applyBrowserGuestIdentityHeaders`), applied by Chromium on every request.
-        let guest_override = if offline_only {
+        let guest_override = if reach.offline_only {
             None
         } else {
             params.get("guestIdentity").and_then(crate::handlers::guest_user_agent_override)
@@ -822,15 +822,9 @@ impl EngineManager {
         let display = TabDisplayHandler::new(tab_id.clone(), Arc::clone(&meta), self.sink.clone());
         let load = TabLoadHandler::new(tab_id.clone(), Arc::clone(&meta), self.sink.clone());
         let workspace_id = params.get("workspaceId").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let allowed_origins: Arc<[String]> = params
-            .get("allowedOrigins")
-            .and_then(Value::as_array)
-            .map(|origins| origins.iter().filter_map(|origin| origin.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
         let request = TabRequestHandler::new(
             tab_id.clone(),
-            offline_only,
-            allowed_origins,
+            reach,
             Arc::clone(&meta),
             self.sink.clone(),
             workspace_id,

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use aiden_approvals::approval_rules::{ApprovalRule, ApprovalRuleSubject, approval_rule_host_of};
+use aiden_approvals::approval_rules::{ApprovalRule, ApprovalRuleOwner, ApprovalRuleSubject, approval_rule_host_of};
 use aiden_approvals::gate::PageRule;
 use aiden_approvals::rules_page::{ApprovalRuleBook, file_approval_rule_store};
 use aiden_approvals::source_workspace::{WorktreeSource, resolve_page_rule_with_source, resolve_worktree_source};
@@ -14,6 +14,21 @@ pub(crate) fn approval_rules(stores: &PortableConfigStores) -> Result<Vec<Approv
     let root = stores.roots().user_data.clone();
     let book = ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)));
     book.list().map_err(|error| error.to_string())
+}
+
+/// Reads [`approval_rules`] for one Bot: the ones for everything on this computer and its own.
+pub(crate) fn bot_approval_rules(
+    stores: Arc<PortableConfigStores>,
+) -> aiden_bot_runtime::bot_tool_assembly::BotPageRulesFn {
+    Arc::new(move |bot_id| {
+        let mut rules = approval_rules(&stores)?;
+        rules.retain(|rule| match &rule.owner {
+            ApprovalRuleOwner::Mac => true,
+            ApprovalRuleOwner::Bot { bot_id: own } => own == bot_id,
+            ApprovalRuleOwner::Workspace { .. } => false,
+        });
+        Ok(rules)
+    })
 }
 
 /// The rules page's answer for this call, read from `approval-rules.json` (plan §3.5). A managed

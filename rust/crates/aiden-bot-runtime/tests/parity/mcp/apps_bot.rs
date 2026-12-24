@@ -14,7 +14,7 @@ use aiden_bot_runtime::bot_tool_assembly::BotAdmission;
 use aiden_bot_runtime::bot_tool_policy::bot_turn_from_desktop;
 use aiden_bot_runtime::durable_harness::SubmitInput;
 use aiden_bot_runtime::error::BotSignal;
-use aiden_bot_runtime::mcp_apps::{McpAppBotPolicy, McpAppBotPorts, McpAppHookCall, mcp_app_owner_exists};
+use aiden_bot_runtime::mcp::apps::{McpAppBotPolicy, McpAppBotPorts, McpAppHookCall, mcp_app_owner_exists};
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::rules::types::{BotRule, BotRuleBehavior};
 use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
@@ -32,10 +32,10 @@ use pretty_assertions::assert_eq;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
-use super::bot_extension::{
+use crate::bot_extension::{
     finish, install_runtime, one_call, open_runtime_harness, runtime_recording, tool_results_with_tool,
 };
-use super::support::{FauxModels, faux_text};
+use crate::support::{FauxModels, faux_text};
 
 const BOT: &str = "bot-1";
 const CHAT: &str = "bot:bot-1";

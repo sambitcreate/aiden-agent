@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use aiden_bot_runtime::bot_extension::BotRuntimeToolFinishedFn;
+use aiden_bot_runtime::bot_extension::{BotExtensionRuntimeConfig, BotRuntimeToolFinishedFn};
 use aiden_bot_runtime::bot_tool_policy::bot_turn_from_desktop;
-use aiden_bot_runtime::mcp_apps::{McpAppBotPolicy, mcp_app_owner_exists};
+use aiden_bot_runtime::mcp::apps::{McpAppBotPolicy, mcp_app_owner_exists};
 use aiden_bots::bot_store::BotStore;
 use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
 use aiden_chat_orchestration::mcp::McpManager;
@@ -24,7 +24,7 @@ use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_feature_transcript::mcp_app_frame::{self, McpAppReply};
 use aiden_mcp::apps::store::McpAppStore;
-use aiden_shared::mcp_apps::{McpAppIndexEntryV1, mcp_app_bot_chat_id};
+use aiden_shared::mcp_apps::{McpAppIndexEntryV1, mcp_app_bot_chat_id, mcp_app_bot_id_of};
 use serde_json::json;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
@@ -210,13 +210,35 @@ impl ConnectorApps {
     }
 }
 
+/// Shows the apps a Bot's calls name, and puts what they told the model after its turns' tails.
+pub fn connect_bot(config: &mut BotExtensionRuntimeConfig, apps: Option<Arc<ConnectorApps>>, bot_id: &str) {
+    let Some(apps) = apps else { return };
+    config.tool_finished = Some(apps.bot_tool_finished());
+    let (tail, bot_id) = (config.prompt_tail.take(), bot_id.to_owned());
+    config.prompt_tail = Some(Arc::new(move |tool_names: &[String]| {
+        let tail = tail.as_ref().map(|tail| tail(tool_names));
+        let (apps, bot_id) = (Arc::clone(&apps), bot_id.clone());
+        Box::pin(async move {
+            let tail = match tail {
+                Some(tail) => tail.await?,
+                None => String::new(),
+            };
+            Ok(match apps.bot_turn_note(&bot_id).await {
+                Some(note) if tail.is_empty() => note,
+                Some(note) => format!("{tail}\n\n{note}"),
+                None => tail,
+            })
+        })
+    }));
+}
+
 /// The MCP Apps host over `services`, attached to the turns and Bots that show apps.
 pub fn attach(
     services: &crate::app::Services,
     paths: &crate::app::AppPaths,
     clock: Arc<dyn Clock>,
     hooks: &aiden_hooks::HookService,
-) -> Arc<ConnectorApps> {
+) {
     let bots = &services.bots.runtime;
     let apps = ConnectorApps::new(McpAppsDeps {
         user_data: paths.user_data.clone(),
@@ -238,8 +260,7 @@ pub fn attach(
         ui: services.ui.clone(),
     });
     services.extensions.set_mcp_apps(Arc::clone(&apps));
-    bots.services.set_mcp_apps(Arc::clone(&apps));
-    apps
+    bots.services.set_mcp_apps(apps);
 }
 
 /// Applies one [`McpAppsEvent`].

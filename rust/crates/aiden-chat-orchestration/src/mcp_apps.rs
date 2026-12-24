@@ -538,3 +538,20 @@ impl McpAppRequests {
         self.store.set_model_context(chat_id, app_id, text)
     }
 }
+
+/// The extensions' notes for this turn, and apart from them the one with what MCP apps said, which
+/// comes last, after the connectors' own note.
+pub(crate) async fn extension_notes(
+    extensions: &[Arc<dyn aiden_agent_runtime::RuntimeExtension>],
+) -> (Vec<String>, String) {
+    let (mut notes, mut apps_note) = (Vec::new(), String::new());
+    for extension in extensions {
+        let Some(note) = extension.turn_note().await else { continue };
+        if extension.id() == MCP_APPS_EXTENSION_ID {
+            apps_note = note;
+        } else {
+            notes.push(note);
+        }
+    }
+    (notes, apps_note)
+}

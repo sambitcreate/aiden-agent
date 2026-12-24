@@ -2875,13 +2875,11 @@ pub mod mcp_and_oauth {
         validate_mcp_server_metadata,
     };
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
-    use aiden_shared::redaction::redact_untrusted_error;
-
-    /// The most text of a server's error that is redacted and kept; a reply may be 32 MiB.
-    const MAX_MCP_ERROR_TEXT_BYTES: usize = 64 * 1024;
 
     mod presets;
+    mod replies;
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
+    use replies::{offered_to_model, server_error_text};
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
     pub const MCP_FIELD_SECRET_PREFIX: &str = "aiden-secret:v1:";
@@ -3956,16 +3954,13 @@ pub mod mcp_and_oauth {
                             return Err(format!(
                                 "MCP HTTP {method} failed with status {}: {}",
                                 resp.status,
-                                redact_untrusted_error(&resp.text(), MAX_MCP_ERROR_TEXT_BYTES)
+                                server_error_text(&resp.text())
                             ));
                         }
                         let parsed: Value =
                             serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid MCP JSON-RPC: {e}"))?;
                         if let Some(err) = parsed.get("error") {
-                            return Err(redact_untrusted_error(
-                                &format!("MCP protocol error: {err}"),
-                                MAX_MCP_ERROR_TEXT_BYTES,
-                            ));
+                            return Err(server_error_text(&format!("MCP protocol error: {err}")));
                         }
                         return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
                     }
@@ -4642,12 +4637,6 @@ pub mod mcp_and_oauth {
                 conn.close().await;
             }
         }
-    }
-
-    /// Whether the model may be offered this listed tool. A connector app's own tools are for the app,
-    /// which `aiden serve` never shows.
-    fn offered_to_model(tool: &Value) -> bool {
-        aiden_mcp::exposure::mcp_tool_visible_to_model(&sj_to_aj(tool))
     }
 
     /// Starts all enabled MCP servers concurrently within `startup_budget_ms`, returning the pool,

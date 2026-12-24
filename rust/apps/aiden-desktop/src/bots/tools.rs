@@ -3103,6 +3103,11 @@ impl DesktopBotServices {
         self.mcp_apps.get().cloned()
     }
 
+    /// The apps a deleted Bot's conversation showed, and what they told it.
+    pub fn delete_mcp_apps(&self, bot_id: &str) -> Result<(), String> {
+        self.mcp_apps.get().map_or(Ok(()), |apps| apps.delete_bot(bot_id))
+    }
+
     /// The app's started chats. `false` when they were already attached.
     pub(super) fn attach_child_chats(&self, chats: &Arc<DesktopChildChats>) -> bool {
         self.child_chats.set(Arc::clone(chats)).is_ok()

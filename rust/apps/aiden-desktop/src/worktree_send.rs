@@ -86,12 +86,11 @@ pub struct ActiveSend {
     pub text: String,
     /// Its attachments.
     pub attachments: Vec<aiden_protocol::chat::Attachment>,
-    /// The explicitly chosen `$skill`, sent with the message.
+    /// The explicitly chosen `$skill`, sent with the message, and whether `/visualize` was.
     pub skill: Option<aiden_slash::core::SelectedSkillInvocation>,
+    pub visualize: bool,
     /// NOTE O-browser5a: its grabbed browser elements (`grabbedElements`).
     pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
-    /// The turn was sent with `/visualize`.
-    pub visualize: bool,
     /// The request being made (a Use <branch> answer rewrites its settings).
     pub request: FirstMessageWorktreeRequest,
     /// What the view shows.

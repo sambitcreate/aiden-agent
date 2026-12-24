@@ -64,7 +64,7 @@ impl crate::app::App {
             )),
             workspace_gate: DesktopWorkspaceMutationGate(Arc::clone(&self.workspace_changes.mutations)),
             hooks: self.hooks.clone(),
-            mcp_apps: Arc::clone(&self.mcp_apps),
+            mcp_apps: self.services.extensions.mcp_apps(),
             acp_scratch: Arc::clone(&self.services.provider_services.acp_scratch),
             hook_runtime: self.services.background.as_ref().map(|background| background.runtime.handle().clone()),
             ambient_profiles: Arc::clone(&self.ambient_profiles),
@@ -217,7 +217,7 @@ pub struct DesktopChatApplicationDeps {
     /// The hook service and the runtime its SessionEnd runs on, once the app started.
     pub hooks: aiden_hooks::HookService,
     /// The connector apps chats show.
-    pub mcp_apps: Arc<crate::mcp_apps::ConnectorApps>,
+    pub mcp_apps: Option<Arc<crate::mcp_apps::ConnectorApps>>,
     /// See `hooks`.
     pub hook_runtime: Option<tokio::runtime::Handle>,
     /// `acpScratch`: the folders agents got for a chat without one.
@@ -361,7 +361,7 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
     }
 
     fn delete_mcp_apps(&self, chat_id: &str) -> AppResult<()> {
-        self.mcp_apps.delete_chat(chat_id)
+        self.mcp_apps.as_ref().map_or(Ok(()), |apps| apps.delete_chat(chat_id))
     }
 
     fn delete_source_chat_memory(&self, chat_id: &str, scope_workspace_id: Option<&str>) -> AppResult<()> {

@@ -25,9 +25,7 @@ pub mod image_generation;
 pub mod jump_button;
 pub mod link_open;
 pub mod list;
-pub mod mcp_app_frame;
-pub mod mcp_app_host;
-pub mod mcp_app_view;
+pub mod mcp_app;
 pub mod mermaid;
 // NOTE S-final2: `AgentNoticeCard`.
 pub mod notice_card;
@@ -54,6 +52,7 @@ pub use host::{
     TranscriptHost, TranscriptSnapshot, TranscriptSource,
 };
 pub use list::{TranscriptChrome, sync, sync_with_tx};
+pub use mcp_app::{frame as mcp_app_frame, host as mcp_app_host, view as mcp_app_view};
 pub use ui::TranscriptUi;
 
 /// The transcript view.

@@ -731,7 +731,7 @@ fn bot_message_rows_start_separate_turns_and_preserve_display_only_saved_answers
     );
 }
 
-/// ts: a turn's finished calls get one apps row above its answer at every activity level, with each call's window
+/// rust-only: v0.74's `bot-transcript-rows.test.ts:580`, a turn's finished calls get one apps row above its answer at every activity level, with each call's window
 #[test]
 fn a_turns_finished_calls_get_one_apps_row_above_its_answer_at_every_activity_level_with_each_calls_window() {
     let call = |id: &str, at: i64, call_id: &str| BotTranscriptEntry::Assistant {

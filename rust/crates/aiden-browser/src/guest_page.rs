@@ -115,6 +115,20 @@ impl GuestPage {
         self
     }
 
+    /// The engine's `create_page` request for this page.
+    pub(crate) fn create_params(&self) -> Value {
+        serde_json::json!({
+            "workspaceId": "",
+            "tabId": self.tab_id,
+            "profileId": GUEST_PAGE_PROFILE,
+            "url": self.url,
+            "offlineOnly": true,
+            "allowedOrigins": self.allowed_origins,
+            "width": self.width,
+            "height": self.height,
+        })
+    }
+
     /// Shows the document in the host page's frame, evaluated once the host page has loaded.
     pub fn open_expression(&self) -> String {
         format!("window.__aidenGuestOpen({})", Value::String(self.document.clone()))

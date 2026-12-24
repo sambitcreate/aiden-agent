@@ -1421,24 +1421,17 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     if let Some(menu) = crate::attachments::image_context_menu_overlay(host, &theme) {
         root = root.child(menu.paint_order(OVERLAY_PAINT_ORDER));
     }
-    if let Some(lightbox) =
-        crate::attachments::image_lightbox_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    let bounds = size.map_or((width, 800.0), |s| (s[0], s[1]));
+    if let Some(lightbox) = crate::attachments::image_lightbox_overlay(host, &theme, bounds) {
         root = root.child(lightbox.paint_order(OVERLAY_PAINT_ORDER));
     }
-    if let Some(expanded) =
-        crate::visuals::html_visual_expanded_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    if let Some(expanded) = crate::visuals::html_visual_expanded_overlay(host, &theme, bounds) {
         root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
     }
-    if let Some(expanded) =
-        crate::mcp_app_view::expanded_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    if let Some(expanded) = crate::mcp_app_view::expanded_overlay(host, &theme, bounds) {
         root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
     }
-    if let Some(prompt) =
-        crate::link_open::link_open_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    if let Some(prompt) = crate::link_open::link_open_overlay(host, &theme, bounds) {
         root = root.child(prompt.paint_order(OVERLAY_PAINT_ORDER));
     }
     // The menu opens where the link was right-clicked (`clientX`/`clientY`), mapped from window
@@ -1463,9 +1456,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                 .instant_changes(),
         );
     }
-    if let Some(ctx_menu) =
-        crate::link_open::link_context_menu_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    if let Some(ctx_menu) = crate::link_open::link_context_menu_overlay(host, &theme, bounds) {
         root = root.child(ctx_menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     root

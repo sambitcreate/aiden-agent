@@ -18,8 +18,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+mod html_snapshot;
 mod tab_residency;
 
+pub use html_snapshot::{HtmlSnapshotOutput, HtmlSnapshotRequest};
 pub use tab_residency::{TabStep, TabSweep};
 
 pub use crate::bot_boundary::{
@@ -126,20 +128,6 @@ pub struct EnginePageInfo {
     pub can_go_forward: bool,
 }
 
-/// Offline HTML visual snapshot capture request (for `visual_snapshots.rs`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HtmlSnapshotRequest {
-    /// Self-contained offline guest HTML document (`wrapGenerativeUiHtml` with libraries inlined).
-    pub guest_html: String,
-    /// Column width in CSS pixels (720 standard, 1024 wide).
-    pub column_width: u32,
-    /// Outer canvas padding in CSS pixels (16).
-    pub padding: u32,
-    /// Maximum capture duration before abandoning the runaway guest (6,000 ms).
-    pub timeout_ms: u64,
-}
-
 /// An encoded browser recording handed back by the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineRecording {
@@ -149,20 +137,6 @@ pub struct EngineRecording {
     pub bytes: Vec<u8>,
     /// How long the recording ran.
     pub duration_ms: u64,
-}
-
-/// Captured PNG bytes for an HTML visual snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HtmlSnapshotOutput {
-    /// PNG bytes.
-    pub png: Vec<u8>,
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-    /// Script errors the guest's own page reported while it drew, oldest first; never the host
-    /// page's.
-    pub errors: Vec<String>,
 }
 
 /// Latest rendered software BGRA frame delivered by the CEF sidecar for a browser tab.
@@ -1511,7 +1485,6 @@ impl BrowserEngine for SidecarBrowserEngine {
     }
 
     fn capture_html_snapshot(&self, request: &HtmlSnapshotRequest) -> Result<HtmlSnapshotOutput, BrowserEngineError> {
-        use base64::Engine as _;
         let Some(bin) = &self.binary_path else {
             return Err(BrowserEngineError::SidecarUnavailable(
                 "aiden-browser-sidecar (CEF) is not present beside the executable".to_owned(),
@@ -1545,21 +1518,7 @@ impl BrowserEngine for SidecarBrowserEngine {
                 drop(child.wait());
                 let val: serde_json::Value =
                     serde_json::from_str(line.trim()).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-                if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
-                    return Err(BrowserEngineError::CommandFailed(err.to_owned()));
-                }
-                let data = val
-                    .get("pngBase64")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| BrowserEngineError::Protocol("missing pngBase64".to_owned()))?;
-                let png = base64::engine::general_purpose::STANDARD
-                    .decode(data)
-                    .map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-                let width = val.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                let height = val.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                let errors = val.get("errors").and_then(|v| v.as_array()).into_iter().flatten();
-                let errors = errors.filter_map(|v| v.as_str()).map(str::to_owned).collect();
-                Ok(HtmlSnapshotOutput { png, width, height, errors })
+                HtmlSnapshotOutput::from_reply(&val)
             }
             Ok(Ok(_)) => {
                 drop(child.kill());
@@ -1876,19 +1835,7 @@ impl BrowserEngine for SidecarBrowserEngine {
 
     fn create_guest_page(&self, page: &crate::guest_page::GuestPage) -> Result<(), BrowserEngineError> {
         self.guest_events.lock().unwrap_or_else(|e| e.into_inner()).remove(&page.tab_id);
-        let _ = self.rpc(
-            "create_page",
-            serde_json::json!({
-                "workspaceId": "",
-                "tabId": page.tab_id,
-                "profileId": crate::guest_page::GUEST_PAGE_PROFILE,
-                "url": page.url,
-                "offlineOnly": true,
-                "allowedOrigins": page.allowed_origins,
-                "width": page.width,
-                "height": page.height,
-            }),
-        )?;
+        self.rpc("create_page", page.create_params())?;
         self.interact(&page.tab_id, "evaluate", serde_json::json!({ "expression": page.open_expression() }))?;
         Ok(())
     }

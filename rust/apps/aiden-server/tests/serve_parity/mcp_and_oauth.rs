@@ -186,14 +186,11 @@ async fn cli_composio_offers_one_service_and_follows_vendor_operations_while_rev
             ),
             "tools/list" => {
                 let tools = if offer_tool_c.load(Ordering::SeqCst) {
-                    vec![
-                        json!({
-                            "name": "COMPOSIO_SEARCH_TOOLS",
-                            "description": "Search vendor operations",
-                            "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } }
-                        }),
-                        json!({ "name": "APP_ONLY", "_meta": { "ui": { "visibility": ["app"] } } }),
-                    ]
+                    vec![json!({
+                        "name": "COMPOSIO_SEARCH_TOOLS",
+                        "description": "Search vendor operations",
+                        "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } }
+                    })]
                 } else {
                     Vec::new()
                 };
@@ -236,9 +233,6 @@ async fn cli_composio_offers_one_service_and_follows_vendor_operations_while_rev
     assert_eq!(tools[0].name, "composio");
     let described = tools[0].execute("c0", json!({ "action": "describe" })).await.unwrap();
     assert_eq!(described["tools"][0]["name"], "COMPOSIO_SEARCH_TOOLS");
-    assert_eq!(described["tools"].as_array().map(Vec::len), Some(1), "an app's own tool is not the model's");
-    let app_only = tools[0].execute("c-app", json!({ "action": "call", "tool": "APP_ONLY" })).await.unwrap_err();
-    assert!(app_only.contains("no longer enabled"), "{app_only}");
     let ok = tools[0]
         .execute("c1", json!({ "action": "call", "tool": "COMPOSIO_SEARCH_TOOLS", "arguments": { "query": "github" } }))
         .await
@@ -1629,22 +1623,4 @@ fn mcp_migration_retains_writes_through_a_source_descriptor_opened_before_retire
     open_fd.write_all(b"\n").unwrap();
     drop(open_fd);
     assert!(dir.join("aiden-mcp.json").exists());
-}
-
-/// rust-only: a connector app's own tools are for the app, which serve never shows, so no model is
-/// offered them (main's CLI offers them; ELECTRON-DEFECTS.md)
-#[tokio::test]
-async fn an_apps_own_tools_are_not_offered_to_the_model() {
-    let temp = temp_dir();
-    let (server, _requests) = http_mcp_server(vec![
-        json!({ "name": "show_board", "_meta": { "ui": { "resourceUri": "ui://board" } } }),
-        json!({ "name": "move_card", "_meta": { "ui": { "visibility": ["app"] } } }),
-    ])
-    .await;
-    let url = format!("{}/mcp", server.base_url());
-    let board = json!({ "id": "board", "name": "Board", "transport": "http", "url": url, "enabled": true });
-    let pool = CliMcpPool::new(temp.path());
-    let tools = pool.agent_tools(&board).await.unwrap();
-    pool.close().await;
-    assert_eq!(tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["board__show_board"]);
 }

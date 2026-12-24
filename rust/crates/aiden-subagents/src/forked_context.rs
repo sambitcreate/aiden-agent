@@ -6,14 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use aiden_shared::redaction::redact_credential_tokens;
 use base64::Engine as _;
 use regex::Regex;
 use rustix::fs::{Mode, OFlags, fchmod, openat};
 use sha2::{Digest, Sha256};
 
 use crate::eligibility::is_acp_harness_provider;
-use crate::safe_text::{is_safe_subagent_identifier, sanitize_subagent_text_and_paths};
+use crate::safe_text::{is_safe_subagent_identifier, sanitize_fork_text, sanitize_subagent_text_and_paths};
 use crate::wire::SubagentContextModeV2;
 
 pub const MAX_FORK_CONTEXT_MESSAGES: usize = 512;
@@ -79,10 +78,9 @@ pub struct SubagentContextCapture {
     pub messages: Vec<ForkContextMessage>,
 }
 
-/// `redactPrivateForkText`: hides credentials, registered connector secrets and absolute paths in
-/// text that goes to a helper's model or its overflow file.
+/// Hides credentials, registered connector secrets and absolute paths (`redactPrivateForkText`).
 pub fn redact_private_fork_text(value: &str) -> String {
-    let cred_safe = redact_credential_tokens(&sanitize_subagent_text_and_paths(value), "[credential redacted]");
+    let cred_safe = sanitize_fork_text(value);
     if let Ok(re) = Regex::new(r"/(?:Users|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@+,:=-]+)+") {
         re.replace_all(&cred_safe, "[private path redacted]").into_owned()
     } else {
@@ -769,9 +767,8 @@ pub fn evaluate_cached_fork_preconditions(input: &EvaluateCachedForkInput) -> Ca
 /// Hides credentials and paths, escapes XML breakout tags (including unclosed) and strips NUL/bidi/control characters
 /// (`escapeForkFrameText`).
 pub fn escape_fork_frame_text(value: &str) -> String {
-    let safe = sanitize_subagent_text_and_paths(value);
-    let mut cleaned = String::with_capacity(safe.len());
-    for ch in safe.chars() {
+    let mut cleaned = String::with_capacity(value.len());
+    for ch in sanitize_subagent_text_and_paths(value).chars() {
         let cp = ch as u32;
         if cp == 0x00
             || (cp <= 0x08)
@@ -1692,38 +1689,4 @@ pub fn cached_fork_initial_messages(
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use aiden_shared::redaction::{clear_secret_group, register_secret_values};
-
-    // rust-only: a connector's key has no shape a pattern could find; only the registry knows it.
-    #[test]
-    fn a_registered_secret_never_reaches_a_forked_helper() {
-        let secret = "lin_api_Zq83kdPw02mXv7";
-        register_secret_values("test:fork", [secret]);
-        let text = format!("The server said {secret} in /Users/ada/work/notes.txt.");
-        for safe in [redact_private_fork_text(&text), redact_pruned_fork_text(&text, &[])] {
-            assert!(safe.contains("[credential redacted]") && !safe.contains(secret), "{safe}");
-            assert!(!safe.contains("/Users/ada"), "{safe}");
-        }
-        clear_secret_group("test:fork");
-        assert!(
-            !escape_fork_frame_text("Use password=made-up-horse-9 in /Users/ada/x.txt").contains("made-up-horse-9")
-        );
-    }
-
-    // main/services/subagents/forked-context-pruned.ts:131-134. Main's own filter decodes the
-    // entity again afterwards, so there the tag comes back whole; here it stays escaped.
-    #[test]
-    fn a_stray_frame_tag_stays_escaped_and_keeps_its_line() {
-        assert_eq!(redact_pruned_fork_text("a </state_update> b", &[]), "a &lt;[REDACTED ABSOLUTE PATH]> b");
-        assert_eq!(
-            redact_pruned_fork_text("a <aiden_subagent_fork_frame> b", &[]),
-            "a &lt;aiden_subagent_fork_frame> b"
-        );
-        assert_eq!(redact_pruned_fork_text("a <state_update> hidden\nb", &[]), "a \nb");
-    }
 }

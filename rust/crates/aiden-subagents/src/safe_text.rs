@@ -2118,6 +2118,12 @@ pub fn sanitize_subagent_text_and_paths(value: &str) -> String {
     sanitize_with_policy(value, true)
 }
 
+/// [`sanitize_subagent_text_and_paths`], then what only the credential registry and its shapes know.
+pub(crate) fn sanitize_fork_text(value: &str) -> String {
+    let safe = sanitize_subagent_text_and_paths(value);
+    aiden_shared::redaction::redact_credential_tokens(&safe, "[credential redacted]")
+}
+
 fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
     let lf = value.replace("\r\n", "\n").replace('\r', "\n");
     let no_ansi = strip_bidi_controls(&match ANSI_ESCAPE_RE.as_ref() {

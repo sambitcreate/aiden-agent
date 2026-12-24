@@ -11,7 +11,7 @@ use aiden_approvals::run_approval::{
     GenerationApprovalInput, LegacyAccess, generation_approval_policy, legacy_access_of,
 };
 use aiden_approvals::workspace_tool_approval::RunModeGrants;
-use aiden_bot_runtime::mcp_apps::McpAppBotPolicy;
+use aiden_bot_runtime::mcp::apps::McpAppBotPolicy;
 use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
 use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chat_orchestration::mcp_apps::{

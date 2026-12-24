@@ -657,8 +657,6 @@ pub struct App {
     pub goals: crate::turns::goals::GoalsState,
     /// NOTE G-hooksgoals: Owner-approved shell hooks service (`<userData>/hooks`).
     pub hooks: aiden_hooks::HookService,
-    /// The apps connectors show in chats and in Bots' conversations.
-    pub mcp_apps: Arc<crate::mcp_apps::ConnectorApps>,
     /// Tests only: suppress graceful shutdown hooks on drop to simulate a crash (`SIGKILL`).
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// Post-exit update handoff slot executed in `main.rs` after `ProfileLease` is released.
@@ -1365,7 +1363,7 @@ impl App {
             deps.env = env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
             aiden_hooks::HookService::new(deps)
         };
-        let mcp_apps = crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &hooks);
+        crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &hooks);
         // NOTE Fix-H1-live: the phone relay reads saved settings and the Google credential.
         {
             let stores = Arc::clone(&services.stores);
@@ -1661,7 +1659,6 @@ impl App {
             goals,
             workspace_changes,
             hooks,
-            mcp_apps,
             suppress_graceful_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             post_exit_update: crate::hosts::settings::desktop_updater::PostExitUpdateSlot::new(),
             update_quit_requested: false,
@@ -4170,7 +4167,7 @@ impl App {
         self.goals.engine.proposals.dismiss(id);
         self.goals.engine.goal_loop.delete_chat(id);
         // `deleteChatMcpApps(chatId)`: also for a chat deleted from a paired phone.
-        if let Err(error) = self.mcp_apps.delete_chat(id) {
+        if let Some(Err(error)) = self.services.extensions.mcp_apps().map(|apps| apps.delete_chat(id)) {
             eprintln!("aiden: {error}");
         }
         // `interruptedWaits.forgetChat(chatId)`: a deleted chat's saved cards go with it.

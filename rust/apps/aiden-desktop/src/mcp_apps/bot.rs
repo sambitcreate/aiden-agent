@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use aiden_approvals::approval_rules::ApprovalRule;
 use aiden_bot_runtime::bot_tool_assembly::BotAdmission;
-use aiden_bot_runtime::mcp_apps::{McpAppBotPorts, McpAppHookCall};
+use aiden_bot_runtime::mcp::apps::{McpAppBotPorts, McpAppHookCall};
 use aiden_bots::application_service::BotApplicationService;
 use aiden_bots::rules::store::BotRuleStore;
 use aiden_bots::rules::types::BotRule;

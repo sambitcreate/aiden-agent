@@ -30,6 +30,7 @@ use crate::handlers::{
     TabFindHandler, TabLifeSpanHandler, TabLoadHandler, TabMeta, TabPermissionHandler, TabRenderHandler,
     TabRequestHandler, ViewRectState, bgra_to_png,
 };
+use crate::page_reach::PageReach;
 use crate::profile::Profile;
 use crate::protocol::HtmlSnapshotRequest;
 
@@ -190,8 +191,7 @@ fn capture_once(req: &HtmlSnapshotRequest, downloads_dir: std::path::PathBuf) ->
     let load = TabLoadHandler::new("html-snapshot".to_owned(), Arc::clone(&meta), sink.clone());
     let request = TabRequestHandler::new(
         "html-snapshot".to_owned(),
-        true,
-        Arc::default(),
+        PageReach::offline(),
         Arc::clone(&meta),
         sink.clone(),
         String::new(),

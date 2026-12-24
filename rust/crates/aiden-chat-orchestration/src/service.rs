@@ -2207,16 +2207,7 @@ impl GenerationService {
                 turn_following.push(aiden_hooks::hook_context_message(context, now));
             }
             turn_following.extend(following);
-            let (mut extension_notes, mut apps_note) = (Vec::new(), String::new());
-            for extension in &noted_extensions {
-                let Some(note) = extension.turn_note().await else { continue };
-                // Context MCP apps set comes last, after the connectors' own note.
-                if extension.id() == aiden_mcp::apps::MCP_APPS_EXTENSION_ID {
-                    apps_note = note;
-                } else {
-                    extension_notes.push(note);
-                }
-            }
+            let (extension_notes, apps_note) = crate::mcp_apps::extension_notes(&noted_extensions).await;
             let mut notes = vec![goal_kickoff_note.as_deref().unwrap_or_default()];
             notes.extend(extension_notes.iter().map(String::as_str));
             notes.extend([connectors_withheld_note, apps_note.as_str()]);

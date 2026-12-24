@@ -234,6 +234,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::mcp::rule_facts::{McpRuleFacts, page_text_bot_rule};
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_approvals::approval_judge::approval_judge_action;
@@ -254,10 +255,6 @@ use aiden_bots::plans::{BotPlanCoverCheck, BotPlanPermit, BotPlanRuleRef, BotPla
 use aiden_bots::rules::classify::classify_bot_action;
 use aiden_bots::rules::decide::{BotRuleDecision, decide_bot_rule};
 use aiden_bots::rules::mcp_action::describe_mcp_action as describe_mcp_action_rules;
-use aiden_bots::rules::mcp_support::{
-    BotRuntimeConnection as RulesConnection, BotRuntimeMcpToolAuthority as RulesMcpGrant,
-    BotToolFacts as RulesBotToolFacts, McpToolGrantEffect, SubagentMcpRemoteTool as RulesRemoteTool,
-};
 use aiden_bots::rules::types::{BotBaseline, BotRuled, bot_rule_label};
 use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
 use aiden_bots::tool_authority::{
@@ -679,69 +676,6 @@ pub fn filter_skill_snapshot(
         catalog,
         skills,
         available,
-    }
-}
-
-/// The rules classifier's facts adapter over the policy facts.
-pub(crate) struct McpRuleFacts {
-    connections: Vec<RulesConnection>,
-    grants: BTreeMap<String, RulesMcpGrant>,
-    descriptor: Option<RulesRemoteTool>,
-}
-
-impl McpRuleFacts {
-    pub(crate) fn new(
-        authority: &BotRuntimeEffectiveAuthority,
-        tools: &BTreeMap<String, BotRuntimeMcpToolAuthority>,
-        descriptor: Option<&BotMcpRemoteTool>,
-    ) -> Self {
-        let connections = authority
-            .connections
-            .iter()
-            .map(|connection| RulesConnection {
-                source_id: connection.source_id.clone(),
-                tools: connection.tools.iter().map(rules_mcp_grant).collect(),
-            })
-            .collect();
-        let grants = tools.iter().map(|(name, grant)| (name.clone(), rules_mcp_grant(grant))).collect();
-        Self { connections, grants, descriptor: descriptor.map(rules_remote_tool) }
-    }
-}
-
-impl RulesBotToolFacts for McpRuleFacts {
-    fn connections(&self) -> &[RulesConnection] {
-        &self.connections
-    }
-
-    fn mcp_tools(&self) -> &BTreeMap<String, RulesMcpGrant> {
-        &self.grants
-    }
-
-    fn mcp_tool_descriptor(&self, _name: &str) -> Option<RulesRemoteTool> {
-        self.descriptor.clone()
-    }
-}
-
-fn rules_mcp_grant(grant: &BotRuntimeMcpToolAuthority) -> RulesMcpGrant {
-    RulesMcpGrant {
-        tool_id: grant.tool_id.clone(),
-        name: grant.name.clone(),
-        effect: if grant.effect == "mutating" { McpToolGrantEffect::Mutating } else { McpToolGrantEffect::Read },
-        input_schema_fingerprint: grant.input_schema_fingerprint.clone(),
-        output_schema_fingerprint: grant.output_schema_fingerprint.clone(),
-        effect_fingerprint: grant.effect_fingerprint.clone(),
-        exact_fingerprint: grant.exact_fingerprint.clone(),
-    }
-}
-
-fn rules_remote_tool(tool: &BotMcpRemoteTool) -> RulesRemoteTool {
-    RulesRemoteTool {
-        name: tool.name.clone(),
-        description: tool.description.clone(),
-        input_schema: tool.input_schema.as_ref().map(crate::tools::to_serde),
-        output_schema: tool.output_schema.as_ref().map(crate::tools::to_serde),
-        annotations: tool.annotations.as_ref().map(crate::tools::to_serde),
-        execution: tool.execution.as_ref().map(crate::tools::to_serde),
     }
 }
 
@@ -1612,24 +1546,6 @@ struct PolicyDescription {
     page: Option<PageInfo>,
     rules_identity: String,
     rules_current: Arc<dyn Fn() -> BoxFuture<bool> + Send + Sync>,
-}
-
-/// A rules-page rule in words as the Bot rule the classifier reads (`pageTextBotRule`).
-pub(crate) fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
-    BotRule {
-        id: format!("custom.{}", rule.id),
-        action_class: None,
-        text: Some(match &rule.target {
-            aiden_approvals::approval_rules::ApprovalRuleTarget::Text { text } => text.clone(),
-            _ => String::new(),
-        }),
-        behavior: if rule.decision == ApprovalRuleDecision::Ask && rule.hand_off {
-            aiden_bots::rules::types::BotRuleBehavior::HandOff
-        } else {
-            aiden_bots::rules::types::BotRuleBehavior::Ask
-        },
-        locked: false,
-    }
 }
 
 fn effective_rules(rules: &[BotRule]) -> Vec<BotRule> {

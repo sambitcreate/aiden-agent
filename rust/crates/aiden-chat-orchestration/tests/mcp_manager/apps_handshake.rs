@@ -1,6 +1,6 @@
 //! port-of: main/services/mcp-apps-core.test.ts
 //!
-//! The case that needs a real client handshake; the rest are in `tests/parity/mcp_apps_core.rs`.
+//! The case that needs a real client handshake; the rest are in `tests/parity/mcp/apps_core.rs`.
 
 use aiden_shared::mcp_apps::{MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE};
 

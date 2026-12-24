@@ -3,7 +3,6 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::Arc;
 
 use aiden_chat_orchestration::mcp_apps::McpAppToolCallOutcome;
 use aiden_feature_transcript::mcp_app_frame::{
@@ -14,7 +13,7 @@ use aiden_shared::mcp_apps::{JsonRpcId, McpAppDownloadFile, parse_mcp_app_downlo
 use rune::Tx;
 use serde_json::{Map, Value};
 
-use super::{ConnectorApps, McpAppsEvent};
+use super::McpAppsEvent;
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 
 const STARTING: &str = "Aiden is still starting. Try again in a moment.";
@@ -54,7 +53,7 @@ fn frame_outcome(outcome: McpAppToolCallOutcome) -> FrameToolOutcome {
 
 /// `mcpAppsApi`: one frame's request in `chat_id`.
 pub fn request(app: &mut App, chat_id: &str, request: McpAppRequest) {
-    let apps: Arc<ConnectorApps> = Arc::clone(&app.mcp_apps);
+    let Some(apps) = app.services.extensions.mcp_apps() else { return };
     let chat = chat_id.to_owned();
     match request {
         McpAppRequest::List => {
@@ -140,7 +139,8 @@ impl Saving {
 /// `mcp:apps:download`: files the person chose to save from an app that still exists in this chat,
 /// each through the system save panel.
 pub fn download(app: &mut App, mut save: Saving, params: &Map<String, Value>, tx: &mut Tx) {
-    if let Err(error) = app.mcp_apps.store().get(&save.chat_id, &save.app_id) {
+    let Some(apps) = app.services.extensions.mcp_apps() else { return };
+    if let Err(error) = apps.store().get(&save.chat_id, &save.app_id) {
         return save.finish(app, Err(error));
     }
     match parse_mcp_app_download(params) {
