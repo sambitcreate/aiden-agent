@@ -25,6 +25,54 @@ use aiden_json::{Object, Value};
 
 use crate::app::InterruptedWaits;
 
+impl crate::app::App {
+    /// The chat application service over this window's stores (`createChatApplicationService`).
+    pub fn chat_application(&self) -> aiden_chats::application::ChatApplicationService<DesktopChatApplicationDeps> {
+        self.chat_application_holding(None)
+    }
+
+    /// [`Self::chat_application`] for the deletion of a chat the caller already closed.
+    pub(crate) fn chat_application_holding(
+        &self,
+        held_deletion: Option<crate::turns::post_turn::HeldChatDeletion>,
+    ) -> aiden_chats::application::ChatApplicationService<DesktopChatApplicationDeps> {
+        let deps = Arc::new(DesktopChatApplicationDeps {
+            store: Arc::clone(&self.services.chats),
+            home: self.paths.home.clone(),
+            stores: Arc::clone(&self.services.stores),
+            generation: DesktopGenerationControl {
+                service: self.services.background.as_ref().map(|background| background.service.clone()),
+                admission: self.services.admission.clone(),
+                deleting: Arc::clone(&self.services.deleting_chats),
+                held_deletion: std::sync::Mutex::new(held_deletion),
+                moves: self.workspace_changes.chat_moves.clone(),
+                post_turn_settlement: Arc::clone(&self.services.post_turn_settlement),
+            },
+            display_images: Arc::clone(&self.services.display_image_artifacts),
+            effects: Arc::clone(&self.services.effects),
+            sessions: Arc::clone(&self.services.sessions),
+            memory: Arc::clone(&self.services.memory),
+            tool_outputs: Arc::clone(&self.services.tool_outputs),
+            interrupted_waits: Arc::clone(&self.services.interrupted_waits),
+            read_markers: Arc::clone(&self.read_marks.store),
+            triage: Arc::clone(&self.inbox.triage_store),
+            workspace_operations: Arc::clone(&self.workspace_changes.operations),
+            workspaces: Arc::clone(&self.workspace_changes.service),
+            generative_ui: Arc::clone(self.services.extensions.generative_ui_artifacts()),
+            subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal::new(Arc::clone(
+                &self.services.subagents_core,
+            )),
+            workspace_gate: DesktopWorkspaceMutationGate(Arc::clone(&self.workspace_changes.mutations)),
+            hooks: self.hooks.clone(),
+            acp_scratch: Arc::clone(&self.services.provider_services.acp_scratch),
+            hook_runtime: self.services.background.as_ref().map(|background| background.runtime.handle().clone()),
+            ambient_profiles: Arc::clone(&self.ambient_profiles),
+            design: Arc::clone(&self.services.design),
+        });
+        deps.service()
+    }
+}
+
 /// `llmClient`: the desktop's live generation service and the deletion gate it admits through.
 pub struct DesktopGenerationControl {
     /// The live generation service (`None` before the background half starts).
