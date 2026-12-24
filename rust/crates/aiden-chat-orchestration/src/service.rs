@@ -71,6 +71,7 @@ use crate::turn_prompt_cache::{
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 mod run_input_store;
+mod settling;
 mod stop;
 
 /// The visible text when a turn cannot be built.
@@ -1087,6 +1088,8 @@ struct Inner {
     /// Settled turns whose warmer waits for the host to save the reply.
     settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Runs that left `live` whose end the host has not been told yet. Raised under `live`'s lock.
+    settling: settling::Unreported,
     /// Settled turns whose host has not yet committed or rolled back their visible-turn lease.
     pending_pi_turns: Mutex<HashMap<String, PendingPiTurn>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
@@ -1159,6 +1162,7 @@ impl GenerationService {
             prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
             settling_caches: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
+            settling: settling::Unreported::default(),
             pending_pi_turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             thinking: Mutex::new(HashMap::new()),
@@ -1365,11 +1369,11 @@ impl GenerationService {
     }
 
     /// `shutdown()`: stop every live run, then wait up to `grace` for them to settle. Returns
-    /// whether all of them did.
+    /// whether all of them did: the end of each one has been handed to the sink.
     pub async fn shutdown(&self, grace: std::time::Duration) -> bool {
         self.abort_all_for_shutdown();
         let settled = async {
-            while !lock(&self.0.live).is_empty() {
+            while self.has_unsettled_runs() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
@@ -2364,7 +2368,7 @@ impl GenerationService {
         outcome: &TerminalOutcome,
         context_transform: &GenerationContextTransform,
     ) {
-        let live = lock(&self.0.live).remove(stream_id);
+        let (_settling, live) = self.begin_settling(stream_id);
         // The host's sink saves the visible assistant while it handles the terminal event below;
         // the turn's visible-turn lease stays here until the host commits or rolls it back.
         if let Some(entry) = live.as_ref()
@@ -2488,7 +2492,8 @@ impl GenerationService {
     /// A turn the person's `SessionStart` or `UserPromptSubmit` hooks refused before any model
     /// call: the run ends with the hook's message as its error and nothing to save.
     fn settle_refused(&self, stream_id: &str, owner: &GenerationOwner, projector: &Projector, message: String) {
-        if let Some(entry) = lock(&self.0.live).remove(stream_id) {
+        let (_settling, live) = self.begin_settling(stream_id);
+        if let Some(entry) = live {
             entry.cache.stop();
             entry.harness.abort();
         }

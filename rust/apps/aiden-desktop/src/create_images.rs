@@ -881,7 +881,15 @@ fn close(s: &mut App, request: CloseRequest, tx: &mut Tx) {
     }
 }
 
+/// Whether a close or quit waits: for an answer, or for the last edit to be saved.
+pub(crate) fn is_closing(s: &App) -> bool {
+    s.create_images.closing.is_some()
+}
+
 fn stay(s: &mut App) {
+    // What an earlier question let go is an ordinary edit again.
+    s.create_images.discarded = false;
+    crate::updates_ui::restart_called_off(s);
     if s.create_images.closing.take().is_some_and(|closing| closing.request() == CloseRequest::Reset) {
         crate::onboarding_reset::held(s);
     }
@@ -900,6 +908,8 @@ fn go_on(s: &mut App, tx: &mut Tx) {
     };
     if goes {
         close(s, request, tx);
+    } else if !is_closing(s) {
+        stay(s);
     }
 }
 

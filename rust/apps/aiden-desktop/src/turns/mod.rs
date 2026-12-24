@@ -2807,7 +2807,7 @@ pub(crate) fn tick_owed_turn_card_lifetime(s: &mut App, tx: &mut rune::Tx) -> bo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::{AppPaths, LaunchEnv};
     use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
@@ -2819,7 +2819,7 @@ mod tests {
     }
 
     /// The same app, with `prepare` run before its services start.
-    pub(super) fn test_app_prepared(
+    pub(crate) fn test_app_prepared(
         provider: &FakeProvider,
         prepare: impl FnOnce(&mut App),
     ) -> (App, tempfile::TempDir) {

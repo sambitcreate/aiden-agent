@@ -43,9 +43,12 @@ const CEILING_SLACK: Duration = Duration::from_secs(5);
 /// `PRE_SHUTDOWN_BUDGET_MS.computerUseSettings`.
 const COMPUTER_USE_SAVE_BUDGET: Duration = Duration::from_secs(5);
 
-/// How long the scheduled runs a quit cancelled may take to record their end, within the step's
-/// budget (`SHUTDOWN_BUDGET_MS.schedule`).
+/// How long the scheduled runs may take to record their end, within the step's budget
+/// (`SHUTDOWN_BUDGET_MS.schedule`).
 const SCHEDULED_RUNS_WAIT: Duration = Duration::from_millis(5_500);
+
+/// How much of [`SCHEDULED_RUNS_WAIT`] a run has once its reply ended, before it is cancelled.
+const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
 
 /// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
 const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
@@ -195,14 +198,11 @@ fn stop_starting_work(s: &mut App) {
         // `llmClient.abortAll()`: no owed turn begins while the app is tearing down.
         background.service.shut_down_owed_turns();
     }
+    // `btwService.shutdown()`: a side question is not saved, so nothing waits for its answer.
+    s.services.btw.shutdown();
     // No goal round starts for a reply the quit itself ended.
     s.goals.engine.shutdown();
-    let service = s.services.background.as_ref().map(|background| background.service.clone());
-    s.scheduled.runtime.begin_quit(|stream_id| {
-        if let Some(service) = &service {
-            service.cancel_for_scheduled_task(stream_id);
-        }
-    });
+    s.scheduled.runtime.begin_quit();
     aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
     s.keep_awake.stop();
     s.dictation.pill.stop_following();
@@ -229,14 +229,18 @@ fn settle_replies(s: &mut App) -> Option<TeardownWork> {
 fn save_replies_cut_short(s: &mut App) {
     let clock = SystemClock::new();
     let deadline = clock.monotonic() + SCHEDULED_RUNS_WAIT;
-    let mut runs = s.scheduled.runtime.settle_runs();
+    let mut runs = s.scheduled.runtime.settle_runs(SCHEDULED_RUNS_GRACE);
+    let service = s.services.background.as_ref().map(|background| background.service.clone());
     loop {
+        // Read before the events: the end of a reply that is over by now is among them.
+        let replies_over = service.as_ref().is_none_or(|service| !service.has_unsettled_runs());
         while let Ok(event) = s.services.events.try_recv() {
             apply_while_quitting(s, event);
         }
+        crate::schedule_runtime::poll(s);
         // Closed counts as settled: the scheduler's runtime is gone.
         let settled = runs.as_mut().is_none_or(|runs| runs.try_recv() != Err(TryRecvError::Empty));
-        if settled || clock.monotonic() >= deadline {
+        if (settled && replies_over) || clock.monotonic() >= deadline {
             return;
         }
         if let Ok(event) = s.services.events.recv_timeout(ms(10)) {
@@ -319,9 +323,7 @@ pub fn commit_quit(s: &mut App) -> bool {
     if let Err(error) = outcome {
         eprintln!("aiden: Computer Use was not saved; Aiden stays open: {error}");
         s.services.computer_use.resume_after_cancelled_quit();
-        if std::mem::take(&mut s.update_quit_requested) {
-            s.post_exit_update.withdraw();
-        }
+        crate::updates_ui::restart_called_off(s);
         s.toast_error_now("Aiden is still open because Computer Use settings could not be saved.", None);
         return false;
     }
@@ -454,6 +456,31 @@ mod tests {
         ceiling.started("devices");
         ceiling.arm(ms(1));
         assert_eq!(reached.recv_timeout(Duration::from_secs(20)).unwrap(), ["devices"]);
+    }
+
+    /// `btwService.shutdown()` in `llmClient.abortAll()` (llm-client.ts:11970).
+    #[test]
+    fn no_side_question_starts_once_aiden_is_quitting() {
+        let provider = aiden_fake_provider::FakeProvider::start().unwrap();
+        let (mut app, _dir) = crate::turns::tests::test_app_prepared(&provider, |_| {});
+        let chat = aiden_chats::store::NewChat {
+            id: Some("chat-a".to_owned()),
+            provider_id: Some("fake-lm".to_owned()),
+            model: Some("fake-model".to_owned()),
+            ..aiden_chats::store::NewChat::default()
+        };
+        app.services.chats.create(chat).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        stop_starting_work(&mut app);
+        app.services.btw.start_async(runtime.handle(), "chat-a".to_owned(), "One more thing?".to_owned(), 1);
+        let refused = loop {
+            let event = app.services.events.recv_timeout(Duration::from_secs(20)).expect("an answer");
+            if let UiEvent::Turns(crate::turns::Event::BtwStartSettled { result, .. }) = event {
+                break result.map(drop);
+            }
+        };
+        assert_eq!(refused, Err("Aiden is quitting.".to_owned()));
     }
 
     #[test]

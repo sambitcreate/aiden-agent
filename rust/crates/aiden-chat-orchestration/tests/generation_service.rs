@@ -46,6 +46,8 @@ use aiden_protocol::GenerationCancellationOrigin;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+#[path = "generation_service/quit_waits.rs"]
+mod quit_waits;
 #[path = "generation_service/saved_compaction.rs"]
 mod saved_compaction;
 
@@ -171,6 +173,16 @@ fn rig(steps: Vec<FauxStep>, tools: Vec<Arc<dyn AgentTool>>) -> Rig {
 
 /// [`rig`], recording each run's usage in `usage`.
 fn accounted_rig(steps: Vec<FauxStep>, tools: Vec<Arc<dyn AgentTool>>, usage: Option<Arc<dyn UsagePort>>) -> Rig {
+    rig_into(steps, tools, usage, |sink| Arc::new(sink))
+}
+
+/// [`accounted_rig`], whose events pass through `host` first.
+fn rig_into(
+    steps: Vec<FauxStep>,
+    tools: Vec<Arc<dyn AgentTool>>,
+    usage: Option<Arc<dyn UsagePort>>,
+    host: impl FnOnce(Sink) -> Arc<dyn GenerationSink>,
+) -> Rig {
     let model = FauxModel::new(steps);
     let (tx, events) = mpsc::unbounded_channel();
     let data = tempfile::tempdir().unwrap();
@@ -186,7 +198,7 @@ fn accounted_rig(steps: Vec<FauxStep>, tools: Vec<Arc<dyn AgentTool>>, usage: Op
         spending: usage.as_ref().map(|_| Arc::new(FakeSpending::default()) as Arc<dyn SpendingPort>),
         usage,
         sessions: Arc::new(Sessions::default()),
-        sink: Arc::new(Sink(tx)),
+        sink: host(Sink(tx)),
         provider_retry: ProviderRetry::default(),
         show_local_model_reasoning: None,
         clock: clock(),

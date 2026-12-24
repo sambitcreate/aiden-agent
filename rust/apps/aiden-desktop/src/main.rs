@@ -90,6 +90,8 @@ fn main() {
             // The window's `online` event (the follow chip's listener): the OS's own reachability,
             // never a network probe.
             aiden_desktop::online_signal::watch_os(app.services.ui.clone());
+            #[cfg(unix)]
+            aiden_desktop::kernel_features::quit_signals::watch(app.services.ui.clone());
             app
         },
         &window,

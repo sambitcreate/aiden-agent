@@ -649,6 +649,32 @@ fn closing_with_a_request_on_the_wire_asks_first_and_staying_keeps_it() {
     app.done();
 }
 
+/// rust-only (main/index.ts:2110 `continueApplicationQuit` asks what every quit asks): Restart to
+/// update does not drop a request that is still being paid for.
+#[test]
+fn restarting_to_update_asks_about_a_request_on_the_wire() {
+    use aiden_desktop::app::{AppEvent, UiEvent};
+    let mut app = Studio::launch();
+    app.open_router().hold();
+    new_starter(&mut app, "A paper boat");
+    wait_saved(&mut app);
+    review_run(&mut app);
+    generate(&mut app);
+    app.wait_until("the request", |a| a.open_router().image_requests().len() == 1);
+
+    app.state().services.ui.send(UiEvent::App(AppEvent::UpdaterQuitForUpdate));
+    app.wait_until("the question", |a| a.role("alertdialog", "Image requests in progress").is_some());
+    assert!(!app.state().services.quit.is_committed());
+    click_inside(&mut app, CLOSE_DIALOG, "Keep Aiden Open");
+    app.wait_until("the question to close", |a| a.h.by_key(CLOSE_DIALOG).is_none());
+    assert_eq!(app.open_router().aborted_requests(), 0);
+    assert!(!aiden_desktop::updates_ui::update_quit_requested(app.state()));
+
+    app.open_router().release();
+    wait_image(&mut app);
+    app.done();
+}
+
 /// rust-only (`main/index.ts` `confirmProtectedAction`): a close asks before it loses an edit that
 /// cannot be saved.
 #[test]

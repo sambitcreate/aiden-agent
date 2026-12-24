@@ -118,6 +118,43 @@ async fn a_run_left_alone_turns_its_task_off_for_good() {
     assert!(core.job(&task.id).is_none(), "it doesn't fire again");
 }
 
+/// Main's quit aborts the replies first (`llmClient.abortAll()`, main/index.ts:830) and stops the
+/// scheduler only in `cleanupApplication` (main/index.ts:632), so a run whose reply the quit cut
+/// off records that itself instead of being cancelled.
+#[tokio::test]
+async fn quitting_lets_a_run_record_its_end_and_starts_no_other() {
+    let (store, core, exec, task) = running().await;
+    let another = ScheduledTaskInput {
+        name: "Another".into(),
+        mode: Some(ScheduledTaskMode::Llm),
+        cron: "0 9 * * *".into(),
+        timezone: Some("UTC".into()),
+        prompt: Some("Summarize.".into()),
+        ..ScheduledTaskInput::default()
+    };
+    let another = store.save(&another).await.unwrap();
+
+    core.stop_starting_runs(|id| id == task.id);
+    assert!(!core.try_is_active());
+    let refused = core.run_now(&another.id, ServiceMutationOptions::default()).await;
+    assert_eq!(refused.unwrap_err(), "Aiden is quitting.");
+    assert!(core.try_is_running(&task.id));
+    assert_eq!(exec.gate.available_permits(), 0, "the run was not cancelled");
+
+    exec.gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), core.runs_settled()).await.expect("the run ends by itself");
+    assert!(!core.try_is_running(&task.id));
+    assert!(store.get(&task.id).await.unwrap().completed_at.is_some(), "what the run decided is kept");
+}
+
+#[tokio::test]
+async fn quitting_cancels_a_run_that_waits_for_no_reply() {
+    let (_store, core, _exec, task) = running().await;
+    core.stop_starting_runs(|_| false);
+    tokio::time::timeout(Duration::from_secs(5), core.runs_settled()).await.expect("the run was cancelled");
+    assert!(!core.try_is_running(&task.id));
+}
+
 /// Main arms no timer while catch-up is deferred (`pump` returns on `shouldDefer`); a wake time in
 /// the past would make the timer loop scan ten times a second for as long as the screen is locked.
 #[test]

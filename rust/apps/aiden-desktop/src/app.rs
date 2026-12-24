@@ -195,6 +195,8 @@ pub enum AppEvent {
     UpdaterRestartFinished { result: Result<aiden_updater::AppUpdateRestartResult, String> },
     /// Armed update restart requesting protected app quit so `main.rs` drops `ProfileLease` before relaunch.
     UpdaterQuitForUpdate,
+    /// The system told Aiden to end ([`crate::kernel_features::quit_signals`]).
+    QuitRequested,
     /// Manual update dialog notice emitted by [`aiden_updater::AppUpdateService`].
     UpdaterDialog(aiden_updater::UpdaterDialog),
 }
@@ -3908,8 +3910,9 @@ impl App {
                 }
                 AppEvent::UpdaterQuitForUpdate => {
                     self.update_quit_requested = true;
-                    crate::kernel_features::teardown::quit(self, tx);
+                    crate::create_images::quit(self, tx);
                 }
+                AppEvent::QuitRequested => crate::create_images::quit(self, tx),
                 AppEvent::UpdaterDialog(dialog) => {
                     self.toast_now(ToastKind::Info, &dialog.title, Some(&dialog.message));
                 }

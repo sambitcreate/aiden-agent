@@ -10,29 +10,30 @@ use aiden_desktop::terminal::TERMINAL_TOGGLE_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario, read_json};
 use aiden_feature_scheduled::ScheduledViewHost as _;
 use aiden_json::{Value, json};
+use aiden_shell_core::route::Route;
 
 use crate::scheduled_storage_mcp::{recorded_runs, save_scheduled_task};
 
 const INTERRUPTED: &str = "This reply was interrupted";
 
-fn launch(options: Options) -> AppHarness {
+pub(super) fn launch(options: Options) -> AppHarness {
     let mut app = AppHarness::launch(options.with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
     app
 }
 
 /// The chat's last saved message, read from the profile while no app runs.
-fn last_message(user_data: &Path, chat_id: &str) -> Value {
+pub(super) fn last_message(user_data: &Path, chat_id: &str) -> Value {
     let chat = read_json(&user_data.join("chats").join(format!("{chat_id}.json")));
     let messages = chat.get("messages").and_then(Value::as_array);
     messages.and_then(|all| all.last()).cloned().unwrap_or_else(|| panic!("the chat has messages: {chat:?}"))
 }
 
-fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
+pub(super) fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
     path.iter().try_fold(value, |value, key| value.get(key)).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn assert_cut_off_by_the_quit(message: &Value) {
+pub(super) fn assert_cut_off_by_the_quit(message: &Value) {
     assert_eq!(text(message, &["role"]), "assistant", "{message:?}");
     assert_eq!(text(message, &["timeline", "status"]), "cancelled", "{message:?}");
     assert_eq!(text(message, &["timeline", "cancellationOrigin"]), "application_shutdown", "{message:?}");
@@ -130,8 +131,12 @@ fn nothing_new_starts_once_the_quit_is_final() {
     app.wait_until("the prompt", |a| a.has_text_containing("Too late to ask"));
 }
 
+/// Main's quit aborts the replies before it stops the scheduler, so the run reads its turn's end:
+/// blocked, "Stopped before it finished.", with what was written (schedule-execution.ts:606-614)
+/// and the chat it ran in (schedule-execution.ts:956-985). That chat then offers Resume, as any
+/// reply a quit cut off (interrupted-reply.ts:20-33).
 #[test]
-fn a_scheduled_run_the_quit_cut_off_is_in_its_history_as_cancelled() {
+fn a_scheduled_run_the_quit_cut_off_keeps_its_answer_and_goes_on_from_it() {
     let mut app = launch(Options::default());
     let prompt = "Scheduled e2e: quit in the middle of this.";
     let (task_id, _) = save_scheduled_task(&mut app, "Cut off by the quit", prompt);
@@ -148,14 +153,20 @@ fn a_scheduled_run_the_quit_cut_off_is_in_its_history_as_cancelled() {
 
     let chat_id = app.state().turns.live.keys().next().expect("the run's chat").clone();
 
-    let app = app.relaunch();
+    let mut app = app.relaunch();
     let runs = recorded_runs(&app, &task_id);
     assert_eq!(runs.len(), 1, "the run is recorded once: {runs:?}");
     assert_eq!(text(&runs[0], &["result"]), "blocked", "{runs:?}");
-    assert_eq!(text(&runs[0], &["error"]), "Scheduled task was cancelled.", "{runs:?}");
+    assert_eq!(text(&runs[0], &["error"]), "Stopped before it finished.", "{runs:?}");
+    assert_eq!(text(&runs[0], &["output"]), "Half of the scheduled answer", "{runs:?}");
+    assert_eq!(text(&runs[0], &["chatId"]), chat_id, "{runs:?}");
+    assert_eq!(runs[0].get("cancelled").and_then(Value::as_bool), Some(true), "{runs:?}");
     let message = last_message(&app.paths().user_data, &chat_id);
     assert_eq!(text(&message, &["content"]), "Half of the scheduled answer");
-    assert_eq!(text(&message, &["timeline", "cancellationOrigin"]), "scheduled_task_cancel", "{message:?}");
+    assert_cut_off_by_the_quit(&message);
+
+    app.h.update(|s, _| s.navigate(Route::Chat { chat_id: chat_id.clone() }));
+    app.wait_until("the Resume card", |a| a.has_text(INTERRUPTED));
 }
 
 /// `prepareComputerUseForQuit`: a grant the person took back must not return at the next launch.

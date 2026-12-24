@@ -4,6 +4,8 @@
 //! declares itself there (`crate::workspace_remove::WorkspaceRemove`); this module holds the
 //! list, the layers and the window-wide ones.
 
+#[cfg(unix)]
+pub mod quit_signals;
 mod stages;
 pub mod teardown;
 

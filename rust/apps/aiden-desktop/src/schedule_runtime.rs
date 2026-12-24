@@ -292,26 +292,24 @@ pub(crate) struct ScheduleRuntime {
 const TRIGGER_FLUSH_BUDGET: std::time::Duration = std::time::Duration::from_millis(1_500);
 
 impl ScheduleRuntime {
-    /// Quitting: no task starts any more and every run is told to stop, its turn through
-    /// `stop_turn` (`scheduleService.stop()` and `stopScheduledTaskTriggers()` in
-    /// `cleanupApplication`). The runs still record how they ended ([`Self::settle_runs`]).
-    pub(crate) fn begin_quit(&mut self, stop_turn: impl Fn(&str)) {
+    /// Quitting: no task starts any more. A run with a turn in flight ends when the quit stops the
+    /// replies, so its chat can go on from there; every other run is cancelled. They still record
+    /// how they ended ([`Self::settle_runs`]).
+    pub(crate) fn begin_quit(&mut self) {
         self.stop_starting();
-        for pending in self.pending.values() {
-            stop_turn(&pending.stream_id);
-        }
         if let Some(scheduler) = &self.scheduler {
-            scheduler.core.stop_now();
+            scheduler.core.stop_starting_runs(|task_id| !self.turns_of(task_id).is_empty());
         }
     }
 
-    /// `scheduleService.stopAndSettle()`: hears when every cancelled run has recorded its end.
-    /// `None` when no scheduler ran.
-    pub(crate) fn settle_runs(&self) -> Option<oneshot::Receiver<()>> {
+    /// `scheduleService.stopAndSettle()`: hears when every run has recorded its end. One whose turn
+    /// ended has `grace` to do so before it is cancelled. `None` when no scheduler ran.
+    pub(crate) fn settle_runs(&self, grace: std::time::Duration) -> Option<oneshot::Receiver<()>> {
         let scheduler = self.scheduler.as_ref()?;
         let core = Arc::clone(&scheduler.core);
         let (settled, done) = oneshot::channel();
         drop(scheduler.handle.spawn(async move {
+            drop(tokio::time::timeout(grace, core.runs_settled()).await);
             core.stop_and_settle().await;
             settled.send(()).ok();
         }));
