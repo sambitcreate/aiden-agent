@@ -186,6 +186,7 @@ impl CommitmentProposalPort for FollowUpProposals<'_> {
             reason: Some(input.reason),
             host_follow_up: input.host_follow_up,
             requested: false,
+            repair: None,
         };
         match self.0.propose(bot_id, input).map_err(CommitmentProposalError::Failed)? {
             BotRoutineProposeResult::Ok { proposal, .. } => Ok(proposal.proposal_id),

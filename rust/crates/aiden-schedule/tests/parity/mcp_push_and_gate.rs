@@ -317,10 +317,11 @@ fn notification_gate_normalizes_over_max_to_default_and_always_delivers_morning_
     assert_eq!(gate.sent_today(), 2);
 }
 
-/// port-of: main/services/bot-delivery/gate.ts:103-117 (`quietHoursEnd` re-checks the DST offset)
-/// and schedule-notification-gate.ts:234-243 (each item waits for the end of its own window).
+/// port-of: main/services/bot-delivery/gate.ts:103-117 (`quietHoursEnd` re-checks the DST offset).
+/// Quiet hours that end earlier than they did when an item came let go of it at the new end;
+/// main's schedule-notification-gate.ts:211-214 keeps it for the old one (DECISIONS.md item 27).
 #[test]
-fn quiet_hours_end_on_the_wall_clock_and_items_wait_for_their_own_window() {
+fn quiet_hours_end_on_the_wall_clock_and_a_new_end_moves_the_digest() {
     let quiet = |end: &str| Some(ScheduledTaskQuietHours { enabled: true, start: "22:00".into(), end: end.to_owned() });
     // 2026-03-08 01:00 in New York, an hour before the clocks go forward: 07:00 is 5 hours away.
     let at = 1_772_949_600_000;
@@ -335,9 +336,14 @@ fn quiet_hours_end_on_the_wall_clock_and_items_wait_for_their_own_window() {
     let mut gate = ScheduledNotificationGate::new();
     let _deferred = gate.notify("t", "Task", true, "done", Some("chat".into()), &policy("07:00"), at);
     assert_eq!(gate.digest_due_at(), Some(end));
-    // Ending the window earlier afterwards doesn't bring the digest forward.
-    assert!(gate.flush_due(&policy("01:30"), at + HOUR_MS).is_none());
-    let digest = gate.flush_due(&policy("07:00"), end).unwrap();
+    // A later end holds it longer, an earlier one brings it forward: not before 01:30.
+    assert!(gate.flush_due(&policy("08:00"), at).is_none());
+    assert_eq!(gate.digest_due_at(), Some(end + HOUR_MS));
+    let half_past = at + HOUR_MS / 2;
+    assert!(gate.flush_due(&policy("01:30"), half_past - 1_000).is_none());
+    assert_eq!(gate.digest_due_at(), Some(half_past));
+    let digest = gate.flush_due(&policy("01:30"), half_past).unwrap();
+    assert_eq!((gate.deferred_len(), gate.digest_due_at()), (0, None));
     assert_eq!((digest.title.as_str(), digest.body.as_str()), ("Task", "Task: done"));
     assert_eq!(digest.chat_id.as_deref(), Some("chat"));
 }

@@ -8,10 +8,11 @@ use aiden_json::{Value, json};
 use aiden_keymap::{
     BindingRules, CommandCapability, CommandId as C, KeybindingErrorCode, KeybindingMutation, KeyboardEventLike,
     KeyboardPlatform, LegacyAssistantHotkey, LegacyGlobalKeybindings, NavigatorLike, Undefined,
-    accelerator_from_keyboard_event, apply_keybinding_mutation, command, detected_keyboard_platform, effective_binding,
-    effective_bindings, electron_accelerator_for_platform, has_future_keybindings, migrate_legacy_keybindings,
-    normalize_accelerator, normalize_keybinding_overrides, pretty_accelerator_for_platform,
-    repair_keybinding_overrides, should_persist_canonical_keybindings, validate_effective_bindings,
+    accelerator_from_keyboard_event, accelerator_to_xdg_portal_trigger, apply_keybinding_mutation, command,
+    detected_keyboard_platform, effective_binding, effective_bindings, electron_accelerator_for_platform,
+    has_future_keybindings, migrate_legacy_keybindings, normalize_accelerator, normalize_keybinding_overrides,
+    pretty_accelerator_for_platform, repair_keybinding_overrides, should_persist_canonical_keybindings,
+    validate_effective_bindings,
 };
 
 fn bind(id: C, binding: &str) -> KeybindingMutation {
@@ -101,6 +102,24 @@ fn linux_uses_control_as_the_portable_primary_modifier() {
         accelerator_from_keyboard_event(&event("k", "KeyK", false, true, false), KeyboardPlatform::Linux),
         s("Command+K")
     );
+}
+
+/// ts: acceleratorToXdgPortalTrigger converts Aiden canonical bindings to XDG GlobalShortcuts syntax
+/// (`main/services/linux-dictation-portal.test.ts`)
+#[test]
+fn accelerators_convert_to_xdg_global_shortcuts_triggers() {
+    for (accelerator, trigger) in [
+        ("Command+Shift+D", Some("CTRL+SHIFT+d")),
+        ("Control+Alt+Space", Some("ALT+LOGO+space")),
+        ("Command+Control+Alt+Shift+F9", Some("CTRL+ALT+SHIFT+LOGO+F9")),
+        ("Alt+;", Some("ALT+semicolon")),
+        ("Command+[", Some("CTRL+bracketleft")),
+        ("Shift+Return", Some("SHIFT+Return")),
+        ("", None),
+        ("D", None),
+    ] {
+        assert_eq!(accelerator_to_xdg_portal_trigger(accelerator).as_deref(), trigger, "{accelerator}");
+    }
 }
 
 fn navigator(data: Option<&str>, agent: Option<&str>) -> NavigatorLike {

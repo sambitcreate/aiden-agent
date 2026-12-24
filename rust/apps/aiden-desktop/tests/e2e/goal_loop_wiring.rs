@@ -6,6 +6,7 @@ use std::fs;
 
 use aiden_chat_orchestration::goal::GoalStatus;
 use aiden_chats::NewChat;
+use aiden_desktop::App;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_MODEL_ID, E2E_WORKSPACE_ID, LM_STUDIO_PROVIDER_ID, Options};
 use aiden_json::Value;
 use aiden_shell_core::route::Route;
@@ -110,12 +111,16 @@ fn the_reviewer_reads_the_conversation_with_no_tools() {
     assert!(!review.contains("\"tools\":[{"), "the reviewer gets no tools: {review}");
     let chat_id = open_chat_id(&app);
     app.wait_until("goal done", |a| a.state().goal_for(&chat_id).is_some_and(|g| g.status == GoalStatus::Done));
+    assert_eq!(notices(&app), [], "the focused window shows the chat already");
+}
+
+fn notices(app: &AppHarness) -> Vec<(String, String)> {
+    app.state().goals.engine.notifications().into_iter().map(|notice| (notice.title, notice.body)).collect()
 }
 
 /// A goal that settles while its chat is off screen posts a system notification
 /// (`goal-notification.ts`): "Goal done" with the reviewer's reason.
-#[test]
-fn a_goal_that_settles_off_screen_posts_its_notification() {
+fn settles_after(leave: impl FnOnce(&mut App)) {
     let mut app = launched();
     app.provider
         .answer_tool_free_completions(
@@ -129,17 +134,33 @@ fn a_goal_that_settles_off_screen_posts_its_notification() {
     let chat_id = open_chat_id(&app);
     // Hold the review (it starts 1.5 s after the answer settles) while the window leaves.
     app.provider.hold_completions();
-    app.h.update(|s, _| s.navigate(Route::Home));
+    app.h.update(|s, _| leave(s));
     app.pump();
     app.provider.release_completions();
     app.wait_until("goal done off screen", |a| {
         a.state().goal_for(&chat_id).is_some_and(|g| g.status == GoalStatus::Done)
     });
-    app.wait_until("notification posted", |a| !a.state().goals.engine.notifications.is_empty());
-    assert_eq!(
-        app.state().goals.engine.notifications,
-        vec![("Goal done".to_owned(), "The release notes are written.".to_owned())]
-    );
+    app.wait_until("notification posted", |a| !notices(a).is_empty());
+    assert_eq!(notices(&app), [("Goal done".to_owned(), "The release notes are written.".to_owned())]);
+}
+
+#[test]
+fn a_goal_that_settles_off_screen_posts_its_notification() {
+    settles_after(|s| s.navigate(Route::Home));
+}
+
+/// `goal-main.ts` `settled`: a window that shows the chat but is not in front, or is closed, does
+/// not count as showing it.
+#[test]
+fn a_goal_that_settles_behind_another_window_or_with_none_open_posts_its_notification() {
+    settles_after(|s| {
+        s.terminal.window_active = false;
+        s.sync();
+    });
+    settles_after(|s| {
+        s.shell_cores.window.destroyed = true;
+        s.sync();
+    });
 }
 
 /// The reviewer's "blocked" verdict stops at Needs you, and the bar says so with its reason;

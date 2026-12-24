@@ -52,6 +52,7 @@ use aiden_core::{Clock, EnvSnapshot, Platform};
 use aiden_schedule::store::ScheduleStore as RealScheduleStore;
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
+use aiden_shared::bots::secret_service_errors::is_bot_secret_service_guidance_message;
 use aiden_subagents::child_runtime::SubagentRuntimeRegistry;
 
 use self::bubbles::DesktopBotBubbles;
@@ -82,6 +83,8 @@ pub struct DesktopBots {
     tokio_handle: Mutex<Option<tokio::runtime::Handle>>,
     /// Bots that started or stopped needing the person.
     attention: Arc<Mutex<Vec<String>>>,
+    /// How to get the desktop keyring back, when Bots could not start without it.
+    keyring_guidance: Arc<Mutex<Option<String>>>,
     ui: UiSender,
 }
 
@@ -167,6 +170,7 @@ impl DesktopBots {
             starter,
             tokio_handle: Mutex::new(None),
             attention,
+            keyring_guidance: Arc::default(),
             ui,
         })
     }
@@ -182,8 +186,10 @@ impl DesktopBots {
         let handlers = Arc::clone(&self.handlers);
         let runtime = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
+        let bots = Arc::clone(self);
         handle.spawn(async move {
             let (_, started) = handlers.start_and_reconcile(&runtime).await;
+            bots.note_startup(runtime.app_service.initialize().map_err(|error| error.to_string()));
             // Finish deletes a quit cut short, and find the turns it interrupted.
             let recovered = match started {
                 Ok(()) => runtime.sessions.initialize().await.map(|_| ()),
@@ -194,6 +200,13 @@ impl DesktopBots {
             }
             ui.wake();
         });
+    }
+
+    /// Remembers why Bots could not start, when it is the keyring: only that has a way out to show.
+    pub fn note_startup(&self, started: Result<(), String>) {
+        let guidance = started.err().filter(|error| is_bot_secret_service_guidance_message(error));
+        *locked(&self.keyring_guidance) = guidance;
+        self.ui.wake();
     }
 
     /// How a Bot's file is shown in its folder.
@@ -221,7 +234,11 @@ impl DesktopBots {
         if !self.capabilities.bots {
             return Ok(Vec::new());
         }
-        self.runtime.bot_store.list().map_err(|e| e.to_string())
+        let bots = self.runtime.bot_store.list().map_err(|e| e.to_string())?;
+        match locked(&self.keyring_guidance).clone() {
+            Some(guidance) if !bots.is_empty() => Err(guidance),
+            _ => Ok(bots),
+        }
     }
 
     pub fn get_bot(&self, bot_id: &str) -> Result<Option<BotDefinition>, String> {

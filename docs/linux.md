@@ -230,6 +230,32 @@ Descriptive model metadata uses the bundled release snapshot or a validated devi
 display cache. The explicit **Update model catalogs** action in Settings → Providers →
 Advanced may refresh that cache; models.dev, image catalogs, and ordinary reads stay manual-only.
 
+### Rust app differences
+
+The Rust app follows this page except where its own parts replace Electron's:
+
+- **Keyring.** Without `--password-store`, a session whose desktop is not one Chromium
+  knows (Hyprland, sway, niri) uses the first of `org.freedesktop.secrets`,
+  `org.kde.kwalletd6` and `org.kde.kwalletd5` that the session bus lists. The lookup
+  runs once at launch, only on a local bus address, and gives up after half a second.
+  The Rust app reads only the Secret Service: with a KWallet choice it reports that
+  secure storage is unavailable instead of saving anything. Start a Secret Service
+  provider, or pass `--password-store=gnome-libsecret`.
+- **Window system.** Rune picks Wayland or X11 itself, so `--ozone-platform` and the
+  Vulkan switch have no effect. Quick Chat fills its window without a shadow margin on
+  tiling Wayland desktops. Window rules can match `Aiden Dictation` and
+  `Aiden Quick Chat`; sign-in popups open as browser tabs, so there is no
+  `Aiden Browser Popup` window.
+- **Closed windows.** While Aiden Remote runs, closing the last window leaves a tray
+  icon with **Open Aiden** and **Quit Aiden**. Without Aiden Remote, closing it quits.
+- **Show in folder.** Aiden asks `org.freedesktop.FileManager1` over `gdbus` or
+  `dbus-send`, and opens the folder that holds the file when no file manager answers.
+- **Keep-going goals.** A goal that finishes, needs you or stops shows a desktop notice
+  unless that chat is open in the focused window. Clicking a notice does not open the
+  chat yet, on any platform.
+- **Hold-to-dictate.** The portal request carries your dictation shortcut as the
+  preferred trigger when the portal can express it.
+
 ### Dictation paste
 
 After a dictation, Aiden puts the transcript on the clipboard and sends the

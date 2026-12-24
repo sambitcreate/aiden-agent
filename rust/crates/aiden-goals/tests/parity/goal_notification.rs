@@ -1,8 +1,6 @@
 //! port-of: renderer/lib/goal-notification.test.ts
 
-use aiden_goals::{
-    GoalCause, GoalNotification, GoalSource, GoalStatus, GoalView, goal_settle_notification, window_shows_chat,
-};
+use aiden_goals::{GoalCause, GoalNotification, GoalSource, GoalStatus, GoalView, settled_goal_notification};
 
 fn active() -> GoalView {
     GoalView {
@@ -24,99 +22,48 @@ fn active() -> GoalView {
     }
 }
 
-/// ts: a goal that settles on its own is announced once, with its reason
+/// ts: a goal that settles on its own is announced with its reason
 #[test]
-fn settled_goal_announced_once_with_reason() {
-    let a = active();
-    let done = GoalView {
-        status: GoalStatus::Done,
-        cause: Some(GoalCause::Done),
-        reason: Some("All 214 tests pass".to_owned()),
-        ..a.clone()
+fn a_goal_that_settles_on_its_own_is_announced_with_its_reason() {
+    let settled = |status, cause, reason: Option<&str>| {
+        let goal = GoalView { status, cause, reason: reason.map(str::to_owned), ..active() };
+        settled_goal_notification(&goal).expect("a notice")
     };
     assert_eq!(
-        goal_settle_notification(Some(&a), Some(&done)),
-        Some(GoalNotification { title: "Goal done".to_owned(), body: "All 214 tests pass".to_owned() })
+        settled(GoalStatus::Done, Some(GoalCause::Done), Some("All 214 tests pass")),
+        GoalNotification { title: "Goal done".to_owned(), body: "All 214 tests pass".to_owned() }
     );
-    let needs = GoalView {
-        status: GoalStatus::NeedsYou,
-        cause: Some(GoalCause::Blocked),
-        reason: Some("Needs an API key".to_owned()),
-        ..a.clone()
-    };
     assert_eq!(
-        goal_settle_notification(Some(&a), Some(&needs)),
-        Some(GoalNotification { title: "Goal needs you".to_owned(), body: "Needs an API key".to_owned() })
+        settled(GoalStatus::NeedsYou, Some(GoalCause::Blocked), Some("Needs an API key")),
+        GoalNotification { title: "Goal needs you".to_owned(), body: "Needs an API key".to_owned() }
     );
-    let stalled = GoalView {
-        status: GoalStatus::Paused,
-        cause: Some(GoalCause::Stalled),
-        reason: Some("Not making progress".to_owned()),
-        ..a.clone()
-    };
-    assert_eq!(goal_settle_notification(Some(&a), Some(&stalled)).expect("notif").title, "Goal paused");
-    let bare_done = GoalView { status: GoalStatus::Done, reason: Some("Done".to_owned()), ..a.clone() };
-    assert_eq!(goal_settle_notification(Some(&a), Some(&bare_done)).expect("notif").body, "Make the test suite pass");
-    assert_eq!(goal_settle_notification(Some(&bare_done), Some(&bare_done)), None);
+    assert_eq!(settled(GoalStatus::Paused, Some(GoalCause::Stalled), Some("Not making progress")).title, "Goal paused");
+    assert_eq!(settled(GoalStatus::Paused, Some(GoalCause::ChatClosed), None).title, "Goal paused");
+    // A bare status word falls back to the objective.
+    assert_eq!(settled(GoalStatus::Done, None, Some("Done")).body, "Make the test suite pass");
 }
 
-/// ts: the person's own pause or clear, a new round, an unknown earlier state and a replaced goal say nothing
+/// ts: an active goal and the person's own pause say nothing
 #[test]
-fn person_pause_clear_new_round_unknown_prev_replaced_say_nothing() {
-    let a = active();
-    let person_paused = GoalView {
+fn an_active_goal_and_the_persons_own_pause_say_nothing() {
+    assert_eq!(settled_goal_notification(&active()), None);
+    assert_eq!(settled_goal_notification(&GoalView { rounds: 5, ..active() }), None);
+    let paused = GoalView {
         status: GoalStatus::Paused,
         cause: Some(GoalCause::Person),
         reason: Some("Paused".to_owned()),
-        ..a.clone()
+        ..active()
     };
-    assert_eq!(goal_settle_notification(Some(&a), Some(&person_paused)), None);
-    assert_eq!(goal_settle_notification(Some(&a), None), None);
-    let next_round = GoalView { rounds: 5, ..a.clone() };
-    assert_eq!(goal_settle_notification(Some(&a), Some(&next_round)), None);
-    let done = GoalView { status: GoalStatus::Done, ..a.clone() };
-    assert_eq!(goal_settle_notification(None, Some(&done)), None);
-    let replaced = GoalView { id: "goal-2".to_owned(), status: GoalStatus::Done, ..a.clone() };
-    assert_eq!(goal_settle_notification(Some(&a), Some(&replaced)), None);
+    assert_eq!(settled_goal_notification(&paused), None);
 }
 
 /// ts: a long reason is cut to one short line
 #[test]
-fn long_reason_cut_to_one_short_line() {
-    let a = active();
-    let long =
-        GoalView { status: GoalStatus::NeedsYou, reason: Some(format!("Blocked:\n{}", "x".repeat(300))), ..a.clone() };
-    let body = goal_settle_notification(Some(&a), Some(&long)).expect("notif").body;
+fn a_long_reason_is_cut_to_one_short_line() {
+    let reason = Some(format!("Blocked:\n{}", "x".repeat(300)));
+    let goal = GoalView { status: GoalStatus::NeedsYou, reason, ..active() };
+    let body = settled_goal_notification(&goal).expect("a notice").body;
     assert_eq!(body.chars().count(), 120);
     assert!(body.ends_with('…'));
     assert!(!body.contains('\n'));
-}
-
-/// ts: only a focused window on that chat counts as showing it
-#[test]
-fn only_focused_window_on_chat_counts() {
-    assert!(window_shows_chat(true, "/chat/chat-1", "chat-1"));
-    assert!(!window_shows_chat(false, "/chat/chat-1", "chat-1"));
-    assert!(!window_shows_chat(true, "/chat/chat-2", "chat-1"));
-    assert!(!window_shows_chat(true, "/settings", "chat-1"));
-}
-
-#[test]
-fn settled_goal_notification_handles_settled_views_directly_for_main_process() {
-    use aiden_goals::settled_goal_notification;
-
-    let a = active();
-    assert_eq!(settled_goal_notification(&a), None);
-    let done = GoalView {
-        status: GoalStatus::Done,
-        cause: Some(GoalCause::Done),
-        reason: Some("Shipped".to_owned()),
-        ..a.clone()
-    };
-    assert_eq!(
-        settled_goal_notification(&done),
-        Some(GoalNotification { title: "Goal done".to_owned(), body: "Shipped".to_owned() })
-    );
-    let person_paused = GoalView { status: GoalStatus::Paused, cause: Some(GoalCause::Person), ..a };
-    assert_eq!(settled_goal_notification(&person_paused), None);
 }

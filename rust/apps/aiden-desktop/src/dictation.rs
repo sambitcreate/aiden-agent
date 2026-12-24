@@ -1134,8 +1134,11 @@ fn pill_placeholder() -> PillWindow {
 }
 
 /// The Rune spec for the pill: a hidden, non-activating, borderless 280×56 panel.
+/// The pill window's title. Hyprland's window rules match it.
+const PILL_WINDOW_TITLE: &str = "Aiden Dictation";
+
 pub fn pill_window_spec(bridge: Arc<PillBridge>) -> rune::WindowSpec<PillWindow> {
-    let mut spec = rune::AppSpec::new("Dictation", (PILL_WIDTH, PILL_HEIGHT), pill_placeholder, pill_view);
+    let mut spec = rune::AppSpec::new(PILL_WINDOW_TITLE, (PILL_WIDTH, PILL_HEIGHT), pill_placeholder, pill_view);
     spec.min_size = Some((0.0, 0.0));
     let mut app = rune::App::new(spec).init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
     app = app.frame_latency(1).prewarm_effects(rune::PrewarmEffects::NONE).release_gpu_when_closed();
@@ -1960,7 +1963,12 @@ impl std::fmt::Debug for DictationRuntime {
 impl DictationRuntime {
     /// A runtime writing captures under `user_data/dictation-captures` and History under
     /// `user_data/dictation-history`.
-    pub fn new(user_data: &Path, home: &Path, clock: Arc<dyn Clock>, platform: aiden_core::Platform) -> Self {
+    pub fn new(
+        user_data: &Path,
+        env: &aiden_core::EnvSnapshot,
+        clock: Arc<dyn Clock>,
+        platform: aiden_core::Platform,
+    ) -> Self {
         let (jobs_tx, jobs_rx) = channel();
         let (hold_tx, hold_rx) = channel();
         let (history_retry_tx, history_retry_rx) = channel();
@@ -1990,7 +1998,7 @@ impl DictationRuntime {
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("aiden-global-shortcuts-portal")))
             .filter(|helper| helper.is_file());
-        let linux_portal = Arc::new(crate::dictation_linux::LinuxPortalHost::new(home.to_str(), portal_helper));
+        let linux_portal = Arc::new(crate::dictation_linux::LinuxPortalHost::new(env, portal_helper));
         let hold_settings_tx = aiden_voice::hold_settings::DictationHoldSettingsTransaction::new(
             crate::dictation_linux::DesktopHoldPortal::new(Arc::clone(&linux_portal)),
         );
@@ -3266,7 +3274,11 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         match portal_event {
             aiden_voice::portal::PortalEvent::Activated => toggle(s),
             aiden_voice::portal::PortalEvent::Deactivated => s.dictation.coordinator.release(None),
-            aiden_voice::portal::PortalEvent::Lost => s.dictation.coordinator.on_hold_watch_failed(),
+            aiden_voice::portal::PortalEvent::Lost => {
+                s.dictation.coordinator.on_hold_watch_failed();
+                // The ordinary toggle takes the chord back.
+                crate::menu::apply_shortcuts(s);
+            }
         }
     }
     // The coalesced trailing preload pass (`createLocalVoicePreloader`'s `again`).

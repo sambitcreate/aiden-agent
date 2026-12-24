@@ -6,22 +6,12 @@ use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Pal;
 use aiden_ui::typo::Type;
-use rune::{Cx, El, Icon, Tx, col, text};
+use rune::{El, Icon, Tx, col, text};
 
-use crate::Look;
 use crate::shared_cards::{NoticeCard, NoticeTone, notice_card};
 
 /// `BOT_DISMISSED_UNKNOWN_COST_HINT`: shown in chat when an unknown-cost issue's interrupted turn was dismissed.
 pub const BOT_DISMISSED_UNKNOWN_COST_HINT: &str = "The interrupted run was dismissed before its provider charge could be confirmed. Send a new message when you’re ready to review and confirm it.";
-
-/// `BOT_ISSUE_ENTRY_KIND`.
-pub const BOT_ISSUE_ENTRY_KIND: &str = "aiden.bot-issue";
-/// `BOT_ISSUE_STATUS_ENTRY_KIND`.
-pub const BOT_ISSUE_STATUS_ENTRY_KIND: &str = "aiden.bot-issue-status";
-/// `BOT_ISSUE_LIMITS.titleChars`.
-pub const BOT_ISSUE_TITLE_CHARS: usize = 80;
-/// `BOT_ISSUE_LIMITS.bodyChars`.
-pub const BOT_ISSUE_BODY_CHARS: usize = 280;
 
 /// `BotIssueKind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,14 +24,17 @@ pub enum BotIssueKind {
 }
 
 impl BotIssueKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PreflightFailed => "preflight_failed",
-            Self::RoutineFailed => "routine_failed",
-            Self::RoutinePaused => "routine_paused",
-            Self::RunStalled => "run_stalled",
-            Self::AccessNeeded => "access_needed",
-        }
+    /// The kind a saved issue names.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "preflight_failed" => Self::PreflightFailed,
+            "routine_failed" => Self::RoutineFailed,
+            "routine_paused" => Self::RoutinePaused,
+            "run_stalled" => Self::RunStalled,
+            "access_needed" => Self::AccessNeeded,
+            _ => return None,
+        })
     }
 }
 
@@ -55,6 +48,12 @@ pub enum BotIssueSettingsSection {
 }
 
 impl BotIssueSettingsSection {
+    /// The section a saved action names.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Self::Model, Self::Access, Self::Connections, Self::Providers].into_iter().find(|s| s.as_str() == id)
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Model => "model",
@@ -77,53 +76,48 @@ pub enum BotIssueAction {
     DismissAccess,
 }
 
-/// `BotIssue`.
+impl BotIssueAction {
+    /// The action a saved issue offers, from its `kind`, `section` and `routineId`.
+    #[must_use]
+    pub fn from_parts(kind: &str, section: &str, routine_id: &str) -> Option<Self> {
+        Some(match kind {
+            "open_settings" => Self::OpenSettings(BotIssueSettingsSection::from_id(section)?),
+            "resume_routine" => Self::ResumeRoutine { routine_id: routine_id.to_owned() },
+            "stop_run" => Self::StopRun,
+            "keep_waiting" => Self::KeepWaiting,
+            "open_chat" => Self::OpenChat,
+            "allow_folder" => Self::AllowFolder,
+            "dismiss_access" => Self::DismissAccess,
+            _ => return None,
+        })
+    }
+}
+
+/// The parts of a `BotIssue` its card shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotIssue {
-    pub id: String,
-    pub bot_id: String,
     pub kind: BotIssueKind,
     pub dedupe_key: String,
     pub title: String,
     pub body: String,
-    pub routine_id: Option<String>,
     pub actions: Vec<BotIssueAction>,
-    pub created_at: i64,
-}
-
-impl BotIssue {
-    /// A minimal issue with the given kind/title/body/actions.
-    pub fn new(kind: BotIssueKind, title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self {
-            id: String::new(),
-            bot_id: String::new(),
-            kind,
-            dedupe_key: String::new(),
-            title: title.into(),
-            body: body.into(),
-            routine_id: None,
-            actions: Vec::new(),
-            created_at: 0,
-        }
-    }
 }
 
 /// `botIssueActionLabel`: the button's words.
-pub fn bot_issue_action_label(action: &BotIssueAction) -> String {
+pub const fn bot_issue_action_label(action: &BotIssueAction) -> &'static str {
     match action {
         BotIssueAction::OpenSettings(section) => match section {
             BotIssueSettingsSection::Model => "Choose a model",
             BotIssueSettingsSection::Access => "Review access",
             BotIssueSettingsSection::Connections => "Open connections",
             BotIssueSettingsSection::Providers => "Open Providers",
-        }
-        .to_owned(),
-        BotIssueAction::ResumeRoutine { .. } => "Resume routine".to_owned(),
-        BotIssueAction::StopRun => "Stop run".to_owned(),
-        BotIssueAction::KeepWaiting => "Keep waiting".to_owned(),
-        BotIssueAction::OpenChat => "Open chat".to_owned(),
-        BotIssueAction::AllowFolder => "Allow this folder".to_owned(),
-        BotIssueAction::DismissAccess => "Not now".to_owned(),
+        },
+        BotIssueAction::ResumeRoutine { .. } => "Resume routine",
+        BotIssueAction::StopRun => "Stop run",
+        BotIssueAction::KeepWaiting => "Keep waiting",
+        BotIssueAction::OpenChat => "Open chat",
+        BotIssueAction::AllowFolder => "Allow this folder",
+        BotIssueAction::DismissAccess => "Not now",
     }
 }
 
@@ -150,114 +144,85 @@ fn kind_look(kind: BotIssueKind) -> (&'static Icon, NoticeTone) {
     }
 }
 
-/// What `BotIssueCard` needs from its host.
-pub trait BotIssueCardHost {
-    fn issue(&self) -> &BotIssue;
-    /// The action key in flight while an answer is on its way.
-    fn issue_busy(&self) -> Option<&str> {
-        None
-    }
-    fn set_issue_busy(&mut self, busy: Option<String>);
-    /// Carries out one offered action. An error leaves the card answerable.
-    fn issue_act(&mut self, action: &BotIssueAction) -> Result<(), String>;
-    /// True when shown inside the Bot's own chat, where "Open chat" would be a no-op.
-    fn issue_in_chat(&self) -> bool {
-        false
-    }
-    /// Whether an interrupted run can be resumed directly from this in-chat card.
-    fn issue_can_resume_run(&self) -> bool {
-        false
-    }
-    /// Offered in place of "Open chat" for an interrupted run's review card inside chat.
-    fn issue_resume_run(&mut self) -> Result<(), String> {
-        Ok(())
-    }
+/// The busy key while a run started again from the card is on its way.
+pub const RESUME_RUN_KEY: &str = "resume_run";
+
+/// What the person chose on the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotIssueAnswer {
+    /// One of the issue's own actions (`onAct`).
+    Act(BotIssueAction),
+    /// Start the interrupted run again (`onResumeRun`).
+    ResumeRun,
 }
 
-fn act<H: BotIssueCardHost + 'static>(h: &mut H, action: BotIssueAction) {
-    if h.issue_busy().is_some() {
-        return;
-    }
-    let key = bot_issue_action_key(&action);
-    h.set_issue_busy(Some(key));
-    // The answer shows at once; the live transcript confirms it moments later.
-    let _ignored = h.issue_act(&action);
-    h.set_issue_busy(None);
-}
-
-fn resume_run<H: BotIssueCardHost + 'static>(h: &mut H) {
-    if h.issue_busy().is_some() || !h.issue_can_resume_run() {
-        return;
-    }
-    h.set_issue_busy(Some("resume_run".to_owned()));
-    let _ignored = h.issue_resume_run();
-    h.set_issue_busy(None);
+/// `BotIssueCard`'s props.
+pub struct BotIssueCard<'a> {
+    pub key: &'a str,
+    pub issue: &'a BotIssue,
+    /// The action key in flight: every button waits, and this one says so.
+    pub busy: Option<&'a str>,
+    /// Shown inside the Bot's own chat, where "Open chat" would do nothing.
+    pub in_chat: bool,
+    /// The Bot's run is interrupted, so the card can offer Resume in place of "Open chat".
+    pub can_resume_run: bool,
 }
 
 /// The `BotIssueCard` view: the shared notice card with its kind icon and actions.
-pub fn bot_issue_card_with<H: BotIssueCardHost + 'static>(h: &H, p: &Pal, t: &Type) -> El {
-    let issue = h.issue();
-    let busy = h.issue_busy();
-    let in_chat = h.issue_in_chat();
-    let can_resume = h.issue_can_resume_run();
-    let has_open_chat = issue.actions.iter().any(|action| matches!(action, BotIssueAction::OpenChat));
-    let visible_actions: Vec<&BotIssueAction> = if in_chat {
-        issue.actions.iter().filter(|action| !matches!(action, BotIssueAction::OpenChat)).collect()
-    } else {
-        issue.actions.iter().collect()
+pub fn bot_issue_card<S: 'static>(
+    card: &BotIssueCard<'_>,
+    on_answer: impl Fn(&mut S, BotIssueAnswer) + Clone + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let BotIssueCard { key: card_key, issue, busy, in_chat, can_resume_run } = *card;
+    let opens_chat = issue.actions.contains(&BotIssueAction::OpenChat);
+    let visible: Vec<&BotIssueAction> =
+        issue.actions.iter().filter(|action| !in_chat || **action != BotIssueAction::OpenChat).collect();
+    let about_cost = issue.dedupe_key.starts_with("execution-cost:");
+    let about_run = about_cost || issue.dedupe_key.starts_with("execution:");
+    let show_resume = in_chat && opens_chat && about_run && can_resume_run;
+    let show_dismissed_hint = in_chat && opens_chat && about_cost && !can_resume_run;
+
+    let button = |action_key: &str, label: &str, variant, answer: BotIssueAnswer| {
+        let on_answer = on_answer.clone();
+        Button::<S>::new(
+            format!("{card_key}-action-{action_key}"),
+            if busy == Some(action_key) { "Working…" } else { label },
+        )
+        .variant(variant)
+        .size(Size::Small)
+        .disabled(busy.is_some())
+        .on_press(move |s: &mut S, _tx: &mut Tx| on_answer(s, answer.clone()))
+        .build(p, t)
     };
-    let is_execution_cost = issue.dedupe_key.starts_with("execution-cost:");
-    let is_execution_issue = is_execution_cost || issue.dedupe_key.starts_with("execution:");
-    let show_resume = in_chat && has_open_chat && is_execution_issue && can_resume;
-    let show_dismissed_cost_hint = in_chat && has_open_chat && is_execution_cost && !can_resume;
+    let last = visible.len().saturating_sub(1);
+    let mut actions: Vec<El> = visible
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let variant = if !show_resume && index == last { Variant::Accent } else { Variant::Transparent };
+            let answer = BotIssueAnswer::Act((*action).clone());
+            button(&bot_issue_action_key(action), bot_issue_action_label(action), variant, answer)
+        })
+        .collect();
+    if show_resume {
+        actions.push(button(RESUME_RUN_KEY, "Resume", Variant::Accent, BotIssueAnswer::ResumeRun));
+    }
 
     let (glyph, tone) = kind_look(issue.kind);
-    let mut actions = Vec::new();
-    for (index, action) in visible_actions.iter().enumerate() {
-        let key = bot_issue_action_key(action);
-        let label = if busy == Some(key.as_str()) { "Working…".to_owned() } else { bot_issue_action_label(action) };
-        let variant =
-            if !show_resume && index + 1 == visible_actions.len() { Variant::Accent } else { Variant::Transparent };
-        let item = (*action).clone();
-        actions.push(
-            Button::<H>::new(format!("bot-issue-action-{key}"), label)
-                .variant(variant)
-                .size(Size::Small)
-                .disabled(busy.is_some())
-                .on_press(move |s: &mut H, _tx: &mut Tx| act(s, item.clone()))
-                .build(p, t),
-        );
+    let mut notice =
+        NoticeCard::new(card_key, issue.title.clone(), issue.title.clone()).icon(glyph, tone).actions(actions);
+    if !issue.body.is_empty() || show_dismissed_hint {
+        let line = |words: &str| text(words.to_owned()).font(t.small).color(p.text2).wrap();
+        let mut body = col().gap(4.0);
+        if !issue.body.is_empty() {
+            body = body.child(line(&issue.body));
+        }
+        if show_dismissed_hint {
+            body = body.child(line(BOT_DISMISSED_UNKNOWN_COST_HINT));
+        }
+        notice = notice.body(body);
     }
-    if show_resume {
-        let label = if busy == Some("resume_run") { "Working…".to_owned() } else { "Resume".to_owned() };
-        actions.push(
-            Button::<H>::new("bot-issue-action-resume_run", label)
-                .variant(Variant::Accent)
-                .size(Size::Small)
-                .disabled(busy.is_some())
-                .on_press(|s: &mut H, _tx: &mut Tx| resume_run(s))
-                .build(p, t),
-        );
-    }
-    let mut card = NoticeCard::new("bot-issue-card", issue.title.clone(), issue.title.clone()).icon(glyph, tone);
-    if !issue.body.is_empty() && show_dismissed_cost_hint {
-        card.body = Some(
-            col()
-                .gap(4.0)
-                .child(text(issue.body.clone()).font(t.small).color(p.text2).wrap())
-                .child(text(BOT_DISMISSED_UNKNOWN_COST_HINT).font(t.small).color(p.text3).wrap()),
-        );
-    } else if !issue.body.is_empty() {
-        card.body = Some(text(issue.body.clone()).font(t.small).color(p.text2).wrap());
-    } else if show_dismissed_cost_hint {
-        card.body = Some(text(BOT_DISMISSED_UNKNOWN_COST_HINT).font(t.small).color(p.text3).wrap());
-    }
-    card.actions = actions;
-    notice_card(card, p, t)
-}
-
-/// The mounted view function.
-pub fn bot_issue_card<H: BotIssueCardHost + 'static>(h: &H, cx: &mut Cx<H>) -> El {
-    let look = Look::fallback(cx.system_dark());
-    bot_issue_card_with(h, &look.p, &look.t)
+    notice_card(notice, p, t)
 }

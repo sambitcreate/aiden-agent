@@ -9,7 +9,9 @@ pub mod app_controls;
 pub mod app_proposals;
 pub mod attach_workspace;
 mod attachment_intake;
+pub mod background_tray;
 pub mod mention_index;
+pub mod reveal_in_folder;
 // NOTE G-agent: workspace artifacts store/runner/handlers/tool and Environment panel Artifacts tab.
 pub mod artifacts_ui;
 // NOTE H1-bot-computers: desktop Bot computers host/control/sessions/viewer wiring (Plan §10).
@@ -268,6 +270,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
             if let Some(handle) = overlay_host_for_init.get() {
                 app.services.bots.bubbles.attach_app(handle.clone());
                 app.navigation.main_window.set(handle.clone());
+                app.background_tray.attach(handle.clone());
             }
             app
         })
@@ -281,12 +284,12 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     if let Some((titlebar, chrome)) = window_chrome(&options) {
         app = app.titlebar(titlebar).chrome(chrome);
     }
-    let platform = aiden_core::Platform::current();
-    let app = if !aiden_shell_core::lifecycle::should_quit_after_all_windows_close(platform, false) {
-        app.keep_running().on_reopen(|_, _, _| true)
-    } else {
-        app
-    };
+    // Closing the last window quits only when `App::finish_close_request` says so (Linux without
+    // Aiden Remote): Rune itself keeps going, for the Dock, Remote and the tray icon.
+    let app = app.keep_running().on_reopen(|s, _, _| {
+        s.window_reopened();
+        true
+    });
     let app = menu::install(app);
     let app = window_state::install(app);
     let mut app = app
@@ -294,8 +297,11 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         // The Dock's Quit, logout and shutdown ask what the menu's Quit asks (`before-quit`).
         .on_quit_request(|s, tx| {
             if s.update_quit_requested || create_images::may_close(s, create_images::CloseRequest::Quit, tx) {
+                s.background_tray.hide();
                 rune::QuitResponse::Quit
             } else {
+                // The question needs a window to be answered in.
+                s.show_closed_main_window();
                 rune::QuitResponse::Defer
             }
         })
@@ -306,6 +312,9 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .on_focus(on_focus)
         .on_ime(terminal::on_ime)
         .on_visibility(|s, visible, _| {
+            if visible {
+                s.window_reopened();
+            }
             s.devices.set_document_visible(visible);
             memory_reclaim::on_visibility(s, visible);
         })

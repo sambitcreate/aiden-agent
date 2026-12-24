@@ -16,7 +16,10 @@ use std::time::Duration;
 
 use aiden_core::Clock;
 use aiden_voice::paste::PasteDeliveryResult;
-use aiden_voice::paste_linux::{ClipboardKind, LinuxPasteDeps, LinuxPaster, LinuxRunOptions, LinuxRunResult};
+use aiden_voice::paste_linux::{
+    ClipboardKind, KEY_TOOL_TIMEOUT_MS, LinuxPasteDeps, LinuxPaster, LinuxRunOptions, LinuxRunResult, LinuxSessionType,
+    detect_linux_session, wl_copy_command,
+};
 use aiden_voice::preferences::DictationLinuxPasteMethod;
 
 /// `OUTPUT_LIMIT`: at most 16 KiB of a tool's stdout/stderr is kept.
@@ -150,6 +153,34 @@ impl LiveLinuxPasteDeps {
     }
 }
 
+/// `runWlCopy`: whether `wl-copy` took `text`. It forks the child that serves the clipboard, so
+/// only the parent's exit is waited for, and nothing is captured.
+fn run_wl_copy(path: &str, text: &str, kind: ClipboardKind) -> bool {
+    let (args, stdin) = wl_copy_command(text, kind == ClipboardKind::Selection);
+    let Ok(mut child) =
+        Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    else {
+        return false;
+    };
+    if let Some(mut pipe) = child.stdin.take() {
+        pipe.write_all(stdin.unwrap_or_default().as_bytes()).ok();
+    }
+    // Nothing is ever sent: the timeout is the poll interval.
+    let (_keep, tick) = channel::<()>();
+    for _ in 0..KEY_TOOL_TIMEOUT_MS / u64::try_from(POLL.as_millis()).unwrap_or(1) {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                tick.recv_timeout(POLL).ok();
+            }
+            Err(_) => return false,
+        }
+    }
+    child.kill().ok();
+    child.wait().ok();
+    false
+}
+
 /// `isExecutableFile`: a regular file with an execute bit.
 fn is_executable_file(path: &str) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
@@ -200,8 +231,16 @@ impl LinuxPasteDeps for LiveLinuxPasteDeps {
         }
     }
 
+    /// `createWaylandClipboardWriter`: on Wayland `wl-copy` first, which works while Aiden is not
+    /// focused, then whatever clipboard tool the session has.
     fn write_clipboard(&mut self, text: &str, kind: ClipboardKind) {
         let env = self.env();
+        if detect_linux_session(&env).session_type == LinuxSessionType::Wayland
+            && let Some(path) = self.which("wl-copy")
+            && run_wl_copy(&path, text, kind)
+        {
+            return;
+        }
         let Some((_, (program, args))) = clipboard_commands(&env, kind, |n| self.which(n).is_some()) else {
             return;
         };
@@ -296,12 +335,17 @@ pub const PORTAL_BIND_TIMEOUT_MS: u64 = 120_000;
 /// TS `MAX_LINE_BUFFER_BYTES` (`linux-dictation-portal.ts:74`): bounded stdout chunk/line cap.
 pub const MAX_PORTAL_LINE_BYTES: usize = 4_096;
 
-/// The helper launch TS uses (`spawn(helper, ["bind"], { env: linuxDesktopBusEnvironment() })`):
-/// the explicit `bind` verb, and only the local desktop bus out of `environment`.
-fn portal_helper_command(helper: &std::path::Path, environment: &BTreeMap<String, String>) -> Command {
+/// `spawnHelper(preferredTrigger)`: the explicit `bind` verb with the shortcut Aiden suggests to
+/// the desktop, and only the local desktop bus out of `environment`.
+fn portal_helper_command(
+    helper: &std::path::Path,
+    preferred_trigger: Option<&str>,
+    environment: &BTreeMap<String, String>,
+) -> Command {
     let mut command = Command::new(helper);
     command
         .arg("bind")
+        .args(preferred_trigger)
         .env_clear()
         .envs(aiden_bots::capability::linux_desktop_bus_environment::linux_desktop_bus_environment(environment))
         .stdin(Stdio::piped())
@@ -367,9 +411,9 @@ pub struct LinuxPortalHost {
 impl LinuxPortalHost {
     /// Create a portal supervisor for this host; probes desktop metadata on Linux only.
     #[must_use]
-    pub fn new(home: Option<&str>, helper_path: Option<std::path::PathBuf>) -> Self {
+    pub fn new(env: &aiden_core::EnvSnapshot, helper_path: Option<std::path::PathBuf>) -> Self {
         let desktop_entry_available = cfg!(target_os = "linux")
-            && aiden_voice::portal::linux_dictation_desktop_entry_available(home, |path| {
+            && aiden_voice::portal::linux_dictation_desktop_entry_available(env, |path| {
                 std::path::Path::new(path).exists()
             });
         Self {
@@ -401,10 +445,23 @@ impl LinuxPortalHost {
         self.linux_enabled && !self.active()
     }
 
-    /// Whether desktop metadata for the GlobalShortcuts portal is discoverable on this host.
+    /// `linuxDictationHoldSetupAvailable`'s host half: the helper is installed and desktop metadata
+    /// for the GlobalShortcuts portal is discoverable.
     #[must_use]
-    pub const fn desktop_entry_available(&self) -> bool {
-        self.desktop_entry_available
+    pub fn setup_available(&self) -> bool {
+        self.linux_enabled && self.desktop_entry_available && self.helper_path.is_some()
+    }
+
+    /// `linuxDictationHoldTriggerDescription`: the shortcut the desktop assigned while bound.
+    #[must_use]
+    pub fn trigger_description(&self) -> Option<String> {
+        let portal = self.portal.lock().unwrap_or_else(PoisonError::into_inner);
+        match portal.bind_outcome() {
+            aiden_voice::portal::BindOutcome::Bound { trigger_description } if portal.active() => {
+                trigger_description.clone()
+            }
+            _ => None,
+        }
     }
 
     /// Whether a portal shortcut session is currently bound.
@@ -446,25 +503,31 @@ impl LinuxPortalHost {
         let Some(helper) = self.validate_bind_prereqs()? else {
             return Ok(());
         };
-        self.bind_helper_with_timeout(&helper, &std::env::vars().collect(), PORTAL_BIND_TIMEOUT_MS)
+        self.bind_helper_with_timeout(&helper, None, &std::env::vars().collect(), PORTAL_BIND_TIMEOUT_MS)
     }
 
     /// Starts binding the portal helper off the calling thread and delivers the result to `on_done`.
+    /// The desktop's dialog opens on `preferred_trigger`, which the person can change there.
     /// Uses TS's 120 s user-approval timeout ([`PORTAL_BIND_TIMEOUT_MS`]).
     #[allow(clippy::disallowed_methods, reason = "process.env: the helper needs the session's desktop bus address")]
-    pub fn start_bind_async(self: &Arc<Self>, on_done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    pub fn start_bind_async(
+        self: &Arc<Self>,
+        preferred_trigger: Option<String>,
+        on_done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
         let environment: BTreeMap<String, String> = std::env::vars().collect();
-        self.start_bind_async_with(environment, PORTAL_BIND_TIMEOUT_MS, on_done);
+        self.start_bind_async_with(preferred_trigger, environment, PORTAL_BIND_TIMEOUT_MS, on_done);
     }
 
     /// [`Self::start_bind_async`] with explicit environment and timeout (for deterministic tests).
     pub fn start_bind_async_with(
         self: &Arc<Self>,
+        preferred_trigger: Option<String>,
         environment: BTreeMap<String, String>,
         timeout_ms: u64,
         on_done: impl FnOnce(Result<(), String>) + Send + 'static,
     ) {
-        self.start_bind_async_with_spawner(environment, timeout_ms, on_done, |task| {
+        self.start_bind_async_with_spawner(preferred_trigger, environment, timeout_ms, on_done, |task| {
             std::thread::Builder::new().name("aiden-portal-bind".to_owned()).spawn(task).map(|_| ())
         });
     }
@@ -474,6 +537,7 @@ impl LinuxPortalHost {
     /// bind counts or keep polling forever.
     pub(crate) fn start_bind_async_with_spawner(
         self: &Arc<Self>,
+        preferred_trigger: Option<String>,
         environment: BTreeMap<String, String>,
         timeout_ms: u64,
         on_done: impl FnOnce(Result<(), String>) + Send + 'static,
@@ -485,7 +549,9 @@ impl LinuxPortalHost {
         let cb = Arc::clone(&on_done);
         let spawn_result = spawner(Box::new(move || {
             let result = match host.validate_bind_prereqs() {
-                Ok(Some(helper)) => host.bind_helper_with_timeout(&helper, &environment, timeout_ms),
+                Ok(Some(helper)) => {
+                    host.bind_helper_with_timeout(&helper, preferred_trigger.as_deref(), &environment, timeout_ms)
+                }
                 Ok(None) => Ok(()),
                 Err(err) => Err(err),
             };
@@ -503,7 +569,7 @@ impl LinuxPortalHost {
     /// Start `helper` and wait for its first answer (default 5 s cap for legacy direct callers).
     #[cfg_attr(not(test), allow(dead_code))]
     fn bind_helper(&self, helper: &std::path::Path, environment: &BTreeMap<String, String>) -> Result<(), String> {
-        self.bind_helper_with_timeout(helper, environment, 5_000)
+        self.bind_helper_with_timeout(helper, None, environment, 5_000)
     }
 
     /// Start `helper` and wait up to `timeout_ms` for its first answer, cancelling immediately if
@@ -511,10 +577,11 @@ impl LinuxPortalHost {
     fn bind_helper_with_timeout(
         &self,
         helper: &std::path::Path,
+        preferred_trigger: Option<&str>,
         environment: &BTreeMap<String, String>,
         timeout_ms: u64,
     ) -> Result<(), String> {
-        let mut child = portal_helper_command(helper, environment)
+        let mut child = portal_helper_command(helper, preferred_trigger, environment)
             .spawn()
             .map_err(|e| format!("Could not start Linux portal helper: {e}"))?;
         let stdout = child.stdout.take();
@@ -701,8 +768,7 @@ mod tests {
     fn portal_helper(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let helper = dir.join("aiden-global-shortcuts-portal");
-        let script =
-            format!("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = bind ] || exit 6\ncd '{}'\n{body}\n", dir.display());
+        let script = format!("#!/bin/sh\n[ \"$1\" = bind ] || exit 6\ncd '{}'\n{body}\n", dir.display());
         std::fs::write(&helper, script).expect("write the helper");
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
         helper
@@ -734,7 +800,7 @@ mod tests {
             ("OPENAI_API_KEY".to_owned(), "private".to_owned()),
             ("LD_PRELOAD".to_owned(), "/tmp/hook.so".to_owned()),
         ]);
-        let host = LinuxPortalHost::new(None, None);
+        let host = LinuxPortalHost::with_platform_override(true, true, None);
         assert_eq!(host.bind_helper(&helper, &environment), Ok(()));
         assert!(host.active());
 
@@ -759,7 +825,7 @@ mod tests {
     #[test]
     fn a_portal_helper_that_refuses_or_ends_leaves_no_shortcut() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let host = LinuxPortalHost::new(None, None);
+        let host = LinuxPortalHost::with_platform_override(true, true, None);
         // GNOME Shell, a rejected registration and a declined dialog all answer with an error.
         let refused = portal_helper(dir.path(), "echo '{\"type\":\"error\",\"code\":\"cancelled\"}'\nexit 2");
         assert!(host.bind_helper(&refused, &BTreeMap::new()).is_err());
@@ -782,7 +848,7 @@ mod tests {
     #[test]
     fn closing_the_portal_lets_the_helper_end_its_session_and_kills_one_that_does_not() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let host = LinuxPortalHost::new(None, None);
+        let host = LinuxPortalHost::with_platform_override(true, true, None);
         let bound = "echo $$ > pid\necho '{\"type\":\"bound\",\"triggerDescription\":\"\"}'";
         let polite = portal_helper(
             dir.path(),
@@ -807,7 +873,8 @@ mod tests {
         // Emit >4096 bytes with no newline and keep the pipe open: must fail closed promptly.
         let flood = portal_helper(dir.path(), "head -c 8192 /dev/zero | tr '\\0' 'x'\nwhile :; do sleep 0.05; done");
         let host = LinuxPortalHost::with_platform_override(true, true, Some(flood));
-        let err = host.bind_helper_with_timeout(host.helper_path.as_deref().expect("helper"), &BTreeMap::new(), 2_000);
+        let err =
+            host.bind_helper_with_timeout(host.helper_path.as_deref().expect("helper"), None, &BTreeMap::new(), 2_000);
         assert_eq!(err, Err("Invalid desktop shortcut response.".into()));
         assert!(!host.active());
     }
@@ -819,11 +886,11 @@ mod tests {
         // Helper waits for a file before answering `bound`, proving caller returns immediately.
         let slow = portal_helper(
             dir.path(),
-            "while [ ! -e go ]; do sleep 0.02; done\necho '{\"type\":\"bound\",\"triggerDescription\":\"Super+D\"}'\nread -r _",
+            "printf '%s ' \"$@\" > args\nwhile [ ! -e go ]; do sleep 0.02; done\necho '{\"type\":\"bound\",\"triggerDescription\":\"Super+D\"}'\nread -r _",
         );
         let host = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(slow)));
         let (done_tx, done_rx) = channel();
-        host.start_bind_async_with(BTreeMap::new(), 5_000, move |res| {
+        host.start_bind_async_with(Some("CTRL+SHIFT+d".to_owned()), BTreeMap::new(), 5_000, move |res| {
             done_tx.send(res).ok();
         });
         // While `go` does not exist, caller returned immediately and bind is still pending.
@@ -833,14 +900,18 @@ mod tests {
         let outcome = done_rx.recv_timeout(Duration::from_secs(2)).expect("async bind completes");
         assert_eq!(outcome, Ok(()));
         assert!(host.active());
+        let args = std::fs::read_to_string(dir.path().join("args")).expect("the helper's arguments");
+        assert_eq!(args, "bind CTRL+SHIFT+d ");
+        assert_eq!(host.trigger_description().as_deref(), Some("Super+D"));
         host.close();
         assert!(!host.active());
+        assert_eq!(host.trigger_description(), None);
 
         // Closing while a second bind is pending cancels it immediately (well under timeout).
         let stalled = portal_helper(dir.path(), "while :; do sleep 0.05; done");
         let host2 = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(stalled)));
         let (done2_tx, done2_rx) = channel();
-        host2.start_bind_async_with(BTreeMap::new(), 60_000, move |res| {
+        host2.start_bind_async_with(None, BTreeMap::new(), 60_000, move |res| {
             done2_tx.send(res).ok();
         });
         // Give the background thread a moment to enter begin_bind, then close.
@@ -884,6 +955,7 @@ mod tests {
         let host = Arc::new(LinuxPortalHost::with_platform_override(true, true, None));
         let (done_tx, done_rx) = channel();
         host.start_bind_async_with_spawner(
+            None,
             BTreeMap::new(),
             5_000,
             move |res| {

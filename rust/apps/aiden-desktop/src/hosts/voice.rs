@@ -76,7 +76,8 @@ pub fn hydrate_voice_ui(app: &App) -> VoiceSpeechPageState {
     ui.shortcut.capabilities = DictationShortcutCapabilities {
         // `dictationPlatformBehavior().holdToTalk`: macOS watches the key (`watchMacKeyUntilUp`).
         dictation_hold_to_talk: aiden_voice::platform::dictation_platform_behavior(app.env.platform).hold_to_talk,
-        dictation_hold_setup: app.dictation.linux_portal.desktop_entry_available(),
+        dictation_hold_setup: app.dictation.linux_portal.setup_available()
+            && crate::menu::can_bind_dictation_portal(app),
         platform: if cfg!(target_os = "macos") {
             "darwin".to_string()
         } else if cfg!(target_os = "linux") {
@@ -89,8 +90,7 @@ pub fn hydrate_voice_ui(app: &App) -> VoiceSpeechPageState {
         linux_paste: cfg!(target_os = "linux"),
         // `hostPlatformCapabilities().accessibilityPaste`: macOS pastes through Accessibility.
         accessibility_paste: cfg!(target_os = "macos"),
-        // No XDG portal assigns a hold trigger on this host.
-        dictation_hold_trigger: None,
+        dictation_hold_trigger: app.dictation.linux_portal.trigger_description(),
     };
     refresh_shortcut_rows(app, &mut ui.shortcut);
 
@@ -668,9 +668,12 @@ pub(crate) fn finish_hold_portal_bind(
         if !app.dictation.hold_bind_latest_hold {
             app.dictation.linux_portal.close();
         }
+        crate::menu::apply_shortcuts(app);
         return false;
     }
     app.voice_ui.shortcut.behavior_busy = false;
+    // The desktop holds the shortcut now, or the ordinary toggle takes it back.
+    crate::menu::apply_shortcuts(app);
     if outcome.is_err() {
         app.voice_ui.shortcut.fail_behavior_save();
         return true;
@@ -678,6 +681,7 @@ pub(crate) fn finish_hold_portal_bind(
     let patch_val = json!({ "dictationActivationMode": mode.as_str() });
     if app.services.settings.set(&patch_val).is_err() {
         app.dictation.linux_portal.close();
+        crate::menu::apply_shortcuts(app);
         app.voice_ui.shortcut.fail_behavior_save();
         return true;
     }
@@ -702,12 +706,23 @@ fn handle_shortcut_patch(app: &mut App, patch: DictationShortcutPatch) {
             app.dictation.hold_bind_rev = rev;
             app.dictation.hold_bind_latest_hold = hold;
             if hold && app.dictation.linux_portal.needs_bind() {
+                if !crate::menu::can_bind_dictation_portal(app) {
+                    // "Enable the dictation global shortcut before setting up hold-to-talk."
+                    app.voice_ui.shortcut.fail_behavior_save();
+                    return;
+                }
                 // Run the Linux GlobalShortcuts portal bind off the UI thread so the window stays
                 // responsive while the desktop permission dialog is open.
                 let tx = app.dictation.hold_bind_tx.clone();
                 let ui = app.services.ui.clone();
                 app.dictation.hold_bind_pending = app.dictation.hold_bind_pending.saturating_add(1);
-                app.dictation.linux_portal.start_bind_async(move |outcome| {
+                // The desktop cannot assign a chord that Aiden still holds.
+                crate::menu::apply_shortcuts(app);
+                let trigger = app
+                    .bindings()
+                    .get(aiden_keymap::commands::CommandId::DictationToggle)
+                    .and_then(aiden_keymap::accelerator_to_xdg_portal_trigger);
+                app.dictation.linux_portal.start_bind_async(trigger, move |outcome| {
                     tx.send((rev, mode, outcome)).ok();
                     ui.wake();
                 });
@@ -721,7 +736,12 @@ fn handle_shortcut_patch(app: &mut App, patch: DictationShortcutPatch) {
             }
             if !hold {
                 // Close unconditionally so even a still-pending portal bind cancels immediately.
+                let held = app.dictation.linux_portal.active();
                 app.dictation.linux_portal.close();
+                if held {
+                    app.dictation.coordinator.on_hold_watch_failed();
+                    crate::menu::apply_shortcuts(app);
+                }
             }
             app.reload_settings();
             app.broadcast_notification(
@@ -963,11 +983,15 @@ mod gemini_key_guard_tests {
     use aiden_feature_onboarding::host::OnboardingHost;
 
     fn test_app() -> (tempfile::TempDir, App) {
+        test_app_with(&EnvSnapshot::default())
+    }
+
+    fn test_app_with(env: &EnvSnapshot) -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
         let paths = test_profile(dir.path());
         std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
         bootstrap(&paths).unwrap();
-        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let env = launch_env(env, Platform::MacOs, (1280.0, 800.0));
         (dir, App::new(paths, env))
     }
 
@@ -1028,7 +1052,15 @@ mod gemini_key_guard_tests {
     fn toggling_off_during_pending_linux_portal_bind_cancels_helper_immediately() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let (dir, mut app) = test_app();
+        let (dir, mut app) = test_app_with(&EnvSnapshot::from_pairs([("AIDEN_DEV_GLOBAL_SHORTCUTS", "1")]));
+        // The desktop only takes over a dictation shortcut that is on.
+        let command_id = aiden_keymap::CommandId::DictationToggle;
+        let bind = aiden_keymap::overrides::KeybindingMutation::Bind {
+            command_id,
+            binding: "Command+Shift+D".to_owned(),
+            replace: false,
+        };
+        crate::menu::save_keybinding_override(&mut app, bind).unwrap();
         let stalled = dir.path().join("stalled-portal.sh");
         std::fs::write(&stalled, "#!/bin/sh\nwhile :; do sleep 0.05; done\n").unwrap();
         std::fs::set_permissions(&stalled, std::fs::Permissions::from_mode(0o755)).unwrap();

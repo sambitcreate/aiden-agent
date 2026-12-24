@@ -471,6 +471,10 @@ pub trait QuickChatHost: 'static {
     fn qc_platform(&self) -> aiden_core::Platform {
         aiden_core::Platform::MacOs
     }
+    /// Whether the card is the whole window, on a Wayland tiling desktop.
+    fn qc_compact_stage(&self) -> bool {
+        false
+    }
     /// The clock (ms).
     fn qc_now_ms(&self) -> i64 {
         0

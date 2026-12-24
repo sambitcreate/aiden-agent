@@ -1,27 +1,44 @@
 //! Linux XDG GlobalShortcuts portal session manager (`main/services/linux-dictation-portal.ts`).
 
-use std::path::Path;
+use aiden_core::EnvSnapshot;
 
 const DESKTOP_ENTRY: &str = "com.sambitcreate.aiden-agent.desktop";
 const MAX_LINE_BUFFER_BYTES: usize = 4096;
 const MAX_TRIGGER_DESC_LEN: usize = 256;
 
+const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
+
+fn absolute_dir(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|dir| dir.starts_with('/'))
+}
+
+/// `linuxDictationDesktopEntryCandidates`: where the XDG base directories may hold Aiden's desktop
+/// entry, first match first. Relative entries are ignored, as the specification asks.
+fn linux_dictation_desktop_entry_candidates(env: &EnvSnapshot) -> Vec<String> {
+    let home = absolute_dir(env.get("HOME")).map(|home| format!("{}/.local/share", home.trim_end_matches('/')));
+    let mut dirs: Vec<String> =
+        absolute_dir(env.get("XDG_DATA_HOME")).map(str::to_owned).or(home).into_iter().collect();
+    let configured = env.get("XDG_DATA_DIRS").unwrap_or_default();
+    let configured = if configured.split(':').any(|dir| absolute_dir(Some(dir)).is_some()) {
+        configured
+    } else {
+        DEFAULT_XDG_DATA_DIRS
+    };
+    dirs.extend(configured.split(':').filter_map(|dir| absolute_dir(Some(dir))).map(str::to_owned));
+    let mut candidates = Vec::new();
+    for dir in dirs {
+        let candidate = format!("{}/applications/{DESKTOP_ENTRY}", dir.trim_end_matches('/'));
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
+}
+
 /// Whether installed Linux desktop metadata is discoverable for the GlobalShortcuts portal.
 #[must_use]
-pub fn linux_dictation_desktop_entry_available<F>(home: Option<&str>, mut exists: F) -> bool
-where
-    F: FnMut(&str) -> bool,
-{
-    let mut candidates = vec![
-        format!("/usr/local/share/applications/{DESKTOP_ENTRY}"),
-        format!("/usr/share/applications/{DESKTOP_ENTRY}"),
-    ];
-    if let Some(h) = home
-        && Path::new(h).is_absolute()
-    {
-        candidates.push(format!("{h}/.local/share/applications/{DESKTOP_ENTRY}"));
-    }
-    candidates.iter().any(|c| exists(c))
+pub fn linux_dictation_desktop_entry_available(env: &EnvSnapshot, mut exists: impl FnMut(&str) -> bool) -> bool {
+    linux_dictation_desktop_entry_candidates(env).iter().any(|candidate| exists(candidate))
 }
 
 /// Events emitted by [`LinuxDictationPortal`].

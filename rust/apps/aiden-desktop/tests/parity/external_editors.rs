@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use aiden_core::{Clock, EnvSnapshot, OpenRequest, Opener, Platform, RecordingOpener, SystemClock};
 use aiden_desktop::core::external_editors::{
-    ApplicationCandidate, EditorLaunch, EditorLauncher, LinuxFlatpakInstallation, OpenFolderInEditor,
+    ApplicationCandidate, EditorLaunch, EditorLauncher, LinuxFlatpakInstallation, LinuxTerminal, OpenFolderInEditor,
     ResolvedExternalEditor, SystemEditorLauncher, discover_external_editors, launch_application_bundle,
     linux_executable_search_paths, open_folder_in_external_editor, resolve_installed_editor_applications,
     resolve_installed_linux_editors,
@@ -39,7 +39,7 @@ struct Launches {
 }
 
 impl EditorLauncher for Launches {
-    fn launch(&self, program: &Path, args: &[&OsStr], _wait: bool) -> io::Result<()> {
+    fn launch(&self, program: &Path, args: &[&OsStr], _cwd: Option<&Path>, _wait: bool) -> io::Result<()> {
         let args = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
         self.seen.borrow_mut().push((program.to_owned(), args));
         self.error.map_or(Ok(()), |error| Err(io::Error::other(error)))
@@ -307,7 +307,8 @@ fn linux_launches_a_discovered_editor_with_a_single_absolute_workspace_argument(
 /// ts: executable launch failures are reported and leading-option paths become absolute
 #[test]
 fn executable_launch_failures_are_reported_and_leading_option_paths_become_absolute() {
-    let missing = SystemEditorLauncher.launch(Path::new("/nonexistent/aiden-editor"), &[OsStr::new("/tmp")], false);
+    let missing =
+        SystemEditorLauncher.launch(Path::new("/nonexistent/aiden-editor"), &[OsStr::new("/tmp")], None, false);
     assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
 
     let editor = ResolvedExternalEditor {
@@ -407,4 +408,103 @@ fn linux_excludes_cursor_until_its_launcher_has_a_reliable_editor_surface_contra
     assert_eq!(ids(&discover(root.path(), Some(path))), ["file-manager"]);
     let error = open_on_linux(root.path(), path, root.path(), "cursor").unwrap_err();
     assert_eq!(error, "Opening Cursor from Aiden is not supported on Linux.");
+}
+
+/// ts: Linux discovers antigravity and t3-code executables while preserving order
+#[test]
+fn linux_discovers_antigravity_and_t3_code_executables_while_preserving_order() {
+    let root = TempRoot::new();
+    for name in ["antigravity", "t3-code"] {
+        executable(&root.path().join(name), "exit 0");
+    }
+    let editors = resolve_installed_linux_editors(&[root.path().to_owned()], None);
+    assert_eq!(ids(&editors), ["antigravity", "t3-code"]);
+    assert_eq!(editors[1].launch, EditorLaunch::Executable { executable_path: root.path().join("t3-code") });
+}
+
+/// ts: Linux terminal argv builders avoid shell interpolation for every supported terminal
+#[test]
+fn linux_terminal_argv_builders_avoid_shell_interpolation_for_every_supported_terminal() {
+    let folder = "/tmp/ws ; $(touch pwn) 'quoted' --flag";
+    let (dir, working) = (format!("--dir={folder}"), format!("--working-directory={folder}"));
+    let cases: [(LinuxTerminal, Vec<&str>, &str); 6] = [
+        (LinuxTerminal::Default, vec![&dir], "--"),
+        (LinuxTerminal::Foot, vec!["--working-directory", folder], "--"),
+        (LinuxTerminal::Ghostty, vec![&working], "-e"),
+        (LinuxTerminal::Alacritty, vec!["--working-directory", folder], "-e"),
+        (LinuxTerminal::Kitty, vec!["--directory", folder], "--"),
+        (LinuxTerminal::WezTerm, vec!["start", "--cwd", folder], "--"),
+    ];
+    for (terminal, expected, separator) in cases {
+        assert_eq!(terminal.arguments(Path::new(folder), &[]), expected, "{terminal:?}");
+        let command = [OsStr::new("/usr/bin/nvim"), OsStr::new(folder)];
+        let with_command: Vec<&str> = expected.into_iter().chain([separator, "/usr/bin/nvim", folder]).collect();
+        assert_eq!(terminal.arguments(Path::new(folder), &command), with_command, "{terminal:?}");
+    }
+}
+
+/// ts: Linux discovers terminals and terminal-backed TUIs, preferring xdg-terminal-exec
+#[test]
+fn linux_discovers_terminals_and_terminal_programs_preferring_xdg_terminal_exec() {
+    let root = TempRoot::new();
+    let install = |names: &[&str]| {
+        for name in names {
+            executable(&root.path().join(name), "exit 0");
+        }
+        resolve_installed_linux_editors(&[root.path().to_owned()], None)
+    };
+    let program = |terminal, terminal_name: &str, name: &str| EditorLaunch::TerminalProgram {
+        terminal,
+        terminal_path: root.path().join(terminal_name),
+        executable_path: root.path().join(name),
+    };
+    // Without a terminal, nvim and yazi are not offered.
+    assert_eq!(install(&["nvim", "yazi"]), []);
+
+    let without_xdg = install(&["alacritty", "ghostty"]);
+    assert_eq!(ids(&without_xdg), ["nvim", "yazi", "ghostty", "alacritty"]);
+    assert_eq!(without_xdg[0].launch, program(LinuxTerminal::Ghostty, "ghostty", "nvim"));
+
+    let with_xdg = install(&["xdg-terminal-exec"]);
+    assert_eq!(ids(&with_xdg), ["nvim", "yazi", "terminal", "ghostty", "alacritty"]);
+    assert_eq!(with_xdg[0].launch, program(LinuxTerminal::Default, "xdg-terminal-exec", "nvim"));
+    assert_eq!(with_xdg[1].launch, program(LinuxTerminal::Default, "xdg-terminal-exec", "yazi"));
+    assert_eq!(
+        with_xdg[2].launch,
+        EditorLaunch::Terminal {
+            terminal: LinuxTerminal::Default,
+            executable_path: root.path().join("xdg-terminal-exec")
+        }
+    );
+}
+
+/// ts: Linux launches terminal and terminal-tui targets with exact literal argv and cwd
+#[test]
+fn linux_launches_terminals_and_terminal_programs_with_exact_literal_argv_and_cwd() {
+    let root = TempRoot::new();
+    let path = root.path().to_str().unwrap();
+    let marker = root.path().join("terminal-launch");
+    let workspace = root.path().join("--ws ; $(echo no) 'quote'");
+    std::fs::create_dir(&workspace).unwrap();
+    let terminal = root.path().join("xdg-terminal-exec");
+    let nvim = root.path().join("nvim");
+    executable(
+        &terminal,
+        &format!("{{ pwd -P; printf '%s\\n' \"$@\"; }} > '{m}.partial'\nmv '{m}.partial' '{m}'", m = marker.display()),
+    );
+    executable(&nvim, "exit 0");
+    let cwd = workspace.canonicalize().unwrap().to_string_lossy().into_owned();
+    let dir = format!("--dir={}", workspace.display());
+
+    open_on_linux(root.path(), path, &workspace, "terminal").unwrap();
+    assert_eq!(wait_for(&marker), [cwd.as_str(), &dir]);
+
+    std::fs::remove_file(&marker).unwrap();
+    open_on_linux(root.path(), path, &workspace, "nvim").unwrap();
+    assert_eq!(wait_for(&marker), [cwd.as_str(), &dir, "--", nvim.to_str().unwrap(), workspace.to_str().unwrap()]);
+
+    // Without its terminal, nvim is gone rather than unsupported on Linux.
+    std::fs::remove_file(&terminal).unwrap();
+    let error = open_on_linux(root.path(), path, &workspace, "nvim").unwrap_err();
+    assert_eq!(error, "Neovim is no longer installed.");
 }

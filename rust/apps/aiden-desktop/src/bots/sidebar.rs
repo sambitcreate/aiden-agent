@@ -17,6 +17,7 @@ use aiden_feature_bots::bot_sidebar::{
 use aiden_json::Value;
 use aiden_peer::types::{PeerHostFeedSnapshot, PeerSupervisorState};
 use aiden_shared::bots::routes::bot_chat_route_bot_id;
+use aiden_shared::bots::secret_service_errors::is_bot_secret_service_guidance_message;
 use aiden_shell_core::route::Route;
 use rune::{El, Tx, col};
 
@@ -206,6 +207,8 @@ fn shown_route(app: &App) -> String {
 pub(crate) fn refresh(app: &mut App, listed: Result<Vec<aiden_bots::types::BotDefinition>, String>) {
     super::ui::load_remote_seen(app);
     let route = shown_route(app);
+    // Without the keyring no Bot can act, so the way to get it back replaces the names.
+    let locked_out = listed.as_ref().is_err_and(|error| is_bot_secret_service_guidance_message(error));
     let list = listed.map(|bots| bots.iter().map(row).collect::<Vec<_>>());
     let summaries: HashMap<String, BotLiveSummary> =
         app.bots_ui.feeds.summaries().map(|summary| (summary.bot_id.clone(), row_summary(summary))).collect();
@@ -253,6 +256,9 @@ pub(crate) fn refresh(app: &mut App, listed: Result<Vec<aiden_bots::types::BotDe
         sidebar.set_remote_data(remote);
     }
     if new_list {
+        if locked_out {
+            sidebar.bots_data = None;
+        }
         sidebar.load_bots();
     }
     for bot_id in changed {

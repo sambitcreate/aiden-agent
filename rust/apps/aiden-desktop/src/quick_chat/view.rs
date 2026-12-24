@@ -5,6 +5,7 @@
 //! `Motion`, `RADII`, `lucide` icons). Never invents colors, spacing, or radii.
 
 use aiden_icons::lucide;
+use aiden_shell_core::quick_chat::QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, ShapeExt, Type, pal::to_shadow};
@@ -22,6 +23,8 @@ use crate::quick_chat::state::{
 /// Element keys matching React `data-testid` attributes.
 pub const STAGE_STARTER_KEY: &str = "quick-chat-stage-starter";
 pub const STARTER_BAR_KEY: &str = "quick-chat-starter-bar";
+/// The starter bar's card.
+pub const STARTER_CARD_KEY: &str = "quick-chat-composer-starter";
 pub const STAGE_MODAL_KEY: &str = "quick-chat-stage-modal";
 pub const MINI_MODAL_KEY: &str = "quick-chat-mini-modal";
 pub const INPUT_KEY: &str = "quick-chat-input";
@@ -70,6 +73,18 @@ fn with_popover_shadow(mut node: El, p: &Pal) -> El {
     node
 }
 
+/// The transparent stage around the card. It leaves a gutter for the card's shadow, except on the
+/// compact stage, where the compositor frames the window and would frame the gutter too.
+fn stage(key: &'static str, compact: bool) -> El {
+    let stage = col().key(key).w_full().h_full().items_center().justify_end();
+    if compact { stage } else { stage.px(56.0).pt(40.0).pb(68.0) }
+}
+
+/// The card's corners and shadow: the compositor draws both on the compact stage.
+fn card_frame(card: El, compact: bool, radius: f32, p: &Pal) -> El {
+    if compact { card } else { with_dialog_shadow(card.radius(radius), p) }
+}
+
 /// Top-level `FloatingChatApp` view.
 pub fn floating_chat_view<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H) -> El {
     let st = host.qc_state();
@@ -81,15 +96,16 @@ pub fn floating_chat_view<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &
 }
 
 fn starter_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
-    let mut stage =
-        col().key(STAGE_STARTER_KEY).w_full().h_full().items_center().justify_end().px(56.0).pt(40.0).pb(68.0);
+    let compact = host.qc_compact_stage();
+    let mut stage = stage(STAGE_STARTER_KEY, compact);
 
     // Popovers expand upward above the starter bar.
     if let Some(popover) = target_popover(host, p, t, reduced) {
         stage = stage.child(popover);
     }
 
-    let bar = el().key(STARTER_BAR_KEY).w_full().max_w(512.0).child(floating_composer(host, true, p, t, reduced));
+    let mut bar = el().key(STARTER_BAR_KEY).w_full().child(floating_composer(host, true, p, t, reduced));
+    bar = if compact { bar.h(QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER.height as f32) } else { bar.max_w(512.0) };
     stage.child(bar)
 }
 
@@ -274,7 +290,8 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
     }
     footer = footer.child(floating_composer(host, false, p, t, reduced));
 
-    let mut card = with_dialog_shadow(
+    let compact = host.qc_compact_stage();
+    let mut card = card_frame(
         col()
             .key(MINI_MODAL_KEY)
             .role("dialog")
@@ -282,11 +299,12 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
             .w_full()
             .max_w(460.0)
             .h_full()
-            .radius(RADII.sheet)
             .fill(p.window_base)
             .child(header)
             .child(transcript)
             .child(footer),
+        compact,
+        RADII.sheet,
         p,
     );
 
@@ -402,7 +420,7 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
         card = card.child(attach_dlg);
     }
 
-    col().key(STAGE_MODAL_KEY).w_full().h_full().items_center().justify_end().px(56.0).pt(40.0).pb(68.0).child(card)
+    stage(STAGE_MODAL_KEY, compact).child(card)
 }
 
 fn floating_composer<H: QuickChatHost + ModelsHost>(
@@ -415,17 +433,23 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(
     let st = host.qc_state();
     let workspaces = host.qc_workspaces();
 
-    let mut shell = with_dialog_shadow(
+    // Only the starter card is the window; the modal's composer keeps its own shape.
+    let compact = is_starter && host.qc_compact_stage();
+    let mut shell = card_frame(
         col()
-            .key(if is_starter { "quick-chat-composer-starter" } else { "quick-chat-composer-modal" })
+            .key(if is_starter { STARTER_CARD_KEY } else { "quick-chat-composer-modal" })
             .w_full()
-            .radius(RADII.composer)
             .fill(p.popover)
             .px(16.0)
             .py(12.0)
             .gap(8.0),
+        compact,
+        RADII.composer,
         p,
     );
+    if compact {
+        shell = shell.h_full();
+    }
 
     // Attachment chips
     if !st.attachments.is_empty() {
@@ -490,6 +514,9 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(
                 .on_press(|s: &mut H, _| handle_expand(s))
                 .build(p, t),
         );
+    }
+    if compact {
+        input_row = input_row.min_h(0.0).grow(1.0);
     }
     shell = shell.child(input_row);
 

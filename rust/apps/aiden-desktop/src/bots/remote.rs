@@ -961,8 +961,9 @@ impl ProposalsPort for DesktopRemoteProposalsPort {
                 reason: None,
                 settled_by: None,
             };
-            let result =
-                blocking(move || proposals.respond(req)).await.map_err(|e| ProposalsError::message(e.to_string()))?;
+            let result = blocking(move || proposals.respond_remotely(req))
+                .await
+                .map_err(|e| ProposalsError::message(e.to_string()))?;
             match result {
                 Ok(answer) => Ok(ProposalRespondResult { status: answer.status, routine_id: answer.routine_id }),
                 Err(message) if message.contains("no longer available") => {
@@ -2492,7 +2493,7 @@ mod tests {
                         trigger: None,
                         reason: Some("Helpful weekly wrap-up.".to_owned()),
                         requested: true,
-                        host_follow_up: false,
+                        ..Default::default()
                     },
                 )
                 .expect("propose routine");

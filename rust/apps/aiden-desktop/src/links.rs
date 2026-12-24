@@ -1,6 +1,8 @@
 //! External links: only http(s) and mailto leave the app (`external_url_allowed`), through the
 //! launch's opener.
 
+use std::sync::{Arc, OnceLock};
+
 use crate::app::App;
 
 /// Opens `url` in the person's browser when the link policy allows it. The opener gets the
@@ -20,8 +22,10 @@ pub fn parse_external(url: &str) -> Option<String> {
 }
 
 /// The system opener (`open` on macOS, `xdg-open` on Linux).
-#[derive(Debug, Default)]
-pub struct SystemOpener;
+#[derive(Default)]
+pub struct SystemOpener {
+    late_failure: Arc<OnceLock<Box<dyn Fn(String) + Send + Sync>>>,
+}
 
 impl aiden_core::Opener for SystemOpener {
     fn open(&self, request: aiden_core::OpenRequest) -> Result<(), String> {
@@ -35,15 +39,21 @@ impl aiden_core::Opener for SystemOpener {
             aiden_core::OpenRequest::Path(path) => {
                 command.arg(absolute(&path)?);
             }
-            // Reveal shows the item in the file manager and never launches it: `open -R` on macOS,
-            // the containing folder elsewhere.
+            // Reveal shows the item in the file manager and never launches it.
             aiden_core::OpenRequest::Reveal(path) => {
                 let path = absolute(&path)?;
-                if macos {
-                    command.arg("-R").arg(path);
-                } else {
-                    command.arg(path.parent().map(std::path::Path::to_path_buf).unwrap_or(path));
+                if !macos {
+                    let late_failure = Arc::clone(&self.late_failure);
+                    std::thread::spawn(move || {
+                        if let Err(message) = crate::reveal_in_folder::reveal_on_this_desktop(&path)
+                            && let Some(report) = late_failure.get()
+                        {
+                            report(message);
+                        }
+                    });
+                    return Ok(());
                 }
+                command.arg("-R").arg(path);
             }
         }
         let mut child = aiden_core::spawn_lock::spawn(&mut command).map_err(|e| e.to_string())?;
@@ -53,6 +63,11 @@ impl aiden_core::Opener for SystemOpener {
             child.wait().ok();
         });
         Ok(())
+    }
+
+    fn on_late_failure(&self, report: Box<dyn Fn(String) + Send + Sync>) {
+        // One window answers for the launch's opener.
+        self.late_failure.set(report).ok();
     }
 }
 
