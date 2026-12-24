@@ -24,6 +24,8 @@ pub(crate) mod page_rule;
 pub mod post_turn;
 pub mod queue;
 pub mod recovery;
+pub(crate) mod reply_visuals;
+mod settle;
 pub mod skills;
 pub mod take_back;
 pub mod titles;
@@ -2242,40 +2244,7 @@ impl App {
                 if end.content.is_none() {
                     end.content = Some(JsString::from(live.text.as_str()));
                 }
-                let taken_back = self.prompt_to_take_back(&chat_id, &end);
-                self.finish_turn(&chat_id, &end, None);
-                self.services.subagents.attach_reference_to_latest_assistant(&chat_id, &event.stream_id);
-                // TS run `finally`: `subagentRuntimeRegistry.abortGeneration(streamId)`.
-                self.services.subagents.generation_settled(&event.stream_id);
-                if let Some(prompt) = taken_back {
-                    self.take_prompt_back(&chat_id, prompt);
-                }
-                if self.transcript.chat_id == chat_id {
-                    self.reload_transcript();
-                }
-                // NOTE R-sched-A1: a scheduled run reads its answer here (`finishLlm`).
-                crate::schedule_runtime::turn_settled(
-                    self,
-                    &chat_id,
-                    &event.stream_id,
-                    crate::schedule_runtime::TurnFinish {
-                        content: end.content.as_deref().unwrap_or_default().to_owned(),
-                        error: None,
-                        cancelled: end.cancelled,
-                    },
-                );
-                self.refresh_workspace_files();
-                // NOTE R-git2: `chats:settled` refreshes the chat workspace's working-tree reads.
-                crate::git_queries::turn_settled(self, &chat_id);
-                crate::turns::queue::turn_finished(self, &chat_id, false, end.cancelled);
-                // NOTE S-final2: `goalTurnHooks().runSettled(...)`: the goal looks at the chat.
-                self.goal_run_settled(&chat_id, &event.stream_id, end.cancelled, false);
-                let child_state = if end.cancelled {
-                    aiden_chat_orchestration::child_chats::run_core::StreamState::Cancelled
-                } else {
-                    aiden_chat_orchestration::child_chats::run_core::StreamState::Done
-                };
-                self.services.child_chats.runs.set_terminal(&chat_id, &event.stream_id, child_state);
+                self.turn_ended(&chat_id, &event.stream_id, &end, None);
             }
             GenerationEventBody::Error { mut message, mut end } => {
                 // `decideGenerationTerminal`: a provider failure after the dispatch spending check
@@ -2286,34 +2255,7 @@ impl App {
                     message = refusal;
                     end.provider_failure = None;
                 }
-                // NOTE R-sched-A1: a scheduled run reads its failure here (`finishLlm`).
-                crate::schedule_runtime::turn_settled(
-                    self,
-                    &chat_id,
-                    &event.stream_id,
-                    crate::schedule_runtime::TurnFinish {
-                        content: end.content.as_deref().unwrap_or_default().to_owned(),
-                        error: Some(message.clone()),
-                        cancelled: end.cancelled,
-                    },
-                );
-                self.finish_turn(&chat_id, &end, Some(message));
-                self.services.subagents.attach_reference_to_latest_assistant(&chat_id, &event.stream_id);
-                // TS run `finally`: `subagentRuntimeRegistry.abortGeneration(streamId)`.
-                self.services.subagents.generation_settled(&event.stream_id);
-                if self.transcript.chat_id == chat_id {
-                    self.reload_transcript();
-                }
-                crate::git_queries::turn_settled(self, &chat_id);
-                crate::turns::queue::turn_finished(self, &chat_id, true, end.cancelled);
-                // NOTE S-final2: a failed run settles the goal's look too (`failed`).
-                self.goal_run_settled(&chat_id, &event.stream_id, end.cancelled, !end.cancelled);
-                let child_state = if end.cancelled {
-                    aiden_chat_orchestration::child_chats::run_core::StreamState::Cancelled
-                } else {
-                    aiden_chat_orchestration::child_chats::run_core::StreamState::Error
-                };
-                self.services.child_chats.runs.set_terminal(&chat_id, &event.stream_id, child_state);
+                self.turn_ended(&chat_id, &event.stream_id, &end, Some(message));
             }
             _ => {}
         }
@@ -2329,9 +2271,11 @@ impl App {
         &mut self,
         chat_id: &str,
         end: &aiden_generation_core::contracts::GenerationEnd,
-        error: Option<String>,
-    ) {
-        let Some(live) = self.turns.live.remove(chat_id) else { return };
+        mut error: Option<String>,
+    ) -> settle::FinishedTurn {
+        let Some(live) = self.turns.live.remove(chat_id) else {
+            return settle::FinishedTurn { error, reply_saved: false };
+        };
         if let Some(stream_id) = &live.stream_id {
             self.turns.live_streams.remove(stream_id);
             // The coordinator settled this turn's questionnaire when the turn ended (answered,
@@ -2346,26 +2290,15 @@ impl App {
         }
         self.turns.approval_since.remove(chat_id);
         let failure = aiden_shared::provider_failure::parse_provider_failure_v1(end.provider_failure.as_ref());
-        let displayed_images = self.services.extensions.take_pending_images(&live.chat_id);
-        let presented_ui_visuals = self.services.extensions.take_pending_ui_visuals(&live.chat_id);
-        let presented_html_visuals = self.services.extensions.take_pending_html_visuals(&live.chat_id);
+        let visuals = reply_visuals::TurnVisuals::take(&self.services.extensions, &live.chat_id);
         let app_proposals = self.take_shown_proposals(&live.chat_id);
         let stream_id = live.stream_id.clone();
         let service = self.services.background.as_ref().map(|background| background.service.clone());
         let mut saved_message_id: Option<String> = None;
         let mut save_failed = false;
         let mut settlement: Option<aiden_chats::ChatTurnSettlement> = None;
-        let mut deferred_side_effects: Option<(
-            Object,
-            Vec<extensions::PendingImage>,
-            Vec<extensions::PendingHtmlVisual>,
-        )> = None;
-        if aiden_chat_orchestration::reply::should_save_reply(end)
-            || !displayed_images.is_empty()
-            || !presented_ui_visuals.is_empty()
-            || !presented_html_visuals.is_empty()
-            || app_proposals.is_some()
-        {
+        let mut persisted: Option<Object> = None;
+        if aiden_chat_orchestration::reply::should_save_reply(end) || !visuals.is_empty() || app_proposals.is_some() {
             let previous_summary_revision = self
                 .services
                 .chats
@@ -2380,71 +2313,9 @@ impl App {
                 Some(live.model.as_str()),
                 self.now() as f64,
             );
-            let public_tool_call_ids = end.public_tool_call_ids.as_ref().and_then(Value::as_object).cloned();
-            if !displayed_images.is_empty()
-                && let Some(object) = message.as_object_mut()
-            {
-                let attachments: Vec<Value> =
-                    displayed_images.iter().map(|image| image.artifact.attachment.to_value()).collect();
-                object.insert("attachments", Value::Array(attachments));
-                // `imageAttachmentPlacements`: each shown image's producing call, keyed by the
-                // renderer-safe public `call-N` id the run's timeline gave that raw call.
-                let presented: Vec<aiden_chats::PresentedImage> = displayed_images
-                    .iter()
-                    .map(|image| aiden_chats::PresentedImage {
-                        attachment_id: image.artifact.attachment.id.clone(),
-                        tool: image.tool.clone(),
-                        tool_call_id: image.tool_call_id.clone(),
-                    })
-                    .collect();
-                if let Some(placements) =
-                    public_tool_call_ids.as_ref().and_then(|ids| aiden_chats::present_image_placements(&presented, ids))
-                {
-                    object.insert("imagePlacements", Value::Array(placements));
-                }
-            }
+            visuals.attach(&mut message, end.public_tool_call_ids.as_ref());
             if let (Some(refs), Some(object)) = (app_proposals, message.as_object_mut()) {
                 object.insert("appProposals", refs);
-            }
-            if !presented_ui_visuals.is_empty()
-                && let Some(object) = message.as_object_mut()
-            {
-                let mut ui_arr = Vec::with_capacity(presented_ui_visuals.len());
-                for item in &presented_ui_visuals {
-                    let mut visual = item.visual.clone();
-                    if let Some(pub_id) =
-                        public_tool_call_ids.as_ref().and_then(|m| m.get(&item.tool_call_id)).and_then(Value::as_str)
-                    {
-                        visual.tool_call_id = Some(pub_id.to_owned());
-                    } else if visual.tool_call_id.is_none() {
-                        visual.tool_call_id = Some(item.tool_call_id.clone());
-                    }
-                    ui_arr.push(visual.to_aiden_value());
-                }
-                object.insert("uiVisuals", Value::Array(ui_arr));
-            }
-            if !presented_html_visuals.is_empty()
-                && let Some(object) = message.as_object_mut()
-            {
-                let mut html_arr = Vec::with_capacity(presented_html_visuals.len());
-                let mut place_arr = Vec::with_capacity(presented_html_visuals.len());
-                for item in &presented_html_visuals {
-                    html_arr.push(item.artifact.to_value());
-                    let call_id = public_tool_call_ids
-                        .as_ref()
-                        .and_then(|m| m.get(&item.tool_call_id))
-                        .and_then(Value::as_str)
-                        .unwrap_or(&item.tool_call_id);
-                    let mut p = Object::new();
-                    p.insert("mediaId", Value::String(item.artifact.media_id.clone().into()));
-                    p.insert("toolCallId", Value::String(call_id.to_owned().into()));
-                    if item.layout == "wide" {
-                        p.insert("layout", Value::String("wide".into()));
-                    }
-                    place_arr.push(Value::Object(p));
-                }
-                object.insert("htmlArtifacts", Value::Array(html_arr));
-                object.insert("htmlArtifactPlacements", Value::Array(place_arr));
             }
             match self.services.chats.append_message(&live.chat_id, &message, AppendMeta::default()) {
                 Ok(persisted_chat) => {
@@ -2457,44 +2328,23 @@ impl App {
                         service.commit_visible_turn(stream_id, &message_id, marked);
                     }
                     saved_message_id = Some(message_id.clone());
-                    settlement = Some(aiden_chats::chat_turn_settlement_for_renderer(
+                    settlement = Some(post_turn::saved_reply_settlement(
                         &persisted_chat,
-                        message.as_object(),
+                        &message_id,
                         previous_summary_revision.as_deref(),
                     ));
-                    // `visualSnapshots.enqueue`: phones get an image of each visual, drawn offscreen
-                    // after the reply is saved (turns/visual_snapshots.rs).
-                    // NOTE(S-final3): the reply's images go with it, so a snapshot draws `<Image>`.
-                    let message_images: Vec<aiden_genui_core::snapshot_core::SnapshotAttachment> = displayed_images
-                        .iter()
-                        .map(|image| {
-                            let a = &image.artifact.attachment;
-                            aiden_genui_core::snapshot_core::SnapshotAttachment {
-                                id: a.id.clone(),
-                                name: a.name.clone(),
-                                mime_type: a.mime_type.clone(),
-                                kind: "image".to_owned(),
-                                size: a.size,
-                                data: Some(a.data.clone()),
-                            }
-                        })
-                        .collect();
-                    self.services.extensions.enqueue_visual_snapshots(
-                        &live.chat_id,
-                        &message_id,
-                        &presented_ui_visuals,
-                        &presented_html_visuals,
-                        &message_images,
-                    );
-                    deferred_side_effects = Some((persisted_chat, displayed_images, presented_html_visuals));
+                    visuals.enqueue_snapshots(&self.services.extensions, &live.chat_id, &message_id);
+                    persisted = Some(persisted_chat);
                 }
                 Err(e) => {
                     save_failed = true;
-                    self.toast_error_now("The reply could not be saved.", Some(&e.to_string()));
+                    eprintln!("[pi] Could not persist response for chat {chat_id}: {e}");
+                    let unsaved = aiden_chat_orchestration::reply::unsaved_reply_message;
+                    error = Some(unsaved(error.as_deref(), end.cancelled));
                 }
             }
         }
-        // `hostRunRegistry.publish("chat:done" | "chat:error" | "chat:cancelled")`: publish the
+        // `hostRunRegistry.publish("chat:done" | "chat:error")`: publish the
         // constant-size delta settlement payload (with persisted message id) and settle live run
         // state before running non-critical post-turn side effects in the background queue.
         post_turn::publish_terminal_run_event(
@@ -2505,8 +2355,8 @@ impl App {
             error.is_some(),
             settlement.as_ref(),
         );
-        if let Some((persisted_chat, images, htmls)) = deferred_side_effects {
-            post_turn::enqueue_post_turn_side_effects(self, &live.chat_id, &persisted_chat, images, htmls);
+        if let Some(persisted_chat) = persisted {
+            post_turn::enqueue_post_turn_side_effects(self, &live.chat_id, &persisted_chat, visuals);
         }
         if saved_message_id.is_none()
             && let (Some(service), Some(stream_id)) = (&service, stream_id.as_deref())
@@ -2528,14 +2378,10 @@ impl App {
         // reply this window just saved (TS keeps the chat active through `finalizePiTurnPersistence`).
         self.services.admission.release_chat(chat_id);
         // A persisted provider failure replaces the transient stream error.
-        match error.filter(|_| failure.is_none()) {
-            Some(error) => {
-                self.turns.turn_errors.insert(chat_id.to_owned(), error);
-            }
-            None => {
-                self.turns.turn_errors.remove(chat_id);
-            }
-        }
+        match error.clone().filter(|_| failure.is_none() || save_failed) {
+            Some(error) => self.turns.turn_errors.insert(chat_id.to_owned(), error),
+            None => self.turns.turn_errors.remove(chat_id),
+        };
         let approvals = self.approvals_of(chat_id);
         if approvals.pending.is_some() {
             *approvals = ApprovalsState::default();
@@ -2544,6 +2390,7 @@ impl App {
             self.settle_legacy_chat_stream(stream_id);
         }
         post_turn::apply_settled_turn_to_window(self, chat_id, settlement.as_ref());
+        settle::FinishedTurn { error, reply_saved: saved_message_id.is_some() }
     }
 
     /// TS `persistGenerationInitializationTerminal` (llm-client.ts's `escape.settle`) for a start

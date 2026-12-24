@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use super::agent_tools::recall_candidate;
+use super::learning::{bot_can_schedule, memory_tool_options};
 use super::pending_changes::PendingChanges;
 use super::remote_lists::RemoteBotFeed;
 use super::starter::SharedBotStarter;
@@ -390,6 +391,7 @@ fn bot_registry_builder(
     bot_store: Arc<BotStore>,
     rule_store: Arc<BotRuleStore>,
     memory: Arc<dyn BotMemoryRuntime>,
+    (app_service, authority): (BotApplicationService, Arc<BotRuntimeAuthorityResolver>),
     registries: Arc<Mutex<HashMap<String, DurableRegistry>>>,
 ) -> Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> {
     Arc::new(move |bot_id| {
@@ -411,10 +413,13 @@ fn bot_registry_builder(
         };
         let remembered = {
             let (memory, bot_id) = (Arc::clone(&memory), bot_id.to_owned());
+            let (app_service, authority) = (app_service.clone(), Arc::clone(&authority));
             DurableSection {
                 key: MEMORY_SECTION_KEY.to_owned(),
                 resolve: Arc::new(move || {
-                    let text = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true));
+                    let can_schedule = bot_can_schedule(&app_service, &authority, &bot_id).unwrap_or(false);
+                    let text =
+                        memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true, can_schedule));
                     Box::pin(
                         async move { text.map(|text| (!text.is_empty()).then_some(text)).map_err(|e| e.to_string()) },
                     )
@@ -1418,6 +1423,7 @@ impl DesktopBotRuntime {
             Arc::clone(&bot_store),
             Arc::clone(&rule_store),
             Arc::clone(&memory),
+            (app_service.clone(), Arc::clone(&authority)),
             Arc::clone(&registries),
         );
         let capability_for_model = Arc::clone(&capability_store);
@@ -2043,8 +2049,9 @@ fn run_compaction_steering(
 fn offer_memory_and_recall(config: &mut BotExtensionRuntimeConfig, ctx: &DesktopBotToolContext, bot_id: &str) {
     if let Some(assembled) = config.current_tools.take() {
         let memory: Arc<dyn BotMemoryAccess> = Arc::new(RuntimeMemoryAccess(Arc::clone(&ctx.memory)));
+        let options = memory_tool_options(ctx, bot_id);
         let own = [
-            BotToolCandidate::new(bot_memory_agent_tool(bot_id, memory), Some(BotToolReplay::Safe)),
+            BotToolCandidate::new(bot_memory_agent_tool(bot_id, memory, options), Some(BotToolReplay::Safe)),
             recall_candidate(bot_id, &ctx.sessions),
         ];
         config.current_tools = Some(Arc::new(move || {

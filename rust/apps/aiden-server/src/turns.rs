@@ -184,11 +184,9 @@ impl GenerationSink for TurnBook {
             _ => Ok(()),
         };
         // A reply that finished but could not be saved is reported, never sent as `done`.
-        if let (Err(e), GenerationEventBody::Done(end)) = (&saved, &event.body) {
-            event.body = GenerationEventBody::Error {
-                message: format!("The response completed but could not be saved: {e}"),
-                end: end.clone(),
-            };
+        if let Err(error) = &saved {
+            eprintln!("[pi] Could not persist response for stream {}: {error}", event.stream_id);
+            aiden_chat_orchestration::reply::report_unsaved_reply(&mut event.body);
         }
         if let Some((channel, payload)) = notification_of(&event) {
             if let Some(records) = self.run_records.get() {

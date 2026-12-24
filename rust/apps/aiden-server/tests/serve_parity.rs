@@ -9,6 +9,7 @@
 )]
 
 mod serve_parity {
+    pub mod bot_routine_turns;
     pub mod bot_routines;
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;

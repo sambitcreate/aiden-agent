@@ -86,6 +86,16 @@ Every runtime row, receipt read, link activation, evidence read, and final publi
 
 `reconcile()` deduplicates concurrent callers via a shared `pumping` promise and loops up to 4 rounds until `state.revision` stops changing: aborts stale leases, cleans up links, publishes sender/recipient rows, closes stale unresulted exchanges (`closeStale`), advances `stopProgress` or `deliver` + `completeBranch`, delivers terminal returns (`deliver(..., true)`), and runs `finalize(rootId)` once every activating exchange in a root has a terminal result, delivered return, and no pending stop.
 
+### Whose words an input is saved as (Rust: `bot_session_service/input_origin.rs`)
+
+| Input | Entry kind | What marks it |
+|---|---|---|
+| A peer Bot's delivery | `aiden.peer-input` | `peerOrigin`, `peerRequestId` and `peer`, written only with the live proof `BotPeerService` issued |
+| Text from a desktop chat (`aiden_bots`) | `aiden.person-input` | `chatBridge: { chatId }` in the entry's data. Electron v0.74 shows the entry and ignores the key |
+| The person's own message | `aiden.person-input` or `pi.user` | neither |
+
+The Rust host refuses a `peer:` or `chat-bridge:` request id that comes without its proof. Both kinds of input count as outside content for `routines` create, enable and update, `await_event` open and `update_bot`, and memory review and recall never take them as the person's. Chats saved before these marks are recognised by the peer data, the request id or the fixed "[Bridged from desktop chat " heading. Electron treats bridged text as the person's own words once its turn is over (`llm-client.ts:5187`); the Rust app differs on purpose. The Rust app also differs in two places that follow from this. After any input somebody else wrote, the Auto approval judge is no longer asked in that conversation, and the person gets the card. A failed turn that answered such text offers no Retry, and text sent again that way is never taken as the person's request for Auto review or Open work.
+
 ## Bot session stop paths (`main/services/bot-runtime/bot-session-service.ts`)
 
 `stop` and `stopWithOutcome` serialize per Bot. `stopWithOutcome` returns the published `state` plus one `BotStopOutcome`; `stop` returns only `state`. `preserveQueued: true` requires `expectedSubmissionId` (enforced by a discriminated options type and a runtime `TypeError`), so a stall stop can only target the exact single-input turn it was fenced to.

@@ -345,7 +345,8 @@ fn chat_page(s: &App, cx: &Cx<App>) -> El {
     if let Some(expanded) = crate::subagents_ui::expanded_helper_chat(s) {
         return col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(expanded);
     }
-    let chrome = aiden_feature_transcript::TranscriptChrome { toolbar: None, footer: Some(composer_dock(s, cx)) };
+    let chrome =
+        aiden_feature_transcript::TranscriptChrome { footer: Some(composer_dock(s, cx)), ..Default::default() };
     let conversation =
         conversation_region().child(aiden_feature_transcript::view_with_chrome(s, cx, chrome).grow(1.0).min_h(0.0));
     col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conversation)
@@ -427,8 +428,11 @@ fn chat_page_with_top_bar(s: &App, cx: &Cx<App>, top_bar: El) -> El {
         Some(bar) => col().w_full().child(top_bar).child(bar),
         None => top_bar,
     };
-    let chrome =
-        aiden_feature_transcript::TranscriptChrome { toolbar: Some(toolbar), footer: Some(composer_dock(s, cx)) };
+    let chrome = aiden_feature_transcript::TranscriptChrome {
+        toolbar: Some(toolbar),
+        footer: Some(composer_dock(s, cx)),
+        lead: None,
+    };
     let conversation =
         conversation_region().child(aiden_feature_transcript::view_with_chrome(s, cx, chrome).grow(1.0).min_h(0.0));
     col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conversation)

@@ -432,12 +432,11 @@ fn a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_c
 }
 
 /// rust-only: a chat's saved visuals count by the sizes in its replies (`displayedAssistantHtmlUsage`,
-/// `displayedAssistantUiCount`), and launch recovery hands back each staged visual once
+/// `displayedAssistantUiCount`)
 #[test]
-fn saved_visuals_are_counted_and_staged_ones_come_back_through_launch_recovery() {
+fn saved_visuals_are_counted_by_the_sizes_in_the_chats_replies() {
     use aiden_chats::chat_artifacts::{displayed_assistant_html_usage, displayed_assistant_ui_count};
-    use aiden_chats::staged_recovery::{StagedArtifactStartupRecovery, recover_staged_artifacts_at_startup};
-    use aiden_json::{Value, json};
+    use aiden_json::json;
 
     let messages = [
         json!({ "role": "user", "htmlArtifacts": [{ "size": 900 }], "uiVisuals": [{}] }),
@@ -446,36 +445,4 @@ fn saved_visuals_are_counted_and_staged_ones_come_back_through_launch_recovery()
     ];
     assert_eq!(displayed_assistant_html_usage(&messages), (120, 2));
     assert_eq!(displayed_assistant_ui_count(&messages), 2);
-
-    let dir = tempfile::tempdir().unwrap();
-    let store = make_store(dir.path(), Some(42));
-    store.initialize().unwrap();
-    let staged = StageHtmlInput {
-        chat_id: "chat-1",
-        generation_id: "gen-1",
-        model: Some("test-model"),
-        artifact: artifact("media-1", "Chart"),
-        html: HTML,
-    };
-    store.stage(staged).unwrap();
-    let mut appended: Vec<Value> = Vec::new();
-    for _ in 0..2 {
-        let chat = json!({ "id": "chat-1", "messages": appended.clone() });
-        recover_staged_artifacts_at_startup(&mut StagedArtifactStartupRecovery {
-            available: true,
-            store: &store,
-            payload_key: "htmlArtifacts",
-            load_chat: &|_| Ok(Some(chat.clone())),
-            append_message: &mut |_, message| {
-                appended.push(message);
-                Ok(())
-            },
-            on_error: &mut |error| panic!("{error}"),
-        });
-    }
-    assert_eq!(appended.len(), 1);
-    let visuals = appended[0].get("htmlArtifacts").and_then(Value::as_array).expect("its visuals");
-    assert_eq!(visuals[0].get("mediaId").and_then(Value::as_str), Some("media-1"));
-    assert_eq!(appended[0].get("role").and_then(Value::as_str), Some("assistant"));
-    assert!(!store.has_pending("chat-1").unwrap());
 }

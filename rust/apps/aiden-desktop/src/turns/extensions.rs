@@ -1414,20 +1414,19 @@ impl DesktopExtensions {
         }
     }
 
-    fn stored_messages(&self, chat_id: &str) -> Vec<Value> {
-        let chat = self.chats.get(chat_id).ok().flatten();
-        chat.and_then(|chat| chat.get("messages").and_then(Value::as_array).cloned()).unwrap_or_default()
+    fn stored_chat(&self, chat_id: &str) -> Object {
+        self.chats.get(chat_id).ok().flatten().unwrap_or_default()
     }
 
     /// `prepareGenerativeUiTurnStore` for this chat, before a reply that may draw a visual.
     fn prepare_visuals(
         &self,
         chat_id: &str,
-        messages: &[Value],
+        chat: &Object,
         on_request: bool,
         visualize: bool,
     ) -> Result<PreparedTurnStore, String> {
-        let chat = RecoveryChat::of(chat_id, messages);
+        let chat = RecoveryChat::of(chat_id, chat);
         prepare_generative_ui_turn_store(self.generative_ui_artifacts.as_ref(), &chat, on_request, visualize)
     }
 
@@ -1439,7 +1438,7 @@ impl DesktopExtensions {
             return None;
         }
         let on_request = scope.inline_visuals == Some(GenerativeUiInlineVisuals::OnRequest);
-        self.prepare_visuals(chat_id, &self.stored_messages(chat_id), on_request, visualize).err()
+        self.prepare_visuals(chat_id, &self.stored_chat(chat_id), on_request, visualize).err()
     }
 
     /// The visuals extension (`createGenerativeUiExtensionRuntime`) with this chat's own limits and
@@ -1457,8 +1456,8 @@ impl DesktopExtensions {
             return None;
         }
         let on_request = scope.inline_visuals == Some(GenerativeUiInlineVisuals::OnRequest);
-        let messages = self.stored_messages(chat_id);
-        let prepared = match self.prepare_visuals(chat_id, &messages, on_request, turn.visualize) {
+        let chat = self.stored_chat(chat_id);
+        let prepared = match self.prepare_visuals(chat_id, &chat, on_request, turn.visualize) {
             Ok(prepared) => prepared,
             // The turn was already checked before it started, so the staging broke since.
             Err(reason) => {
@@ -1472,7 +1471,8 @@ impl DesktopExtensions {
                 "aiden: inline visual staging needs repair; this reply answers without drawing. {reason} {cause}"
             );
         }
-        let (stored_bytes, stored_count) = displayed_assistant_html_usage(&messages);
+        let messages = chat.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let (stored_bytes, stored_count) = displayed_assistant_html_usage(messages);
         let offered = |name: &str| turn.tools.iter().any(|tool| tool.name() == name);
         let design_canvas = if offered("canvas_place_frame") {
             DesignCanvasState::On
@@ -1492,7 +1492,7 @@ impl DesktopExtensions {
             artifact_namespace: format!("{stream_id}:html"),
             existing_chat_html_bytes: stored_bytes + prepared.pending_bytes,
             existing_chat_html_count: stored_count + prepared.pending_count,
-            existing_chat_ui_count: displayed_assistant_ui_count(&messages),
+            existing_chat_ui_count: displayed_assistant_ui_count(messages),
             on_request,
             prefer_artifact_this_turn: turn.visualize,
             remote_audience: self.remote_turn(chat_id).is_some(),

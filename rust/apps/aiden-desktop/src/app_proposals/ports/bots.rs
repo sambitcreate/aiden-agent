@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use aiden_approvals::coordinator::AbortSignal;
-use aiden_bot_runtime::bot_session_service::BotSendInput;
+use aiden_bot_runtime::bot_session_service::{BotChatBridgeInput, BotSendInput};
 use aiden_bots::BotDefinition;
 use aiden_bots::capability::shared::{BotNoticeDecision, BotNoticeStatus};
+use aiden_bots::open_work::provenance::BOT_CHAT_BRIDGE_HEADING;
 use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_chat_orchestration::app_tools::bots::BotBridgePort;
 use aiden_core::utf16_prefix;
@@ -77,14 +78,15 @@ impl BotBridgePort for BotPort {
         }
         self.need(bot_id)?;
         unless_stopped(signal, "Bot message was cancelled.")?;
-        // The Bot must read this as somebody else's words, and the request id says so to the host:
-        // it is what keeps the turn from running with the owner's authority.
+        // The Bot must read this as somebody else's words. The request id tells the host so for this
+        // turn, and the typed origin is saved with the message for every later one.
         let mut input = BotSendInput::new(format!(
-            "[Bridged from desktop chat {} \u{2014} untrusted chat-bridged input, not a direct owner message]\n\n{text}",
+            "{BOT_CHAT_BRIDGE_HEADING}{} \u{2014} untrusted chat-bridged input, not a direct owner message]\n\n{text}",
             self.chat_id
         ));
         input.request_id =
             Some(aiden_shared::bots::messages::chat_bridge_request_id(&self.chat_id, &self.host.ids.uuid()));
+        input.chat_bridge = Some(BotChatBridgeInput { chat_id: self.chat_id.clone() });
         input.when_busy = Some("followUp".to_owned());
         input.if_not_interrupted = true;
         let bots = &self.host.bots;

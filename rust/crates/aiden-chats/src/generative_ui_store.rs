@@ -210,20 +210,18 @@ pub struct RecoveryChat {
 }
 
 impl RecoveryChat {
-    /// The stored chat `id` as recovery reads it: each message's role and its valid visuals.
-    pub fn of(id: &str, messages: &[Value]) -> Self {
-        let messages = messages
-            .iter()
-            .map(|message| RecoveryMessage {
-                role: message.get("role").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                html_artifacts: message
-                    .get("htmlArtifacts")
-                    .and_then(Value::as_array)
-                    .map(|entries| entries.iter().filter_map(parse_chat_html_artifact_v1).collect())
-                    .unwrap_or_default(),
-            })
-            .collect();
-        Self { id: id.to_owned(), messages }
+    /// The recovery view of a stored chat. An artifact record that does not parse is left out.
+    pub fn of(id: &str, chat: &Object) -> Self {
+        let messages = chat.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let messages = messages.iter().map(|message| RecoveryMessage {
+            role: message.get("role").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            html_artifacts: message
+                .get("htmlArtifacts")
+                .and_then(Value::as_array)
+                .map(|artifacts| artifacts.iter().filter_map(parse_chat_html_artifact_v1).collect())
+                .unwrap_or_default(),
+        });
+        Self { id: id.to_owned(), messages: messages.collect() }
     }
 }
 
@@ -696,6 +694,17 @@ impl GenerativeUiArtifactStore {
         Ok((total_size(&own), own.len()))
     }
 
+    /// `pendingChatIds()`: the chats that hold uncommitted artifacts, readable or not.
+    pub fn pending_chat_ids(&self) -> Result<Vec<String>, GenerativeUiStoreError> {
+        let mut ids: Vec<String> = Vec::new();
+        for row in self.uncommitted()? {
+            if !ids.contains(&row.chat_id) {
+                ids.push(row.chat_id);
+            }
+        }
+        Ok(ids)
+    }
+
     /// `hasPending(chatId)`.
     pub fn has_pending(&self, chat_id: &str) -> Result<bool, GenerativeUiStoreError> {
         let unavailable = self.initialized()?.unavailable_reason.is_some();
@@ -946,40 +955,5 @@ impl GenerativeUiArtifactStore {
             }
         }
         if let Some(err) = first_error { Err(err) } else { Ok(()) }
-    }
-}
-
-/// Launch recovery hands each interrupted reply's visuals back to its chat (`index.ts`,
-/// `payloadKey: "htmlArtifacts"`).
-impl crate::staged_recovery::StagedArtifactRecoveryStore for GenerativeUiArtifactStore {
-    fn pending_chat_ids(&self) -> Result<Vec<String>, String> {
-        let rows = self.uncommitted().map_err(|error| error.to_string())?;
-        let ids: indexmap::IndexSet<String> = rows.into_iter().map(|row| row.chat_id).collect();
-        Ok(ids.into_iter().collect())
-    }
-
-    fn recover(
-        &self,
-        chats: &[Value],
-        append: &mut dyn FnMut(crate::staged_recovery::RecoveredArtifact) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let chats: Vec<RecoveryChat> = chats
-            .iter()
-            .filter_map(|chat| {
-                let id = chat.get("id").and_then(Value::as_str)?;
-                let messages = chat.get("messages").and_then(Value::as_array);
-                Some(RecoveryChat::of(id, messages.map(Vec::as_slice).unwrap_or_default()))
-            })
-            .collect();
-        GenerativeUiArtifactStore::recover(self, &chats, |message| {
-            let artifacts = message.html_artifacts.iter().map(ChatHtmlArtifact::to_value).collect();
-            append(crate::staged_recovery::RecoveredArtifact {
-                chat_id: message.chat_id,
-                created_at: message.created_at,
-                model: message.model,
-                payloads: aiden_json::Object::from_iter([("htmlArtifacts".to_owned(), Value::Array(artifacts))]),
-            })
-        })
-        .map_err(|error| error.to_string())
     }
 }

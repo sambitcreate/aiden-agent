@@ -55,6 +55,7 @@ use aiden_bots::memory::review::{person_turns, provenance_of_history};
 use aiden_bots::memory::service::{BotMemoryRuntime, create_bot_memory_service};
 use aiden_bots::memory::store::BotMemoryOperation;
 use aiden_bots::memory::store::{BotMemoryApplyOptions, FileBotMemoryStore};
+use aiden_bots::memory::tool::BotMemoryToolOptions;
 use aiden_bots::memory::tool::{bot_ingress_allows_tool, bot_ingress_refusal, with_bot_memory_ingress};
 use aiden_bots::memory::transcript::SubmissionRecord as MemorySubmissionRecord;
 use aiden_bots::memory::types::{BotMemoryEdit, BotMemoryEditInput, BotMemoryTarget};
@@ -70,6 +71,8 @@ use crate::support::{
     FauxModels, child_arguments, faux_call, faux_config, faux_model, faux_text, faux_tool_use, host_for, kill_child,
     open_memory_harness, person_answers, print_tag, registry_with, spawn_child, wait_for_child_tag, wait_until,
 };
+
+mod outside_input;
 
 const BOT: &str = "bot-1";
 const CHILD: &str = "bot-extension-child";
@@ -1724,7 +1727,7 @@ fn runtime_memory_config(asked: &Arc<RuntimeAsked>, memory: Arc<dyn BotMemoryRun
         let memory = Arc::clone(&memory_section);
         Box::pin(async move {
             let snapshot = memory.snapshot(BOT).map_err(|error| error.to_string())?;
-            Ok(render_bot_memory_section(&snapshot, offered))
+            Ok(render_bot_memory_section(&snapshot, offered, false))
         })
     }));
     let memory_tail = Arc::clone(&memory);
@@ -1738,7 +1741,7 @@ fn runtime_memory_config(asked: &Arc<RuntimeAsked>, memory: Arc<dyn BotMemoryRun
         allows(name, &refs)
     }));
     let access = BotMemoryRuntime::as_access(Arc::clone(&memory));
-    let tool = bot_memory_agent_tool(BOT, access);
+    let tool = bot_memory_agent_tool(BOT, access, BotMemoryToolOptions::new());
     *asked.tools.lock().unwrap() = vec![BotToolCandidate::new(tool, Some(BotToolReplay::Unsafe))];
     config
 }
@@ -2889,8 +2892,7 @@ async fn the_judges_taint_read_covers_the_whole_conversation_an_inbox_read_in_on
     let send = Arc::new(CountingTool::new("gmail__send_email"));
     let (asked, mut config) = runtime_recording(vec![unsafe_tool(&read), unsafe_tool(&send)], None);
     let seen: Arc<Mutex<Vec<(String, Vec<String>)>>> = Arc::new(Mutex::new(Vec::new()));
-    let seen_c = Arc::clone(&seen);
-    let policy_c = Arc::clone(&asked);
+    let (seen_c, policy_c) = (Arc::clone(&seen), Arc::clone(&asked));
     config.check_policy = Arc::new(move |check| {
         let policy_c = Arc::clone(&policy_c);
         let seen = Arc::clone(&seen_c);
@@ -2922,8 +2924,7 @@ async fn the_judges_taint_read_covers_the_whole_conversation_an_inbox_read_in_on
         send_check.1.contains(&"gmail__list_messages".to_owned()),
         "the second turn's run sees the first turn's inbox read"
     );
-    let read_check = seen.iter().find(|(tool, _)| tool == "gmail__list_messages").expect("read checked");
-    assert!(read_check.1.is_empty(), "nothing had been read before the first turn");
+    assert_eq!(seen[0], ("gmail__list_messages".to_owned(), Vec::new()), "nothing was read before the first turn");
     harness.close().await.unwrap();
 }
 
@@ -2983,7 +2984,7 @@ async fn a_card_policy_says_auto_would_judge_reaches_the_desktop_card_that_way()
 #[tokio::test]
 async fn host_owned_bot_inputs_never_qualify_for_routine_preapproval() {
     let change = Arc::new(CountingTool::new("change"));
-    let (asked, mut config) = runtime_recording(vec![unsafe_tool(&change)], None);
+    let (_asked, mut config) = runtime_recording(vec![unsafe_tool(&change)], None);
     let routine: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
     let routine_c = Arc::clone(&routine);
     config.check_policy = Arc::new(move |check| {
@@ -3003,7 +3004,6 @@ async fn host_owned_bot_inputs_never_qualify_for_routine_preapproval() {
     finish(&root, bot_message(json!({ "deadline": 9_999_999_999_999i64 }))).await;
     assert_eq!(*routine.lock().unwrap(), Some(false));
     assert_eq!(change.executions.lock().unwrap().len(), 1);
-    let _ = asked;
     harness.close().await.unwrap();
 }
 

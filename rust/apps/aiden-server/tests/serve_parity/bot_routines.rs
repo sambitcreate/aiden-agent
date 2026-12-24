@@ -291,7 +291,12 @@ async fn a_serve_routine_fire_waits_for_the_bots_running_turn() {
     assert!(waiting.iter().all(|fire| !fire.is_finished()), "both fires wait for the message's turn");
     let [first, second] = waiting;
     stopped.cancel();
-    assert_eq!(second.await.unwrap().unwrap_err(), "Routine was cancelled.");
+    // scheduled-bot-routines.ts:730-733: a cancelled fire is blocked, not failed.
+    let stopped = second.await.unwrap().expect("a run to record");
+    assert_eq!(
+        (stopped.result, stopped.error.as_deref()),
+        (ScheduledRunResult::Blocked, Some("Routine was cancelled."))
+    );
     release.add_permits(1);
 
     message.await.unwrap().expect("the message is answered");

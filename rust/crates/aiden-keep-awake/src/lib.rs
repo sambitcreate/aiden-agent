@@ -27,7 +27,7 @@ pub use controller::{
     KeepAwakeClock, KeepAwakeController, KeepAwakeInput, KeepAwakeInputHandle, KeepAwakeOptions, KeepAwakeReading,
     KeepAwakeReason, KeepAwakeReasonKind, OnError, OnStatus,
 };
-pub use host::{system_idle_seconds, system_on_battery};
+pub use host::{OnBattery, system_idle_seconds, system_on_battery};
 pub use inputs::{
     KEEP_AWAKE_DUE_SOON_WINDOW_MS, KEEP_AWAKE_POWER_RECHECK_MS, KEEP_AWAKE_USAGE_LIMIT_WINDOW_MS, KeepAwakeCheck,
     KeepAwakeDue, KeepAwakeJob, KeepAwakeRun, KeepAwakeUsageLimitWait, background_job_keep_awake_input,

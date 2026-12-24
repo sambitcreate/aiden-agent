@@ -61,9 +61,11 @@ use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_skills::HostSkills;
 
 pub mod inbox_hints;
+pub mod window_inbox;
 
 use crate::app::{AppEvent, UiEvent, UiSender};
 use crate::turns::generation::{ProviderBook, Sessions};
+use crate::turns::reply_visuals::TurnVisuals;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -104,7 +106,9 @@ pub struct DesktopRemoteDeps {
     pub skills: Option<Arc<HostSkills>>,
     /// The profile's home directory (private-directory checks on the chat store).
     pub home: PathBuf,
-    /// Where `chat-read-markers.json` and `chat-triage.json` live.
+    /// The window's read markers and Inbox triage.
+    pub inbox: window_inbox::WindowInbox,
+    /// The profile folder.
     pub user_data: PathBuf,
     /// The window's Git service: the host feed reads repository identities from its status cache.
     pub git: Arc<aiden_git::GitService>,
@@ -124,6 +128,10 @@ pub struct DesktopRemoteDeps {
     /// `RemoteTurnExtensions` `aiden serve` runs every turn with). The window's
     /// `DesktopExtensions` delegates to it for the chats a phone's turn is running on.
     pub extensions: Arc<RemoteTurnExtensions>,
+    /// The window's turn extensions: a phone's run presents its images and visuals through them.
+    pub window_extensions: Arc<crate::turns::extensions::DesktopExtensions>,
+    /// `displayImageArtifactStore`.
+    pub display_image_artifacts: Arc<aiden_chats::display_image_store::DisplayImageArtifactStore>,
     /// `hostRunRegistry`: a phone's run is journaled like the window's (`origin: "remote"`), so
     /// the Inbox, the Dock badge and `liveRunAttention` see it.
     pub host_runs: Arc<HostRunRegistry>,
@@ -237,20 +245,13 @@ impl DesktopRemoteMirror {
             _ => Ok(()),
         };
         // A reply that finished but could not be saved is reported, never sent as `done`.
-        if let (Err(error), GenerationEventBody::Done(end)) = (&saved, &event.body) {
-            event.body = GenerationEventBody::Error {
-                message: format!("The response completed but could not be saved: {error}"),
-                end: end.clone(),
-            };
+        if let Err(error) = &saved {
+            eprintln!("[pi] Could not persist response for stream {}: {error}", event.stream_id);
+            aiden_chat_orchestration::reply::report_unsaved_reply(&mut event.body);
         }
         if let Some((channel, payload)) = notification_of(&event) {
-            // `recordRunNotification(registry, streamId, channel, payload)`; a cancelled run ends
-            // as cancelled, not done (`outcomeFor`).
-            let run_channel = match &event.body {
-                GenerationEventBody::Done(end) if end.cancelled => "chat:cancelled",
-                _ => channel,
-            };
-            self.deps.run_records.publish(&event.stream_id, run_channel, &Value::Object(payload.clone()));
+            // `recordRunNotification(registry, streamId, channel, payload)`.
+            self.deps.run_records.publish(&event.stream_id, channel, &Value::Object(payload.clone()));
             if matches!(event.body, GenerationEventBody::Approval(_)) {
                 self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
             }
@@ -279,19 +280,21 @@ impl DesktopRemoteMirror {
     /// journal once.
     fn save_reply(&self, stream_id: &str, route: &Route, end: &mut GenerationEnd) -> Result<(), String> {
         let service = self.service.get();
-        if !aiden_chat_orchestration::reply::should_save_reply(end) {
+        let visuals = TurnVisuals::take(&self.deps.window_extensions, &route.chat_id);
+        if !aiden_chat_orchestration::reply::should_save_reply(end) && visuals.is_empty() {
             if let Some(service) = service {
                 service.rollback_visible_turn(stream_id, false);
             }
             return Ok(());
         }
         let message_id = format!("message_{}", self.deps.ids.uuid());
-        let message = aiden_chat_orchestration::reply::assistant_reply(
+        let mut message = aiden_chat_orchestration::reply::assistant_reply(
             &message_id,
             end,
             Some(route.model.as_str()),
             self.deps.clock.now_ms() as f64,
         );
+        visuals.attach(&mut message, end.public_tool_call_ids.as_ref());
         let chat = match self.deps.chats.append_message(
             &route.chat_id,
             &message,
@@ -310,6 +313,7 @@ impl DesktopRemoteMirror {
             service.commit_visible_turn(stream_id, &message_id, marked);
         }
         end.chat = Some(Value::Object(chat));
+        visuals.settle_remote(&self.deps, &route.chat_id, &message_id);
         Ok(())
     }
 }
@@ -1292,16 +1296,8 @@ impl DesktopRemoteRuntime {
                     })
                 })
             },
-            markers: Some(Arc::new(aiden_chats::ChatReadMarkerStore::new(
-                self.deps.user_data.clone(),
-                Some(Arc::clone(&self.deps.clock)),
-                Some(self.deps.changes.chat_listener()),
-            ))),
-            triage: Some(Arc::new(aiden_chats::ChatTriageStore::new(
-                &self.deps.user_data,
-                Some(Arc::clone(&self.deps.clock)),
-                Some(self.deps.changes.chat_listener()),
-            ))),
+            markers: Some(Arc::new(self.deps.inbox.clone())),
+            triage: Some(Arc::new(self.deps.inbox.clone())),
         });
         if let Some(bots) = &self.deps.chat_bots {
             service = service.with_bots(bots.clone());

@@ -91,6 +91,7 @@ use crate::support::{
     child_arguments, faux_call, faux_text, faux_tool_use, kill_child, print_tag, spawn_child, wait_for_child_tag,
 };
 
+mod input_origin;
 mod quit_fence;
 mod stall_stop;
 
@@ -387,8 +388,7 @@ async fn stream_child_process() {
     let Some(arguments) = child_arguments(STREAM_CHILD) else { return };
     let profile = PathBuf::from(&arguments[0]);
     let stored = Arc::new(AtomicBool::new(false));
-    let stored_c = Arc::clone(&stored);
-    let record_profile = profile.clone();
+    let (stored_c, record_profile) = (Arc::clone(&stored), profile.clone());
     let streaming: Reply = Box::new(move |_, _| {
         let message = json!({
             "role": "assistant",
@@ -1556,7 +1556,7 @@ async fn an_open_session_keeps_its_memory_snapshot_reopening_after_the_idle_clos
         let (memory, bot_id) = (Arc::clone(&memory), bot_id.to_owned());
         let registry = DurableRegistry::new();
         registry.on_before_request(Arc::new(move |_, mut request, _| {
-            let section = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true));
+            let section = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true, false));
             Box::pin(async move {
                 request.system_prompt = Some(section.map_err(|error| error.to_string())?);
                 Ok(request)
