@@ -238,7 +238,7 @@ fn in_fold(h: &Harness<Host>, fold: &str, key: &str) -> bool {
     h.by_key(key).is_some_and(|n| n.info.path.contains(&format!("/{fold}-body")))
 }
 
-/// ts: when Read aloud is disabled, secondary controls fold while Cloud processing and Clear generated audio stay visible
+/// rust-only: when Read aloud is disabled, secondary controls fold while Cloud processing and Clear generated audio stay visible
 #[test]
 fn when_read_aloud_is_disabled_secondary_controls_fold_while_cloud_processing_and_clear_stay_visible() {
     let mut h = mount(disabled_host());
@@ -252,7 +252,7 @@ fn when_read_aloud_is_disabled_secondary_controls_fold_while_cloud_processing_an
     assert!(h.by_role("combobox", "Speech model").is_some());
 }
 
-/// ts: when Read aloud is off and setup is needed, the key source stays outside the fold
+/// rust-only: when Read aloud is off and setup is needed, the key source stays outside the fold
 #[test]
 fn when_read_aloud_is_off_and_setup_is_needed_the_key_source_stays_outside_the_fold() {
     let mut host = disabled_host();
@@ -267,7 +267,7 @@ fn when_read_aloud_is_off_and_setup_is_needed_the_key_source_stays_outside_the_f
     assert!(has_text(&h, "Saved Google key · Gemini 3.8 Flash TTS · Default (Kore) · Neutral"));
 }
 
-/// ts: a preview error stays outside the collapsed Voice and model options fold
+/// rust-only: a preview error stays outside the collapsed Voice and model options fold
 #[test]
 fn a_preview_error_stays_outside_the_collapsed_voice_and_model_options_fold() {
     let mut host = disabled_host();
@@ -279,7 +279,7 @@ fn a_preview_error_stays_outside_the_collapsed_voice_and_model_options_fold() {
     assert!(has_text(&h, "Voice unavailable."));
 }
 
-/// ts: when Read aloud is enabled, Delivery & code reading folds behind a live summary and Speech model exposes an InfoHint
+/// rust-only: when Read aloud is enabled, Delivery & code reading folds behind a live summary and Speech model exposes an InfoHint
 #[test]
 fn when_read_aloud_is_enabled_delivery_folds_behind_a_live_summary_and_speech_model_has_a_hint() {
     let mut h = mount(default_host());

@@ -164,7 +164,7 @@ fn escape_steps_a_tab_back_to_its_command_then_closes_and_a_tab_is_no_recent_com
     assert_eq!(items(&app).into_iter().map(|item| item.id).collect::<Vec<_>>(), commands);
 }
 
-/// ts: ⌘K Settings names the Bots rows by their settings and finds their keywords
+/// rust-only: ⌘K Settings names the Bots rows by their settings and finds their keywords
 #[test]
 fn settings_mode_names_the_bots_rows_by_their_settings_and_finds_their_keywords() {
     let mut app = launched();

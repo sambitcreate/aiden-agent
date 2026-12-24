@@ -59,7 +59,9 @@ pub fn switch<S: 'static>(key: &str, label: &str, on: bool, toggle: impl Fn(&mut
         .focus_fill(if on { p.fill_accent.hover } else { p.control_active })
         .focus_default(p)
         .child(thumb)
-        .on_press(toggle);
+        .on_press(toggle)
+        // A `<button role="switch">` flips on Return as well as Space.
+        .press_on_return();
     with_shadows(base, if on { control_shadows(p) } else { pressed_shadows(p) })
 }
 

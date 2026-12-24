@@ -343,5 +343,5 @@ pub fn sidebar_list_item<S: 'static>(
         item = item.child(row().items_center().gap(4.0).child(trailing));
     }
     // React doesn't dim a disabled row; it only stops taking presses.
-    if disabled { item.disabled(true) } else { item.on_press(press) }
+    if disabled { item.disabled(true) } else { item.on_press(press).press_on_return() }
 }

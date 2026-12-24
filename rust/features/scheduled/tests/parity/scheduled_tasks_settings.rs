@@ -153,7 +153,7 @@ fn set_timezone(h: &mut Harness<MockSettingsHost>, zone: &str) {
     h.settle();
 }
 
-/// ts: clearing Default timezone shows inline validation feedback and valid changes save cleanly
+/// rust-only: clearing Default timezone shows inline validation feedback and valid changes save cleanly
 #[test]
 fn clearing_default_timezone_shows_inline_validation_feedback_and_valid_changes_save_cleanly() {
     let mut h = mount(KeepAwakeStatusView::default());

@@ -6,11 +6,13 @@ pub mod lifecycle;
 pub mod peer_hosts;
 pub mod polling;
 pub mod request_sheet;
+pub mod setup_review;
 pub mod view;
 
 use std::sync::Arc;
 
 use aiden_ui::components::overlay::DialogState;
+use aiden_ui::components::settings::DisclosureOpenState;
 use rune::TextEdit;
 
 pub use lifecycle::{
@@ -198,7 +200,7 @@ pub struct RemoteAccessUi {
     pub display_name_synced_from: Option<String>,
     pub security_hint_open: bool,
     pub computer_disclosure_open: bool,
-    pub connection_disclosure_open: bool,
+    pub connection_disclosure: DisclosureOpenState,
     pub workspace_disclosure_open: bool,
     pub previous_devices_open: bool,
     pub folder_review_open: bool,
@@ -250,7 +252,7 @@ impl Default for RemoteAccessUi {
             display_name_synced_from: None,
             security_hint_open: false,
             computer_disclosure_open: false,
-            connection_disclosure_open: false,
+            connection_disclosure: DisclosureOpenState::default(),
             workspace_disclosure_open: false,
             previous_devices_open: false,
             folder_review_open: false,

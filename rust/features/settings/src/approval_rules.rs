@@ -1176,7 +1176,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
                 confirm_hidden: false,
                 confirm_disabled: ui.add_chosen.is_none(),
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| s.settings_ui_mut().approval_rules.close_add()),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
+                on_confirm: Box::new(move |s: &mut H, tx: &mut Tx| {
                     let Some(chosen) = chosen_for_confirm.clone() else {
                         return;
                     };
@@ -1194,7 +1194,14 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
                         label,
                     };
                     match s.approval_rules_add(input) {
-                        Ok(()) => s.settings_ui_mut().approval_rules.close_add(),
+                        Ok(()) => {
+                            s.settings_ui_mut().approval_rules.close_add();
+                            // The rules list re-renders around the new rule: focus goes to its
+                            // group's Add rule (`returnFocus` in `approval-rules-settings.tsx`).
+                            if let Some(group) = GROUPS.iter().find(|g| g.decision == effective) {
+                                tx.return_focus(format!("{}-add", group.key), tx.focus_visible());
+                            }
+                        }
                         Err(msg) => {
                             let message = if msg.is_empty() { "Couldn’t add that rule." } else { &msg };
                             s.toast_error(message, None);

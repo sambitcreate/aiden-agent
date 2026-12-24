@@ -22,6 +22,7 @@ pub fn entry_ids(entries: &[MenuEntry]) -> Vec<Option<String>> {
             MenuEntry::Item(i)
             | MenuEntry::Checkbox { item: i, .. }
             | MenuEntry::Radio { item: i, .. }
+            | MenuEntry::Option { item: i, .. }
             | MenuEntry::Sub { item: i, .. } => Some(i.id.clone()),
             MenuEntry::Label(_) | MenuEntry::Separator => None,
         })

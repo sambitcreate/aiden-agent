@@ -86,7 +86,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                             .min_w(0.0)
                             .grow(1.0)
                             .child(text(fact.text.clone()).font(t.regular).color(p.text).wrap())
-                            .child(text(details(&fact)).font(t.small).color(p.text2).mt(2.0).wrap()),
+                            .child(text(details(host, &fact)).font(t.small).color(p.text2).mt(2.0).wrap()),
                     )
                     .child(
                         Button::new(delete_key, "Delete")
@@ -352,7 +352,8 @@ fn workspace_select<H: SettingsHost + 'static>(
 }
 
 /// `factDetails`: “Saved by you · Aug 22, 2025 · Always included · Until Sep 1, 2025”.
-fn details(fact: &crate::MemoryFactView) -> String {
+fn details<H: SettingsHost>(host: &H, fact: &crate::MemoryFactView) -> String {
+    let date = |at: i64| crate::dates::medium_date(at, host.settings_utc_offset_ms(at));
     let mut parts = vec![
         if fact.saved_by == "you" { "Saved by you".to_owned() } else { "Saved by Aiden".to_owned() },
         date(fact.updated_at),
@@ -364,28 +365,6 @@ fn details(fact: &crate::MemoryFactView) -> String {
         parts.push(format!("Until {}", date(expires_at)));
     }
     parts.join(" · ")
-}
-
-/// `Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" })` in the
-/// host locale's `en-US` shape (Aiden ships en-US copy; a localized Intl is a later milestone).
-fn date(ms: i64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let seconds = ms.div_euclid(1_000);
-    let days = seconds.div_euclid(86_400);
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    if month <= 2 {
-        year += 1;
-    }
-    let month = MONTHS[(month - 1) as usize];
-    format!("{month} {day}, {year}")
 }
 
 /// The permanent-delete confirmation while one is pending.

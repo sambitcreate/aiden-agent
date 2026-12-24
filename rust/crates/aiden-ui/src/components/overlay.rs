@@ -909,6 +909,9 @@ pub enum MenuEntry {
     Checkbox { item: MenuItem, checked: bool, sublabel: Option<String> },
     /// `DropdownMenuRadioItem`: `pl 28`, a 14 pt check at left 8 when selected.
     Radio { item: MenuItem, checked: bool },
+    /// `SelectItem`: drawn as a radio row, but an `option` of a `listbox`, the popup a
+    /// `SelectTrigger` says it opens.
+    Option { item: MenuItem, checked: bool },
     /// `DropdownMenuSubTrigger`: a row with a 14 pt tertiary chevron; highlighted while `open`.
     Sub { item: MenuItem, open: bool },
 }
@@ -923,6 +926,7 @@ impl MenuEntry {
             MenuEntry::Item(i)
             | MenuEntry::Checkbox { item: i, .. }
             | MenuEntry::Radio { item: i, .. }
+            | MenuEntry::Option { item: i, .. }
             | MenuEntry::Sub { item: i, .. } => Some(i),
             MenuEntry::Label(_) | MenuEntry::Separator => None,
         }
@@ -1012,9 +1016,10 @@ pub fn menu<S: 'static>(
 ) -> El {
     let MenuHandlers { select, highlight, dismiss } = handlers;
     let dismiss = returning_dismiss(anchor, ClosingFocus::default(), dismiss);
+    let role = if entries.iter().any(|entry| matches!(entry, MenuEntry::Option { .. })) { "listbox" } else { "menu" };
     let mut content = col()
         .key(key.to_owned())
-        .role("menu")
+        .role(role)
         .min_w(192.0)
         .radius(RADII.popover)
         .fill(p.popover)
@@ -1037,6 +1042,7 @@ pub fn menu<S: 'static>(
             MenuEntry::Item(item)
             | MenuEntry::Checkbox { item, .. }
             | MenuEntry::Radio { item, .. }
+            | MenuEntry::Option { item, .. }
             | MenuEntry::Sub { item, .. } => item,
         };
         let open_sub = matches!(entry, MenuEntry::Sub { open: true, .. });
@@ -1055,6 +1061,7 @@ pub fn menu<S: 'static>(
         let (role, checked, indicator) = match entry {
             MenuEntry::Checkbox { checked, .. } => ("menuitemcheckbox", Some(*checked), true),
             MenuEntry::Radio { checked, .. } => ("menuitemradio", Some(*checked), true),
+            MenuEntry::Option { checked, .. } => ("option", Some(*checked), true),
             _ => ("menuitem", None, false),
         };
         let mut row_el = row()
@@ -1267,7 +1274,8 @@ pub fn info_hint_content(key: &str, anchor: &str, body: &str, m: &Motion, p: &Pa
 }
 
 /// An `InfoHint`: the "About <topic>" button, with `body` in its popover while `open` names `key`.
-/// One slot per page keeps a single hint open, as leaving one React hint for another does.
+/// One slot per page keeps a single hint open, as leaving one React hint for another does. Enter
+/// and Space open it like a click, and Escape closes it.
 #[allow(clippy::too_many_arguments, reason = "the React props plus the page's hint slot")]
 pub fn info_hint<S: 'static>(
     key: &'static str,
@@ -1281,10 +1289,22 @@ pub fn info_hint<S: 'static>(
 ) -> El {
     let open = open == Some(key);
     let tip = format!("{key}-tip");
-    let trigger = info_hint_trigger_for(key, topic, Some(&tip), open, p).on_press(move |s: &mut S| {
-        let slot = slot(s);
-        *slot = if *slot == Some(key) { None } else { Some(key) };
-    });
+    let slot = std::rc::Rc::new(slot);
+    let pressed = slot.clone();
+    let trigger = info_hint_trigger_for(key, topic, Some(&tip), open, p)
+        .on_press(move |s: &mut S| {
+            let slot = pressed(s);
+            *slot = if *slot == Some(key) { None } else { Some(key) };
+        })
+        .press_on_return()
+        // Escape closes the open hint and goes no further, as Radix's popover does.
+        .on_key(move |s: &mut S, ev, _tx: &mut Tx| {
+            if ev.key != Key::Escape || *slot(s) != Some(key) {
+                return false;
+            }
+            *slot(s) = None;
+            true
+        });
     let mut wrap = row().items_center().child(trigger);
     if open {
         wrap = wrap.child(info_hint_content(&tip, key, body, m, p, t));

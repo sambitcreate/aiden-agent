@@ -26,26 +26,26 @@ use crate::app_tools::app_tool_summary;
 const VISUALIZE_GUIDE_TOOL_NAME: &str = "visualize_guide";
 const DESIGN_MODE_TOOL_NAME: &str = "design_mode";
 
-/// ts: aiden-ui-tool.ts `createRenderUiTool`.
+/// main: aiden-ui-tool.ts `createRenderUiTool`.
 const RENDER_UI_LINE: &str = "Draw charts, stats, tables or checklists inside your reply with Aiden's own components; use when a visual answers better than prose.";
-/// ts: generative-ui-extension.ts, a chat that also has `render_ui`.
+/// main: generative-ui-extension.ts, a chat that also has `render_ui`.
 const RENDER_ARTIFACT_BESIDE_UI_LINE: &str = "Draw custom HTML/JS inside your reply; use only for what render_ui cannot draw, such as canvas drawing, simulations, 3D or Plotly.";
-/// ts: generative-ui-extension.ts, a chat without `render_ui`.
+/// main: generative-ui-extension.ts, a chat without `render_ui`.
 const RENDER_ARTIFACT_LINE: &str =
     "Draw an HTML/JS chart, diagram or widget inside your reply; use when a visual answers better than prose.";
-/// ts: preview-visual-tool.ts `createPreviewVisualTool`.
+/// main: preview-visual-tool.ts `createPreviewVisualTool`.
 const PREVIEW_VISUAL_LINE: &str =
     "Look at a visual you drew in this reply: its picture, height and errors; check a complex one once.";
-/// ts: generative-ui-extension.ts `createVisualizeGuideTool`, with inline visuals.
+/// main: generative-ui-extension.ts `createVisualizeGuideTool`, with inline visuals.
 const VISUALIZE_GUIDE_LINE: &str = "Read how to build inline visuals and artifact pages; call it before your first render_ui or render_artifact in a chat.";
-/// ts: generative-ui-extension.ts `createVisualizeGuideTool`, artifact pages only.
+/// main: generative-ui-extension.ts `createVisualizeGuideTool`, artifact pages only.
 const VISUALIZE_GUIDE_PAGES_LINE: &str =
     "Read the markup guide for workspace_artifact pages; call it before your first page in a chat.";
-/// ts: workspace-artifacts/tool.ts `createWorkspaceArtifactTool`.
+/// main: workspace-artifacts/tool.ts `createWorkspaceArtifactTool`.
 const WORKSPACE_ARTIFACT_LINE: &str = "Keep a live page in this workspace's Artifacts tab; use when the person wants something to come back to, like a pull request board or checklist.";
-/// ts: design-canvas/design-mode-tool.ts `createDesignModeTool`.
+/// main: design-canvas/design-mode-tool.ts `createDesignModeTool`.
 const DESIGN_MODE_LINE: &str = "Ask to open the design canvas; use when the person wants whole pages, app screens or several directions to compare side by side.";
-/// ts: generative-ui-extension.ts `RENDER_ARTIFACT_GUIDE_MODULES`.
+/// main: generative-ui-extension.ts `RENDER_ARTIFACT_GUIDE_MODULES`.
 const RENDER_ARTIFACT_GUIDE_MODULES: [&str; 4] = ["design", "html", "charts", "interactive"];
 
 /// The tool's own `load_tools` line (`declareOnDemandSummary`), if main declares one.

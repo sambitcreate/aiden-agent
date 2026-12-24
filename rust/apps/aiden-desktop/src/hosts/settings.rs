@@ -1224,10 +1224,14 @@ impl SettingsHost for App {
         })
     }
 
-    fn hooks_run_log(&self, hook_id: &str) -> Option<Vec<aiden_hooks::types::HookRunRecord>> {
+    fn hooks_overview_error(&self) -> Option<String> {
+        run_hooks_async(self.hook_handlers().handle("hooks:list", &[])).err()
+    }
+
+    fn hooks_run_log(&self, hook_id: &str) -> Option<Result<Vec<aiden_hooks::types::HookRunRecord>, String>> {
         let handlers = self.hook_handlers();
-        let value = run_hooks_async(handlers.handle("hooks:runLog", &[serde_json::json!(hook_id)])).ok()?;
-        serde_json::from_value(value).ok()
+        let log = run_hooks_async(handlers.handle("hooks:runLog", &[serde_json::json!(hook_id)]));
+        Some(log.and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string())))
     }
 
     fn hooks_set_paused(&mut self, paused: bool) -> Result<(), String> {
@@ -1239,8 +1243,9 @@ impl SettingsHost for App {
     fn hooks_set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         crate::chat_hooks::invalidate_overview();
         let handlers = self.hook_handlers();
-        run_hooks_async(handlers.handle("hooks:setEnabled", &[serde_json::json!(id), serde_json::json!(enabled)]))
-            .map(|_| ())
+        let found =
+            run_hooks_async(handlers.handle("hooks:setEnabled", &[serde_json::json!(id), serde_json::json!(enabled)]))?;
+        if found == serde_json::Value::Bool(true) { Ok(()) } else { Err("Hook not found.".to_owned()) }
     }
 
     fn hooks_approve_digest(&mut self, id: &str, digest: &str) -> Result<(), String> {
@@ -1266,7 +1271,7 @@ impl SettingsHost for App {
         Ok(())
     }
 
-    fn hooks_save(&mut self, input: aiden_feature_settings::hooks::SaveHookInput) -> Result<(), String> {
+    fn hooks_save(&mut self, input: aiden_feature_settings::hooks::SaveHookInput) -> Result<Option<String>, String> {
         crate::chat_hooks::invalidate_overview();
         let scope = match input.scope {
             aiden_hooks::HookScope::Global => serde_json::json!({ "kind": "global" }),
@@ -1303,15 +1308,22 @@ impl SettingsHost for App {
         }
         let handlers = self.hook_handlers();
         let value = run_hooks_async(handlers.handle("hooks:save", &[serde_json::Value::Object(req)]))?;
-        hook_handler_ok(&value)
+        hook_handler_ok(&value)?;
+        Ok(value.pointer("/value/name").and_then(serde_json::Value::as_str).map(str::to_owned))
     }
 
-    fn hooks_test(&mut self, id: &str, digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
-        let handlers = self.hook_handlers();
-        match run_hooks_async(handlers.test_saved(id, digest))? {
-            Ok(res) => Ok(res),
-            Err(reason) => Err(reason),
-        }
+    fn hooks_test(&mut self, id: &str, digest: &str, result: aiden_feature_settings::hooks::HookTestSlot) {
+        let (handlers, wake) = (self.hook_handlers(), self.services.wake.clone());
+        let (id, digest) = (id.to_owned(), digest.to_owned());
+        // The command runs for up to its timeout, so never on the window's thread.
+        std::thread::spawn(move || {
+            result.finish(run_hooks_async(handlers.test_saved(&id, &digest)).and_then(|run| run));
+            wake.wake();
+        });
+    }
+
+    fn settings_utc_offset_ms(&self, utc_ms: i64) -> i64 {
+        crate::create_images::local_offset_ms(utc_ms)
     }
 
     fn hooks_delete(&mut self, id: &str) -> Result<(), String> {

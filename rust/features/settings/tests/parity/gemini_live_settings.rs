@@ -266,7 +266,7 @@ fn fold(h: &Harness<LiveSettingsTestApp>, title: &str) -> (bool, String) {
     (open, text_under(h, &summary))
 }
 
-/// ts: Live readiness folds with a Ready badge when required checks pass, and opens when attention is needed
+/// rust-only: Live readiness folds with a Ready badge when required checks pass, and opens when attention is needed
 #[test]
 fn live_readiness_folds_with_a_ready_badge_when_required_checks_pass_and_opens_when_attention_is_needed() {
     let ready = AidenLiveSettingsPageState {
@@ -303,7 +303,7 @@ fn live_readiness_folds_with_a_ready_badge_when_required_checks_pass_and_opens_w
     assert!(summary.contains("Microphone needs attention"), "got: {summary}");
 }
 
-/// ts: Permissions consolidates chat, voice approval, and app control switches, while Audio devices and Voice and look fold
+/// rust-only: Permissions consolidates chat, voice approval, and app control switches, while Audio devices and Voice and look fold
 #[test]
 fn permissions_consolidates_the_switches_while_audio_devices_and_voice_and_look_fold() {
     let mut h = mount_audio("default", "default", Some(Vec::new()));
@@ -325,7 +325,7 @@ fn permissions_consolidates_the_switches_while_audio_devices_and_voice_and_look_
     assert!(!open && summary.contains("Puck · 1× · Spectrum"), "got: {summary}");
 }
 
-/// ts: Audio devices opens automatically when listing audio devices fails
+/// rust-only: Audio devices opens automatically when listing audio devices fails
 #[test]
 fn audio_devices_opens_automatically_when_listing_audio_devices_fails() {
     let mut live = granted();
@@ -338,7 +338,7 @@ fn audio_devices_opens_automatically_when_listing_audio_devices_fails() {
     assert!(!alert.info.path.starts_with(&format!("{}/", details.info.path)), "the alert stays outside the fold");
 }
 
-/// ts: Audio devices stays folded without a false alarm while enumeration settles
+/// rust-only: Audio devices stays folded without a false alarm while enumeration settles
 #[test]
 fn audio_devices_stays_folded_without_a_false_alarm_while_enumeration_settles() {
     let mut h = mount_audio("fixture-mic", "default", None);
@@ -356,7 +356,7 @@ fn audio_devices_stays_folded_without_a_false_alarm_while_enumeration_settles() 
     assert!(summary.contains("Input: Fixture mic · Output: System default"), "got: {summary}");
 }
 
-/// ts: Audio devices treats hidden device IDs as permission-limited instead of unavailable
+/// rust-only: Audio devices treats hidden device IDs as permission-limited instead of unavailable
 #[test]
 fn audio_devices_treats_hidden_device_ids_as_permission_limited_instead_of_unavailable() {
     let h = mount_audio("fixture-mic", "default", Some(vec![device("audioinput", "", "")]));
@@ -366,7 +366,7 @@ fn audio_devices_treats_hidden_device_ids_as_permission_limited_instead_of_unava
     assert!(has_text(&h, "Device names aren’t available"));
 }
 
-/// ts: Audio devices opens with attention when only system-default output is supported
+/// rust-only: Audio devices opens with attention when only system-default output is supported
 #[test]
 fn audio_devices_opens_with_attention_when_only_system_default_output_is_supported() {
     let mut live = granted();
@@ -390,7 +390,7 @@ fn audio_devices_opens_with_attention_when_only_system_default_output_is_support
     assert!(open, "the group stays open under the person's hand");
 }
 
-/// ts: a devicechange failure after Audio devices is closed still shows its alert outside the fold
+/// rust-only: a devicechange failure after Audio devices is closed still shows its alert outside the fold
 #[test]
 fn a_devicechange_failure_after_audio_devices_is_closed_still_shows_its_alert_outside_the_fold() {
     let mut h = mount_audio("default", "default", Some(Vec::new()));
@@ -410,7 +410,7 @@ fn a_devicechange_failure_after_audio_devices_is_closed_still_shows_its_alert_ou
     assert!(!fold(&h, "Audio devices").0, "a fold the person closed stays closed");
 }
 
-/// ts: Live audio device pickers expose the selected device name in a keyboard-focus Tooltip
+/// rust-only: Live audio device pickers expose the selected device name in a keyboard-focus Tooltip
 #[test]
 fn live_audio_device_pickers_expose_the_selected_device_name_in_a_tooltip() {
     let mut h = mount_audio("default", "default", Some(Vec::new()));

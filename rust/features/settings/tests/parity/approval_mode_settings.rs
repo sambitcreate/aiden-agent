@@ -3,14 +3,17 @@
 use aiden_approvals::approval_rules::{ApprovalRuleDecision, ApprovalRuleRowRef};
 use aiden_approvals::rules_page::{ApprovalRuleRow, ApprovalRuleRowGroup, ApprovalRuleRowScope};
 use aiden_core::Platform;
+use aiden_feature_settings::Look;
 use aiden_feature_settings::approvals::{
     ADVANCED_GROUP_KEY, BOT_MESSAGING_KEY, CHILD_CHATS_KEY, GOT_IT_KEY, LEGACY_ROUTINES_KEY, MODE_GROUP_KEY, NOTE_KEY,
+    WORKSPACE_APPROVALS_KEY, WorkspaceApprovalHost, workspace_approval_fields,
 };
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::shell::{CONTENT_KEY, open_section};
 use aiden_rune_test::Harness;
 use aiden_settings_core::SettingsSection;
 use aiden_settings_core::section::settings_location;
+use rune::{Cx, El, col};
 use serde_json::json;
 
 use crate::{a11y_node, checked_in, has_text, mount_approvals, radios_in};
@@ -118,7 +121,7 @@ fn an_upgraded_install_sees_what_changed_once_got_it_hides_it_for_good() {
     assert!(h.by_role("note", "What changed").is_none());
 }
 
-/// ts: the Approval model data-sharing note stays visible outside the closed Advanced fold
+/// rust-only: the Approval model data-sharing note stays visible outside the closed Advanced fold
 #[test]
 fn the_approval_model_data_sharing_note_stays_visible_outside_the_closed_advanced_fold() {
     let h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
@@ -366,4 +369,146 @@ fn bot_bubbles_anchor_glides_bubbles_group_into_view() {
         "Bot bubbles group should be scrolled into view: y={y}, content={top}..{}",
         top + height
     );
+}
+
+/// The Advanced fold is open (closed content stays mounted, so its rows say nothing).
+fn advanced_open(h: &Harness<FakeSettingsHost>) -> bool {
+    crate::states(h, ADVANCED_GROUP_KEY).iter().any(|s| s == "expanded")
+}
+
+/// The Advanced row as a screen reader names it: title and summary.
+fn advanced_name(h: &Harness<FakeSettingsHost>) -> String {
+    h.by_key(ADVANCED_GROUP_KEY).and_then(|n| n.name().map(str::to_owned)).unwrap_or_default()
+}
+
+/// rust-only: global Bot messaging is not repeated on the Approvals page
+#[test]
+fn global_bot_messaging_is_not_repeated_on_the_approvals_page() {
+    let mut h = mount_approvals(host(json!({ "approvalMode": "ask" })));
+    assert!(h.by_role("radiogroup", "Approval mode").is_some());
+    assert!(h.click(ADVANCED_GROUP_KEY));
+    assert!(advanced_open(&h));
+    assert!(h.by_role("switch", "Bot messaging").is_none());
+}
+
+/// rust-only: Advanced starts collapsed with a dynamic summary that follows changed settings
+#[test]
+fn advanced_starts_collapsed_with_a_dynamic_summary_that_follows_changed_settings() {
+    let mut h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
+    assert!(has_text(&h, "The chat's model · Chats can start other chats on"));
+    assert!(!advanced_open(&h));
+
+    assert!(h.click(ADVANCED_GROUP_KEY));
+    assert!(advanced_open(&h));
+    let about = h.by_role("button", "About approval model").expect("the hint");
+    assert!(h.click(about.key()));
+    h.settle();
+    assert!(has_text(&h, "By default it uses the chat's or Bot's own model"));
+    h.press("Escape");
+    h.settle();
+    assert!(h.click(CHILD_CHATS_KEY));
+    assert!(has_text(&h, "The chat's model · Chats can start other chats off"));
+}
+
+/// rust-only: the collapsed Advanced summary shows loading or unavailable instead of asserting defaults
+#[test]
+fn the_collapsed_advanced_summary_shows_loading_or_unavailable_instead_of_asserting_defaults() {
+    let mut unread = FakeSettingsHost::new(SettingsSection::Approvals);
+    unread.settings = None;
+    let h = mount_approvals(unread);
+    assert!(advanced_name(&h).contains("Loading…"));
+    assert!(!has_text(&h, "Chats can start other chats on"));
+
+    let mut unreadable = FakeSettingsHost::new(SettingsSection::Approvals);
+    unreadable.settings = None;
+    unreadable.limits_settings_error = true;
+    let h = mount_approvals(unreadable);
+    assert!(advanced_name(&h).contains("Settings unavailable"));
+    assert!(!has_text(&h, "Chats can start other chats on"));
+}
+
+/// rust-only: Advanced opens automatically for the legacy routines switch
+#[test]
+fn advanced_opens_automatically_for_the_legacy_routines_switch() {
+    let mut h = mount_approvals(host(json!({ "approvalMode": "ask", "botRoutinesGoAhead": true })));
+    assert!(has_text(&h, "The chat's model · Chats can start other chats on · Routines go ahead on"));
+    assert!(advanced_open(&h));
+    // Turning the switch off takes its row away, not the fold the person is in.
+    assert!(h.click(LEGACY_ROUTINES_KEY));
+    assert!(h.by_key(LEGACY_ROUTINES_KEY).is_none());
+    assert!(advanced_open(&h));
+}
+
+/// A workspace's own Approvals over its stored record.
+struct WorkspaceApprovals {
+    workspace: aiden_json::Value,
+    settings: aiden_json::Value,
+    patches: Vec<serde_json::Value>,
+}
+
+impl aiden_kernel::AppEnv for WorkspaceApprovals {
+    fn now_ms(&self) -> i64 {
+        1_000
+    }
+    fn platform(&self) -> Platform {
+        Platform::MacOs
+    }
+}
+
+impl WorkspaceApprovalHost for WorkspaceApprovals {
+    fn workspace_value(&self) -> aiden_json::Value {
+        self.workspace.clone()
+    }
+    fn global_settings_value(&self) -> Option<aiden_json::Value> {
+        Some(self.settings.clone())
+    }
+    fn usable_model(&self) -> bool {
+        true
+    }
+    fn patch_workspace(&mut self, patch: aiden_json::Value) {
+        self.patches.push(serde_json::to_value(patch).expect("json"));
+    }
+}
+
+fn mount_workspace(workspace: serde_json::Value, settings: serde_json::Value) -> Harness<WorkspaceApprovals> {
+    fn view(s: &WorkspaceApprovals, _cx: &mut Cx<WorkspaceApprovals>) -> El {
+        let look = Look::fallback(false);
+        col().w_full().fill(look.p.window_base).child(workspace_approval_fields(s, &look))
+    }
+    let host = WorkspaceApprovals { workspace: workspace.into(), settings: settings.into(), patches: Vec::new() };
+    Harness::mount(host, view, (700.0, 900.0), false)
+}
+
+/// rust-only: a workspace follows the global mode until customized, with all mode descriptions shown inline
+#[test]
+fn a_workspace_follows_the_global_mode_until_customized_with_all_mode_descriptions_shown_inline() {
+    let mut h = mount_workspace(json!({}), json!({ "approvalMode": "never" }));
+    assert!(h.by_role("radiogroup", "Approvals in this workspace").is_some());
+    assert_eq!(checked_in(&h, WORKSPACE_APPROVALS_KEY).as_deref(), Some("Use Settings (Never ask)"));
+    assert_eq!(radios_in(&h, WORKSPACE_APPROVALS_KEY), ["Use Settings (Never ask)", "Auto", "Ask", "Never ask"]);
+    assert!(has_text(&h, "Follows Settings → Approvals. Runs commands on your Mac, changes files"));
+    assert!(has_text(&h, "A model approves routine actions and asks you about the rest."));
+    assert!(has_text(&h, "Asks before sending, spending or changing anything."));
+
+    assert!(h.click(&format!("{WORKSPACE_APPROVALS_KEY}-ask")));
+    assert_eq!(h.state().patches, [json!({ "approvalMode": "ask" })]);
+}
+
+/// rust-only: a workspace's Use Settings radio writes approvalMode: null
+#[test]
+fn a_workspace_s_use_settings_radio_writes_approval_mode_null() {
+    let mut h = mount_workspace(json!({ "approvalMode": "ask" }), json!({ "approvalMode": "never" }));
+    assert_eq!(checked_in(&h, WORKSPACE_APPROVALS_KEY).as_deref(), Some("Ask"));
+    assert!(h.click(&format!("{WORKSPACE_APPROVALS_KEY}-global")));
+    assert_eq!(h.state().patches, [json!({ "approvalMode": null })]);
+}
+
+/// rust-only: arrow keys on a workspace approval radio change the mode once
+#[test]
+fn arrow_keys_on_a_workspace_approval_radio_change_the_mode_once() {
+    let mut h = mount_workspace(json!({}), json!({ "approvalMode": "ask" }));
+    assert_eq!(checked_in(&h, WORKSPACE_APPROVALS_KEY).as_deref(), Some("Use Settings (Ask)"));
+    h.focus(&format!("{WORKSPACE_APPROVALS_KEY}-global"));
+    h.press("Down");
+    assert_eq!(h.state().patches, [json!({ "approvalMode": "auto" })]);
 }

@@ -6,7 +6,7 @@ use aiden_feature_settings::subagents::{
     AgentApprovalStatus, ApproveWatchdogRequest, RevokeWatchdogRequest, WatchdogGuidanceItem, WatchdogGuidanceListView,
     watchdog_page,
 };
-use aiden_json::json;
+use aiden_json::{Value, json};
 use aiden_rune_test::Harness;
 use aiden_settings_core::SettingsSection;
 use rune::{Cx, El, col};
@@ -172,4 +172,135 @@ fn disabling_watchdog_hides_controls_and_preserves_stored_preferences() {
             "failClosedOnError": true
         })))
     );
+}
+
+/// The workspace guidance fold.
+const GUIDANCE_KEY: &str = "watchdog-guidance";
+
+fn mount_with(settings: Value, items: Vec<WatchdogGuidanceItem>) -> Harness<FakeSettingsHost> {
+    let mut host = FakeSettingsHost::new(SettingsSection::SubagentWatchdog).with_settings(&settings);
+    host.subagent_watchdog_guidance = WatchdogGuidanceListView { enabled: true, trust_store_error: None, items };
+    fn view(s: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
+        let look = s.settings_look();
+        col().w_full().fill(look.p.window_base).padding(24.0).child(watchdog_page(s, &look))
+    }
+    Harness::mount(host, view, (960.0, 2400.0), false)
+}
+
+fn guidance_open(h: &Harness<FakeSettingsHost>) -> bool {
+    states(h, GUIDANCE_KEY).iter().any(|s| s == "expanded")
+}
+
+/// The guidance fold's row as a screen reader names it: title, summary and badge.
+fn guidance_name(h: &Harness<FakeSettingsHost>) -> String {
+    h.by_key(GUIDANCE_KEY).and_then(|n| n.name().map(str::to_owned)).unwrap_or_default()
+}
+
+/// rust-only: gates disabled watchdog controls by default, reveals them when enabled, preserves saved values across toggles, and switches to mid_run cadence
+#[test]
+fn gates_disabled_watchdog_controls_and_preserves_saved_values_across_toggles() {
+    let saved = json!({ "enabled": true, "cadence": "mid_run", "midRunEveryToolCalls": 5 });
+    let mut h = mount_with(json!({}), Vec::new());
+    assert!(!guidance_open(&h));
+    assert!(guidance_name(&h).contains("No workspace files found"));
+    for (role, name) in [
+        ("combobox", "Watchdog model"),
+        ("combobox", "Watchdog reasoning effort"),
+        ("radio", "Completion boundary only"),
+        ("switch", "Fail closed if watchdog is unavailable"),
+    ] {
+        assert!(h.by_role(role, name).is_none(), "{name} waits for the watchdog");
+    }
+
+    let mut h2 = mount_with(json!({ "subagentWatchdog": saved.clone() }), Vec::new());
+    let toggle = h2.by_role("switch", "Enable second-model watchdog").expect("the switch");
+    assert!(h2.by_role("combobox", "Watchdog model").is_some());
+    h2.click_node(&toggle);
+    assert_eq!(
+        h2.state().subagent_watchdog_saves.last(),
+        Some(&Some(json!({ "cadence": "mid_run", "midRunEveryToolCalls": 5 })))
+    );
+    assert!(h2.by_name("Mid-run interval").is_none());
+    h2.click_node(&toggle);
+    assert_eq!(h2.state().subagent_watchdog_saves.last(), Some(&Some(saved)));
+    assert_eq!(h2.by_name("Mid-run interval").and_then(|n| crate::field(&h2, n.key(), "value")).as_deref(), Some("5"));
+
+    let toggle = h.by_role("switch", "Enable second-model watchdog").expect("the switch");
+    h.click_node(&toggle);
+    assert!(h.by_role("combobox", "Watchdog reasoning effort").is_some());
+}
+
+/// rust-only: auto-opens WATCHDOG.md guidance disclosure with warning badge when a file awaits approval, inspects SHA-256 digest, approves, and revokes
+#[test]
+fn auto_opens_guidance_with_a_badge_when_a_file_awaits_approval_and_keeps_revoke_outside_the_fold() {
+    let mut h = mount_watchdog();
+    assert!(guidance_open(&h));
+    let name = guidance_name(&h);
+    assert!(name.contains("1 needs approval") && name.contains("Needs approval"), "{name}");
+    let inspect = h.by_role("button", "Inspect & approve").expect("Inspect & approve");
+    h.click_node(&inspect);
+    let approve = h.by_role("button", "Approve digest").expect("Approve digest");
+    h.click_node(&approve);
+    h.settle();
+    assert!(guidance_name(&h).contains("1 approved"));
+    assert!(has_text(&h, "All workspace WATCHDOG.md files are approved."));
+    // Revoking is destructive, so it stays visible outside the fold, which has nothing to review.
+    assert!(!guidance_open(&h));
+    let revoke = h.by_role("button", "Revoke").expect("Revoke");
+    h.click_node(&revoke);
+    assert_eq!(h.state().subagent_watchdog_revocations.len(), 1);
+}
+
+/// rust-only: auto-opens guidance disclosure with badges for changed and invalid WATCHDOG.md files
+#[test]
+fn auto_opens_guidance_with_badges_for_changed_and_invalid_files() {
+    let mut changed = initial_guidance().items;
+    changed[0].status = AgentApprovalStatus::Changed;
+    let h = mount_with(json!({}), changed);
+    assert!(guidance_open(&h));
+    let name = guidance_name(&h);
+    assert!(name.contains("1 changed on disk") && name.contains("Changed on disk"), "{name}");
+    assert!(h.by_role("button", "Review update").is_some());
+
+    let mut invalid = initial_guidance().items;
+    invalid[0].status = AgentApprovalStatus::Invalid;
+    invalid[0].error = Some("Malformed frontmatter.".to_owned());
+    let h = mount_with(json!({}), invalid);
+    assert!(guidance_open(&h));
+    let name = guidance_name(&h);
+    assert!(name.contains("1 invalid") && name.contains("Invalid"), "{name}");
+    assert!(has_text(&h, "Malformed frontmatter."));
+    assert!(h.by_role("button", "Inspect & approve").is_none());
+}
+
+/// rust-only: keeps watchdog authority copy and digest approval visible on the page
+#[test]
+fn keeps_watchdog_authority_copy_and_digest_approval_visible_on_the_page() {
+    let h = mount_with(json!({ "subagentWatchdog": { "enabled": true } }), Vec::new());
+    assert!(has_text(&h, "never approves or bypasses human tool approvals"));
+    assert_eq!(crate::texts(&h).iter().filter(|t| t.contains("Off by default")).count(), 2);
+    assert!(has_text(&h, "Files stay ignored until you inspect and approve their exact SHA-256 digest"));
+    assert!(has_text(&h, "Every file requires digest-pinned approval before injection"));
+}
+
+/// rust-only: opens InfoHint tooltips for deterministic verification, second-model watchdog, fail-closed behavior, and digest approval
+#[test]
+fn opens_info_hint_tooltips_for_every_watchdog_topic() {
+    let mut h = mount_with(json!({ "subagentWatchdog": { "enabled": true } }), initial_guidance().items);
+    for (topic, says) in [
+        ("deterministic verification", "zero model calls"),
+        ("second-model watchdog", "human tool approvals"),
+        ("fail-closed behavior", "deterministic LSP"),
+        ("WATCHDOG.md digest approval", "SHA-256 digest"),
+    ] {
+        let hint = h.by_role("button", &format!("About {topic}")).unwrap_or_else(|| panic!("About {topic}"));
+        h.focus(hint.key());
+        h.press("Enter");
+        h.settle();
+        let tip = h.all_by_role("tooltip").iter().map(|tip| crate::text_under(&h, tip)).collect::<String>();
+        assert!(tip.contains(says), "{topic}: {tip}");
+        h.press("Escape");
+        h.settle();
+        assert!(h.all_by_role("tooltip").is_empty(), "{topic}");
+    }
 }

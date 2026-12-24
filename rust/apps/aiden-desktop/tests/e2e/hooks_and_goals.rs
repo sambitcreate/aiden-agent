@@ -54,11 +54,11 @@ fn settings_hooks_page_adds_toggles_pauses_and_deletes_a_hook() {
     assert!(app.h.by_key("hooks-add-dialog").is_some());
 
     app.h.update(|s, _| {
-        s.settings_ui.hooks.add_form.command = "echo guard".to_owned();
-        s.settings_ui.hooks.add_form.matcher = "Bash".to_owned();
+        s.settings_ui.hooks.add_form.command_edit = rune::TextEdit::new("echo guard");
+        s.settings_ui.hooks.add_form.matcher_edit = rune::TextEdit::new("Bash");
     });
     app.pump();
-    app.h.click("hooks-add-submit");
+    app.h.click("hooks-add-dialog-confirm");
     app.pump();
 
     assert!(app.h.by_key("hooks-add-dialog").is_none());
@@ -88,7 +88,7 @@ fn settings_hooks_page_adds_toggles_pauses_and_deletes_a_hook() {
     app.h.click("hooks-detail-delete");
     app.pump();
     assert!(app.h.by_key("hooks-delete-confirm").is_some());
-    app.h.click("hooks-delete-confirm-btn");
+    app.h.click("hooks-delete-confirm-confirm");
     app.pump();
 
     assert!(app.has_text("No hooks yet"));
@@ -133,7 +133,7 @@ fn settings_hooks_discovers_and_approves_a_workspace_repo_hook() {
     app.pump();
     assert!(app.h.by_key("hooks-approve-dialog").is_some());
 
-    app.h.click("hooks-approve-confirm");
+    app.h.click("hooks-approve-dialog-confirm");
     app.pump();
     assert!(app.has_text("Active"));
 }

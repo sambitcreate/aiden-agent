@@ -316,8 +316,17 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     let legacy_routines = bot_routines_go_ahead(host);
     if legacy_routines {
-        let toggle =
-            switch(LEGACY_ROUTINES_KEY, copy::LEGACY_ROUTINES_ARIA, true, |s: &mut H| disable_legacy_routines(s), p);
+        let toggle = switch(
+            LEGACY_ROUTINES_KEY,
+            copy::LEGACY_ROUTINES_ARIA,
+            true,
+            |s: &mut H| {
+                // Turning the switch off removes its row; the fold it opened stays open.
+                s.settings_ui_mut().approval_rules.advanced_fold.sync_default(true, false);
+                disable_legacy_routines(s);
+            },
+            p,
+        );
         rows.push(crate::widgets::field_with_hint(
             "approvals-legacy-routines-field",
             copy::LEGACY_ROUTINES_LABEL,
@@ -345,7 +354,8 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     };
     let summary = if loading {
-        "Loading…".to_owned()
+        // `settings.isLoading ? "Loading…" : "Settings unavailable"`.
+        if host.limits_settings_error() { "Settings unavailable" } else { "Loading…" }.to_owned()
     } else {
         let mut parts = vec![model_summary];
         if host.platform() != Platform::Other {

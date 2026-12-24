@@ -71,6 +71,7 @@ fn entry_item(entry: &MenuEntry) -> Option<&MenuItem> {
         MenuEntry::Item(item)
         | MenuEntry::Checkbox { item, .. }
         | MenuEntry::Radio { item, .. }
+        | MenuEntry::Option { item, .. }
         | MenuEntry::Sub { item, .. } => Some(item),
         MenuEntry::Label(_) | MenuEntry::Separator => None,
     }

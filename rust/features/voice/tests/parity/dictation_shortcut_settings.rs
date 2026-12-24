@@ -146,7 +146,7 @@ fn choosing_a_behavior_saves_it_and_the_description_follows() {
     assert!(has_text(&h, HYBRID));
 }
 
-/// ts: while a behavior saves, focus stays on the selector and a second choice queues after it
+/// rust-only: while a behavior saves, focus stays on the selector and a second choice queues after it
 #[test]
 fn while_a_behavior_saves_focus_stays_on_the_selector_and_a_second_choice_queues_after_it() {
     let mut h = mount(caps(|c| c.dictation_hold_to_talk = true), |_| {}, None);
@@ -311,7 +311,7 @@ fn a_malformed_tool_status_reads_as_unchecked_rather_than_claiming_a_tool() {
     assert!(has_text(&h, "None found"));
 }
 
-/// ts: choosing Super+V saves super-v and describes Omarchy universal paste
+/// rust-only: choosing Super+V saves super-v and describes Omarchy universal paste
 #[test]
 fn choosing_super_v_saves_super_v_and_describes_omarchy_universal_paste() {
     let mut h = mount(linux_caps(), |_| {}, Some(tool_status("wayland", "wlroots", &["wtype"], Some("wtype"), None)));
@@ -327,7 +327,7 @@ fn choosing_super_v_saves_super_v_and_describes_omarchy_universal_paste() {
     ));
 }
 
-/// ts: Capture options folds Stop after silence and Play sounds behind a live summary while cleanup stays visible
+/// rust-only: Capture options folds Stop after silence and Play sounds behind a live summary while cleanup stays visible
 #[test]
 fn capture_options_folds_silence_and_sounds_behind_a_live_summary_while_cleanup_stays_visible() {
     let mut h = mount(caps(|_| {}), |s| s.cleanup = true, None);

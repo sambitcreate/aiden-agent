@@ -1200,9 +1200,13 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn hooks_overview(&self) -> Option<aiden_hooks::HooksOverview> {
         None
     }
-    /// Recent run log entries for one hook (`None` while loading).
-    fn hooks_run_log(&self, _hook_id: &str) -> Option<Vec<aiden_hooks::HookRunRecord>> {
-        Some(Vec::new())
+    /// Why `hooks:list` could not be read, when there is no overview.
+    fn hooks_overview_error(&self) -> Option<String> {
+        None
+    }
+    /// Recent run log entries for one hook, oldest first (`None` while loading).
+    fn hooks_run_log(&self, _hook_id: &str) -> Option<Result<Vec<aiden_hooks::HookRunRecord>, String>> {
+        Some(Ok(Vec::new()))
     }
     /// `hooks:setPaused(paused)`.
     fn hooks_set_paused(&mut self, _paused: bool) -> Result<(), String> {
@@ -1224,17 +1228,22 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn hooks_reject_proposal(&mut self, _id: &str) -> Result<(), String> {
         Ok(())
     }
-    /// `hooks:save(input)`.
-    fn hooks_save(&mut self, _input: crate::hooks::SaveHookInput) -> Result<(), String> {
-        Ok(())
+    /// `hooks:save(input)`: the saved hook's name.
+    fn hooks_save(&mut self, _input: crate::hooks::SaveHookInput) -> Result<Option<String>, String> {
+        Ok(None)
     }
-    /// `hooks:test(id, digest)`.
-    fn hooks_test(&mut self, _id: &str, _digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
-        Err("Hook testing is not available on this host.".to_owned())
+    /// `hooks:test(id, digest)`. The command can take minutes, so the host answers into `result`.
+    fn hooks_test(&mut self, _id: &str, _digest: &str, result: crate::hooks::HookTestSlot) {
+        result.finish(Err("Hook testing is not available on this host.".to_owned()));
     }
     /// `hooks:delete(id)`.
     fn hooks_delete(&mut self, _id: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    /// This computer's local time minus UTC, in milliseconds, at `utc_ms`.
+    fn settings_utc_offset_ms(&self, _utc_ms: i64) -> i64 {
+        0
     }
 
     // -------------------------------------------------------------------------

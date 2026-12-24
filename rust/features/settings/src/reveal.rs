@@ -170,7 +170,7 @@ fn open_disclosure<H: SettingsHost>(host: &mut H, key: &str) {
             ui.approval_rules.other_groups_fold.set_open(true);
         }
         "remote-computer-disclosure" => ui.remote.computer_disclosure_open = true,
-        "remote-connection-disclosure" => ui.remote.connection_disclosure_open = true,
+        "remote-connection-disclosure" => ui.remote.connection_disclosure.set_open(true),
         "remote-workspace-disclosure" => ui.remote.workspace_disclosure_open = true,
         _ => {}
     }

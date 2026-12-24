@@ -260,7 +260,7 @@ pub fn field_row_button_tx<S: 'static>(
         // `inline-flex shrink-0 items-center gap-1.5 text-small text-secondary`.
         r = r.child(row().items_center().gap(6.0).child(tr));
     }
-    r.on_press(press)
+    r.on_press(press).press_on_return()
 }
 
 /// `FieldRowButton`'s `data-shape`.
@@ -463,7 +463,8 @@ pub fn settings_disclosure_with<S: 'static>(
         if let Some(trailing) = extras.trailing {
             trigger = trigger.child(row().items_center().child(trailing));
         }
-        let trigger = trigger.on_press(toggle);
+        // A `<summary>` toggles on Return as well as Space.
+        let trigger = trigger.on_press(toggle).press_on_return();
         row()
             .w_full()
             .items_center()
@@ -504,7 +505,7 @@ pub fn settings_disclosure_with<S: 'static>(
         if let Some(trailing) = extras.trailing {
             trigger = trigger.child(row().items_center().child(trailing));
         }
-        trigger.child(chevron).on_press(toggle)
+        trigger.child(chevron).on_press(toggle).press_on_return()
     };
 
     let mut content = col().w_full();

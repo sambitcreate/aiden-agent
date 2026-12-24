@@ -6,7 +6,7 @@ use aiden_feature_settings::remote_access::{
     RemoteApprovedRootView, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView,
     RemotePairingBootstrapView, RemotePairingStatusState, RemotePairingStatusView, RemotePairingTransport,
     RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview, close_open_pairing,
-    page as remote_access_page, sync_remote_snapshot, view,
+    page as remote_access_page, setup_review, sync_remote_snapshot, view,
 };
 use aiden_feature_settings::{Look, SettingsHost, SettingsUi};
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
@@ -125,6 +125,8 @@ struct RemoteTestHost {
     begin_pairing_override: Option<Result<RemoteBeginPairingResult, String>>,
     setup_pairing_override: Option<Result<RemoteBeginPairingResult, String>>,
     takeover_override: Option<String>,
+    /// Refuse a setup whose review no longer matches the snapshot, as main does.
+    refuse_drifted_setup: bool,
 }
 
 impl RemoteTestHost {
@@ -151,6 +153,7 @@ impl RemoteTestHost {
             begin_pairing_override: None,
             setup_pairing_override: None,
             takeover_override: None,
+            refuse_drifted_setup: false,
         }
     }
 
@@ -302,6 +305,9 @@ impl SettingsHost for RemoteTestHost {
         if let Some(ref ov) = self.setup_pairing_override {
             return ov.clone();
         }
+        if self.refuse_drifted_setup && review.enabled != self.snapshot.status.enabled {
+            return Err("Phone access changed. Review the setup again before continuing.".to_owned());
+        }
         self.snapshot.status.enabled = true;
         self.snapshot.status.running = true;
         Ok(self.pair(transport))
@@ -401,6 +407,24 @@ fn rendered_surface(h: &Harness<RemoteTestHost>) -> String {
 fn open_pairing_dialog(h: &mut Harness<RemoteTestHost>) {
     h.click(view::CONNECT_BUTTON_KEY);
     assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some(), "pairing dialog should open");
+}
+
+/// Whether the disclosure keyed `key` is open.
+fn is_open(h: &Harness<RemoteTestHost>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "expanded")
+}
+
+/// Technical details opens by itself when something in it needs attention.
+fn open_technical_details(h: &mut Harness<RemoteTestHost>) {
+    if !is_open(h, view::CONNECTION_DISCLOSURE_KEY) {
+        assert!(h.click(view::CONNECTION_DISCLOSURE_KEY));
+        h.settle();
+    }
+}
+
+/// The disclosure's row as a screen reader names it: title, badge and summary.
+fn disclosure_name(h: &Harness<RemoteTestHost>, key: &str) -> String {
+    h.by_key(key).and_then(|n| n.name().map(str::to_owned)).unwrap_or_default()
 }
 
 fn push_snapshot(h: &mut Harness<RemoteTestHost>, change: impl FnOnce(&mut RemoteSettingsSnapshot)) {
@@ -649,7 +673,7 @@ fn a_local_only_service_with_tailscale_signed_out_explains_what_is_ready_and_how
     let mut h = mount_remote(RemoteTestHost::new(snap));
 
     assert!(has_text(&h, "Local Network + Tailscale · Local ready · Sign in required"));
-    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h);
     assert!(has_text(&h, "Local service ready"));
     assert!(has_text(&h, "Open Tailscale and sign in before connecting Aiden’s mobile route."));
     assert!(has_text(&h, "never enables Funnel, and never resets unrelated routes"));
@@ -663,7 +687,7 @@ fn an_https_less_tailscale_name_and_a_missing_install_each_name_their_fix() {
     snap.status.tailscale_route_state = "unavailable".to_owned();
     snap.status.tailscale_error_code = Some("https_unavailable".to_owned());
     let mut h = mount_remote(RemoteTestHost::new(snap));
-    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h);
     assert!(has_text(&h, "Enable HTTPS for this Tailscale device name, then try again."));
 
     let mut snap2 = default_snapshot();
@@ -672,7 +696,7 @@ fn an_https_less_tailscale_name_and_a_missing_install_each_name_their_fix() {
     snap2.status.tailscale_installed = false;
     snap2.status.tailscale_error_code = Some("not_installed".to_owned());
     let mut h2 = mount_remote(RemoteTestHost::new(snap2));
-    h2.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h2);
     assert!(has_text(&h2, "Install Tailscale to use this connection method."));
     assert!(has_text(&h2, "Tailscale not found"));
 }
@@ -685,7 +709,7 @@ fn a_stale_aiden_route_is_taken_over_only_after_an_explicit_bounded_review() {
     snap.status.tailscale_route_state = "other_aiden_stale".to_owned();
     let mut h = mount_remote(RemoteTestHost::new(snap));
 
-    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h);
     h.click(view::TAILSCALE_ACTION_KEY);
     assert!(h.by_key(view::TAKEOVER_DIALOG_KEY).is_some());
     assert!(has_text(&h, "Take over Aiden’s mobile route?"));
@@ -711,7 +735,7 @@ fn a_takeover_that_lost_the_race_explains_it_in_plain_words() {
         Some("Error invoking remote method 'remote:tailscaleTakeOver': Error: tailscale_route_live".to_owned());
     let mut h = mount_remote(host);
 
-    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h);
     h.click(view::TAILSCALE_ACTION_KEY);
     h.click(&format!("{}-confirm", view::TAKEOVER_DIALOG_KEY));
     assert!(
@@ -727,7 +751,7 @@ fn a_live_route_owned_by_another_profile_is_disclosed_with_no_takeover_action() 
     snap.status.tailscale_route_state = "other_aiden_live".to_owned();
     let mut h = mount_remote(RemoteTestHost::new(snap));
 
-    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h);
     assert!(has_text(&h, "Another running Aiden profile owns this Mac’s mobile route"));
     assert!(h.by_key(view::TAILSCALE_ACTION_KEY).is_none());
 }
@@ -740,11 +764,12 @@ fn an_uncertain_tailscale_update_requires_an_explicit_verification() {
     snap.status.tailscale_route_state = "reconciliation_required".to_owned();
     let mut h = mount_remote(RemoteTestHost::new(snap));
 
-    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h);
     assert!(has_text(&h, "Verification needed"));
     h.click(view::TAILSCALE_ACTION_KEY);
+    h.settle();
     assert_eq!(h.state().reconcile_calls, 1);
-    assert!(!has_text(&h, "Verify update"));
+    assert!(h.by_role("button", "Verify update").is_none());
 }
 
 /// ts: a saved endpoint collision is never moved silently
@@ -756,7 +781,7 @@ fn a_saved_endpoint_collision_is_never_moved_silently() {
     snap.status.error = Some("Remote Access couldn't start because its saved port is in use.".to_owned());
     let mut h = mount_remote(RemoteTestHost::new(snap));
 
-    h.click(view::CONNECTION_DISCLOSURE_KEY);
+    open_technical_details(&mut h);
     assert!(has_text(&h, "Another local Aiden profile is using this saved endpoint"));
     assert!(has_text(&h, "Aiden will never move a saved mobile connection silently"));
     h.click(view::USE_ANOTHER_PORT_KEY);
@@ -814,9 +839,8 @@ fn removing_a_device_asks_first_and_moves_it_to_previous_connections() {
     assert!(h.by_key("remote-device-device-1").is_some());
     assert!(has_text(&h, "Active"));
     assert!(has_text(&h, "Previous connections"));
-    // #1132: once paired, Phone setup hides and Mobile devices offers one header "Add a device" button.
-    let add_buttons: Vec<_> =
-        h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add a device")).collect();
+    // #1132: once paired, Phone setup hides and Mobile devices offers one header "Add device" button.
+    let add_buttons: Vec<_> = h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add device")).collect();
     assert_eq!(add_buttons.len(), 1);
     assert!(h.by_key(view::CONNECT_BUTTON_KEY).is_none());
     assert!(!has_text(&h, "Connect a device"));
@@ -867,21 +891,19 @@ fn tailscale_pairing_requires_the_local_service_to_be_running_even_when_serve_st
     snap.status.tailscale_connected = true;
     snap.status.tailscale_route_state = "owned".to_owned();
     snap.devices = vec![default_device()];
-    let h = mount_remote(RemoteTestHost::new(snap.clone()));
-
-    // #1132: paired hosts hide Phone setup and keep Mobile devices' header "Add a device" disabled until running.
-    let add_buttons: Vec<_> =
-        h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add a device")).collect();
-    assert_eq!(add_buttons.len(), 1);
-    assert!(states(&h, view::ADD_DEVICE_BUTTON_KEY).iter().any(|s| s == "disabled"));
-
-    // On a host without paired devices yet, Phone setup goes through guided setup (starting the service).
-    snap.devices.clear();
     let mut h = mount_remote(RemoteTestHost::new(snap));
-    h.click(view::CONNECT_BUTTON_KEY);
+
+    let add_buttons: Vec<_> = h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add device")).collect();
+    assert_eq!(add_buttons.len(), 1);
+    assert!(!has_text(&h, "Phone setup"));
+    assert!(!states(&h, view::ADD_DEVICE_BUTTON_KEY).iter().any(|s| s == "disabled"));
+
+    // The local service is stopped, so Add device reviews the setup instead of asking for a code.
+    h.click(view::ADD_DEVICE_BUTTON_KEY);
     assert!(h.by_key(view::SETUP_REVIEW_DIALOG_KEY).is_some());
     assert!(has_text(&h, "Connect your phone to this Mac?"));
     assert!(h.state().begin_pairing_calls.is_empty());
+    h.click(&format!("{}-tailscale", setup_review::REVIEW_TRANSPORT_RADIO_KEY));
 
     h.click(&format!("{}-confirm", view::SETUP_REVIEW_DIALOG_KEY));
     assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some());
@@ -898,4 +920,206 @@ fn tailscale_pairing_requires_the_local_service_to_be_running_even_when_serve_st
             }
         )]
     );
+}
+
+/// rust-only: guided setup refreshes a drifted review instead of retrying the same snapshot
+#[test]
+fn guided_setup_refreshes_a_drifted_review_instead_of_retrying_the_same_snapshot() {
+    let mut snap = default_snapshot();
+    snap.status.enabled = false;
+    snap.status.running = false;
+    let mut host = RemoteTestHost::new(snap);
+    host.refuse_drifted_setup = true;
+    let mut h = mount_remote(host);
+    h.click(view::CONNECT_BUTTON_KEY);
+    assert!(has_text(&h, "Connect your phone to this Mac?"));
+    push_snapshot(&mut h, |s| s.status.enabled = true);
+
+    let confirm = format!("{}-confirm", view::SETUP_REVIEW_DIALOG_KEY);
+    h.click(&confirm);
+    let alert = h.all_by_role("alert");
+    assert!(!alert.is_empty());
+    assert!(has_text(&h, "Phone access changed. Review the setup again before continuing."));
+    h.click(&confirm);
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some());
+    let review = |enabled| RemoteSetupReview {
+        transport: RemotePairingTransport::Lan,
+        instance_id: INSTANCE_ID.to_owned(),
+        enabled,
+        connection_mode: RemoteConnectionMode::Lan,
+    };
+    assert_eq!(
+        h.state().setup_pairing_calls,
+        [(RemotePairingTransport::Lan, review(false)), (RemotePairingTransport::Lan, review(true))]
+    );
+}
+
+/// rust-only: Add device in both mode with a stopped service defaults to Local Network
+#[test]
+fn add_device_in_both_mode_with_a_stopped_service_defaults_to_local_network() {
+    let mut snap = default_snapshot();
+    snap.status.running = false;
+    snap.status.connection_mode = RemoteConnectionMode::Both;
+    snap.status.tailscale_connected = true;
+    snap.status.tailscale_route_state = "owned".to_owned();
+    snap.devices = vec![default_device()];
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+    h.click(view::ADD_DEVICE_BUTTON_KEY);
+    assert!(h.by_key(view::SETUP_REVIEW_DIALOG_KEY).is_some());
+    assert_eq!(
+        crate::checked_in(&h, setup_review::REVIEW_TRANSPORT_RADIO_KEY).as_deref(),
+        Some("Local Network On the same Wi-Fi · No Tailscale needed.")
+    );
+    assert!(h.state().begin_pairing_calls.is_empty());
+
+    h.click(&format!("{}-confirm", view::SETUP_REVIEW_DIALOG_KEY));
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some());
+    assert!(h.state().begin_pairing_calls.is_empty());
+    assert_eq!(
+        h.state().setup_pairing_calls,
+        [(
+            RemotePairingTransport::Lan,
+            RemoteSetupReview {
+                transport: RemotePairingTransport::Lan,
+                instance_id: INSTANCE_ID.to_owned(),
+                enabled: true,
+                connection_mode: RemoteConnectionMode::Both,
+            }
+        )]
+    );
+}
+
+/// rust-only: the master switch, connection method, and service error are visible without opening a disclosure
+#[test]
+fn the_master_switch_connection_method_and_service_error_are_visible_without_opening_a_disclosure() {
+    let mut snap = default_snapshot();
+    snap.status.running = false;
+    snap.status.connection_mode = RemoteConnectionMode::Both;
+    snap.status.error = Some("Remote Access could not bind to its port.".to_owned());
+    let h = mount_remote(RemoteTestHost::new(snap));
+    assert!(h.by_role("switch", "Enable Aiden Remote Access").is_some());
+    assert!(h.by_role("combobox", "Remote Access connection mode").is_some());
+    let shown = crate::texts(&h).into_iter().filter(|t| t == "Remote Access could not bind to its port.").count();
+    assert_eq!(shown, 1, "the error is said once, outside the folds");
+    assert!(!is_open(&h, view::COMPUTER_DISCLOSURE_KEY));
+    assert!(disclosure_name(&h, view::COMPUTER_DISCLOSURE_KEY).contains("Studio Mac"));
+}
+
+/// rust-only: Phone setup uses standardized transport labels before first pairing and disappears once a device is saved
+#[test]
+fn phone_setup_uses_standardized_transport_labels_before_first_pairing_and_disappears_once_a_device_is_saved() {
+    let mut snap = default_snapshot();
+    snap.status.enabled = false;
+    snap.status.running = false;
+    let h = mount_remote(RemoteTestHost::new(snap));
+    assert!(has_text(&h, "Phone setup"));
+    assert_eq!(
+        crate::radios_in(&h, view::TRANSPORT_RADIO_KEY),
+        [
+            "Tailscale Away from home · Uses Tailscale on your Mac and phone.",
+            "Local Network On the same Wi-Fi · No Tailscale needed."
+        ]
+    );
+    assert!(h.by_role("button", "Connect a device").is_some());
+    assert!(h.by_key(view::ADD_DEVICE_BUTTON_KEY).is_none());
+
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Both;
+    snap.status.tailscale_connected = true;
+    snap.status.tailscale_route_state = "owned".to_owned();
+    snap.devices = vec![default_device()];
+    let h = mount_remote(RemoteTestHost::new(snap));
+    assert!(has_text(&h, "Sam's iPhone"));
+    assert!(!has_text(&h, "Phone setup"));
+    assert!(h.by_role("button", "Add device").is_some());
+}
+
+/// rust-only: Phone setup stays available for revoked-only and pending-only snapshots
+#[test]
+fn phone_setup_stays_available_for_revoked_only_and_pending_only_snapshots() {
+    let mut revoked = default_device();
+    revoked.revoked_at = Some(NOW_MS - 1_000);
+    let mut pending = default_device();
+    pending.last_seen_at = 0;
+    for (device, says) in [(revoked, "No devices are paired with this Mac."), (pending, "Finishing connection")] {
+        let mut snap = default_snapshot();
+        snap.devices = vec![device];
+        let h = mount_remote(RemoteTestHost::new(snap));
+        assert!(has_text(&h, "Phone setup"), "{says}");
+        assert!(h.by_role("button", "Connect a device").is_some(), "{says}");
+        assert!(h.by_key(view::ADD_DEVICE_BUTTON_KEY).is_none(), "{says}");
+        assert!(has_text(&h, says));
+    }
+}
+
+/// rust-only: Technical details stays collapsed when healthy and auto-opens with a badge on port or Tailscale issues
+#[test]
+fn technical_details_stays_collapsed_when_healthy_and_auto_opens_with_a_badge_on_port_or_tailscale_issues() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Both;
+    snap.status.tailscale_connected = true;
+    snap.status.tailscale_route_state = "owned".to_owned();
+    let h = mount_remote(RemoteTestHost::new(snap));
+    assert!(!is_open(&h, view::CONNECTION_DISCLOSURE_KEY));
+
+    let mut snap = default_snapshot();
+    snap.status.running = false;
+    snap.status.error_code = Some("remote_port_in_use".to_owned());
+    snap.status.error = Some("Remote Access couldn't start because its saved port is in use.".to_owned());
+    let h = mount_remote(RemoteTestHost::new(snap));
+    assert!(is_open(&h, view::CONNECTION_DISCLOSURE_KEY));
+    assert!(disclosure_name(&h, view::CONNECTION_DISCLOSURE_KEY).contains("Port in use"));
+
+    for route in [
+        "other_aiden_stale",
+        "reconciliation_required",
+        "funnel_conflict",
+        "unrelated_conflict",
+        "other_aiden_live",
+        "unavailable",
+    ] {
+        let mut snap = default_snapshot();
+        snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+        snap.status.tailscale_route_state = route.to_owned();
+        let h = mount_remote(RemoteTestHost::new(snap));
+        assert!(is_open(&h, view::CONNECTION_DISCLOSURE_KEY), "{route}");
+        assert!(disclosure_name(&h, view::CONNECTION_DISCLOSURE_KEY).contains("Needs attention"), "{route}");
+    }
+}
+
+/// rust-only: Technical details avoids false attention for both-without-Tailscale and an off switch, and closes once an issue clears
+#[test]
+fn technical_details_avoids_false_attention_and_closes_once_an_issue_clears() {
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Both;
+    snap.status.tailscale_installed = false;
+    snap.status.tailscale_route_state = "unavailable".to_owned();
+    snap.status.tailscale_error_code = Some("not_installed".to_owned());
+    let h = mount_remote(RemoteTestHost::new(snap));
+    assert!(!is_open(&h, view::CONNECTION_DISCLOSURE_KEY));
+    let name = disclosure_name(&h, view::CONNECTION_DISCLOSURE_KEY);
+    assert!(!name.contains("Needs attention"));
+    assert!(name.contains("Local Network + Tailscale · Local ready · Tailscale not found"), "{name}");
+    assert!(has_text(&h, "Ready for a device"));
+
+    let mut snap = default_snapshot();
+    snap.status.enabled = false;
+    snap.status.running = false;
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_route_state = "other_aiden_stale".to_owned();
+    let h = mount_remote(RemoteTestHost::new(snap));
+    assert!(!is_open(&h, view::CONNECTION_DISCLOSURE_KEY));
+    assert!(!disclosure_name(&h, view::CONNECTION_DISCLOSURE_KEY).contains("Needs attention"));
+
+    let mut snap = default_snapshot();
+    snap.status.connection_mode = RemoteConnectionMode::Tailscale;
+    snap.status.tailscale_route_state = "funnel_conflict".to_owned();
+    let mut h = mount_remote(RemoteTestHost::new(snap));
+    assert!(is_open(&h, view::CONNECTION_DISCLOSURE_KEY));
+    push_snapshot(&mut h, |s| {
+        s.status.tailscale_route_state = "owned".to_owned();
+        s.status.tailscale_connected = true;
+    });
+    h.settle();
+    assert!(!is_open(&h, view::CONNECTION_DISCLOSURE_KEY));
 }

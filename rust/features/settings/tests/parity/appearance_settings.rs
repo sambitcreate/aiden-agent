@@ -124,3 +124,25 @@ fn every_theme_tile_previews_the_light_or_dark_look_the_chosen_mode_gives_it() {
         assert!(l > 0.5, "{name} should preview light again");
     }
 }
+
+/// rust-only: unmounting while the debounce is still scheduled flushes the pending appearance save once
+#[test]
+fn leaving_the_page_while_the_debounce_is_still_scheduled_flushes_the_pending_save_once() {
+    let mut h = crate::mount_shell(FakeSettingsHost::new(SettingsSection::Appearance));
+    assert!(h.click(&radio_key_of(THEME_GROUP_KEY, "slate")));
+    h.settle();
+    assert!(h.state().appearance_saves.is_empty(), "the save waits for the quiet period");
+
+    h.update(|s, tx| aiden_feature_settings::shell::open_section(s, SettingsSection::Memory, tx));
+    h.settle();
+    assert_eq!(h.state().appearance_saves.len(), 1);
+    h.update(|s, _| {
+        s.now += appearance::SAVE_DEBOUNCE_MS;
+        appearance::tick(s);
+    });
+    assert_eq!(h.state().appearance_saves.len(), 1, "leaving must not write the same edit twice");
+}
+
+fn radio_key_of(group: &str, value: &str) -> String {
+    format!("{group}-{value}")
+}

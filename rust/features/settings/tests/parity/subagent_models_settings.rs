@@ -277,3 +277,144 @@ fn auto_resume_interrupted_workflows_on_reopen_defaults_on_and_persists_false_wh
     assert_eq!(h.state().subagent_models_saves[0], Some(json!({ "autoResumeOnReopen": false })));
     // `providers:refreshModelsDev`: no `SettingsHost` channel exists (see above).
 }
+
+fn is_open(h: &Harness<FakeSettingsHost>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "expanded")
+}
+
+/// The fold's row as a screen reader names it: title and summary.
+fn row_name(h: &Harness<FakeSettingsHost>, key: &str) -> String {
+    h.by_key(key).and_then(|n| n.name().map(str::to_owned)).unwrap_or_default()
+}
+
+/// rust-only: renders Defaults expanded and folds Role and agent overrides, Allowed models, and Advanced by default
+#[test]
+fn renders_defaults_expanded_and_folds_the_other_groups_by_default() {
+    let h = mount_models(json!({}));
+    assert!(has_text(&h, "Defaults"));
+    assert!(row_name(&h, "subagent-models-roles").contains("Using defaults"));
+    for key in ["subagent-models-roles", "subagent-models-allowed", "subagent-models-advanced"] {
+        assert!(!is_open(&h, key), "{key}");
+    }
+    for name in ["Scout", "Planner", "Reviewer", "Implementer", "security-auditor"] {
+        assert!(has_text(&h, name), "{name}");
+    }
+    assert!(!has_text(&h, "unapproved-agent"));
+}
+
+/// rust-only: auto-expands Role and agent overrides and Allowed models with dynamic summaries when non-default values exist
+#[test]
+fn auto_expands_role_and_agent_overrides_and_allowed_models_with_dynamic_summaries() {
+    let h = mount_models(json!({
+        "subagentModels": {
+            "roles": {
+                "scout": { "model": "anthropic/claude-haiku-4", "locked": true },
+                "reviewer": { "effort": "high" }
+            },
+            "modelScope": { "mode": "selected", "patterns": ["anthropic/claude-*", "inherit"], "strict": true }
+        }
+    }));
+    assert!(is_open(&h, "subagent-models-roles"));
+    assert!(row_name(&h, "subagent-models-roles").contains("2 overrides · 1 locked"));
+    assert!(is_open(&h, "subagent-models-allowed"));
+    assert!(
+        row_name(&h, "subagent-models-allowed").contains("Only matching patterns · 2 patterns · Strict mode"),
+        "{}",
+        row_name(&h, "subagent-models-allowed")
+    );
+}
+
+/// rust-only: opens InfoHint tooltips for model lock, allowed model patterns, and strict mode
+#[test]
+fn opens_info_hint_tooltips_for_model_lock_allowed_model_patterns_and_strict_mode() {
+    let mut h = mount_models(json!({}));
+    for (fold, topic, says) in [
+        ("subagent-models-roles", "model lock", "overriding"),
+        ("subagent-models-allowed", "allowed model patterns", "slider"),
+        ("subagent-models-allowed", "strict mode", "silent fallback"),
+    ] {
+        if !is_open(&h, fold) {
+            assert!(h.click(fold));
+            h.settle();
+        }
+        let hint = h.by_role("button", &format!("About {topic}")).unwrap_or_else(|| panic!("About {topic}"));
+        h.focus(hint.key());
+        h.press("Enter");
+        h.settle();
+        let tip = h.all_by_role("tooltip").iter().map(|tip| crate::text_under(&h, tip)).collect::<String>();
+        assert!(tip.contains(says), "{topic}: {tip}");
+        h.press("Escape");
+        h.settle();
+        assert!(h.all_by_role("tooltip").is_empty(), "{topic}");
+    }
+}
+
+/// rust-only: counts only approved custom agent overrides in the role summary
+#[test]
+fn counts_only_approved_custom_agent_overrides_in_the_role_summary() {
+    let h = mount_models(json!({
+        "subagentModels": {
+            "customAgents": {
+                "security-auditor": { "model": "anthropic/claude-haiku-4", "locked": true },
+                "unapproved-agent": { "model": "openai/gpt-4.1-mini" },
+                "revoked-agent": { "effort": "high" }
+            }
+        }
+    }));
+    assert!(is_open(&h, "subagent-models-roles"));
+    assert!(row_name(&h, "subagent-models-roles").contains("1 override · 1 locked"));
+    assert!(!has_text(&h, "unapproved-agent"));
+    assert!(!has_text(&h, "revoked-agent"));
+}
+
+/// rust-only: auto-expands Advanced when verification is off, auto-resume is off, or response aliases exist
+#[test]
+fn auto_expands_advanced_when_verification_is_off_auto_resume_is_off_or_response_aliases_exist() {
+    for (models, says) in [
+        (json!({ "verifyResponseModel": false }), "Verification off"),
+        (json!({ "autoResumeOnReopen": false }), "Auto-resume off"),
+        (
+            json!({ "modelResponseAliases": { "anthropic/claude-sonnet-4": ["claude-sonnet-4-20250514"] } }),
+            "1 alias rule",
+        ),
+    ] {
+        let h = mount_models(json!({ "subagentModels": models }));
+        assert!(is_open(&h, "subagent-models-advanced"), "{says}");
+        assert!(row_name(&h, "subagent-models-advanced").contains(says), "{says}");
+        if says == "1 alias rule" {
+            assert!(has_text(&h, "anthropic/claude-sonnet-4 → claude-sonnet-4-20250514"));
+        }
+    }
+}
+
+/// rust-only: surfaces inline pattern and alias errors in their disclosure summaries when collapsed
+#[test]
+fn surfaces_inline_pattern_and_alias_errors_in_their_disclosure_summaries_when_collapsed() {
+    let mut h = mount_models(json!({}));
+    assert!(h.click("subagent-models-allowed"));
+    let only = h.by_role("radio", "Only matching patterns").expect("the radio");
+    h.click_node(&only);
+    h.settle();
+    let add = h.by_role("button", "Add pattern").expect("Add pattern");
+    h.click_node(&add);
+    let refused = "Enter a pattern such as anthropic/claude-*, inherit, or slider.";
+    assert!(has_text(&h, refused));
+    if is_open(&h, "subagent-models-allowed") {
+        assert!(h.click("subagent-models-allowed"));
+    }
+    h.settle();
+    assert!(!is_open(&h, "subagent-models-allowed"));
+    assert!(row_name(&h, "subagent-models-allowed").contains(refused));
+
+    assert!(h.click("subagent-models-advanced"));
+    h.settle();
+    let key_input = h.by_name("Requested provider/model").expect("the key field");
+    h.click_node(&key_input);
+    h.type_text("bad-key");
+    let add = h.by_role("button", "Add alias").expect("Add alias");
+    h.click_node(&add);
+    assert!(h.click("subagent-models-advanced"));
+    h.settle();
+    assert!(!is_open(&h, "subagent-models-advanced"));
+    assert!(row_name(&h, "subagent-models-advanced").contains("Use provider/model for the requested model key"));
+}

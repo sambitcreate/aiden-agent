@@ -41,6 +41,7 @@ pub mod copy {
     pub const RECORDING_HINT: &str = "Press a modifier and key. Escape cancels; Tab moves on.";
     pub const NOT_CHANGED: &str = "Shortcut not changed";
     pub const REPLACE: &str = "Replace existing shortcut";
+    pub const DISMISS_ERROR: &str = "Dismiss error";
     pub const UPDATED: &str = "Shortcut updated";
     pub const UPDATE_FAILED: &str = "The shortcut could not be updated.";
 
@@ -96,7 +97,7 @@ pub fn release_recording(host: &mut dyn SettingsHost) {
     host.set_shortcut_recording(false);
 }
 
-/// Finishes an in-flight shortcut save (`shortcut:set` resolved or rejected): the toast, and on
+/// Finishes an in-flight shortcut save (`shortcut:set` resolved or rejected): the toast, or on
 /// a refusal the "Shortcut not changed" callout, offering the replacement for a conflict.
 pub fn finish_mutation(host: &mut dyn SettingsHost, result: Result<(), String>) {
     let kp = keyboard_platform(host.platform());
@@ -123,8 +124,8 @@ pub fn finish_mutation(host: &mut dyn SettingsHost, result: Result<(), String>) 
         Err(message) => {
             let message = if message.is_empty() { copy::UPDATE_FAILED.to_owned() } else { message };
             editor.pending_replacement = wanted.filter(|_| message.contains("already used by"));
-            editor.error = Some(message.clone());
-            host.toast_error(&message, None);
+            // The page's alert says it; a toast would say it twice.
+            editor.error = Some(message);
         }
     }
 }
@@ -158,6 +159,8 @@ pub fn reset_key(id: CommandId) -> String {
 
 /// The "Replace existing shortcut" button key.
 pub const REPLACE_KEY: &str = "shortcuts-replace";
+/// The refused change's close button.
+pub const DISMISS_ERROR_KEY: &str = "shortcuts-error-dismiss";
 /// The "Shortcut not changed" callout key.
 pub const ERROR_KEY: &str = "shortcuts-error";
 
@@ -291,18 +294,14 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let mut page = col().key(PAGE_KEY).w_full().child(col().w_full().mb(28.0).child(search));
     if let Some(err) = &ui.shortcut_editor.error {
         let red = p.status(aiden_ui::pal::Tone::Red);
-        let mut callout = col()
-            .key(ERROR_KEY)
-            .role("alert")
-            .mb(28.0)
+        let mut copy_col = col()
+            .min_w(0.0)
+            .grow(1.0)
             .gap(4.0)
-            .radius(aiden_theme::generated::RADII.card)
-            .fill(red.surface)
-            .padding(12.0)
             .child(text(copy::NOT_CHANGED).font(t.small_strong).color(red.ink))
             .child(text(err.clone()).font(t.small).color(p.text2).wrap());
         if let Some((command_id, binding)) = ui.shortcut_editor.pending_replacement.clone() {
-            callout = callout.child(
+            copy_col = copy_col.child(
                 row().mt(8.0).child(
                     Button::new(REPLACE_KEY, copy::REPLACE)
                         .variant(Variant::Filled)
@@ -315,6 +314,31 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 ),
             );
         }
+        let callout = row()
+            .key(ERROR_KEY)
+            .role("alert")
+            .w_full()
+            .items_start()
+            .justify_between()
+            .mb(28.0)
+            .gap(12.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(red.surface)
+            .padding(12.0)
+            .child(copy_col)
+            .child(
+                Button::new(DISMISS_ERROR_KEY, copy::DISMISS_ERROR)
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .icon(&aiden_icons::lucide::X)
+                    .icon_only()
+                    .on_press(|s: &mut H, _tx: &mut Tx| {
+                        let editor = &mut s.settings_ui_mut().shortcut_editor;
+                        editor.error = None;
+                        editor.pending_replacement = None;
+                    })
+                    .build(p, t),
+            );
         page = page.child(callout);
     }
     for (key, title, global) in [("shortcuts-global", copy::GLOBAL, true), ("shortcuts-in-app", copy::IN_APP, false)] {

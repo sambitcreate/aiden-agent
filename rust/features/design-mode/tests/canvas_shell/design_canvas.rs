@@ -2938,7 +2938,7 @@ fn v2_backup_dir_shows_one_time_toast_even_after_workspaces_changed() {
     assert_eq!(backup_toasts.len(), 1);
 }
 
-/// ts: `canvas_focus` with no ids shows every frame on the page, and never past 100 %: a single
+/// rust-only: `canvas_focus` with no ids shows every frame on the page, and never past 100 %: a single
 /// note should not fill the canvas (`renderer/design/design-canvas.tsx` `fitView({ maxZoom: 1 })`)
 #[test]
 fn a_focus_without_ids_fits_the_whole_page_but_never_past_its_own_size() {

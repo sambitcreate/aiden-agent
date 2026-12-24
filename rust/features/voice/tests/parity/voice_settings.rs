@@ -373,7 +373,7 @@ fn gemini_without_a_key_starts_google_key_setup_before_saving_voice() {
     );
 }
 
-/// ts: VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved counts and keeps Custom words InfoHint
+/// rust-only: VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved counts and keeps Custom words InfoHint
 #[test]
 fn voice_settings_folds_vocabulary_behind_saved_counts_and_keeps_the_custom_words_hint() {
     use aiden_feature_voice::{VoiceSaveBanners, VoiceSpeechPageState, voice_speech_page_view};

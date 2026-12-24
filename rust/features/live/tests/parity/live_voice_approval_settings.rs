@@ -50,7 +50,7 @@ fn the_switch_is_on_by_default_names_the_languages_and_lists_what_to_say_in_each
     assert!(has_text(&h, "Deny: “denegar”"));
 }
 
-/// ts: turning it off saves the setting
+/// rust-only: turning it off saves the setting
 #[test]
 fn turning_it_off_saves_the_setting() {
     let mut h = mount();
