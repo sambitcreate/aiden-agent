@@ -91,6 +91,7 @@ use crate::support::{
     child_arguments, faux_call, faux_text, faux_tool_use, kill_child, print_tag, spawn_child, wait_for_child_tag,
 };
 
+mod input_origin;
 mod quit_fence;
 mod stall_stop;
 

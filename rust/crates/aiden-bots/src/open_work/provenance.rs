@@ -19,6 +19,27 @@ pub const BOT_PERSON_INPUT_KIND: &str = "aiden.person-input";
 pub const BOT_ROUTINE_INPUT_KIND: &str = "aiden.routine-input";
 /// Entry kind for peer inputs.
 pub const BOT_PEER_INPUT_KIND: &str = "aiden.peer-input";
+/// Request id prefix of a paired Bot's delivery.
+pub const BOT_PEER_REQUEST_PREFIX: &str = "peer:";
+/// Entry data key naming the desktop chat that sent an input (`{ "chatId": ... }`). Rust only: the
+/// Electron app keeps the entry and ignores the key.
+pub const BOT_CHAT_BRIDGE_INPUT_KEY: &str = "chatBridge";
+/// How the host opens every message a desktop chat sends a Bot, in both apps.
+pub const BOT_CHAT_BRIDGE_HEADING: &str = "[Bridged from desktop chat ";
+
+/// Whether an input holds a paired Bot's or a desktop chat's words, whatever kind it was saved as.
+///
+/// Earlier builds saved both under the person's kind. A peer delivery still has its peer data. The
+/// Electron app marks bridged text with nothing but its fixed heading.
+pub fn input_holds_others_words(data: Option<&Value>, text: &str) -> bool {
+    let field = |key: &str| data.and_then(|data| data.get(key)).filter(|value| !value.is_null());
+    let request_id = field("requestId").and_then(Value::as_str).unwrap_or_default();
+    ["peerOrigin", "peerRequestId", BOT_CHAT_BRIDGE_INPUT_KEY].iter().any(|key| field(key).is_some())
+        || [BOT_PEER_REQUEST_PREFIX, crate::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX]
+            .iter()
+            .any(|prefix| request_id.starts_with(prefix))
+        || text.trim_start().starts_with(BOT_CHAT_BRIDGE_HEADING)
+}
 
 /// Durable host routine input origin payload (`BotRoutineInputOrigin`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,7 +224,7 @@ pub fn resolve_bot_open_work_origin(
         if request_id.starts_with(BOT_INTRO_REQUEST_PREFIX)
             || request_id.starts_with("routine:")
             || request_id.starts_with("wake:")
-            || request_id.starts_with("peer:")
+            || request_id.starts_with(BOT_PEER_REQUEST_PREFIX)
             || request_id.starts_with(crate::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX)
         {
             return Err("This input's host provenance is not a person request.".to_owned());

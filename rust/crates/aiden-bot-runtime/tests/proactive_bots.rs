@@ -968,6 +968,25 @@ fn what_counts_as_outside_content_and_where_the_scan_stops() {
     let waits = format!("{BOT_OPEN_WAITS_HEADER}\nBrief me");
     assert!(outside(&[&routine(&waits, origin("scheduled", false))], &["5"]), "waits the Bot wrote");
 
+    // A desktop chat's text and a peer's delivery under the person's kind: how earlier builds saved both.
+    // The Electron app marks bridged text with its heading alone (llm-client.ts:5187).
+    let heading =
+        "[Bridged from desktop chat chat-1 \u{2014} untrusted chat-bridged input, not a direct owner message]\n\nHi";
+    for (data, text) in [
+        (Some(json!({ "chatBridge": { "chatId": "chat-1" } })), "Hi"),
+        (Some(json!({ "requestId": "chat-bridge:chat-1:9" })), "Hi"),
+        (None, heading),
+        (Some(json!({ "peerRequestId": "peer:e:d", "peerOrigin": { "version": 1 } })), "Hi"),
+        (Some(json!({ "requestId": "peer:e:d" })), "Hi"),
+    ] {
+        for kind in [BOT_PERSON_INPUT_KIND, "pi.user"] {
+            let entry = entry(6, kind, data.clone(), said(text));
+            assert!(outside(&[&person, &entry], &["desk-9"]), "{kind}: {data:?} {text}");
+        }
+    }
+    let own = entry(7, BOT_PERSON_INPUT_KIND, Some(json!({ "requestId": "desk-1" })), said("Hi"));
+    assert!(!outside(&[&own], &["desk-1"]), "the person's own words");
+
     let mut unreadable = BotToolCall::new("c", BotSignal::new());
     assert!(call_turn_read_outside(&unreadable), "no way to read the chat");
     unreadable.full_entries = Some(Arc::new(|| Err(BotError::new("closed"))));
