@@ -12,6 +12,8 @@ use aiden_json::{Object, Value};
 use aiden_mcp::approvals::McpStdioApprovalStore;
 use aiden_mcp::server::{McpServer, McpTransport};
 
+mod helper_tools;
+
 fn fixture_bin() -> PathBuf {
     let exe = std::env::current_exe().expect("current_exe");
     let profile_dir = exe

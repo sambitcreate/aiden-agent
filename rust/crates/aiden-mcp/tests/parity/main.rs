@@ -10,6 +10,7 @@
     reason = "test helpers fail loudly on malformed fixtures; `let _ =` documents ignored signals in fixtures"
 )]
 
+mod apps_store;
 mod connector_catalog;
 mod generation_bound_connection_cache;
 mod mcp_admission_queue;

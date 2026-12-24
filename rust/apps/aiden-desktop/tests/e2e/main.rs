@@ -338,7 +338,6 @@ mod subagent_custom_agent_background;
 mod subagent_custom_agent_tools;
 mod subagent_escalation;
 mod subagent_model_selection;
-mod subagent_mcp_tools;
 mod subagent_nested_delegation;
 mod subagent_outbound_approval;
 mod subagent_turn_audience;
