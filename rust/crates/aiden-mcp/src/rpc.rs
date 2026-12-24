@@ -834,7 +834,9 @@ impl McpClient {
             return;
         }
         self.fail_all(McpError::closed());
-        for listener in self.close_listeners.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        // A listener may remove itself, so none is called with the list locked.
+        let listeners = self.close_listeners.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for listener in listeners {
             listener();
         }
         self.close_notify.notify_waiters();

@@ -179,6 +179,32 @@ async fn a_wrapper_that_exits_on_its_own_does_not_leave_its_server_running_after
     client.close().await.expect("close");
 }
 
+/// Rust only: a close listener may dispose of itself, as a push subscription does. With the list
+/// locked while the listeners ran, closing such a client never returned and the app hung on quit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_listener_may_remove_itself_while_the_client_closes() {
+    let client = Arc::new(McpClient::new("self-removing-listener", "1"));
+    let dispose = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
+    let (calls, own) = (Arc::new(Mutex::new(Vec::new())), dispose.clone());
+    let seen = calls.clone();
+    let remove = client.on_close_removable(Arc::new(move || {
+        seen.lock().unwrap_or_else(PoisonError::into_inner).push("removable");
+        if let Some(dispose) = own.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            dispose();
+        }
+    }));
+    *dispose.lock().unwrap_or_else(PoisonError::into_inner) = Some(remove);
+    let seen = calls.clone();
+    client.on_close(Arc::new(move || seen.lock().unwrap_or_else(PoisonError::into_inner).push("next")));
+
+    let (done, closed) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || done.send(runtime.block_on(client.close()).is_ok()));
+    let closed = tokio::task::spawn_blocking(move || closed.recv_timeout(Duration::from_secs(10))).await.expect("join");
+    assert_eq!(closed, Ok(true), "close returns");
+    assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), ["removable", "next"]);
+}
+
 /// ts: a closed transport means the whole group is gone, even a descendant that ignores SIGTERM
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_transport_means_the_whole_group_is_gone_even_a_descendant_that_ignores_sigterm() {
