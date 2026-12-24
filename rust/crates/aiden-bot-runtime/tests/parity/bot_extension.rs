@@ -31,7 +31,6 @@ use aiden_bot_runtime::bot_extension::{
     install_bot_extension, install_bot_extension_runtime, scan_context_tool_names,
 };
 use aiden_bot_runtime::bot_handoffs::{BotRuleHandoffRequest, record_rule_handoff_entry};
-use aiden_bot_runtime::bot_proactive_tools::call_turn_read_outside;
 use aiden_bot_runtime::bot_session_service::{
     BotReplyOutcome, BotSendInput, BotSessionServiceHooks, BotSessionServiceOptions, BotSessionState,
     create_bot_session_service_with_hooks,
@@ -2287,7 +2286,7 @@ fn with_runtime_hooks(
 #[tokio::test]
 async fn hk1_a_pretooluse_deny_blocks_an_allowed_tool_the_model_reads_the_fenced_reason_never_the_raw_one() {
     let tool = Arc::new(CountingTool::new("lookup"));
-    let (asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
+    let (_asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
     let hooks = FakeHooks::single(HookEvent::PreToolUse, |_| HookOutcome {
         decision: Some(HookPermissionDecision::Deny),
         reason: Some("RAW reason".to_owned()),
@@ -2312,7 +2311,6 @@ async fn hk1_a_pretooluse_deny_blocks_an_allowed_tool_the_model_reads_the_fenced
     assert_eq!(run.scopes, vec![HookScope::Global, HookScope::Bot { bot_id: BOT.to_owned() }]);
     assert_eq!(run.cwd, "/bots/bot-1");
     assert_eq!(run.payload.aiden_tool_name.as_deref(), Some("lookup"));
-    let _ = asked;
     harness.close().await.unwrap();
 }
 
@@ -2673,7 +2671,7 @@ async fn hk4_a_stop_hook_that_always_says_keep_going_ends_after_the_shared_cap()
 /// ts: (hk4b) a reply cut off at the length limit doesn't run Stop hooks, and still reaches the person
 #[tokio::test]
 async fn hk4b_a_reply_cut_off_at_the_length_limit_doesnt_run_stop_hooks_and_still_reaches_the_person() {
-    let (asked, config) = runtime_recording(Vec::new(), None);
+    let (_asked, config) = runtime_recording(Vec::new(), None);
     let hooks = FakeHooks::single(HookEvent::Stop, |_| HookOutcome {
         continue_turn: Some(true),
         reason: Some("again".to_owned()),
@@ -2691,7 +2689,6 @@ async fn hk4b_a_reply_cut_off_at_the_length_limit_doesnt_run_stop_hooks_and_stil
     assert_eq!(settled.status, "done");
     assert_eq!(models.calls(), 1);
     assert!(!hooks.runs().iter().any(|run| run.event == HookEvent::Stop));
-    let _ = asked;
     harness.close().await.unwrap();
 }
 
@@ -2699,7 +2696,7 @@ async fn hk4b_a_reply_cut_off_at_the_length_limit_doesnt_run_stop_hooks_and_stil
 #[tokio::test]
 async fn hk5_pretooluse_context_joins_posttooluses_in_the_tool_result_hook_messages_reach_the_person_never_the_model() {
     let tool = Arc::new(CountingTool::new("lookup"));
-    let (asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
+    let (_asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
     let hooks = FakeHooks::new(
         |event, _| match event {
             HookEvent::PreToolUse => Some(HookOutcome {
@@ -2746,7 +2743,6 @@ async fn hk5_pretooluse_context_joins_posttooluses_in_the_tool_result_hook_messa
     assert!(pre.payload.extra["tool_use_id"].as_str().is_some_and(|id| !id.is_empty()));
     assert_eq!(post.payload.extra["tool_use_id"], pre.payload.extra["tool_use_id"]);
     assert_eq!(pre.payload.extra["tool_use_id"], results[0]["toolCallId"]);
-    let _ = asked;
     harness.close().await.unwrap();
 }
 
@@ -2754,7 +2750,7 @@ async fn hk5_pretooluse_context_joins_posttooluses_in_the_tool_result_hook_messa
 #[tokio::test]
 async fn hk5b_posttooluse_runs_only_for_calls_a_tool_ran_not_for_errors_pi_durable_writes_itself() {
     let tool = Arc::new(CountingTool::new("lookup"));
-    let (asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
+    let (_asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
     let hooks = FakeHooks::single(HookEvent::PostToolUse, |_| HookOutcome {
         additional_context: Some("<hook-data>POST-CONTEXT</hook-data>".to_owned()),
         ran_hooks: vec!["after".to_owned()],
@@ -2773,14 +2769,13 @@ async fn hk5b_posttooluse_runs_only_for_calls_a_tool_ran_not_for_errors_pi_durab
         hooks.runs().into_iter().filter(|run| run.event == HookEvent::PostToolUse).collect();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].payload.extra["tool_use_id"], results[1]["toolCallId"]);
-    let _ = asked;
     harness.close().await.unwrap();
 }
 
 /// ts: (hk6) a PreCompact hook's messages reach the person through the Bot's reporter, never the summary
 #[tokio::test]
 async fn hk6_a_precompact_hooks_messages_reach_the_person_through_the_bots_reporter_never_the_summary() {
-    let (asked, config) = runtime_recording(Vec::new(), None);
+    let (_asked, config) = runtime_recording(Vec::new(), None);
     let hooks = FakeHooks::single(HookEvent::PreCompact, |_| HookOutcome {
         system_messages: Some(vec!["Archived the transcript.".to_owned()]),
         notices: Some(vec!["Hook archive timed out.".to_owned()]),
@@ -2811,7 +2806,6 @@ async fn hk6_a_precompact_hooks_messages_reach_the_person_through_the_bots_repor
         *reported.lock().unwrap(),
         vec!["Hook archive: Archived the transcript.".to_owned(), "Hook archive timed out.".to_owned()]
     );
-    let _ = asked;
     harness.close().await.unwrap();
 }
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_bot_runtime::bot_input_entry::{BOT_MESSAGE_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND};
-use aiden_bot_runtime::durable_harness::{EntryRecord, TOOL_INTERRUPTED};
+use aiden_bot_runtime::durable_harness::{ANSWER_HOOK_INPUT_KEY, EntryRecord, TOOL_INTERRUPTED, USER_ENTRY_KIND};
 use aiden_bots::ingress::bot_turn_attended;
 use aiden_bots::pause_store::BotPauseStore;
 use serde::{Deserialize, Serialize};
@@ -100,6 +100,17 @@ impl BotInput {
 /// An entry the model never reads: a card or a notice.
 pub(crate) fn display_entry(kind: &str, data: Value, created_at: i64) -> Value {
     json!({ "id": fresh_id("msg"), "kind": kind, "data": data, "createdAt": created_at })
+}
+
+/// What a Stop hook asked for after an answer, saved as a message of the same turn.
+pub(crate) fn hook_entry(text: &str, created_at: i64) -> Value {
+    let id = fresh_id("msg");
+    let data = json!({ (ANSWER_HOOK_INPUT_KEY): true });
+    json!({ "id": id, "role": "user", "kind": USER_ENTRY_KIND, "content": text, "data": data, "createdAt": created_at })
+}
+
+pub(crate) fn by_hook(entry: &Value) -> bool {
+    entry["data"].get(ANSWER_HOOK_INPUT_KEY).is_some()
 }
 
 /// How a turn ended.
@@ -333,6 +344,18 @@ impl Session {
         running
     }
 
+    /// Adds the answer of the turn of `submission_id`, with what a Stop hook asked for next. A message
+    /// that waits is answered instead. Whether the turn goes on; `None` when it no longer runs.
+    pub(crate) fn write_answer(&mut self, submission_id: &str, answer: Value, next: Option<Value>) -> Option<bool> {
+        let next = next.filter(|_| self.list("queued").is_empty());
+        let goes_on = next.is_some();
+        let running = self.running() == Some(submission_id);
+        if running {
+            self.append("runningEntries", std::iter::once(answer).chain(next));
+        }
+        running.then_some(goes_on)
+    }
+
     /// Adds a card or notice to the conversation, after the turn's own entries while one runs.
     pub(crate) fn add_display(&mut self, entry: Value) {
         let key = if self.live().is_some() { "runningEntries" } else { "entries" };
@@ -497,7 +520,7 @@ fn record_of(entry: &Value, id: u64, bot_id: &str) -> EntryRecord {
 
 /// The text a turn answered with, from what it wrote up to the next message.
 fn reply_of(entries: &[Value]) -> String {
-    let turn = entries.iter().take_while(|entry| entry["role"] != "user");
+    let turn = entries.iter().take_while(|entry| entry["role"] != "user" || by_hook(entry));
     let texts = turn.filter(|entry| entry["role"] == "assistant").filter_map(|entry| entry["content"].as_str());
     texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
 }

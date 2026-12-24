@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use aiden_hooks::{
     HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookPermissionDecision, HookScope,
-    WorktreeSetupHookInput, bot_hooks_without_folder, bot_surface_hooks, hook_block_text, hook_post_tool_additions,
-    hook_stop_continuation, run_worktree_setup_hooks,
+    SubagentStop, WorktreeSetupHookInput, bot_hooks_without_folder, bot_surface_hooks, hook_block_text,
+    hook_post_tool_additions, hook_stop_continuation, observe_subagent_stop, run_worktree_setup_hooks,
 };
 use async_trait::async_trait;
 
@@ -75,6 +75,37 @@ async fn bot_hooks_run_in_folder_with_global_then_bot_scopes() {
     assert_eq!(captured[0].4, "bot-1");
     assert_eq!(captured[0].5.as_deref(), Some("k"));
     assert_eq!(hook_block_text(&outcome), "Blocked by hook guard: <fenced>reason</fenced>");
+}
+
+/// rust-only: SubagentStop hooks hear who the helper was, how it ended and the start of what it said, once
+/// per helper (subagent-supervisor-core.ts:1246)
+#[tokio::test]
+async fn subagent_stop_hooks_hear_about_a_helper() {
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let disp: Arc<dyn HookDispatcher> = Arc::new(FixedDispatcher {
+        has: Arc::new(|event, _, _| event == HookEvent::SubagentStop),
+        dispatch: Arc::new(move |_, payload, ctx| {
+            tell.send((payload, ctx.idempotency_key)).expect("the test listens");
+            Ok(HookOutcome::default())
+        }),
+    });
+    let hooks = bot_surface_hooks("bot-1", "/bots/bot-1", Arc::new(move || disp.clone()), None);
+    let summary = "a".repeat(9_000);
+    let ended = SubagentStop {
+        generation_id: "turn",
+        run_id: "run",
+        role: "scout",
+        label: "Look",
+        status: "timed_out",
+        summary: &summary,
+    };
+    observe_subagent_stop(&hooks, &ended);
+    let (payload, key) = told.recv().await.expect("the hooks hear of it");
+    assert_eq!((payload.session_id.as_str(), key.as_deref()), ("bot-1", Some("SubagentStop:turn:run")));
+    let field = |key: &str| payload.extra[key].as_str().expect("text").to_owned();
+    assert_eq!((field("agent_id"), field("agent_type")), ("run".to_owned(), "scout".to_owned()));
+    assert_eq!((field("aiden_label"), field("aiden_status")), ("Look".to_owned(), "timed_out".to_owned()));
+    assert_eq!(field("last_assistant_message").len(), 8_000);
 }
 
 /// ts: a dispatcher that fails denies a tool call on every surface, fenced for the model

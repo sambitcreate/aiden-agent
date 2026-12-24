@@ -11,6 +11,7 @@
 mod serve_parity {
     pub mod bot {
         pub mod cut_short;
+        pub mod hooks;
         pub mod outside_words;
         pub mod planning;
         pub mod queue;

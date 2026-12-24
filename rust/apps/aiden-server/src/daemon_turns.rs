@@ -96,6 +96,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::bot::hooks::{BotTurnHooks, HookedCall, Verdict};
 use crate::daemon_memory::{MemoryWriteGate, TurnMemory, is_memory_write_tool, memory_store, stored_turn_message};
 pub use crate::generation_watchdog::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, WatchdogExpiry,
@@ -4266,6 +4267,7 @@ struct ToolCallContext<'a, F> {
     pinned_workspace: Option<&'a CanonicalDirectoryIdentity>,
     bot_runtime: Option<&'a DaemonBotRuntime>,
     surface_hooks: Option<&'a SurfaceHooks>,
+    bot_hooks: Option<&'a BotTurnHooks>,
     coding_tools: &'a [ToolSpec],
     extra_agent_tools: &'a [Arc<dyn AgentTool>],
     memory_writes: Option<&'a MemoryWriteGate>,
@@ -5730,8 +5732,14 @@ impl DaemonChats {
             });
         }
 
+        // A Bot's chat runs the person's global hooks and the Bot's own, for its tools only. Nobody answers
+        // a card there.
+        let bot_hooks = chat.get("botId").and_then(Value::as_str).filter(|_| is_bot_chat).map(|bot_id| {
+            let folder = crate::serve_startup::bot_folder(&self.agent_dir, bot_id);
+            BotTurnHooks::new(self.hook_service(), bot_id, folder, false)
+        });
         // Build surface hooks if HookService is active
-        let surface_hooks = lock(&self.hook_service).clone().map(|svc| {
+        let surface_hooks = self.hook_service().filter(|_| !is_bot_chat).map(|svc| {
             let target = WorkspaceChatHookTarget {
                 chat_id: params.chat_id.clone(),
                 workspace_root: workspace_root_opt.as_ref().map(|p| p.to_string_lossy().into_owned()),
@@ -6106,6 +6114,7 @@ impl DaemonChats {
                             pinned_workspace: pinned_workspace.as_ref(),
                             bot_runtime: bot_runtime.as_ref(),
                             surface_hooks: surface_hooks.as_ref(),
+                            bot_hooks: bot_hooks.as_ref(),
                             coding_tools: &coding_tools,
                             extra_agent_tools: &extra_agent_tools,
                             memory_writes: memory_writes.as_ref(),
@@ -6349,6 +6358,7 @@ impl DaemonChats {
             pinned_workspace,
             bot_runtime,
             surface_hooks,
+            bot_hooks,
             coding_tools,
             extra_agent_tools,
             memory_writes,
@@ -6373,17 +6383,40 @@ impl DaemonChats {
             let Some(tool) = bot.tools.iter().find(|t| t.name == tc.name) else {
                 return Ok(ToolCallExecution::err("This tool is outside the Bot capability grant.".to_owned()));
             };
-            let res = (tool.execute)(tc.id.clone(), args_val.clone(), run.cancel.clone()).await;
-            return match res {
-                Ok(text) => Ok(ToolCallExecution::ok(text)),
-                Err(e) => {
-                    if run.stop_requested() {
-                        Err("Generation cancelled.".to_owned())
-                    } else {
-                        Ok(ToolCallExecution::err(e))
-                    }
+            let args = to_serde_json(args_val);
+            let call = HookedCall { id: &tc.id, name: &tc.name, args: &args };
+            let tell = |notices: Vec<String>| {
+                if !notices.is_empty() {
+                    let status = json!({ "streamId": stream_id, "phase": "hook_messages", "messages": notices });
+                    send("chat:status", status);
                 }
             };
+            let (mut addition, mut stop_turn) = (None, false);
+            if let Some(hooks) = bot_hooks {
+                let Ok(before) = hooks.before(call, &run.cancel).await else {
+                    return Err("Generation cancelled.".to_owned());
+                };
+                tell(before.notices);
+                (addition, stop_turn) = (before.addition, before.stop);
+                if let Verdict::Ask(why) | Verdict::Block(why) = before.verdict {
+                    return Ok(ToolCallExecution { stop_turn, ..ToolCallExecution::err(why) });
+                }
+                (bot.revalidate_before_effect)().await?;
+            }
+            let ran = (tool.execute)(tc.id.clone(), args_val.clone(), run.cancel.clone()).await;
+            if ran.is_err() && run.stop_requested() {
+                return Err("Generation cancelled.".to_owned());
+            }
+            let is_error = ran.is_err();
+            let mut told = vec![ran.unwrap_or_else(|error| error)];
+            told.extend(addition);
+            if let Some(hooks) = bot_hooks {
+                let after = hooks.after(call, &told[0], is_error, &run.cancel).await;
+                tell(after.notices);
+                told.extend(after.addition);
+                stop_turn |= after.stop;
+            }
+            return Ok(ToolCallExecution { text: told.join("\n\n"), details: None, is_error, stop_turn });
         }
 
         // Workspace access check

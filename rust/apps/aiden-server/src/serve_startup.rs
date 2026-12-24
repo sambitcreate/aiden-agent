@@ -213,6 +213,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::active_bot_turns::ActiveBotTurns;
+use crate::bot::hooks::{BotTurnHooks, HookedCall, Verdict, log_hook_lines};
 use crate::bot_sessions::{BotInput, BotSessions};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
@@ -3319,6 +3320,9 @@ fn clone_assembled_child_tool(t: &AssembledChildTool) -> AssembledChildTool {
     }
 }
 
+/// Hears about each helper that ran.
+type HelperEnded = Arc<dyn Fn(&SubagentTaskResult) + Send + Sync>;
+
 /// Live Bot subagent tool (`createBotSubagentTool` in `packages/cli/src/bot-subagents.ts`):
 /// - Filters parent tools strictly to read-only [`SUBAGENT_READ_TOOL_NAMES`] (`read_file`,
 ///   `list_dir`, `glob`, `grep`); helpers can NEVER mutate files or run shell commands.
@@ -3338,6 +3342,7 @@ pub struct BotSubagentTool {
     read_tools: Arc<Vec<AssembledChildTool>>,
     revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     env: HashMap<String, String>,
+    ended: Option<HelperEnded>,
 }
 
 impl BotSubagentTool {
@@ -3373,7 +3378,14 @@ impl BotSubagentTool {
             read_tools: Arc::new(read_tools),
             revalidate: Arc::new(revalidate_before_effect),
             env,
+            ended: None,
         }
+    }
+
+    /// Tell `ended` how each helper that ran ended.
+    pub(crate) fn when_ended(mut self, ended: impl Fn(&SubagentTaskResult) + Send + Sync + 'static) -> Self {
+        self.ended = Some(Arc::new(ended));
+        self
     }
 
     /// Returns the names of tools available to this Bot's subagent helpers (read-only only).
@@ -3470,6 +3482,9 @@ impl BotSubagentTool {
             env: self.env.clone(),
         })
         .await;
+        if let Some(ended) = &self.ended {
+            ended(&output.result);
+        }
         Ok(output.result)
     }
 }
@@ -3512,6 +3527,11 @@ struct PendingBotApproval {
     summary: String,
     created_at: i64,
     responder: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
+}
+
+/// The folder a Bot works in.
+pub(crate) fn bot_folder(agent_dir: &Path, bot_id: &str) -> PathBuf {
+    agent_dir.join("bots").join(bot_id).join("workspace")
 }
 
 fn pin_dir_identity(path: &Path) -> Option<PinnedWorkspaceRootIdentity> {
@@ -3814,6 +3834,9 @@ struct DurableBotToolExecutor {
     approval_tools: HashSet<String>,
     routine_context: Option<crate::bot_routines_proactive::CliRoutineTurnContext>,
     admission: BotToolAdmissionPort,
+    hooks: Arc<BotTurnHooks>,
+    /// Counts what this turn's scripts call.
+    script_calls: AtomicU64,
 }
 
 impl DurableBotToolExecutor {
@@ -3852,11 +3875,15 @@ impl DurableBotToolExecutor {
         args: &Value,
         cancel: &CancellationToken,
     ) -> Result<bool, String> {
-        let wait_id = format!("wait_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
         let summary = match label {
             Some(lbl) => format!("Allow {lbl}?"),
             None => daemon_approval_summary(tool_name, args),
         };
+        self.ask_person(summary, cancel).await
+    }
+
+    async fn ask_person(&self, summary: String, cancel: &CancellationToken) -> Result<bool, String> {
+        let wait_id = format!("wait_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
         let created_at = self.clock.now_ms();
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
         {
@@ -3901,14 +3928,162 @@ impl DurableBotToolExecutor {
         if from_codemode {
             bot_script_may_call(name)?;
         }
-        if let Some(tools) = self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name)) {
-            (self.admission.revalidate_before_effect)()?;
-            return tools.call(call_id, name, args, cancel).await;
-        }
-        if let Some(refusal) = self.routine_context.as_ref().and_then(|turn| turn.refusal(name)) {
+        let refused = match self.planning_tools(name) {
+            Some(tools) => tools.refuses(name)?,
+            None => self.routine_context.as_ref().and_then(|turn| turn.refusal(name)),
+        };
+        if let Some(refusal) = refused {
             return Ok((refusal, true));
         }
+        if !self.offers(name) {
+            return Ok((format!("Error: Tool {name} is not granted to this Bot."), true));
+        }
         (self.admission.revalidate_before_effect)()?;
+        // Each call of a script is a call of its own to the person's hooks.
+        let hook_id = match from_codemode {
+            true => format!("{call_id}/c{}", self.script_calls.fetch_add(1, Ordering::Relaxed) + 1),
+            false => call_id.to_owned(),
+        };
+        let call = HookedCall { id: &hook_id, name, args };
+        let allowed = self.unless_refused(name, args, cancel);
+        self.with_hooks(call, cancel, allowed, self.run_tool(call_id, name, args, cancel)).await
+    }
+
+    /// The tools this Bot plans its work with, when `name` is one of them.
+    fn planning_tools(&self, name: &str) -> Option<&BotTurnRoutineTools> {
+        self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name))
+    }
+
+    fn offers(&self, name: &str) -> bool {
+        matches!(name, "bot_memory" | "bot_recall")
+            || self.planning_tools(name).is_some()
+            || self.admitted_specs.iter().any(|spec| spec.name == name)
+            || self.web_search_tool.as_ref().is_some_and(|tool| tool.name == name)
+            || self.admitted_mcp.iter().any(|(handle, _)| handle.name == name)
+            || self.admitted_skills.iter().any(|skill| skill.tool_name == name)
+            || (name == "analyze_image" && self.vision_grant.is_some())
+            || (name == "subagents" && self.subagent_tool.is_some())
+    }
+
+    /// Runs one call between the person's PreToolUse and PostToolUse hooks. `allowed` answers why the
+    /// call may not run after all; no hook hears of a call that never ran.
+    async fn with_hooks(
+        &self,
+        call: HookedCall<'_>,
+        cancel: &CancellationToken,
+        allowed: impl Future<Output = Result<Option<String>, String>>,
+        run: impl Future<Output = Result<(String, bool), String>>,
+    ) -> Result<(String, bool), String> {
+        let before = self.hooks.before(call, cancel).await?;
+        log_hook_lines(&self.bot_id, &before.notices);
+        match before.verdict {
+            Verdict::Run => {}
+            Verdict::Block(why) => return Ok((why, true)),
+            Verdict::Ask(why) => {
+                if !self.ask_person(why, cancel).await? {
+                    return Ok(("The person declined this action.".to_owned(), true));
+                }
+            }
+        }
+        (self.admission.revalidate_before_effect)()?;
+        if let Some(refusal) = allowed.await? {
+            return Ok((refusal, true));
+        }
+        let (text, is_error) = match run.await {
+            Err(error) if !cancel.is_cancelled() => (format!("Error: {error}"), true),
+            ran => ran?,
+        };
+        let additions = [before.addition, self.after_call(call, &text, is_error, cancel).await];
+        let told = std::iter::once(text).chain(additions.into_iter().flatten().filter(|text| !text.is_empty()));
+        Ok((told.collect::<Vec<_>>().join("\n\n"), is_error))
+    }
+
+    /// What the PostToolUse hooks add for the model to a result.
+    async fn after_call(
+        &self,
+        call: HookedCall<'_>,
+        text: &str,
+        is_error: bool,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let after = self.hooks.after(call, text, is_error, cancel).await;
+        log_hook_lines(&self.bot_id, &after.notices);
+        after.addition
+    }
+
+    /// Why a call may not run, once everyone who must allow it was asked.
+    async fn unless_refused(
+        &self,
+        name: &str,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        const DECLINED: &str = "The person declined this action.";
+        const CHANGED: &str = "Error: The connection tool changed before invocation.";
+        if self.admitted_specs.iter().any(|spec| spec.name == name) {
+            if self.requires_approval(name, false) {
+                if self.routine_context.is_some() {
+                    return Ok(Some(crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned()));
+                }
+                if !self.request_approval(name, None, args, cancel).await? {
+                    return Ok(Some(DECLINED.to_owned()));
+                }
+                (self.admission.revalidate_before_effect)()?;
+            }
+            return Ok(None);
+        }
+        // Schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
+        let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) else {
+            return Ok(None);
+        };
+        let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
+        if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
+            || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
+        {
+            return Ok(Some(CHANGED.to_owned()));
+        }
+        if let Some(ref routine_ctx) = self.routine_context {
+            let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
+            // Asked at every call: the person can take a read back while the turn runs.
+            let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
+                (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
+                _ => None,
+            };
+            if let Err(reason) = crate::bot_routines_proactive::check_cli_routine_mcp_call(
+                approved_reads.as_deref(),
+                &handle.server_id,
+                verified_desc,
+                args,
+            ) {
+                return Ok(Some(reason.to_owned()));
+            }
+        } else if self.requires_approval(name, true) {
+            if !self.request_approval(name, Some(&handle.label), args, cancel).await? {
+                return Ok(Some(DECLINED.to_owned()));
+            }
+            (self.admission.revalidate_before_effect)()?;
+            let post_approval_desc = handle.live_remote_descriptor().await.unwrap_or(None);
+            if !bot_mcp_live_tool_matches_grant(stored_facts, post_approval_desc.as_ref()) {
+                return Ok(Some(CHANGED.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Runs a call that may run.
+    async fn run_tool(
+        &self,
+        call_id: &str,
+        name: &str,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(String, bool), String> {
+        if let Some(tools) = self.planning_tools(name) {
+            return tools.call(call_id, name, args, cancel).await;
+        }
 
         // Built-in Bot memory tools.
         if name == "bot_memory" {
@@ -3950,16 +4125,6 @@ impl DurableBotToolExecutor {
 
         // Granted file / shell tools (wrapped via `protect_admitted_bot_tool`).
         if let Some(spec) = self.admitted_specs.iter().find(|s| s.name == name) {
-            if self.requires_approval(name, false) {
-                if self.routine_context.is_some() {
-                    return Ok((crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned(), true));
-                }
-                let approved = self.request_approval(name, None, args, cancel).await?;
-                if !approved {
-                    return Ok(("The person declined this action.".to_owned(), true));
-                }
-                (self.admission.revalidate_before_effect)()?;
-            }
             return match execute_spec_tool_protected(spec, &self.admission, call_id, args, cancel).await {
                 Ok(text) => Ok((text, false)),
                 Err(err) => Ok((format!("Error: {err}"), true)),
@@ -3976,40 +4141,8 @@ impl DurableBotToolExecutor {
             };
         }
 
-        // Granted schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
-        if let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(h, _)| h.name == name) {
-            let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-            if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
-                || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
-            {
-                return Ok(("Error: The connection tool changed before invocation.".to_owned(), true));
-            }
-            if let Some(ref routine_ctx) = self.routine_context {
-                let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
-                // Asked at every call: the person can take a read back while the turn runs.
-                let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
-                    (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
-                    _ => None,
-                };
-                if let Err(reason) = crate::bot_routines_proactive::check_cli_routine_mcp_call(
-                    approved_reads.as_deref(),
-                    &handle.server_id,
-                    verified_desc,
-                    args,
-                ) {
-                    return Ok((reason.to_owned(), true));
-                }
-            } else if self.requires_approval(name, true) {
-                let approved = self.request_approval(name, Some(&handle.label), args, cancel).await?;
-                if !approved {
-                    return Ok(("The person declined this action.".to_owned(), true));
-                }
-                (self.admission.revalidate_before_effect)()?;
-                let post_approval_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-                if !bot_mcp_live_tool_matches_grant(stored_facts, post_approval_desc.as_ref()) {
-                    return Ok(("Error: The connection tool changed before invocation.".to_owned(), true));
-                }
-            }
+        // Granted MCP tools.
+        if let Some((handle, _)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) {
             return match handle.execute(call_id, args.clone()).await {
                 Ok(v) => Ok((v.to_string(), false)),
                 Err(err) => Ok((format!("Error: {err}"), true)),
@@ -4309,6 +4442,8 @@ pub struct CliBots {
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
     active_durable_turns: ActiveBotTurns,
+    /// The Bots that had a turn since this server started (SessionStart hooks).
+    sessions_begun: Mutex<HashSet<String>>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     sessions: BotSessions,
     /// Runs the Bots' routines once a scheduler is attached.
@@ -4740,6 +4875,7 @@ impl CliBots {
             daemon_chats,
             chat_store,
             active_durable_turns,
+            sessions_begun: Mutex::default(),
             pending_approvals: Arc::default(),
             sessions,
             routine_host: Mutex::default(),
@@ -4787,7 +4923,7 @@ impl CliBots {
     }
 
     fn bot_workspace_dir(&self, bot_id: &str) -> PathBuf {
-        self.agent_dir.join("bots").join(bot_id).join("workspace")
+        bot_folder(&self.agent_dir, bot_id)
     }
 
     fn bot_memory_file(&self, bot_id: &str) -> PathBuf {

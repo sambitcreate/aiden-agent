@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bot_runtime::bot_extension::BotHookDeps;
+use aiden_bot_runtime::bot_proactive_tools::call_turn_read_outside;
 use aiden_bot_runtime::durable_harness::{ASSISTANT_ENTRY_KIND, DurableRegistry, SubmitInput};
 use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 use aiden_hooks::{
@@ -18,7 +19,7 @@ use super::{
     BOT, CountingTool, FakeHooks, FauxModels, finish, install_runtime, one_call, open_runtime_harness, result_text_of,
     runs, runtime_recording, script_turn, tool_results_with_tool, with_runtime_hooks,
 };
-use super::{call_turn_read_outside, faux_text, unsafe_tool, wait_until};
+use super::{faux_text, unsafe_tool, wait_until};
 
 fn keep_going_once() -> Arc<FakeHooks> {
     FakeHooks::single(HookEvent::Stop, |payload| HookOutcome {
@@ -196,7 +197,7 @@ impl AgentTool for FailingTool {
     }
 }
 
-/// ts: afterTool runs for every result a tool made, its errors too (bot-extension.ts:2245-2281)
+/// rust-only: afterTool runs for every result a tool made, its errors too (bot-extension.ts:2245-2281)
 #[tokio::test]
 async fn posttooluse_runs_when_the_tool_fails() {
     let parameters = aiden_bot_runtime::tools::to_aiden(&json!({ "type": "object", "properties": {} }));
@@ -221,7 +222,7 @@ async fn posttooluse_runs_when_the_tool_fails() {
     harness.close().await.unwrap();
 }
 
-/// ts: PostToolUse sees codemode and each call its script makes; PreToolUse only the calls
+/// rust-only: PostToolUse sees codemode and each call its script makes; PreToolUse only the calls
 /// (bot-extension.ts:2245-2281, authorizeTool)
 #[tokio::test]
 async fn a_scripts_calls_and_the_script_itself_reach_posttooluse() {
@@ -240,7 +241,7 @@ async fn a_scripts_calls_and_the_script_itself_reach_posttooluse() {
     assert_eq!(ran, expected.map(|(event, tool)| (event, Some(tool.to_owned()))));
 }
 
-/// ts: the Bot's folder can't be read, so a call one of its hooks could match doesn't run
+/// rust-only: the Bot's folder can't be read, so a call one of its hooks could match doesn't run
 /// (bot-extension.ts:1880-1883)
 #[tokio::test]
 async fn without_the_bots_folder_a_matched_call_does_not_run() {
@@ -281,7 +282,7 @@ impl HookDispatcher for Background {
     }
 }
 
-/// ts: what a background hook prints reaches the person (`reportAsync`, agent-surface-hooks.ts)
+/// rust-only: what a background hook prints reaches the person (`reportAsync`, agent-surface-hooks.ts)
 #[tokio::test]
 async fn what_a_background_hook_says_reaches_the_person() {
     let tool = Arc::new(CountingTool::new("lookup"));

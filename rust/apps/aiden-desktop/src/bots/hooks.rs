@@ -56,7 +56,7 @@ impl BotPersonRules {
                 let folder = folders.resolve(bot_id).map(|folder| folder.home_path).map_err(|error| error.to_string());
                 Box::pin(std::future::ready(folder))
             }),
-            attended: Arc::new(|request_ids| bot_turn_attended(request_ids)),
+            attended: Arc::new(bot_turn_attended),
             dispatcher: self.dispatcher(),
             report: Some(Arc::new(report)),
         });
