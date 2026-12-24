@@ -11,9 +11,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aiden_chat_orchestration::service::CommandRunEvent;
+use aiden_core::{Clock, SystemClock};
 use aiden_feature_transcript::command_output_panel::CommandOutputSubscription;
 use aiden_generation_core::command_output_hub::{CommandOutputHub, CommandOutputStream, CommandOutputSubscriber};
 use aiden_shared::command_output::is_valid_command_tool_call_id;
@@ -43,7 +44,8 @@ struct State {
 /// The app's one [`CommandOutputHub`], with its clock, its timer and the way to the window.
 pub struct LiveCommandOutput {
     hub: Arc<CommandOutputHub>,
-    started: Instant,
+    /// Real time, as the timer thread really sleeps.
+    clock: Arc<SystemClock>,
     ui: UiSender,
     state: Mutex<State>,
     /// Wakes the frame timer, which starts with the first frame that waits.
@@ -68,7 +70,7 @@ impl LiveCommandOutput {
     pub fn new(ui: UiSender) -> Self {
         Self {
             hub: Arc::new(CommandOutputHub::default()),
-            started: Instant::now(),
+            clock: Arc::new(SystemClock::new()),
             ui,
             state: Mutex::default(),
             timer: OnceLock::new(),
@@ -118,10 +120,11 @@ impl LiveCommandOutput {
             ShellOutputStream::Stdout => CommandOutputStream::Stdout,
             ShellOutputStream::Stderr => CommandOutputStream::Stderr,
         };
-        let now = elapsed_ms(self.started);
+        let now = elapsed_ms(&self.clock);
         if let Some(delay) = self.hub.append(&call.stream_id, &call.tool_call_id, stream, text, now) {
-            let timer = self.timer.get_or_init(|| start_timer(Arc::clone(&self.hub), self.started));
-            let _ = timer.send(now + delay);
+            let timer = self.timer.get_or_init(|| start_timer(Arc::clone(&self.hub), Arc::clone(&self.clock)));
+            // Without its thread (it says so itself), frames wait for the command's next output.
+            timer.send(now + delay).ok();
         }
     }
 
@@ -153,32 +156,32 @@ impl LiveCommandOutput {
     }
 }
 
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+fn elapsed_ms(clock: &SystemClock) -> u64 {
+    u64::try_from(clock.monotonic().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// One thread sends the frames that waited. It sleeps while none waits, and ends with the app's
 /// [`LiveCommandOutput`].
-fn start_timer(hub: Arc<CommandOutputHub>, started: Instant) -> Sender<u64> {
+fn start_timer(hub: Arc<CommandOutputHub>, clock: Arc<SystemClock>) -> Sender<u64> {
     let (tx, rx) = channel();
-    let run = move || run_timer(&hub, started, &rx);
+    let run = move || run_timer(&hub, &clock, &rx);
     if let Err(error) = std::thread::Builder::new().name("command-output".to_owned()).spawn(run) {
         eprintln!("aiden command output: no timer thread: {error}");
     }
     tx
 }
 
-fn run_timer(hub: &CommandOutputHub, started: Instant, wakes: &Receiver<u64>) {
+fn run_timer(hub: &CommandOutputHub, clock: &SystemClock, wakes: &Receiver<u64>) {
     let mut due: Option<u64> = None;
     loop {
         let wake = match due {
             None => wakes.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(due) => wakes.recv_timeout(Duration::from_millis(due.saturating_sub(elapsed_ms(started)))),
+            Some(due) => wakes.recv_timeout(Duration::from_millis(due.saturating_sub(elapsed_ms(clock)))),
         };
         match wake {
             Ok(at) => due = Some(due.map_or(at, |due| due.min(at))),
             Err(RecvTimeoutError::Timeout) => {
-                let now = elapsed_ms(started);
+                let now = elapsed_ms(clock);
                 due = hub.flush_due(now).map(|delay| now + delay);
             }
             Err(RecvTimeoutError::Disconnected) => return,
