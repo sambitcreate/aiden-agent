@@ -633,8 +633,12 @@ impl DesktopDesignRuntime {
 
     /// Lets go of what refers back to this runtime (`crate::quit`): the open pages, the boards, and
     /// the canvas tools held back for each chat, whose mode switch reaches the chat service.
-    /// `shutdown` did the first two already, unless this is a crash.
+    /// `shutdown` did the first two already, unless this is a crash. The window is gone too, so
+    /// its unanswered consent cards close: a waiting card and its window hold each other.
     pub fn detach(&self) {
+        if let Some(window) = self.primary_owner() {
+            window.invalidate();
+        }
         self.close_pages();
         self.board_servers.dispose();
         let held = std::mem::take(&mut *self.held_canvas_tools.lock().unwrap_or_else(PoisonError::into_inner));
