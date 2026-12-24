@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_schedule::service::ScheduledRunTrigger;
-use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
+use aiden_schedule::types::{BotRoutineSchedule, ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
 use aiden_server::daemon_turns::DaemonChats;
 use aiden_server::serve_parity::state::atomic_json;
 use aiden_server::serve_startup::{CliBots, CliScheduler, LegacyBotChatFence, enable_cli_durable_bots};
@@ -20,9 +20,9 @@ use crate::serve_parity::support::{
     LoopbackServer, openai_sse_text, openai_sse_tool_call, temp_dir, write_models_json_for,
 };
 
-const TASK: &str = "r-turn";
+pub const TASK: &str = "r-turn";
 
-enum Reply {
+pub enum Reply {
     Say(&'static str),
     Call(&'static str, Value),
     /// Answers only once the test is over.
@@ -30,17 +30,17 @@ enum Reply {
 }
 
 /// A durable Bot whose model plays `replies` in order and keeps every request.
-struct Host {
-    dir: PathBuf,
-    bots: Arc<CliBots>,
-    bot_id: String,
+pub struct Host {
+    pub dir: PathBuf,
+    pub bots: Arc<CliBots>,
+    pub bot_id: String,
     replies: Arc<Mutex<VecDeque<Reply>>>,
-    asked: Arc<Mutex<Vec<String>>>,
+    pub asked: Arc<Mutex<Vec<String>>>,
     model: LoopbackServer,
 }
 
 impl Host {
-    async fn open(dir: &Path) -> Self {
+    pub async fn open(dir: &Path) -> Self {
         let replies: Arc<Mutex<VecDeque<Reply>>> = Arc::default();
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let (script, seen) = (Arc::clone(&replies), Arc::clone(&asked));
@@ -70,20 +70,20 @@ impl Host {
         host
     }
 
-    async fn add_bot(&self, name: &str) -> String {
+    pub async fn add_bot(&self, name: &str) -> String {
         let bot = json!({ "name": name, "instructions": "", "providerId": "cli-test", "model": "test" });
         self.bots.create_bot(&bot).await.unwrap()["id"].as_str().unwrap().to_owned()
     }
 
-    fn script(&self, replies: impl IntoIterator<Item = Reply>) {
+    pub fn script(&self, replies: impl IntoIterator<Item = Reply>) {
         self.replies.lock().unwrap().extend(replies);
     }
 
-    fn asked(&self) -> usize {
+    pub fn asked(&self) -> usize {
         self.asked.lock().unwrap().len()
     }
 
-    async fn wait_asked(&self, count: usize) {
+    pub async fn wait_asked(&self, count: usize) {
         let asked = async {
             while self.asked() < count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -92,7 +92,7 @@ impl Host {
         tokio::time::timeout(Duration::from_secs(10), asked).await.expect("the model is asked");
     }
 
-    fn task(&self) -> ScheduledTask {
+    pub fn task(&self) -> ScheduledTask {
         ScheduledTask {
             id: TASK.to_owned(),
             name: "Digest".to_owned(),
@@ -101,24 +101,26 @@ impl Host {
             timezone: "UTC".to_owned(),
             bot_id: Some(self.bot_id.clone()),
             prompt: Some("Write the digest.".to_owned()),
+            routine_schedule: Some(BotRoutineSchedule::Daily { time: "09:00".to_owned() }),
+            enabled: true,
             approved_read_actions: Some(vec!["srv-cal:list_events".to_owned()]),
             ..ScheduledTask::default()
         }
     }
 
     /// The daemon's scheduler over this Bot's one routine.
-    fn scheduler(&self) -> Arc<CliScheduler> {
+    pub fn scheduler(&self) -> Arc<CliScheduler> {
         atomic_json(&self.dir.join("schedules.json"), &json!({ "version": 1, "tasks": [self.task()] })).unwrap();
         let scheduler = CliScheduler::open(self.dir.clone());
         self.bots.attach_scheduler(&scheduler);
         scheduler
     }
 
-    fn memory_file(&self, bot_id: &str) -> PathBuf {
+    pub fn memory_file(&self, bot_id: &str) -> PathBuf {
         self.dir.join("bots").join(bot_id).join("memory.md")
     }
 
-    async fn close(self) {
+    pub async fn close(self) {
         self.bots.stop().await;
         self.model.close();
     }
