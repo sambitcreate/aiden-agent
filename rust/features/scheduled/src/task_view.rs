@@ -3,13 +3,14 @@
 //! Ports `renderer/lib/scheduled-task-view.ts` and `renderer/components/scheduled-tasks-view.tsx`
 //! (the editor dialog is [`crate::editor`]).
 
+mod detail;
+mod when;
+
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use aiden_schedule::presentation::format_scheduled_task_cadence;
 use aiden_schedule::trigger::{
     ConnectorWatchCondition, ScheduledTaskConnectorSourceLabels, ScheduledTaskLinkFilter, ScheduledTaskTrigger,
-    format_scheduled_task_trigger_label,
 };
 use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission};
 use aiden_theme::generated::RADII;
@@ -23,9 +24,19 @@ use aiden_ui::components::overlay::{
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
-use rune::{Anim, Curve, El, TextEdit, Transition, Tx, col, el, icon, row, text};
+use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
+use crate::bot_routines_section::{bot_routines_section, filter_scheduled_bot_routines};
 use crate::host::{ScheduledFilterTab, ScheduledLook, ScheduledViewHost, ScheduledViewState};
+use crate::notification_settings::{notification_settings_button, notification_settings_popover};
+
+use detail::task_detail;
+pub use when::{
+    ScheduleCadenceKind, ScheduleDraft, build_fix_bot_routine_prompt, build_fix_scheduled_task_prompt,
+    cron_from_schedule_draft, format_completed_label, format_expiry_label, format_next_run, format_one_shot_schedule,
+    format_relative_time, format_schedule, format_task_when, schedule_draft_from_cron, task_detail_subtitle,
+    time_fields,
+};
 
 // ---------------------------------------------------------------------------------------------
 // `renderer/lib/scheduled-task-view.ts`
@@ -67,7 +78,11 @@ pub fn filter_scheduled_tasks<'a>(
             if normalized.is_empty() {
                 return true;
             }
-            let when = if task.trigger.is_some() { format_task_when(task) } else { task.cron.clone() };
+            let when = if task.trigger.is_some() || task.run_at.is_some() {
+                format_task_when(task)
+            } else {
+                task.cron.clone()
+            };
             format!(
                 "{} {} {} {}",
                 task.name,
@@ -79,206 +94,6 @@ pub fn filter_scheduled_tasks<'a>(
             .contains(&normalized)
         })
         .collect()
-}
-
-/// `formatRelativeTime` (`Intl.RelativeTimeFormat("en", { numeric: "auto" })`).
-pub fn format_relative_time(timestamp: i64, now_ms: i64) -> String {
-    let delta = timestamp.saturating_sub(now_ms) as f64;
-    let absolute = delta.abs();
-    let (value, unit) = if absolute < 90_000.0 {
-        ((delta / 1_000.0).round(), "second")
-    } else if absolute < 90.0 * 60_000.0 {
-        ((delta / 60_000.0).round(), "minute")
-    } else if absolute < 36.0 * 3_600_000.0 {
-        ((delta / 3_600_000.0).round(), "hour")
-    } else {
-        ((delta / 86_400_000.0).round(), "day")
-    };
-    #[allow(clippy::cast_possible_truncation, reason = "rounded relative counts are small")]
-    let n = value as i64;
-    match (unit, n) {
-        ("second", 0) => return "now".to_owned(),
-        ("minute", 0) => return "this minute".to_owned(),
-        ("hour", 0) => return "this hour".to_owned(),
-        ("day", 0) => return "today".to_owned(),
-        ("day", 1) => return "tomorrow".to_owned(),
-        ("day", -1) => return "yesterday".to_owned(),
-        _ => {}
-    }
-    let count = n.unsigned_abs();
-    let unit = if count == 1 { unit.to_owned() } else { format!("{unit}s") };
-    if n > 0 { format!("in {count} {unit}") } else { format!("{count} {unit} ago") }
-}
-
-/// `formatNextRun`.
-pub fn format_next_run(next_run_at: Option<i64>, now_ms: i64) -> String {
-    match next_run_at {
-        None => "No next run".to_owned(),
-        Some(at) => format_relative_time(at, now_ms),
-    }
-}
-
-/// `formatSchedule` (`formatScheduledTaskCadence`).
-pub fn format_schedule(cron: &str, timezone: &str) -> String {
-    format_scheduled_task_cadence(cron, timezone)
-}
-
-/// `formatTaskWhen`: a task's trigger ("Every 15 min, when … changes") or its schedule.
-pub fn format_task_when(task: &ScheduledTask) -> String {
-    match &task.trigger {
-        Some(trigger) => format_scheduled_task_trigger_label(trigger),
-        None => format_schedule(&task.cron, &task.timezone),
-    }
-}
-
-/// `ScheduledTaskCadence`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScheduleCadenceKind {
-    Minutes,
-    Hourly,
-    Daily,
-    Weekdays,
-    Weekly,
-    Monthly,
-    Custom,
-}
-
-impl ScheduleCadenceKind {
-    /// The cadence's `Select` value.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Minutes => "minutes",
-            Self::Hourly => "hourly",
-            Self::Daily => "daily",
-            Self::Weekdays => "weekdays",
-            Self::Weekly => "weekly",
-            Self::Monthly => "monthly",
-            Self::Custom => "custom",
-        }
-    }
-
-    /// The `Select` value back to a cadence.
-    pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "minutes" => Self::Minutes,
-            "hourly" => Self::Hourly,
-            "daily" => Self::Daily,
-            "weekdays" => Self::Weekdays,
-            "weekly" => Self::Weekly,
-            "monthly" => Self::Monthly,
-            "custom" => Self::Custom,
-            _ => return None,
-        })
-    }
-}
-
-/// `ScheduledTaskScheduleDraft`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduleDraft {
-    pub cadence: ScheduleCadenceKind,
-    /// `HH:MM`; hourly schedules keep their minute here as `00:MM`.
-    pub time: String,
-    pub weekday: i64,
-    pub month_day: i64,
-    pub minute_interval: i64,
-    pub custom_cron: String,
-}
-
-fn number_field(value: &str, minimum: i64, maximum: i64) -> Option<i64> {
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let n: i64 = value.parse().ok()?;
-    (minimum..=maximum).contains(&n).then_some(n)
-}
-
-fn time_value(hour: i64, minute: i64) -> String {
-    format!("{hour:02}:{minute:02}")
-}
-
-/// `timeFields`: `HH:MM` with an hour 0–23 and a minute 0–59.
-pub fn time_fields(value: &str) -> Option<(i64, i64)> {
-    let (h, m) = value.split_once(':')?;
-    if h.len() != 2 || m.len() != 2 {
-        return None;
-    }
-    Some((number_field(h, 0, 23)?, number_field(m, 0, 59)?))
-}
-
-/// `scheduleDraftFromCron`: the lossless subset of common schedules projected into the human
-/// controls; anything else stays custom, byte for byte.
-pub fn schedule_draft_from_cron(cron: &str) -> ScheduleDraft {
-    let fallback = ScheduleDraft {
-        cadence: ScheduleCadenceKind::Custom,
-        time: "09:00".to_owned(),
-        weekday: 1,
-        month_day: 1,
-        minute_interval: 15,
-        custom_cron: cron.to_owned(),
-    };
-    let fields: Vec<&str> = cron.split_whitespace().collect();
-    let [minute_field, hour_field, day_of_month, month, day_of_week] = fields[..] else {
-        return fallback;
-    };
-    if month != "*" {
-        return fallback;
-    }
-    if let Some(step) = minute_field.strip_prefix("*/")
-        && hour_field == "*"
-        && day_of_month == "*"
-        && day_of_week == "*"
-        && let Some(minute_interval) = number_field(step, 2, 59)
-    {
-        return ScheduleDraft { cadence: ScheduleCadenceKind::Minutes, minute_interval, ..fallback };
-    }
-    let Some(minute) = number_field(minute_field, 0, 59) else {
-        return fallback;
-    };
-    if hour_field == "*" && day_of_month == "*" && day_of_week == "*" {
-        return ScheduleDraft { cadence: ScheduleCadenceKind::Hourly, time: time_value(0, minute), ..fallback };
-    }
-    let Some(hour) = number_field(hour_field, 0, 23) else {
-        return fallback;
-    };
-    let time = time_value(hour, minute);
-    if day_of_month == "*" && day_of_week == "*" {
-        return ScheduleDraft { cadence: ScheduleCadenceKind::Daily, time, ..fallback };
-    }
-    if day_of_month == "*" && day_of_week == "1-5" {
-        return ScheduleDraft { cadence: ScheduleCadenceKind::Weekdays, time, ..fallback };
-    }
-    if day_of_month == "*"
-        && let Some(weekday) = number_field(day_of_week, 0, 7)
-    {
-        let weekday = if weekday == 7 { 0 } else { weekday };
-        return ScheduleDraft { cadence: ScheduleCadenceKind::Weekly, time, weekday, ..fallback };
-    }
-    if day_of_week == "*"
-        && let Some(month_day) = number_field(day_of_month, 1, 31)
-    {
-        return ScheduleDraft { cadence: ScheduleCadenceKind::Monthly, time, month_day, ..fallback };
-    }
-    fallback
-}
-
-/// `cronFromScheduleDraft`: the human controls back to the persisted cron, bounded.
-pub fn cron_from_schedule_draft(draft: &ScheduleDraft) -> String {
-    if draft.cadence == ScheduleCadenceKind::Custom {
-        return draft.custom_cron.trim().to_owned();
-    }
-    if draft.cadence == ScheduleCadenceKind::Minutes {
-        return format!("*/{} * * * *", draft.minute_interval.clamp(2, 59));
-    }
-    let (hour, minute) = time_fields(&draft.time).unwrap_or((9, 0));
-    let prefix = format!("{minute} {hour}");
-    match draft.cadence {
-        ScheduleCadenceKind::Hourly => format!("{minute} * * * *"),
-        ScheduleCadenceKind::Daily => format!("{prefix} * * *"),
-        ScheduleCadenceKind::Weekdays => format!("{prefix} * * 1-5"),
-        ScheduleCadenceKind::Weekly => format!("{prefix} * * {}", draft.weekday.clamp(0, 6)),
-        ScheduleCadenceKind::Monthly => format!("{prefix} {} * *", draft.month_day.clamp(1, 31)),
-        ScheduleCadenceKind::Minutes | ScheduleCadenceKind::Custom => draft.custom_cron.trim().to_owned(),
-    }
 }
 
 /// The agent harness providers (`ACP_HARNESS_PROVIDER_IDS`): they need someone watching to answer
@@ -687,6 +502,8 @@ fn toolbar<H: ScheduledViewHost>(host: &H, look: &ScheduledLook) -> El {
         .key("scheduled-toolbar-actions")
         .items_center()
         .gap(6.0)
+        .child(notification_settings_button::<H>(st, look))
+        .children(notification_settings_popover::<H>(st, look))
         .child(
             Button::<H>::new("scheduled-create-with-aiden", "Create with Aiden")
                 .variant(Variant::Accent)
@@ -805,16 +622,20 @@ fn task_row<H: ScheduledViewHost>(
     if shows_mcp {
         title_row = title_row.child(badge("MCP", BadgeColor::Gray, false, p, t));
     }
+    if task.precheck.is_some() {
+        title_row = title_row.child(badge("Pre-check", BadgeColor::Gray, false, p, t));
+    }
     let mut sub = format_task_when(task);
     if task.mode == ScheduledTaskMode::Script
         && let Some(script) = task.script.as_deref().filter(|s| !s.is_empty())
     {
         sub.push_str(&format!(" · {script}"));
     }
-    if task.enabled {
-        sub.push_str(&format!(" · Next run {}", format_next_run(task.next_run_at, now)));
-    } else {
+    if task.completed_at.is_some() {
+    } else if !task.enabled {
         sub.push_str(" · Automatic runs paused");
+    } else if task.trigger.is_none() || task.next_run_at.is_some() {
+        sub.push_str(&format!(" · Next run {}", format_next_run(task.next_run_at, now)));
     }
     let mut copy = col().min_w(0.0).child(title_row).child(text(sub).font(t.small).color(p.text2).truncate().mt(4.0));
     if let Some(err) = &task.last_error {
@@ -945,394 +766,6 @@ fn run_task_action<H: ScheduledViewHost>(h: &mut H, id: &str, action: &str, enab
     }
 }
 
-fn detail_row(key: &str, glyph: &'static rune::Icon, term: &str, value: String, look: &ScheduledLook) -> El {
-    let (p, t) = (&look.p, &look.t);
-    row()
-        .key(key.to_owned())
-        .items_start()
-        .gap(12.0)
-        .py(12.0)
-        .child(icon(glyph, 16.0).color(p.text2).mt(2.0).a11y_hidden())
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(text(term.to_owned()).role("term").font(t.small).color(p.text3))
-                .child(text(value).role("definition").font(t.small).color(p.text).mt(2.0).wrap()),
-        )
-}
-
-/// `OUTCOME_LABELS` from `scheduled-task-link-panel.tsx`.
-fn link_outcome_label(outcome: &str) -> &str {
-    match outcome {
-        "ran" => "Ran the task",
-        "batched" => "Waiting to run",
-        "duplicate" => "Repeat, ignored",
-        "daily_limit" => "Over today's 48 runs",
-        "dropped" => "Chat stayed busy, dropped",
-        "filtered" => "Didn't match, ignored",
-        "bad_signature" => "Bad signature, refused",
-        "invalid" => "Not valid JSON, refused",
-        "off" => "Task was off",
-        other => other,
-    }
-}
-
-/// `new Date(at).toLocaleString()` in the computer's timezone.
-fn format_link_call_time(at_ms: i64) -> String {
-    aiden_schedule::tz::format_local_datetime(at_ms, &aiden_schedule::tz::system_timezone())
-}
-
-/// `ScheduledTaskLinkPanel`: a link task's link and recent calls. The link (and a signed link's
-/// secret) appears only right after Create or Rotate, once; main never hands it out again.
-fn task_link_panel<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &ScheduledLook) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let st = host.scheduled_view_state();
-    let busy = st.busy || st.link_working;
-    let has_link = st.link_state.as_ref().is_some_and(|state| state.has_link);
-    let task_id = task.id.clone();
-    let rotate_label = if has_link { "Rotate link" } else { "Create link" };
-    let mut section = col()
-        .key("sched-link-panel")
-        .role("region")
-        .label("Task link")
-        .mt(16.0)
-        .radius(RADII.control)
-        .fill(p.background)
-        .px(12.0)
-        .py(10.0)
-        .child(
-            row()
-                .items_center()
-                .gap(8.0)
-                .child(icon(&aiden_icons::lucide::LINK_2, 16.0).color(p.text2).a11y_hidden())
-                .child(text("Link").font(t.small_strong).color(p.text).grow(1.0).min_w(0.0))
-                .child(
-                    Button::<H>::new("sched-link-rotate", rotate_label)
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .disabled(busy)
-                        .on_press(move |h, _| h.scheduled_press_rotate_link(&task_id))
-                        .build(p, t),
-                ),
-        );
-    if let Some(reveal) = &st.link_revealed {
-        let mut status = col().key("sched-link-revealed").role("status").mt(8.0).gap(8.0).w_full().child(
-            text("Copy it now: Aiden won't show it again. Rotate to get a new one.")
-                .font(t.small)
-                .color(p.text2)
-                .wrap(),
-        );
-        let url = reveal.url.clone();
-        let link_font = t.small.family(t.code.family);
-        status = status.child(
-            row()
-                .gap(8.0)
-                .w_full()
-                .min_w(0.0)
-                .child(
-                    row()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .radius(RADII.control)
-                        .fill(p.well)
-                        .px(8.0)
-                        .py(4.0)
-                        .child(text(reveal.url.clone()).font(link_font).color(p.text).truncate().min_w(0.0)),
-                )
-                .child(
-                    Button::<H>::new("sched-link-copy", "Copy link")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .icon(&aiden_icons::lucide::COPY)
-                        .icon_only()
-                        .on_press(move |_h, tx| tx.copy(url.clone()))
-                        .build(p, t),
-                ),
-        );
-        if let Some(secret) = reveal.secret.clone() {
-            let copy_secret = secret.clone();
-            status = status.child(
-                row()
-                    .gap(8.0)
-                    .w_full()
-                    .min_w(0.0)
-                    .child(
-                        row()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .radius(RADII.control)
-                            .fill(p.well)
-                            .px(8.0)
-                            .py(4.0)
-                            .child(text(secret).font(link_font).color(p.text).truncate().min_w(0.0)),
-                    )
-                    .child(
-                        Button::<H>::new("sched-link-copy-secret", "Copy signing secret")
-                            .variant(Variant::Transparent)
-                            .size(Size::Small)
-                            .icon(&aiden_icons::lucide::COPY)
-                            .icon_only()
-                            .on_press(move |_h, tx| tx.copy(copy_secret.clone()))
-                            .build(p, t),
-                    ),
-            );
-        }
-        section = section.child(status);
-    } else {
-        let description = match &st.link_state {
-            Some(state) if state.has_link => {
-                if state.needs_new_link {
-                    "The signature header changed. Rotate the link to get its new signing secret; until then signed calls are refused."
-                } else if state.listener_on {
-                    "Calls run this task. The link stays private to you."
-                } else {
-                    "Turn on Aiden On The Go so calls can reach this computer."
-                }
-            }
-            _ => "Make a private link that runs this task when something calls it.",
-        };
-        section = section.child(text(description).font(t.small).color(p.text2).mt(4.0).wrap());
-    }
-    if let Some(error) = &st.link_error {
-        section = section.child(
-            col()
-                .mt(8.0)
-                .radius(RADII.card)
-                .fill(p.status(Tone::Red).surface)
-                .padding(8.0)
-                .child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap()),
-        );
-    }
-    let log: Vec<crate::host::TaskLinkLogView> =
-        st.link_state.as_ref().map(|state| state.log.iter().take(10).cloned().collect()).unwrap_or_default();
-    if !log.is_empty() {
-        let mut list = col()
-            .key("sched-link-log")
-            .role("list")
-            .mt(12.0)
-            .gap(4.0)
-            .w_full()
-            .child(text("Recent calls").font(t.small).color(p.text3));
-        for (index, entry) in log.iter().enumerate() {
-            let mut row_text = row()
-                .key(format!("sched-link-call-{index}"))
-                .role("listitem")
-                .gap(0.0)
-                .child(text(link_outcome_label(&entry.outcome)).font(t.small).color(p.text));
-            if let Some(repeats) = entry.repeats.filter(|repeats| *repeats > 0) {
-                row_text = row_text.child(text(format!(" · {} calls", repeats + 1)).font(t.small).color(p.text3));
-            }
-            row_text =
-                row_text.child(text(format!(" · {}", format_link_call_time(entry.at))).font(t.small).color(p.text3));
-            let mut item = col().w_full().min_w(0.0).child(row_text);
-            if !entry.preview.is_empty() {
-                // One line, its whitespace collapsed (`truncate`).
-                let preview = entry.preview.split_whitespace().collect::<Vec<_>>().join(" ");
-                item = item.child(text(preview).font(t.small).color(p.text3).truncate().min_w(0.0));
-            }
-            list = list.child(item);
-        }
-        section = section.child(list);
-    }
-    section
-}
-
-/// `ScheduledTaskDetail`.
-fn task_detail<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &ScheduledLook) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let st = host.scheduled_view_state();
-    let now = host.scheduled_now_ms();
-    let (status_label, badge_color) = status_presentation(task);
-    let busy = st.busy_task_id.is_some();
-    let edit_disabled = legacy_edit_blocked(st, task);
-    let edit_disabled_reason = edit_disabled.then_some(
-        "Connector access could not be loaded. You can inspect and run this task, but editing is unavailable until access details load.",
-    );
-    let workspace_name = match &task.workspace_id {
-        Some(id) => st.workspaces.iter().find(|w| &w.id == id).map_or("Unavailable workspace", |w| w.name.as_str()),
-        None => "No workspace",
-    };
-    let subtitle = crate::editor_validation::task_detail_subtitle(task, now);
-    let mcp_count = task.mcp_server_ids.as_ref().map_or(0, Vec::len);
-    let mut access =
-        if task.permission == ScheduledTaskPermission::Full { "Full access" } else { "Read-only" }.to_owned();
-    if mcp_count > 0 {
-        access.push_str(&format!(" · {mcp_count} MCP {}", if mcp_count == 1 { "server" } else { "servers" }));
-    }
-    if uses_legacy_inherited_mcp(task) {
-        access.push_str(" · All enabled connectors (legacy)");
-    }
-    if task.web_search_enabled {
-        access.push_str(" · Web Search");
-    }
-    let what = if task.mode == ScheduledTaskMode::Llm { task.prompt.clone() } else { task.script.clone() };
-    let id = task.id.clone();
-    let action =
-        |key: &str, label: &str, glyph: Option<&'static rune::Icon>, action: &'static str, variant: Variant| {
-            let id = id.clone();
-            let enabled = task.enabled;
-            let mut b = Button::<H>::new(format!("sched-detail-{key}"), label)
-                .variant(variant)
-                .disabled(busy || (action == "edit" && edit_disabled))
-                .on_press(move |h, _| run_task_action(h, &id, action, enabled));
-            if let Some(g) = glyph {
-                b = b.icon(g);
-            }
-            b.build(p, t).grow(1.0).w(0.0)
-        };
-    let link_panel =
-        matches!(task.trigger, Some(ScheduledTaskTrigger::Webhook { .. })).then(|| task_link_panel(host, task, look));
-    let mut body = col()
-        .px(16.0)
-        .pb(16.0)
-        .child(text(task.name.clone()).role("heading").level(2).font(t.heading1).color(p.text).wrap())
-        .child(text(subtitle).font(t.small).color(p.text2).mt(4.0))
-        .child(
-            col()
-                .mt(16.0)
-                .radius(RADII.control)
-                .fill(p.background)
-                .px(12.0)
-                .py(10.0)
-                .child(
-                    text(if task.mode == ScheduledTaskMode::Llm { "What Aiden will do" } else { "Script" })
-                        .font(t.small)
-                        .color(p.text3),
-                )
-                .child(text(what.unwrap_or_default()).font(t.small).color(p.text).mt(4.0).wrap()),
-        )
-        .child(
-            col()
-                .key("sched-detail-facts")
-                .role("list")
-                .mt(16.0)
-                .child(detail_row(
-                    "sched-detail-when",
-                    &aiden_icons::lucide::CLOCK_3,
-                    if task.trigger.is_some() { "When" } else { "Schedule" },
-                    format_task_when(task),
-                    look,
-                ))
-                .child(el().role("separator").h(1.0).w_full().fill(p.separator))
-                .child(detail_row(
-                    "sched-detail-workspace",
-                    &aiden_icons::lucide::FOLDER,
-                    "Workspace",
-                    workspace_name.to_owned(),
-                    look,
-                ))
-                .child(el().role("separator").h(1.0).w_full().fill(p.separator))
-                .child(detail_row("sched-detail-access", &aiden_icons::lucide::SHIELD_CHECK, "Access", access, look))
-                .child(el().role("separator").h(1.0).w_full().fill(p.separator))
-                .child(detail_row(
-                    "sched-detail-notify",
-                    &aiden_icons::lucide::BELL,
-                    "Notifications",
-                    if task.notify { "After each completed run" } else { "Off" }.to_owned(),
-                    look,
-                )),
-        );
-    if let Some(panel) = link_panel {
-        body = body.child(panel);
-    }
-    if let Some(err) = &task.last_error {
-        body = body.child(
-            col()
-                .mb(12.0)
-                .role("alert")
-                .radius(RADII.card)
-                .fill(p.status(Tone::Red).surface)
-                .padding(12.0)
-                .child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap()),
-        );
-    }
-    body = body.child(
-        col()
-            .gap(8.0)
-            .child(row().gap(8.0).child(action("edit", "Edit", None, "edit", Variant::Accent)).child(action(
-                "run",
-                "Run now",
-                Some(&aiden_icons::lucide::PLAY),
-                "run",
-                Variant::Filled,
-            )))
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(action(
-                        "chat",
-                        "Open chat",
-                        Some(&aiden_icons::lucide::MESSAGE_SQUARE),
-                        "chat",
-                        Variant::Filled,
-                    ))
-                    .child(action(
-                        "toggle",
-                        if task.enabled { "Pause" } else { "Resume" },
-                        None,
-                        "toggle",
-                        Variant::Filled,
-                    )),
-            ),
-    );
-    if let Some(reason) = edit_disabled_reason {
-        body = body.child(text(reason).key("sched-detail-edit-reason").font(t.small).color(p.text2).mt(8.0).wrap());
-    }
-    let delete_id = task.id.clone();
-    body = body.child(
-        Button::<H>::new("sched-detail-delete", "Delete task")
-            .variant(Variant::Destructive)
-            .icon(&aiden_icons::lucide::TRASH_2)
-            .disabled(busy)
-            .on_press(move |h, _| run_task_action(h, &delete_id, "delete", true))
-            .build(p, t)
-            .mt(12.0)
-            .w_full(),
-    );
-    let detail = col()
-        .key("scheduled-task-detail")
-        .role("complementary")
-        .label(format!("Details for {}", task.name))
-        .min_w(280.0)
-        .max_w(340.0)
-        .w(340.0)
-        .radius(RADII.card)
-        .fill(p.well)
-        .clip_rounded(RADII.card)
-        .child(
-            row()
-                .items_center()
-                .gap(12.0)
-                .px(16.0)
-                .py(12.0)
-                .child(badge(status_label, badge_color, false, p, t))
-                .child(el().grow(1.0).min_w(0.0))
-                .child(
-                    Button::<H>::new("sched-detail-close", "Close task details")
-                        .variant(Variant::Transparent)
-                        .icon(&aiden_icons::lucide::X)
-                        .icon_only()
-                        .on_press(|h, _| h.scheduled_select_task(None))
-                        .build(p, t),
-                ),
-        )
-        .child(body);
-    if look.m.reduced {
-        // Without a transition of its own the panel would still get Rune's default fade.
-        return detail.transition(Transition::none());
-    }
-    // `.scheduled-task-detail[data-state="open"]`: the update banner's 150 ms entrance; closing it
-    // is instant.
-    detail
-        .transition(
-            Transition::scale(look.m.popup_scale())
-                .combined(Transition::offset(0.0, 4.0))
-                .combined(Transition::opacity()),
-        )
-        .transition_motion(Anim::new(Curve::tween(0.15, aiden_ui::motion::STANDARD)), Anim::INSTANT)
-}
-
 fn suggestions<H: ScheduledViewHost>(host: &H, look: &ScheduledLook) -> El {
     let (p, t) = (&look.p, &look.t);
     let tz = default_timezone(host.scheduled_view_state());
@@ -1396,6 +829,7 @@ pub fn render_scheduled_tasks_view<H: ScheduledViewHost>(host: &H, look: &Schedu
     let st = host.scheduled_view_state();
     let query = st.search.text.clone();
     let visible = filter_scheduled_tasks(&st.tasks, &query, st.filter_tab);
+    let routines = filter_scheduled_bot_routines(&st.bot_routines, &query, st.filter_tab);
     let selected = st.selected_task_id.as_ref().and_then(|id| st.tasks.iter().find(|task| &task.id == id));
 
     let mut main = col().key("scheduled-main").role("main").w_full().max_w(1152.0).px(20.0).pt(16.0).pb(40.0);
@@ -1527,7 +961,7 @@ pub fn render_scheduled_tasks_view<H: ScheduledViewHost>(host: &H, look: &Schedu
             );
         }
         list_col = list_col.child(skeleton);
-    } else if st.tasks_error.is_some() {
+    } else if st.tasks_error.is_some() || (visible.is_empty() && !routines.is_empty()) {
     } else if visible.is_empty() {
         let filtered = !query.trim().is_empty() || tab != ScheduledFilterTab::All;
         list_col = list_col.child(
@@ -1554,6 +988,11 @@ pub fn render_scheduled_tasks_view<H: ScheduledViewHost>(host: &H, look: &Schedu
             list = list.child(task_row(host, task, index, count, look));
         }
         list_col = list_col.child(list);
+    }
+    if !routines.is_empty() {
+        let below_tasks = !visible.is_empty();
+        list_col =
+            list_col.child(bot_routines_section::<H>(st.busy_routine_id.as_deref(), &routines, below_tasks, look));
     }
     if tab == ScheduledFilterTab::All && query.trim().is_empty() {
         list_col = list_col.child(suggestions(host, look));

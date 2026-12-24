@@ -1,0 +1,253 @@
+//! rust-only e2e: the Scheduled view's own controls, driven as a person does: one-time tasks, an
+//! end date, pre-checks, JavaScript watches, MCP push events and Notification settings
+//! (`renderer/components/scheduled-task-editor.tsx`, `renderer/main/scheduled-tasks-view.tsx`).
+
+use aiden_e2e::{AppHarness, Options};
+use aiden_feature_scheduled::ScheduledViewHost as _;
+use aiden_feature_scheduled::editor::format_datetime_input;
+use serde_json::{Value, json};
+
+use crate::scheduled_storage_mcp::{recorded_runs, run_field, stored_tasks};
+
+pub(super) const MINUTE: i64 = 60_000;
+
+pub(super) fn stored(app: &AppHarness, name: &str) -> Option<Value> {
+    let tasks = stored_tasks(&app.paths().user_data);
+    let task = tasks.iter().find(|task| task.get("name").and_then(aiden_json::Value::as_str) == Some(name))?;
+    serde_json::from_str(&aiden_json::to_string(task)).ok()
+}
+
+pub(super) fn settings(app: &AppHarness) -> Value {
+    let raw = std::fs::read_to_string(app.paths().user_data.join("settings.json")).expect("settings.json");
+    serde_json::from_str::<Value>(&raw).expect("JSON")["settings"].clone()
+}
+
+pub(super) fn open_scheduled(app: &mut AppHarness) {
+    app.click_button("Scheduled");
+    app.wait_until("the Scheduled view", |a| a.button("Create with Aiden").is_some());
+}
+
+fn new_task(app: &mut AppHarness, name: &str, prompt: &str) {
+    app.click_button("More ways to create a scheduled task");
+    app.click_role("menuitem", "Set up with controls");
+    app.wait_until("the task editor", |a| a.h.by_key("sched-editor-name").is_some());
+    app.fill("sched-editor-name", name);
+    fill(app, "sched-editor-prompt", prompt);
+}
+
+/// Types into a field of the long form, scrolled into view first.
+fn fill(app: &mut AppHarness, key: &str, value: &str) {
+    let target = key.to_owned();
+    app.h.update(move |_, tx| tx.scroll_into_view(target));
+    app.pump();
+    app.fill(key, value);
+}
+
+fn choose(app: &mut AppHarness, select: &str, option: &str) {
+    app.click_role("combobox", select);
+    app.click_role("menuitemradio", option);
+}
+
+fn save(app: &mut AppHarness, button: &str) {
+    app.click_button("Review task");
+    app.click_button(button);
+    app.wait_until("the editor to close", |a| a.h.by_key("sched-editor-name").is_none());
+}
+
+/// A whole minute, as the date fields show, `minutes` from now.
+fn in_minutes(app: &AppHarness, minutes: i64) -> i64 {
+    let now = app.state().now();
+    now - now.rem_euclid(MINUTE) + minutes * MINUTE
+}
+
+#[test]
+fn a_one_time_task_is_set_up_runs_once_and_is_marked_completed() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    open_scheduled(&mut app);
+    new_task(&mut app, "Ship it", "Say the release is out.");
+    choose(&mut app, "Scheduled task frequency", "Once (one-shot)");
+    let at = in_minutes(&app, 120);
+    fill(&mut app, "sched-editor-run-at", &format_datetime_input(Some(at)));
+    save(&mut app, "Create task");
+    let task = stored(&app, "Ship it").expect("the saved task");
+    assert_eq!((&task["runAt"], &task["cron"]), (&json!(at), &json!("")));
+    assert!(app.has_text_containing("Once on "));
+
+    // Editing something else keeps the time.
+    app.click_button("Actions for Ship it");
+    app.click_role("menuitem", "Edit");
+    app.wait_until("the task editor", |a| a.h.by_key("sched-editor-run-at").is_some());
+    fill(&mut app, "sched-editor-prompt", "Say that the release is out.");
+    save(&mut app, "Save task");
+    let task = stored(&app, "Ship it").expect("the saved task");
+    assert_eq!((&task["runAt"], &task["prompt"]), (&json!(at), &json!("Say that the release is out.")));
+
+    let id = task["id"].as_str().expect("its id").to_owned();
+    app.clock.set_now_ms(at + 1_000);
+    app.wait_until("the one run", |a| {
+        recorded_runs(a, &id).iter().any(|run| run_field(run, "result") == Some("success"))
+    });
+    app.wait_until("the row to say so", |a| a.has_text_containing(" · Completed "));
+    assert_eq!(recorded_runs(&app, &id).len(), 1);
+    assert_eq!(stored(&app, "Ship it").expect("the kept task")["enabled"], false);
+}
+
+#[test]
+fn a_pre_check_and_an_end_are_set_up_tested_and_kept_by_a_later_edit() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    open_scheduled(&mut app);
+    new_task(&mut app, "Morning digest", "Summarize the news.");
+    let end = in_minutes(&app, 3 * 24 * 60);
+    fill(&mut app, "sched-editor-expires", &format_datetime_input(Some(end)));
+    app.click_button("Zero-token JS pre-check");
+    app.click_role("switch", "Enable zero-token JS pre-check");
+    // The code a new pre-check starts with is one Aiden can run.
+    app.click_button("Test check");
+    app.wait_until("the starter's dry run", |a| a.has_text("Would wake Aiden"));
+    let code = "return input.args.count > 3 ? { wake: { prompt: 'News' } } : {};";
+    fill(&mut app, "sched-editor-precheck-code", code);
+    fill(&mut app, "sched-editor-precheck-args", "{\"count\": 2}");
+    app.click_button("Test check");
+    app.wait_until("the dry run", |a| a.has_text("Would stay quiet (0 tokens)"));
+    fill(&mut app, "sched-editor-precheck-args", "{\"count\": 4}");
+    app.click_button("Test check");
+    app.wait_until("the second dry run", |a| a.has_text("Would wake Aiden"));
+    fill(&mut app, "sched-editor-precheck-args", "{\"count\": 2}");
+    save(&mut app, "Create task");
+    let precheck = json!({ "code": code, "args": { "count": 2 } });
+    let saved = stored(&app, "Morning digest").expect("the saved task");
+    assert_eq!((&saved["precheck"], &saved["expiresAt"]), (&precheck, &json!(end)));
+
+    // Run now goes through the pre-check, which keeps this one quiet.
+    let id = saved["id"].as_str().expect("its id").to_owned();
+    app.click_button("Morning digest");
+    app.wait_until("the details", |a| a.h.by_key("sched-detail-precheck").is_some());
+    app.click_button("Run now");
+    app.wait_until("the quiet run", |a| {
+        recorded_runs(a, &id).iter().any(|run| run_field(run, "result") == Some("silent"))
+    });
+
+    app.click_button("Actions for Morning digest");
+    app.click_role("menuitem", "Edit");
+    app.wait_until("the task editor", |a| a.h.by_key("sched-editor-precheck-code").is_some());
+    app.fill("sched-editor-name", "Digest");
+    save(&mut app, "Save task");
+    let saved = stored(&app, "Digest").expect("the renamed task");
+    assert_eq!((&saved["precheck"], &saved["expiresAt"]), (&precheck, &json!(end)));
+
+    // Clear and the switch take both away again.
+    app.click_button("Actions for Digest");
+    app.click_role("menuitem", "Edit");
+    app.wait_until("the task editor", |a| a.h.by_key("sched-editor-precheck-code").is_some());
+    app.click_button("Clear");
+    app.click_role("switch", "Enable zero-token JS pre-check");
+    save(&mut app, "Save task");
+    let saved = stored(&app, "Digest").expect("the saved task");
+    assert!(saved.get("precheck").is_none() && saved.get("expiresAt").is_none(), "{saved}");
+}
+
+#[test]
+fn a_javascript_watch_set_up_in_the_editor_checks_every_fifteen_seconds_and_finishes_its_task() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    open_scheduled(&mut app);
+    new_task(&mut app, "Build watch", "Explain the build.");
+    choose(&mut app, "When the task runs", "When something changes");
+    choose(&mut app, "What the task checks", "JS check (Codemode)");
+    let code = "return runs < 1 ? { state: { seen: runs + 1 } } : { done: true, wake: { prompt: 'The build broke' } };";
+    fill(&mut app, "sched-editor-check-code", code);
+    let end = in_minutes(&app, 120);
+    fill(&mut app, "sched-editor-expires", &format_datetime_input(Some(end)));
+    choose(&mut app, "How often to check", "15 seconds");
+    save(&mut app, "Create task");
+    let saved = stored(&app, "Build watch").expect("the saved task");
+    assert_eq!(
+        saved["trigger"],
+        json!({ "kind": "watch", "source": { "type": "codemode", "code": code }, "everyMinutes": 15, "everySeconds": 15 })
+    );
+    app.click_button("Build watch");
+    app.wait_until("the check in the details", |a| a.has_text(code));
+
+    let id = saved["id"].as_str().expect("its id").to_owned();
+    let book = app.paths().user_data.join("scheduled-task-triggers.json");
+    app.clock.advance(16_000);
+    app.wait_until("the quiet check", |_| {
+        let book = aiden_e2e::read_optional_json(&book);
+        let state = book.as_ref().and_then(|book| book.get("tasks")?.get(&id)?.get("codemodeState")?.get("seen"));
+        state.is_some()
+    });
+    assert!(recorded_runs(&app, &id).is_empty(), "a quiet check starts no run");
+    app.clock.advance(16_000);
+    app.wait_until("the run the second check starts", |a| !recorded_runs(a, &id).is_empty());
+    app.wait_until("the finished watch", |a| stored(a, "Build watch").is_some_and(|task| task["enabled"] == false));
+    app.wait_until("the details to say so", |a| a.has_text_containing("Completed "));
+}
+
+#[test]
+fn a_mcp_push_event_is_chosen_from_what_the_connected_server_offers() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("MCP event editor"));
+    app.finish_lm_studio_onboarding();
+    crate::mcp_turn::add_fixture_server(&app, &["--push"]);
+    let hello = json!({ "text": "hello" });
+    super::ask(&mut app, "Open the fixture's connection.", "fixture__echo", &hello);
+    app.wait_for_reply("Done: Open the fixture's connection.");
+
+    open_scheduled(&mut app);
+    new_task(&mut app, "Note watch", "Read today's note.");
+    choose(&mut app, "When the task runs", "MCP push event");
+    assert!(app.role("combobox", "MCP event server").is_some() && app.has_text("Fixture"));
+    app.click_button("Load events");
+    app.wait_until("the server's events", |a| a.role("combobox", "Advertised MCP events").is_some());
+    app.click_role("combobox", "Advertised MCP events");
+    let note = app
+        .all("menuitemradio")
+        .into_iter()
+        .find_map(|node| node.name().filter(|name| name.contains("fixture://notes/today")).map(str::to_owned))
+        .expect("the server's note is offered");
+    app.click_role("menuitemradio", &note);
+    let filter = "return input.event ? { wake: { prompt: 'The note changed' } } : {};";
+    fill(&mut app, "sched-editor-mcp-filter", filter);
+    app.click_button("Test filter");
+    app.wait_until("the dry run", |a| a.h.by_key("sched-editor-test-filter-result").is_some());
+    save(&mut app, "Create task");
+    let trigger = stored(&app, "Note watch").expect("the saved task")["trigger"].clone();
+    assert_eq!(
+        trigger,
+        json!({
+            "kind": "mcp_event",
+            "serverId": "mcp-fixture",
+            "event": "notifications/resources/updated",
+            "resourceUri": "fixture://notes/today",
+            "code": filter,
+        })
+    );
+}
+
+#[test]
+fn quiet_hours_and_the_daily_limit_are_saved_from_the_scheduled_view_and_survive_a_restart() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    open_scheduled(&mut app);
+    app.click_button("Notification settings");
+    app.click_role("switch", "Quiet hours");
+    app.fill("sched-quiet-start", "21:30");
+    app.fill("sched-quiet-end", "06:15");
+    app.fill("sched-daily-limit", "3");
+    app.click_button("Save");
+    app.wait_until("the confirmation", |a| a.has_text("Notification settings saved."));
+    let saved = settings(&app);
+    assert_eq!(saved["scheduledQuietHours"], json!({ "enabled": true, "start": "21:30", "end": "06:15" }));
+    assert_eq!(saved["scheduledDailyNotificationLimit"], json!(3));
+
+    let mut app = app.relaunch();
+    open_scheduled(&mut app);
+    let shown = app.state().scheduled_view_state().settings.clone().expect("the settings");
+    assert_eq!(shown.quiet_hours.map(|quiet| (quiet.enabled, quiet.start, quiet.end)), {
+        Some((true, "21:30".to_owned(), "06:15".to_owned()))
+    });
+    app.click_button("Notification settings");
+    assert!(app.has_state("switch", "Quiet hours", "checked"));
+    assert_eq!(app.state().scheduled_view_state().notification_popover.daily_limit.text, "3");
+}

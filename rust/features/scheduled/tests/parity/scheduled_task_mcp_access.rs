@@ -427,6 +427,7 @@ impl ScheduledSettingsHost for SettingsHost {
     fn scheduled_settings_set_timezone(&mut self, _tz: String) {}
     fn scheduled_settings_set_check_backs(&mut self, _enabled: bool) {}
     fn scheduled_settings_set_keep_awake(&mut self, _enabled: bool) {}
+    fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, _enabled: bool) {}
     fn scheduled_settings_open_tasks_view(&mut self) {}
     fn scheduled_settings_retry(&mut self) {}
 }

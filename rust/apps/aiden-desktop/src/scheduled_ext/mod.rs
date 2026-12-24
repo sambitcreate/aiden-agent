@@ -6,6 +6,7 @@
 pub(crate) mod codemode_tools;
 pub(crate) mod mcp_push_driver;
 pub(crate) mod triggers;
+pub(crate) mod view;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

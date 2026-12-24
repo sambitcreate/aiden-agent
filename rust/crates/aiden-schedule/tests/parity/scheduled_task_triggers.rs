@@ -144,7 +144,7 @@ impl TriggerRuntimeDeps for MockTriggerDeps {
         }
         Ok(())
     }
-    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion) -> Result<(), String> {
+    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion, _updated_at: i64) -> Result<bool, String> {
         Err("unused".into())
     }
     async fn notify_paused(&self, task: &ScheduledTask, error: &str, after_failures: bool) {
@@ -1698,7 +1698,7 @@ impl TriggerRuntimeDeps for LinkDeps {
         }
         Ok(())
     }
-    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion) -> Result<(), String> {
+    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion, _updated_at: i64) -> Result<bool, String> {
         Err("unused".into())
     }
     async fn notify_paused(&self, task: &ScheduledTask, error: &str, after_failures: bool) {

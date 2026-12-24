@@ -14,3 +14,4 @@ mod scheduled_task_view;
 mod scheduled_tasks_settings;
 mod storage_settings;
 mod support;
+mod ui_enhancements;

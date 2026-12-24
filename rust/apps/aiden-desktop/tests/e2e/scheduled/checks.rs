@@ -5,9 +5,17 @@
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_scheduled::ScheduledViewHost as _;
+use aiden_feature_scheduled::editor::CodemodeTarget;
+use aiden_schedule::trigger::ScheduledTaskCodemodePrecheck;
+use aiden_schedule::types::ScheduledTaskPermission;
 use serde_json::{Value, json};
 
 use crate::scheduled_storage_mcp::{recorded_runs, run_field, stored_tasks};
+
+#[path = "bot_routines.rs"]
+mod bot_routines;
+#[path = "screens.rs"]
+mod screens;
 
 fn call(name: &str, arguments: &Value) -> ScriptedCall {
     let arguments = aiden_json::parse(&arguments.to_string()).expect("JSON arguments");
@@ -171,12 +179,21 @@ fn test_check_reads_the_workspace_and_saves_nothing() {
     let workspace = workspace.get("id").and_then(aiden_json::Value::as_str).expect("its id").to_owned();
     let code =
         "const r = await tools.read_file({ path: 'signal.txt' }); return { wake: { prompt: r.content[0].text } };";
-    let mut tested = None;
+    let permission = ScheduledTaskPermission::ReadOnly;
     app.h.update(|s, _| {
-        let permission = aiden_schedule::types::ScheduledTaskPermission::ReadOnly;
-        tested = Some(s.scheduled_test_codemode(code, None, permission, Some(&workspace), None));
+        s.scheduled_open_new();
+        let editor = s.scheduled_view_state_mut().editor.as_mut().expect("the editor");
+        editor.draft.workspace_id = Some(workspace);
+        editor.draft.permission = Some(permission);
+        editor.precheck_code = rune::TextEdit::new(code);
+        editor.draft.precheck = Some(Some(ScheduledTaskCodemodePrecheck { code: code.to_owned(), args: None }));
+        aiden_feature_scheduled::editor::run_codemode_test(s, CodemodeTarget::Precheck);
     });
-    let tested = tested.unwrap().expect("the dry run");
+    let test =
+        |a: &AppHarness| a.state().scheduled_view_state().editor.as_ref().expect("the editor").precheck_test.clone();
+    app.wait_until("the dry run", |a| test(a).running.is_none());
+    let tested = test(&app).result;
+    let tested = tested.expect("the dry run");
     assert!(tested.ok && tested.would_wake, "{tested:?}");
     assert!(tested.wake_prompt.unwrap_or_default().contains("ALERT"));
     assert!(!app.paths().user_data.join("scheduled-task-triggers.json").exists());

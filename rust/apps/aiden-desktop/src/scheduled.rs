@@ -119,7 +119,7 @@ pub(crate) fn rotate_task_trigger_link(app: &mut App, task_id: &str) -> Result<T
         return Err("This task doesn't run from a link.".to_owned());
     }
     let reveal = crate::schedule_runtime::block_on(&handle, hooks.rotate(task_id))?;
-    crate::schedule_runtime::refresh_tasks(app);
+    crate::scheduled_ext::view::refresh_tasks(app);
     Ok(reveal)
 }
 

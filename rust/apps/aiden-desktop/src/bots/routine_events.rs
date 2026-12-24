@@ -2915,7 +2915,11 @@ impl DesktopBotEventRoutinesHost {
         };
         let on_changed = {
             let ui = app.services.ui.clone();
-            Arc::new(move |_bot_id: &str| ui.wake()) as Arc<dyn Fn(&str) + Send + Sync>
+            // The Scheduled view lists every Bot's routines.
+            Arc::new(move |_bot_id: &str| {
+                let refresh = Box::new(crate::scheduled_ext::view::refresh_tasks);
+                crate::schedule_runtime::send(&ui, crate::schedule_runtime::ScheduleUiEvent::View(refresh));
+            }) as Arc<dyn Fn(&str) + Send + Sync>
         };
         let clock_for_deps = Arc::clone(&app.env.clock);
         let deps = DesktopRoutineEventsDeps {

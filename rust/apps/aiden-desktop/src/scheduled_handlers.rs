@@ -234,20 +234,3 @@ pub(crate) fn schedule_scripts(app: &App, workspace_id: Option<&str>) -> Result<
     let workspace_id = workspace_id.map(str::to_owned);
     with_service(app, move |scheduler| async move { scheduler.app.scripts(workspace_id.as_deref()).await })
 }
-
-/// `schedule:testCodemode`: a dry run with the draft's own folder or connectors.
-pub(crate) fn schedule_test_codemode(
-    app: &App,
-    input: aiden_schedule::application::AppTestCodemodeInput,
-) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
-    with_service(app, move |scheduler| async move { scheduler.app.test_codemode(input).await })
-}
-
-/// `schedule:mcpEvents`: what an already-connected server can push.
-pub(crate) fn schedule_mcp_events(
-    app: &App,
-    server_id: &str,
-) -> Result<Vec<aiden_schedule::mcp_push::McpPushEventDescriptor>, String> {
-    let server_id = server_id.to_owned();
-    with_service(app, move |scheduler| async move { scheduler.app.list_mcp_events(&server_id).await })
-}
