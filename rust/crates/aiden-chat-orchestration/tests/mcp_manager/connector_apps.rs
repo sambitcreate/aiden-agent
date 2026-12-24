@@ -12,7 +12,8 @@ use super::*;
 
 const TOOLS: &str = r#"{"tools":[
     {"name":"forecast","title":"Forecast","inputSchema":{"type":"object","properties":{}},"_meta":{"ui":{"resourceUri":"ui://weather/forecast"}}},
-    {"name":"lookup","inputSchema":{"type":"object","properties":{}}}]}"#;
+    {"name":"lookup","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},
+    {"name":"refresh","inputSchema":{"type":"object","properties":{}},"_meta":{"ui":{"visibility":["app"]}}}]}"#;
 
 /// The Weather service; it keeps every request it got.
 struct Weather(Mutex<Vec<(String, Value)>>);
@@ -153,4 +154,23 @@ async fn the_app_server_port_stops_once_the_connector_changed_and_needs_an_atten
     let signed_in = McpServer { auth_provider: Some("chatgpt".to_owned()), ..server() };
     let refused = mcp.app_server(&signed_in).await.err().unwrap();
     assert_eq!(refused, "This connector's apps can't reach their server from Aiden yet.");
+}
+
+/// rust-only: main reads the Bot catalog's tools off the raw listing (mcp.ts:841) and tags a turn's
+/// tools with the same entries (mcp.ts:1546), so a Bot's grant names an app's own tools too and
+/// both sides agree on what the server says a tool does.
+#[test]
+fn a_bots_catalog_lists_an_apps_own_tools_and_what_the_server_says_about_each() {
+    let servers = Arc::new(Mutex::new(vec![server()]));
+    let (_service, mcp, _dir) = desktop(Arc::clone(&servers), true);
+    let listed = mcp.inspect_tools_for_bot_catalog(SERVER_ID).expect("the server lists");
+    let names: Vec<&str> = listed.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["forecast", "lookup", "refresh"]);
+    let turn = mcp.turn_tools(None, None, false);
+    let offered: Vec<_> = turn.metadata.iter().filter_map(|tool| tool.descriptor.clone()).collect();
+    assert_eq!(offered, listed[..2], "the model is offered the same entries, without the app's own tool");
+    assert_eq!(offered[1].annotations, Some(aiden_json::json!({ "readOnlyHint": true })));
+
+    servers.lock().unwrap()[0].enabled = false;
+    assert!(mcp.inspect_tools_for_bot_catalog(SERVER_ID).is_err(), "a server switched off has nothing to grant");
 }

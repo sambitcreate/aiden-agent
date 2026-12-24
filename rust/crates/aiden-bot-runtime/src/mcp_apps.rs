@@ -24,6 +24,7 @@ use aiden_bots::tool_authority::bot_mcp_live_tool_matches_grant;
 use aiden_chat_orchestration::mcp_apps::{
     McpAppBotFacts, McpAppBotRuled, McpAppHookVerdict, McpAppToolCall, McpAppToolFacts,
 };
+use aiden_mcp::identity::mcp_remote_tool_descriptor;
 use serde_json::Value;
 
 use crate::bot_tool_assembly::{BotAdmission, McpRuleFacts, page_text_bot_rule};
@@ -69,19 +70,6 @@ impl Drop for Admitted {
 
 fn allows_server(authority: &BotRuntimeEffectiveAuthority, server_id: &str) -> bool {
     authority.connections.iter().any(|connection| connection.source_id == server_id)
-}
-
-/// The tool as the server lists it now, as the grant check reads it.
-fn live_tool(tool: &aiden_json::Value) -> BotMcpRemoteTool {
-    let field = |name: &str| tool.get(name).cloned();
-    BotMcpRemoteTool {
-        name: tool.get("name").and_then(aiden_json::Value::as_str).unwrap_or_default().to_owned(),
-        description: tool.get("description").and_then(aiden_json::Value::as_str).map(str::to_owned),
-        input_schema: field("inputSchema"),
-        output_schema: field("outputSchema"),
-        annotations: field("annotations"),
-        execution: field("execution"),
-    }
 }
 
 /// The Bot's grant for one of the server's tools (`mcpAppBotToolGrant`), or why it may not call it:
@@ -134,7 +122,7 @@ impl McpAppBotPolicy {
     pub async fn tool_facts(&self, bot_id: &str, call: &McpAppToolCall) -> Result<McpAppToolFacts, String> {
         let admission = self.admitted(bot_id).await?;
         let authority = admission.0.authority();
-        let live = live_tool(&call.tool);
+        let live = BotMcpRemoteTool::from(mcp_remote_tool_descriptor(&call.tool));
         // Read once per call so the page's rules and its words agree; an unreadable rule book asks.
         let page_rules = self.ports.approval_rules().ok();
         let grant = tool_grant(authority, &call.server_id, &live)?;

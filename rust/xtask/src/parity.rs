@@ -262,7 +262,15 @@ fn check_entry(
         problems.push(error(ts, "spec", format!("spec `{}` does not exist", entry.spec)));
     }
     let tracked = ctx.tracked.contains(ts);
-    if entry.status != "ts-removed" && !tracked {
+    let ahead = entry.status == "ts-ahead";
+    if ahead && tracked {
+        problems.push(error(
+            ts,
+            "ahead-tracked",
+            "this checkout has the TS file now; flip the entry to ported or partial",
+        ));
+    }
+    if entry.status != "ts-removed" && !ahead && !tracked {
         problems.push(error(ts, "untracked", "neither a tracked TS test file nor `ts-removed`"));
     }
     if entry.status == "not-applicable" {
@@ -285,9 +293,10 @@ fn check_entry(
             problems.push(error(ts, "covered-by", format!("`{id}` is not an existing #[test] function")));
         }
     }
-    let ported = entry.status == "ported" || entry.status == "partial";
-    if entry.status == "partial" && entry.reason.as_deref().is_none_or(str::is_empty) {
-        problems.push(error(ts, "reason", "partial needs a reason"));
+    // A `ts-ahead` port answers to every rule that does not need the TS file.
+    let ported = entry.status == "ported" || entry.status == "partial" || ahead;
+    if (entry.status == "partial" || ahead) && entry.reason.as_deref().is_none_or(str::is_empty) {
+        problems.push(error(ts, "reason", format!("{} needs a reason", entry.status)));
     }
     if !ported && !entry.rust.is_empty() && entry.status != "ts-removed" {
         problems.push(error(ts, "rust-on-unported", format!("status `{}` lists Rust files", entry.status)));
@@ -622,7 +631,7 @@ pub fn sync(repo: &Repo) -> Result<(usize, usize), String> {
     for entries in ledger.shards.values_mut() {
         for entry in entries.iter_mut() {
             known.insert(entry.ts.clone());
-            if !tracked.contains(&entry.ts) && entry.status != "ts-removed" {
+            if !tracked.contains(&entry.ts) && !matches!(entry.status.as_str(), "ts-removed" | "ts-ahead") {
                 entry.status = "ts-removed".to_owned();
                 removed += 1;
             }

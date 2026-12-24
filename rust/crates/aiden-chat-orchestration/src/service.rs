@@ -1748,8 +1748,7 @@ impl GenerationService {
         let timeline_projector = Arc::clone(&compaction_projector);
         let public_tool_call_id: PublicToolCallIdFn = Arc::new(move |raw: &str| {
             let projector = lock(&timeline_projector).as_ref().and_then(Weak::upgrade)?;
-            let id = lock(&projector.timeline).public_tool_call_id(raw);
-            id
+            lock(&projector.timeline).public_tool_call_id(raw)
         });
         let mut turn_extensions = deps.prompts.turn_extensions_for(
             &params.chat_id,

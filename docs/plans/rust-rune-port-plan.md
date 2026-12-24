@@ -731,7 +731,7 @@ to `aiden-chat-orchestration`, `ModelsPort` to `aiden-providers`, and `UsageRead
 - `rust/parity/entries/<shard>.json`: an array of entries. One entry per tracked TS test file
   (all 2,025 at the baseline, discovered as tests.md §3.6 describes):
   `ts`, `area`, `spec`, `kind`, `milestone` (`v0.1`…`v0.7`, `later`, `n/a`), `status`
-  (`pending`, `partial`, `ported`, `not-applicable`, `ts-removed`), `rust[]`, `platforms`,
+  (`pending`, `partial`, `ported`, `not-applicable`, `ts-ahead`, `ts-removed`), `rust[]`, `platforms`,
   `excludedCases[{title, reason, milestone, naCategory, coveredBy}]`, `naCategory`, `coveredBy`, `reason`,
   `portedAgainst{commit, sha256}`.
 - Shards: `foundation` (scaffold), one shard per v0.1 package named by the package id without

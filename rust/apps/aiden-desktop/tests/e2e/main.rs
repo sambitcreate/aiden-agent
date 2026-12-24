@@ -296,6 +296,7 @@ mod chat_terminal_sync;
 mod classifier_approval;
 mod codemode_turn;
 mod composer_context_bar;
+mod connector_apps;
 mod create_images;
 mod design_app_server;
 mod design_app_status;
@@ -319,8 +320,9 @@ mod environment_docked_chat_column;
 mod environment_overview;
 mod focus_regions;
 #[cfg(target_os = "macos")]
+mod guest_page_engine;
+#[cfg(target_os = "macos")]
 mod html_guest_expand;
-mod connector_apps;
 mod html_guest_worker;
 mod idle_wakes;
 mod interrupted_question_resume;
@@ -353,4 +355,5 @@ mod terminal_drawer;
 mod terminal_sessions;
 mod type_to_compose;
 mod updates_ui;
+mod visual_turns;
 mod workspace_remove;

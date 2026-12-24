@@ -1325,19 +1325,6 @@ fn bot_vision_matches_claim(authority: &BotRuntimeEffectiveAuthority) -> bool {
         && saved.model_exact_fingerprint == current.model_exact_fingerprint
 }
 
-fn mcp_tool_descriptor_remote(
-    descriptor: &aiden_mcp::identity::McpAgentToolDescriptor,
-) -> aiden_bots::mcp_inventory::BotMcpRemoteTool {
-    aiden_bots::mcp_inventory::BotMcpRemoteTool {
-        name: descriptor.name.clone(),
-        description: descriptor.description.clone(),
-        input_schema: descriptor.input_schema.clone(),
-        output_schema: descriptor.output_schema.clone(),
-        annotations: descriptor.annotations.clone(),
-        execution: descriptor.execution.clone(),
-    }
-}
-
 /// Whether the person lets Bots message each other.
 pub(super) fn bots_may_message(stores: &PortableConfigStores) -> bool {
     // Settings that cannot be read do not open a channel the person may have closed.
@@ -4199,9 +4186,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 Ok(metadata
                     .iter()
                     .filter_map(|tool| {
-                        tool.descriptor
-                            .as_ref()
-                            .map(|descriptor| (tool.name.clone(), mcp_tool_descriptor_remote(descriptor)))
+                        tool.descriptor.as_ref().map(|descriptor| (tool.name.clone(), descriptor.clone().into()))
                     })
                     .collect())
             }),
@@ -4238,9 +4223,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 .metadata
                 .iter()
                 .filter_map(|tool| {
-                    tool.descriptor
-                        .as_ref()
-                        .map(|descriptor| (tool.name.clone(), mcp_tool_descriptor_remote(descriptor)))
+                    tool.descriptor.as_ref().map(|descriptor| (tool.name.clone(), descriptor.clone().into()))
                 })
                 .collect();
             let grants = (facts.mcp_tools)().unwrap_or_default();
@@ -5101,7 +5084,7 @@ pub(super) mod tests {
             annotations: Some(aiden_json::json!({ "readOnlyHint": false })),
             execution: None,
         };
-        let remote = mcp_tool_descriptor_remote(&descriptor);
+        let remote = aiden_bots::mcp_inventory::BotMcpRemoteTool::from(descriptor);
         assert_eq!(remote.name, "send_email");
         assert!(remote.input_schema.is_some());
         assert!(remote.annotations.is_some());

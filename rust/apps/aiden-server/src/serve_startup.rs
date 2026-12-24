@@ -4480,31 +4480,10 @@ impl CliBots {
                         if sig.aborted() {
                             return Err(sig.reason());
                         }
-                        let turn = mcp_mgr.turn_tools(Some(std::slice::from_ref(&server.id)), None, false);
-                        let tools: Vec<BotMcpRemoteTool> = turn
-                            .metadata
-                            .into_iter()
-                            .filter_map(|meta| {
-                                let desc = meta.descriptor?;
-                                Some(BotMcpRemoteTool {
-                                    name: desc.name,
-                                    description: desc.description,
-                                    input_schema: desc.input_schema,
-                                    output_schema: desc.output_schema,
-                                    annotations: desc.annotations,
-                                    execution: desc.execution,
-                                })
-                            })
-                            .collect();
-                        if tools.is_empty() {
-                            let status = mcp_mgr.status(&server.id);
-                            if !status.connected {
-                                return Err(status
-                                    .error
-                                    .unwrap_or_else(|| format!("MCP server '{}' is not connected.", server.id)));
-                            }
-                        }
-                        Ok(tools)
+                        let listed = mcp_mgr
+                            .inspect_tools_for_bot_catalog(&server.id)
+                            .map_err(|error| error.message().to_owned())?;
+                        Ok(listed.into_iter().map(BotMcpRemoteTool::from).collect())
                     }),
                     reconcile_incarnations: Arc::new(move |entries| {
                         let inputs: Vec<BotCapabilityIncarnationInput> = entries

@@ -124,8 +124,7 @@ mod tests {
     async fn a_bots_hooks_run_in_its_folder_with_its_own_scopes() {
         let (verdict, hooks) = ask("shop__buy", Some(HookPermissionDecision::Deny)).await;
         assert!(matches!(&verdict, McpAppHookVerdict::Block { reason } if reason.contains("not here")), "{verdict:?}");
-        let seen = hooks.seen.lock().unwrap();
-        let (payload, context) = &seen[0];
+        let (payload, context) = hooks.seen.lock().unwrap().remove(0);
         assert_eq!(payload.aiden_tool_name.as_deref(), Some("shop__buy"));
         assert_eq!((context.cwd.as_str(), context.session_id.as_str()), ("/bots/bot-1", "bot-1"));
         assert_eq!(context.scopes, aiden_hooks::config::hook_scopes_for(None, Some("bot-1"), None));

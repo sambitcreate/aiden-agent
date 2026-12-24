@@ -1271,7 +1271,7 @@ pub struct BotChatPaneState {
     pub sending_identity: HashMap<String, (String, usize, Vec<String>)>,
     /// Sends that a connector's app made. The composer never held their words, so a failed one
     /// does not put them there.
-    app_sends: HashSet<String>,
+    pub app_sends: HashSet<String>,
     /// Structured attachments carried by an in-flight send, restored on send failure.
     pub sending_attachments: HashMap<String, Vec<BotChatAttachment>>,
     pub accepted_at: HashMap<String, i64>,

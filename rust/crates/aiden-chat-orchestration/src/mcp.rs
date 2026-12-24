@@ -42,7 +42,9 @@ use aiden_mcp::failure_diagnostics::{
     McpDiagnosticPhase, McpDiagnosticServer, McpDiagnosticsReporter, McpFailureReport,
 };
 use aiden_mcp::fetch_policy::{McpFetch, SystemFetch};
-use aiden_mcp::identity::{McpAgentTool, McpToolNamingServer, ToolDiscoveryMetadata};
+use aiden_mcp::identity::{
+    McpAgentTool, McpAgentToolDescriptor, McpToolNamingServer, ToolDiscoveryMetadata, mcp_remote_tool_descriptor,
+};
 use aiden_mcp::inventory::{
     AssertCurrent, GuardedMcpInventory, InventoryRead, MCP_TOOL_INVENTORY_TTL_MS, McpGuardedCallOptions,
     McpInventoryClient, McpOutputSchemaMode, McpToolCallGuard, McpToolCallParams, McpToolInventoryCache,
@@ -898,6 +900,24 @@ impl McpManager {
         };
         let manager = Arc::clone(self);
         self.run_on_runtime(move || manager.admit_turn_tools(active, naming, window_ms))
+    }
+
+    /// `inspectConfiguredMcpToolsForBotCatalog`: everything one server lists now, over its live
+    /// connection, for a Bot's catalog and grants. That includes a connector app's own tools, which
+    /// the model is never offered: the Bot needs a grant for them before its app may call them.
+    pub fn inspect_tools_for_bot_catalog(&self, server_id: &str) -> Result<Vec<McpAgentToolDescriptor>, McpError> {
+        self.reconcile_for_admission().map_err(McpError::io)?;
+        let server = self.configured_servers().into_iter().find(|server| server.id == server_id && server.enabled);
+        let server = server.ok_or_else(|| McpError::io("The MCP connection is no longer configured."))?;
+        if server.auth_provider.is_some() {
+            return Err(McpError::io("Provider-authenticated MCP is unavailable to Bots."));
+        }
+        self.run_on_runtime(|| async {
+            let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
+            let catalog = self.live_catalog(&server, &self.live_reconnector(), &lease).await?;
+            lease.assert_current().map_err(McpError::io)?;
+            Ok(catalog.inventory.tools.iter().map(mcp_remote_tool_descriptor).collect())
+        })
     }
 
     /// The servers a turn discovers and the naming set their tool prefixes are drawn against, or

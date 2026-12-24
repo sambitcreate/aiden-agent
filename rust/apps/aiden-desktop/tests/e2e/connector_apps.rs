@@ -237,7 +237,10 @@ fn a_connectors_app_runs_in_its_chat_under_the_chats_rules() {
     let root = app.paths().user_data.clone();
     ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)))
         .add(&ApprovalRuleAddInput {
-            target: ApprovalRuleTarget::ConnectorTool { server_id: "mcp-fixture".to_owned(), tool: "move_card".to_owned() },
+            target: ApprovalRuleTarget::ConnectorTool {
+                server_id: "mcp-fixture".to_owned(),
+                tool: "move_card".to_owned(),
+            },
             decision: ApprovalRuleDecision::Block,
             owner: None,
             hand_off: false,
@@ -330,9 +333,6 @@ fn a_bots_app_runs_in_the_bots_chat() {
     show_board(&app, "Show me the board", "Here is the board.");
     app.fill("bcp-composer", "Show me the board");
     app.press("Enter");
-    // `show_board` is no read by its name, so the Bot's own call asks first.
-    app.wait_until("the Bot's approval", |a| a.button("Allow once").is_some());
-    app.click_button("Allow once");
     app.wait_until("the Bot's reply", |a| a.has_text_containing("Here is the board."));
     app.wait_until("the Bot's app opens", |_| pages.opened() == 1);
     let mut board = Board::open(&mut app, &pages);
