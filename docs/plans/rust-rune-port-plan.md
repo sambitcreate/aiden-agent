@@ -940,9 +940,9 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   the launcher sets no `LaunchCodeRequirement` on exec; short `.output()` spawns are not under
   `aiden_core::spawn_lock`; `aiden serve` has no MCP OAuth (`cliOAuthRuntime`, later) and no
   cleanup journal (TS matches); provider logout does not clear connector key sharing (no logout
-  UI). Connectors start on first use: main also connects them in the background at launch and when
-  `config.json` changes outside the app (`prewarmMcpServers`), while the Rust app shows and offers
-  the kept tool catalog and connects on the first turn. (`C-mcp3`, `R-C-mcp`, `R-C-mcp-oauth2`,
+  UI). Enabled connectors connect in the background at launch, as in main; main also does so when
+  `config.json` changes outside the app, which the Rust app does not watch, so such a connector
+  starts on the next turn. (`C-mcp3`, `R-C-mcp`, `R-C-mcp-oauth2`,
   `C-mcp-final`, `P1-MCP-CATALOG-OAUTH`)
 - **Background jobs:** logs live at `logs/background-job-<id>.log`, not `background-jobs/<id>.log`
   (allowlist); nothing calls `on_ended`/`stop_settled` yet, so the end message and 20-minute quiet

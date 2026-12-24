@@ -281,18 +281,20 @@ fn mcp_turn_names_resources_and_server_guidance_follow_the_configuration() {
     mcp.disconnect("mcp-primary");
 }
 
-/// `main/index.ts` `hydrateToolCatalogs()` at launch: Settings → Connectors shows the tools a
-/// connector last listed without starting its command, and the first chat call starts it once.
+/// Launch (`main/index.ts:3879-3882`): Settings → Connectors shows the tools a connector last listed
+/// while its command is still starting in the background, and the first chat call uses that start.
 /// rust-only: main covers this in the manager, not through the app
 #[test]
-fn a_relaunched_app_shows_kept_tools_without_starting_the_connector_and_a_chat_can_call_them() {
+fn a_relaunched_app_shows_kept_tools_before_the_connector_is_up_and_a_chat_can_call_them() {
     let bin = fixture_bin();
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
 
-    // The command notes each start in a file, then becomes the fixture.
+    // The command notes each start in a file, waits for the gate, then becomes the fixture.
     let starts = app.paths().user_data.join("fixture-starts.txt");
+    let gate = app.paths().user_data.join("fixture-gate.txt");
+    std::fs::write(&gate, "open").expect("open the gate");
     let started = |path: &Path| std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
     let server = McpServer {
         id: "mcp-kept".to_owned(),
@@ -301,10 +303,11 @@ fn a_relaunched_app_shows_kept_tools_without_starting_the_connector_and_a_chat_c
         command: Some("/bin/sh".to_owned()),
         args: vec![
             "-c".to_owned(),
-            r#"echo start >> "$1"; exec "$2""#.to_owned(),
+            r#"echo start >> "$1"; while [ ! -e "$3" ]; do sleep 0.05; done; exec "$2""#.to_owned(),
             "sh".to_owned(),
             starts.to_string_lossy().into_owned(),
             bin.to_string_lossy().into_owned(),
+            gate.to_string_lossy().into_owned(),
         ],
         enabled: true,
         exposure: aiden_mcp::exposure::McpExposure::Direct,
@@ -316,10 +319,12 @@ fn a_relaunched_app_shows_kept_tools_without_starting_the_connector_and_a_chat_c
         McpStdioApprovalStore::new(move || approvals_path.clone()).approve(&server).await.expect("approve");
     });
     save_servers(&app, std::slice::from_ref(&server));
-    let status = app.state().services.mcp.status(&server.id);
-    assert!(status.connected, "{:?}", status.error);
+    assert_eq!(app.state().services.mcp.turn_tools(None, None, false).tools.len(), 1);
     assert_eq!(started(&starts), 1);
+    let kept = app.paths().user_data.join("mcp-tool-catalog-cache.json");
+    app.wait_until("the listing on disk", |_| std::fs::read_to_string(&kept).is_ok_and(|text| text.contains("echo")));
 
+    std::fs::remove_file(&gate).expect("close the gate");
     let mut app = app.relaunch();
     app.resize((1280.0, 900.0));
     app.wait_until("the kept tools", |a| a.state().services.mcp.tool_list("mcp-kept").is_some());
@@ -333,7 +338,10 @@ fn a_relaunched_app_shows_kept_tools_without_starting_the_connector_and_a_chat_c
     app.wait_until("the connector", |a| a.h.by_key(&tile).is_some());
     app.click_key(&tile);
     app.wait_until("the kept tool in Settings", |a| a.h.by_key("mcp-tool-switch-mcp-kept-echo").is_some());
-    assert_eq!(started(&starts), 1, "showing kept tools starts nothing");
+    app.wait_until("the background start", |_| started(&starts) == 2);
+    assert!(!app.state().services.mcp.has_existing_connector(&server.id), "the tools showed before a connection");
+    std::fs::write(&gate, "open").expect("open the gate");
+    app.wait_until("the launch connection", |a| a.state().services.mcp.has_existing_connector("mcp-kept"));
     app.click_button("Back to app");
 
     let mut arguments = Object::new();
@@ -355,5 +363,40 @@ fn a_relaunched_app_shows_kept_tools_without_starting_the_connector_and_a_chat_c
         }),
         "the tool's answer went back to the model"
     );
-    assert_eq!(started(&starts), 2, "the refresh and the call share one start");
+    assert_eq!(started(&starts), 2, "the launch connection serves the call");
+}
+
+/// `mcpManager.closeAll({ final: true })` in the quit path: whatever still holds the connector
+/// manager after a quit has no connection, no tools and no way to start the command again.
+/// rust-only: main covers this in the manager, not through the app
+#[test]
+fn quitting_closes_connectors_for_good_and_keeps_their_tools_for_the_next_launch() {
+    let bin = fixture_bin();
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let server = McpServer {
+        id: "mcp-quit".to_owned(),
+        name: "Fixture".to_owned(),
+        transport: McpTransport::Stdio,
+        command: Some(bin.to_string_lossy().into_owned()),
+        enabled: true,
+        exposure: aiden_mcp::exposure::McpExposure::Direct,
+        ..McpServer::default()
+    };
+    let approvals_path = app.paths().user_data.join("mcp-stdio-approvals.json");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    rt.block_on(async {
+        McpStdioApprovalStore::new(move || approvals_path.clone()).approve(&server).await.expect("approve");
+    });
+    save_servers(&app, std::slice::from_ref(&server));
+    // As a reply cut short by the quit would hold it.
+    let held = app.state().services.mcp.clone();
+    assert_eq!(held.turn_tools(None, None, false).tools.len(), 1);
+    assert!(held.has_existing_connector(&server.id));
+
+    let mut app = app.relaunch();
+    assert!(!held.has_existing_connector(&server.id), "the quit closed the connection");
+    assert!(held.turn_tools(None, None, false).tools.is_empty(), "a closed manager offers nothing");
+    assert!(!held.has_existing_connector(&server.id), "and starts nothing");
+    app.wait_until("the kept tools", |a| a.state().services.mcp.tool_list("mcp-quit").is_some());
 }

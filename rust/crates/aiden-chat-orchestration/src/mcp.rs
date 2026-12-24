@@ -493,6 +493,32 @@ impl McpManager {
         }
     }
 
+    /// `prewarmMcpServers(servers)`: connects the enabled servers (or only `server_id`) in the
+    /// background so the next turn finds a live listing. Never waits for one. A failure is only
+    /// recorded, and servers that use a provider's key are left to an attended turn.
+    pub fn prewarm(&self, server_id: Option<&str>) {
+        if self.assert_open().is_err() || self.reconcile_for_admission().is_err() {
+            return;
+        }
+        let mut candidates = self.configured_servers();
+        candidates.retain(|server| {
+            server_id.is_none_or(|id| server.id == id)
+                && server.enabled
+                && server.auth_provider.is_none()
+                && mcp_server_offers_tools(Some(server.exposure))
+        });
+        if candidates.is_empty() {
+            return;
+        }
+        self.run_on_runtime(|| async {
+            for server in &candidates {
+                if let Ok(lease) = self.leases.acquire(&server.id) {
+                    self.refresh_in_background(server, self.clients.generation(&server.id), &lease);
+                }
+            }
+        });
+    }
+
     /// Install browser sign-in (`mcp-oauth.ts`): `store` is the encrypted `mcp-oauth.json`,
     /// `open_browser` the app's external-open path (only an explicit Authorize calls it). Live
     /// status is this manager's, and credential publications fence its configuration leases.
@@ -1319,9 +1345,10 @@ impl McpManager {
         }))
     }
 
-    /// `prewarmMcpServers([server])` after a turn was served from a kept catalog: one background
-    /// connection and listing per server, so the next turn is live. A recent failure is not retried.
-    fn refresh_kept_catalog(&self, server: &McpServer, generation: u64, lease: &McpConfigurationLease) {
+    /// `prewarmMcpServers([server])`, at launch and after a turn was served from a kept catalog: one
+    /// background connection and listing per server, so the next turn is live. A recent failure is
+    /// not retried.
+    fn refresh_in_background(&self, server: &McpServer, generation: u64, lease: &McpConfigurationLease) {
         if !lock(&self.refreshing).insert(server.id.clone()) {
             return;
         }
@@ -1388,7 +1415,7 @@ impl McpManager {
             let public = public_tool_summaries(server, &catalog.inventory.tools);
             let resources = shows_resources(server, catalog.resources);
             self.status_registry.hydrate(&server.id, public.len(), resources, &public);
-            self.refresh_kept_catalog(server, catalog.generation, &lease);
+            self.refresh_in_background(server, catalog.generation, &lease);
         }
         let ServerCatalog { client, generation, inventory: guarded, identity, resources, instructions } = catalog;
         // NOTE R-github: the catalog Composio connection offers one `composio` service tool over

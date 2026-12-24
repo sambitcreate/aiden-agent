@@ -277,6 +277,7 @@ pub struct Background {
     pub remote: Arc<crate::remote_access::DesktopRemoteHost>,
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
+    pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
     pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
     pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
@@ -315,6 +316,8 @@ impl Drop for Background {
         self.stream_shutdown.abort_all();
         self.computer_use.shutdown();
         self.remote.stop_and_settle(&self.runtime);
+        // `mcpManager.closeAll({ final: true })`: nothing that still holds the manager can connect again.
+        self.mcp.shutdown();
         self.foundation_models.settle_stops();
     }
 }
@@ -1274,8 +1277,7 @@ impl Services {
                     env.ids.clone(),
                     Arc::clone(&subagent_tools),
                 )
-                .with_runtime_registry(Arc::clone(&subagents_core.runtime_registry))
-                .with_escalation_registry(Arc::clone(&subagents_core.escalations)),
+                .with_core(&subagents_core),
             ),
             subagents_core,
             subagent_tools,
@@ -1842,11 +1844,14 @@ impl App {
         // offline, then refresh only stale overlays whose auth resolves, hourly after that.
         self.services.provider_services.start_launch_refresh();
         self.services.provider_services.clean_up_retired_model_scoring(self.paths.user_data.clone());
-        // Settings → Connectors shows last-known tools from the kept catalogs. Local files only: no
-        // connector is started or contacted here.
+        // Settings → Connectors shows last-known tools from the kept catalogs first, then the enabled
+        // connectors connect in the background (`main/index.ts:3879-3882`).
         {
             let mcp = Arc::clone(&self.services.mcp);
-            drop(std::thread::spawn(move || mcp.hydrate_tool_catalogs()));
+            drop(std::thread::spawn(move || {
+                mcp.hydrate_tool_catalogs();
+                mcp.prewarm(None);
+            }));
         }
         // Eligible packaged production builds schedule deferred background update checks; source
         // and dev builds are a strict zero-network no-op.
@@ -2185,6 +2190,7 @@ impl App {
             remote: Arc::clone(&self.services.remote),
             computer_use: Arc::clone(&self.services.computer_use),
             antigravity: Arc::clone(&self.services.provider_services.antigravity),
+            mcp: Arc::clone(&self.services.mcp),
             codex: self.services.provider_services.codex.clone(),
             foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),

@@ -254,6 +254,33 @@ fn the_listing_refreshes_in_the_background_so_the_next_turn_is_live() {
     assert_eq!(turn(&after)[0].name(), "remote__search");
 }
 
+/// `prewarmMcpServers()` (main/services/mcp.ts:1859): the launch connection needs no turn, and
+/// leaves disabled and provider-key servers alone.
+#[test]
+fn prewarming_connects_enabled_servers_before_any_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(&tool("lookup", ""));
+    let idle = session(
+        &service,
+        vec![
+            McpServer { enabled: false, ..server() },
+            McpServer { id: "keyed".to_owned(), auth_provider: Some("openai".to_owned()), ..server() },
+        ],
+        dir.path(),
+    );
+    idle.prewarm(None);
+    let manager = session(&service, vec![server()], dir.path());
+    manager.prewarm(None);
+    wait_for("the launch connection", || manager.has_existing_connector(SERVER_ID));
+    wait_for("the kept listing", || on_disk(dir.path()).contains("\"lookup\""));
+    assert_eq!(service.count("initialize"), 1, "only the enabled server was contacted");
+
+    manager.shutdown();
+    manager.prewarm(None);
+    assert!(!manager.has_existing_connector(SERVER_ID));
+    assert_eq!(service.count("initialize"), 1, "nothing connects after shutdown");
+}
+
 #[test]
 fn a_failed_live_listing_falls_back_to_the_kept_one() {
     let dir = tempfile::tempdir().unwrap();

@@ -21,6 +21,7 @@ mod mcp_dependents;
 mod mcp_exposure;
 mod mcp_failure_diagnostics;
 mod mcp_fetch_policy;
+mod mcp_inventory_settling;
 mod mcp_launch_review_core;
 mod mcp_mac_apps;
 mod mcp_preset_state;
