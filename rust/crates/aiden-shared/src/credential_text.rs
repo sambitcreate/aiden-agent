@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use aiden_json::Value;
 use regex::Regex;
 
+use crate::credential_names::{mask_flag_values, names_ordinary_token, next_credential_assignment};
 use crate::js::is_safe_integer;
 use crate::redaction::{mask_url_userinfo, redact_bare_credential_tokens};
 
@@ -30,9 +31,11 @@ fn sensitive_field_pattern() -> String {
 
 static ASSIGNMENT_SECRET_HINT: LazyLock<Regex> = LazyLock::new(|| {
     compile_regex(
-        r"(?i)auth|access|api|authorization|aws|client|connection|cookie|credential|database|db|encryption|github|passwd|password|private|pwd|refresh|secret|session|signing|token",
+        r"(?i)auth|access|api|authorization|aws|client|connection|cookie|credential|database|db|encryption|github|key|pass|private|pwd|refresh|secret|session|signing|token",
     )
 });
+
+static BLOCK_SCALAR_HINT: LazyLock<Regex> = LazyLock::new(|| compile_regex(r":\s*[>|]"));
 
 static STANDALONE_CREDENTIAL_HINT: LazyLock<Regex> = LazyLock::new(|| {
     compile_regex(
@@ -46,7 +49,8 @@ static PRIVATE_KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-static PUTTY_PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| compile_regex(r"(?is)PuTTY-User-Key-File-[123]:[\s\S]*$"));
+static PUTTY_PRIVATE_KEY: LazyLock<Regex> =
+    LazyLock::new(|| compile_regex(r"(?is)PuTTY-User-Key-File-[123]:.*?(?:Private-MAC:[^\r\n]*|\z)"));
 
 static BEARER_SECRET: LazyLock<Regex> =
     LazyLock::new(|| compile_regex(r"(?i)Bearer\s+(?:\*{1,2}|_{1,2}|~~)?[A-Za-z0-9._~+/=-]+(?:\*{1,2}|_{1,2}|~~)?"));
@@ -72,13 +76,6 @@ static CONNECTION_STRING_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 static PUBLIC_TOKEN_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     let opt = OPTIONAL_KEY_SEPARATOR;
     compile_regex(&format!(r#"(?i)^(?:\*{{1,2}}|_{{1,2}}|~~)?["'`]?public{opt}token["'`]?\s*[:=]"#))
-});
-
-static BLOCK_SCALAR_HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    let field = sensitive_field_pattern();
-    compile_regex(&format!(
-        r#"(?i)((?:\*{{1,2}}|_{{1,2}}|~~)?["'`]?(?:{field})["'`]?(?:\*{{1,2}}|_{{1,2}}|~~)?\s*:\s*)[>|][+-]?[1-9]?[^\r\n]*"#
-    ))
 });
 
 static EXACT_REDACTED_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| compile_regex(r"^\[REDACTED(?: [A-Z -]+)?\]$"));
@@ -162,56 +159,90 @@ fn replace_with_boundary(
     out
 }
 
+/// Finds the next `name:` or `name =` that owns a credential, from an offset.
+pub(crate) type FindPrefix = fn(&str, usize) -> Option<std::ops::Range<usize>>;
+
+/// The names of `SENSITIVE_FIELD`.
+fn listed_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>> {
+    loop {
+        let prefix = COMPLETE_ASSIGNED_PREFIX.find_at(value, search)?;
+        let name = prefix.as_str().trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        // `token => token.id` is a function, `'token' => 'x'` a value.
+        let arrow = value[prefix.end()..].strip_prefix('>').filter(|_| prefix.as_str().ends_with('='));
+        let function = arrow.is_some_and(|value| {
+            !prefix.as_str().contains(['"', '\'']) && !value.trim_start().starts_with(['"', '\''])
+        });
+        if !function
+            && !prev_byte_is_ident(value, prefix.start())
+            && !PUBLIC_TOKEN_PREFIX.is_match(prefix.as_str())
+            && !names_ordinary_token(value, prefix.start() + name.len())
+        {
+            return Some(prefix.range());
+        }
+        search = next_char_boundary(value, prefix.start());
+    }
+}
+
+/// The names that only their words give away (`botToken`, `SECRET_KEY_BASE`).
+fn named_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>> {
+    loop {
+        let found = next_credential_assignment(value, search)?;
+        let quoted = found.name.start > search && value.as_bytes()[found.name.start - 1] == b'"';
+        let prefix = found.name.start - usize::from(quoted)..found.value;
+        if !PUBLIC_TOKEN_PREFIX.is_match(&value[prefix.clone()]) {
+            return Some(prefix);
+        }
+        search = found.value;
+    }
+}
+
+fn connection_string_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>> {
+    loop {
+        let prefix = CONNECTION_STRING_PREFIX.find_at(value, search)?;
+        if !prev_byte_is_alnum(value, prefix.start()) {
+            return Some(prefix.range());
+        }
+        search = next_char_boundary(value, prefix.start());
+    }
+}
+
+fn line_end(value: &str, from: usize) -> usize {
+    value[from..].find(['\r', '\n']).map_or(value.len(), |at| from + at)
+}
+
 /// Redact YAML block-scalar assigned secrets (`secret: |\n  line1\n  line2`).
-fn redact_block_scalars(value: &str) -> String {
+fn redact_block_scalars(value: &str, find: FindPrefix, placeholder: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    let mut cursor = 0usize;
-    let mut search = 0usize;
-    let mut changed = false;
-    while search < value.len() {
-        let Some(caps) = BLOCK_SCALAR_HEADER.captures_at(value, search) else {
-            break;
-        };
-        let (Some(full), Some(prefix)) = (caps.get(0), caps.get(1)) else {
-            break;
-        };
-        if prev_byte_is_ident(value, prefix.start()) || PUBLIC_TOKEN_PREFIX.is_match(prefix.as_str()) {
-            search = next_char_boundary(value, prefix.start());
+    let (mut cursor, mut search) = (0usize, 0usize);
+    while let Some(prefix) = find(value, search) {
+        search = prefix.end;
+        let colon = value[prefix.clone()].trim_end().ends_with(':');
+        if !colon || !value[prefix.end..].starts_with(['>', '|']) {
             continue;
         }
         // Must have at least one indented (or blank) continuation line after header.
-        let mut pos = full.end();
+        let mut pos = line_end(value, prefix.end);
+        search = pos;
         let mut lines = 0usize;
         while pos < value.len() {
-            let nl_len = if value[pos..].starts_with("\r\n") {
-                2
-            } else if value[pos..].starts_with('\n') {
-                1
-            } else {
-                break;
-            };
-            let line_start = pos + nl_len;
-            let line_end = value[line_start..].find(['\r', '\n']).map_or(value.len(), |rel| line_start + rel);
-            let line = &value[line_start..line_end];
-            if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') {
-                lines += 1;
-                pos = line_end;
-            } else {
+            let line_start = pos + if value[pos..].starts_with("\r\n") { 2 } else { 1 };
+            if value.as_bytes()[pos] != b'\n' && line_start == pos + 1 {
                 break;
             }
+            let end = line_end(value, line_start);
+            let line = &value[line_start..end];
+            if !(line.is_empty() || line.starts_with([' ', '\t'])) {
+                break;
+            }
+            lines += 1;
+            pos = end;
         }
-        if lines == 0 {
-            search = next_char_boundary(value, prefix.start());
-            continue;
+        if lines > 0 {
+            out.push_str(&value[cursor..prefix.end]);
+            out.push_str(placeholder);
+            cursor = pos;
+            search = pos;
         }
-        out.push_str(&value[cursor..prefix.end()]);
-        out.push_str("[REDACTED]");
-        cursor = pos;
-        search = pos;
-        changed = true;
-    }
-    if !changed {
-        return value.to_owned();
     }
     out.push_str(&value[cursor..]);
     out
@@ -219,15 +250,31 @@ fn redact_block_scalars(value: &str) -> String {
 
 /// Redact only credentials that span lines (YAML block scalars, private-key blocks).
 pub fn redact_multiline_credential_blocks(value: &str) -> String {
+    mask_multiline_credential_blocks(value, listed_prefix, "[REDACTED]", "[REDACTED PRIVATE KEY]")
+}
+
+/// [`redact_multiline_credential_blocks`] with the caller's own list of names and own words.
+pub(crate) fn mask_multiline_credential_blocks(
+    value: &str,
+    listed: FindPrefix,
+    placeholder: &str,
+    key: &str,
+) -> String {
     let mut sanitized = value.to_owned();
-    if value.contains(':') && ASSIGNMENT_SECRET_HINT.is_match(value) {
-        sanitized = redact_block_scalars(&sanitized);
+    if BLOCK_SCALAR_HINT.is_match(value) {
+        for find in [listed, named_prefix] {
+            sanitized = redact_block_scalars(&sanitized, find, placeholder);
+        }
     }
-    if STANDALONE_CREDENTIAL_HINT.is_match(value) {
-        sanitized = PRIVATE_KEY_BLOCK.replace_all(&sanitized, "[REDACTED PRIVATE KEY]").into_owned();
-        sanitized = PUTTY_PRIVATE_KEY.replace_all(&sanitized, "[REDACTED PRIVATE KEY]").into_owned();
+    redact_key_blocks(&sanitized, key)
+}
+
+fn redact_key_blocks(value: &str, key: &str) -> String {
+    if !STANDALONE_CREDENTIAL_HINT.is_match(value) {
+        return value.to_owned();
     }
-    sanitized
+    let value = PRIVATE_KEY_BLOCK.replace_all(value, regex::NoExpand(key));
+    PUTTY_PRIVATE_KEY.replace_all(&value, regex::NoExpand(key)).into_owned()
 }
 
 fn json_value_has_only_redacted_strings(root: &Value) -> bool {
@@ -351,60 +398,30 @@ fn credential_assignment_is_reference(prefix: &str, raw_value: &str) -> bool {
     prefix.to_ascii_lowercase().contains("authorization") && ROLE_BASED_RE.is_match(trimmed)
 }
 
-fn redact_assigned_secret_lines(
-    value: &str,
-    prefix_re: &Regex,
-    check_left: fn(&str, usize) -> bool,
-    check_public_token: bool,
-    allow_reference: bool,
-) -> String {
-    let mut cursor = 0usize;
-    let mut search = 0usize;
+fn redact_assigned_secret_lines(value: &str, find: FindPrefix, allow_reference: bool) -> String {
+    let (mut cursor, mut search) = (0usize, 0usize);
     let mut out = String::with_capacity(value.len());
-    let mut changed = false;
-    while search < value.len() {
-        let Some(caps) = prefix_re.captures_at(value, search) else {
-            break;
-        };
-        let Some(m) = caps.get(1) else {
-            break;
-        };
-        let offset = m.start();
-        let prefix = m.as_str();
-        if check_left(value, offset) || (check_public_token && PUBLIC_TOKEN_PREFIX.is_match(prefix)) {
-            search = next_char_boundary(value, offset);
-            continue;
-        }
-        let value_start = offset + prefix.len();
+    while let Some(range) = find(value, search) {
+        let prefix = &value[range.clone()];
+        let value_start = range.end;
+        search = value_start;
         if value_start >= value.len() || matches!(value.as_bytes()[value_start], b'\r' | b'\n') {
-            search = value_start;
             continue;
         }
         if is_json_property_prefix(prefix)
             && let Some(safe_end) = redacted_json_value_end(value, value_start)
         {
-            out.push_str(&value[cursor..safe_end]);
-            cursor = safe_end;
             search = safe_end;
             continue;
         }
-        let mut line_end = value_start;
-        while line_end < value.len() && !matches!(value.as_bytes()[line_end], b'\r' | b'\n') {
-            line_end += 1;
-        }
-        let raw_val = &value[value_start..line_end];
-        if allow_reference && credential_assignment_is_reference(prefix, raw_val) {
-            search = value_start;
+        let end = line_end(value, value_start);
+        if allow_reference && credential_assignment_is_reference(prefix, &value[value_start..end]) {
             continue;
         }
         out.push_str(&value[cursor..value_start]);
         out.push_str("[REDACTED]");
-        cursor = line_end;
-        search = line_end;
-        changed = true;
-    }
-    if !changed {
-        return value.to_owned();
+        cursor = end;
+        search = end;
     }
     out.push_str(&value[cursor..]);
     out
@@ -413,23 +430,22 @@ fn redact_assigned_secret_lines(
 /// `stripRedactedJsonAssignmentsForPrefix`: drop the JSON assignments (key and value) that are
 /// already redacted, before a policy checks the text that is left.
 pub fn strip_redacted_json_assignments(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let (mut cursor, mut search) = (0usize, 0usize);
-    while let Some(prefix) = COMPLETE_ASSIGNED_PREFIX.find_at(value, search) {
-        if prev_byte_is_ident(value, prefix.start()) || PUBLIC_TOKEN_PREFIX.is_match(prefix.as_str()) {
-            search = next_char_boundary(value, prefix.start());
-            continue;
+    let mut out = value.to_owned();
+    for find in [listed_prefix as FindPrefix, named_prefix] {
+        let value = std::mem::take(&mut out);
+        let (mut cursor, mut search) = (0usize, 0usize);
+        while let Some(prefix) = find(&value, search) {
+            search = prefix.end;
+            if is_json_property_prefix(&value[prefix.clone()])
+                && let Some(end) = redacted_json_value_end(&value, prefix.end)
+            {
+                out.push_str(&value[cursor..prefix.start]);
+                cursor = end;
+                search = end;
+            }
         }
-        search = prefix.end();
-        if is_json_property_prefix(prefix.as_str())
-            && let Some(end) = redacted_json_value_end(value, prefix.end())
-        {
-            out.push_str(&value[cursor..prefix.start()]);
-            cursor = end;
-            search = end;
-        }
+        out.push_str(&value[cursor..]);
     }
-    out.push_str(&value[cursor..]);
     out
 }
 
@@ -438,14 +454,17 @@ pub fn strip_redacted_json_assignments(value: &str) -> String {
 pub fn sanitize_credential_text(value: &str) -> String {
     let mut sanitized = value.to_owned();
     if (value.contains('=') || value.contains(':')) && ASSIGNMENT_SECRET_HINT.is_match(value) {
-        sanitized =
-            redact_assigned_secret_lines(&sanitized, &CONNECTION_STRING_PREFIX, prev_byte_is_alnum, false, false);
-        sanitized = redact_block_scalars(&sanitized);
-        sanitized = redact_assigned_secret_lines(&sanitized, &COMPLETE_ASSIGNED_PREFIX, prev_byte_is_ident, true, true);
+        sanitized = redact_assigned_secret_lines(&sanitized, connection_string_prefix, false);
+        for find in [listed_prefix as FindPrefix, named_prefix] {
+            if BLOCK_SCALAR_HINT.is_match(&sanitized) {
+                sanitized = redact_block_scalars(&sanitized, find, "[REDACTED]");
+            }
+            sanitized = redact_assigned_secret_lines(&sanitized, find, true);
+        }
     }
+    sanitized = mask_flag_values(&sanitized, "[REDACTED]");
     if STANDALONE_CREDENTIAL_HINT.is_match(value) {
-        sanitized = PRIVATE_KEY_BLOCK.replace_all(&sanitized, "[REDACTED PRIVATE KEY]").into_owned();
-        sanitized = PUTTY_PRIVATE_KEY.replace_all(&sanitized, "[REDACTED PRIVATE KEY]").into_owned();
+        sanitized = redact_key_blocks(&sanitized, "[REDACTED PRIVATE KEY]");
         sanitized = replace_with_boundary(&sanitized, &BEARER_SECRET, prev_byte_is_alnum, None, |_| {
             "Bearer [REDACTED]".to_owned()
         });
@@ -466,6 +485,7 @@ mod tests {
     fn all_redaction_regexes_compile() {
         let all: [&LazyLock<Regex>; 19] = [
             &ASSIGNMENT_SECRET_HINT,
+            &BLOCK_SCALAR_HINT,
             &STANDALONE_CREDENTIAL_HINT,
             &PRIVATE_KEY_BLOCK,
             &PUTTY_PRIVATE_KEY,
@@ -474,7 +494,6 @@ mod tests {
             &COMPLETE_ASSIGNED_PREFIX,
             &CONNECTION_STRING_PREFIX,
             &PUBLIC_TOKEN_PREFIX,
-            &BLOCK_SCALAR_HEADER,
             &EXACT_REDACTED_PLACEHOLDER,
             &JSON_PROPERTY_PREFIX,
             &REDACTED_BRACKET_TRAIL,

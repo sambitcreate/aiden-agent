@@ -404,7 +404,7 @@ fn heights_from_before_this_release_an_unreadable_file_or_a_newer_shape_never_bl
     assert_eq!(newer.height_for("chat-1", "media-2"), None);
 }
 
-/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:341`, a visual whose height keeps changing rewrites the file at most once every 5 s
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:341` and `:386`, a visual whose height keeps changing rewrites the file at most once every 5 s, and heights go with their chat and follow a copied visual
 #[test]
 fn a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -429,6 +429,36 @@ fn a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_c
     store.delete_chat("chat-1").unwrap();
     assert_eq!(store.height_for("chat-1", "media-1"), None);
     assert_eq!(store.height_for("chat-2", &copied[0].media_id), Some(320));
+}
+
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:359`, a height written as its chat is deleted never outlives the chat
+#[test]
+fn a_height_written_as_its_chat_is_deleted_never_outlives_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_visual(dir.path(), "chat-1", "media-1", None);
+    // The frame's unmount write races the delete; whichever runs first, none is left.
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| store.remember_height("chat-1", "media-1", 420).unwrap());
+        store.delete_chat("chat-1").unwrap();
+        write.join().unwrap();
+    });
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+
+    let again = StageHtmlInput {
+        chat_id: "chat-1",
+        generation_id: "gen-2",
+        model: None,
+        artifact: artifact("media-1", "Chart"),
+        html: HTML,
+    };
+    store.stage(again).unwrap();
+    store.delete_chat("chat-1").unwrap();
+    assert!(!store.remember_height("chat-1", "media-1", 420).unwrap(), "the visual is gone by the time the write runs");
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+    drop(store);
+    let reopened = make_store(dir.path(), None);
+    reopened.initialize().unwrap();
+    assert_eq!(reopened.height_for("chat-1", "media-1"), None);
 }
 
 /// rust-only: a chat's saved visuals count by the sizes in its replies (`displayedAssistantHtmlUsage`,

@@ -241,13 +241,14 @@ impl TranscriptActions for App {
             .cloned()
     }
     /// `handleVisualPrompt`: while a reply runs the follow-up lands in the composer draft
-    /// (`stageComposerText`); otherwise it sends like typed input, and a failed send stages it.
+    /// (`stageComposerText`); otherwise it sends as a message, and a failed send stages it. The
+    /// text is a visual's or an app's, so it never runs one of Aiden's commands on either path.
     fn send_visual_prompt(&mut self, text: &str, _tx: &mut Tx) {
         let stage = |app: &mut App| {
             crate::turns::queue::deliver_draft(
                 app,
                 aiden_composer_core::draft_store::DraftDelivery::Staged {
-                    text: text.to_owned(),
+                    text: aiden_slash::core::quote_leading_command(text).into_owned(),
                     options: aiden_composer_core::draft_store::StageOptions::default(),
                 },
             );

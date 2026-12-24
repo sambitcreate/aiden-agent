@@ -19,7 +19,7 @@ static ANSI_ESCAPE_RE: LazyLock<Option<Regex>> =
 static SAFE_ID_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._:-]+$").ok());
 
 static ASSIGNMENT_SECRET_HINT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)auth|access|api|authorization|aws|client|connection|cookie|credential|database|db|encryption|github|passwd|password|private|pwd|refresh|secret|session|signing|token").ok()
+    Regex::new(r"(?i)auth|access|api|authorization|aws|client|connection|cookie|credential|database|db|encryption|github|key|pass|private|pwd|refresh|secret|session|signing|token").ok()
 });
 static CONTEXTUAL_REGEX_LITERAL_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:pattern|regex|regexp)\s+/(?:\\.|[^/\\\r\n])+/[dgimsuvy]*").ok());
@@ -1633,6 +1633,14 @@ fn encoded_payloads_for_token(token: &str) -> Vec<String> {
     out
 }
 
+/// The number that `length` hex digits at `start` write. Other text may follow a backslash there,
+/// in the middle of a character or not (`\\u文件`).
+fn hex_digits(value: &str, start: usize, length: usize) -> Option<u32> {
+    let digits = value.get(start..start + length)?;
+    let hex = digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+    hex.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
+}
+
 fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
     if !value.contains('\\') {
         return None;
@@ -1672,7 +1680,7 @@ fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
                     continue;
                 }
             } else if i + 6 <= bytes.len()
-                && let Ok(cp) = u32::from_str_radix(&value[i + 2..i + 6], 16)
+                && let Some(cp) = hex_digits(value, i + 2, 4)
                 && let Some(c) = char::from_u32(cp)
             {
                 decoded.push(c);
@@ -1683,7 +1691,7 @@ fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
             }
         } else if next == b'x'
             && i + 4 <= bytes.len()
-            && let Ok(cp) = u32::from_str_radix(&value[i + 2..i + 4], 16)
+            && let Some(cp) = hex_digits(value, i + 2, 2)
             && let Some(c) = char::from_u32(cp)
         {
             decoded.push(c);
@@ -2120,13 +2128,16 @@ pub fn sanitize_subagent_text_and_paths(value: &str) -> String {
 
 /// [`sanitize_subagent_text_and_paths`], then what only the credential registry and its shapes know.
 pub(crate) fn sanitize_fork_text(value: &str) -> String {
-    let safe = sanitize_subagent_text_and_paths(value);
+    // The registry first: a shape that masks part of a registered secret would hide the rest of it
+    // from the registry.
+    let safe = aiden_shared::redaction::redact_registered_secrets(value, "[credential redacted]");
+    let safe = sanitize_subagent_text_and_paths(&safe);
     aiden_shared::redaction::redact_credential_tokens(&safe, "[credential redacted]")
 }
 
 fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
     let lf = value.replace("\r\n", "\n").replace('\r', "\n");
-    let no_ansi = strip_bidi_controls(&match ANSI_ESCAPE_RE.as_ref() {
+    let no_ansi = strip_default_ignorables_and_nfkc(&match ANSI_ESCAPE_RE.as_ref() {
         Some(re) => re.replace_all(&lf, "").into_owned(),
         None => lf,
     });

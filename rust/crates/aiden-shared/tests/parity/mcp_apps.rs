@@ -6,10 +6,10 @@ use aiden_shared::mcp_apps::{
     JsonRpcId, MCP_APP_MAX_HEIGHT, MCP_APP_MIME_TYPE, MCP_APP_MIN_HEIGHT, McpAppCsp, McpAppInbound, McpAppIndexEntryV1,
     McpAppToolInfo, McpBotAppCall, ModelContextUpdate, clamp_mcp_app_height, limits, mcp_app_bot_chat_id,
     mcp_app_bot_generation_id, mcp_app_bot_id_of, mcp_app_bot_taken, mcp_app_content_security_policy,
-    mcp_app_document_token_from_url, mcp_app_document_url, mcp_app_frame_leaves_document, mcp_app_host_context,
-    mcp_app_review_json, mcp_app_tool_callable_by_app, mcp_app_tool_ui, mcp_app_tool_visible_to_model,
-    mcp_bot_call_apps, normalize_mcp_app_model_context, parse_mcp_app_domains, parse_mcp_app_download,
-    parse_mcp_app_message, parse_mcp_app_open_link, parse_mcp_app_resource, parse_mcp_app_user_message,
+    mcp_app_document_token_from_url, mcp_app_document_url, mcp_app_host_context, mcp_app_review_json,
+    mcp_app_tool_callable_by_app, mcp_app_tool_ui, mcp_app_tool_visible_to_model, mcp_bot_call_apps,
+    normalize_mcp_app_model_context, parse_mcp_app_domains, parse_mcp_app_download, parse_mcp_app_message,
+    parse_mcp_app_open_link, parse_mcp_app_resource, parse_mcp_app_tool_call, parse_mcp_app_user_message,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -34,6 +34,9 @@ fn a_tools_app_is_found_from_the_nested_and_the_deprecated_flat_meta_key() {
     assert_eq!(uri(json!({ "ui": { "resourceUri": URI } })).as_deref(), Some(URI));
     assert_eq!(uri(json!({ "ui/resourceUri": URI })).as_deref(), Some(URI));
     assert_eq!(uri(json!({ "ui": { "resourceUri": "https://example.com/app" } })), None);
+    // `nested ?? flat`: a null nested key is no key.
+    assert_eq!(uri(json!({ "ui": { "resourceUri": null }, "ui/resourceUri": URI })).as_deref(), Some(URI));
+    assert_eq!(uri(json!({ "ui": { "resourceUri": 7 }, "ui/resourceUri": URI })), None);
     assert!(mcp_app_tool_ui(None).is_none());
 }
 
@@ -182,17 +185,19 @@ fn app_document_urls_round_trip_only_for_a_well_formed_token() {
     assert_eq!(mcp_app_document_token_from_url(&format!("https://mcp-app/{token}")), None);
 }
 
-/// ts: an app frame may load its document but never navigate away from it
+// `an app frame may load its document but never navigate away from it` is checked on the real engine:
+// apps/aiden-desktop/tests/e2e/visuals/guest_page_engine.rs.
+
+/// rust-only: main's `params.arguments ?? {}`: a tool call without arguments runs with none
 #[test]
-fn an_app_frame_may_load_its_document_but_never_navigate_away_from_it() {
-    let url = mcp_app_document_url(&"b".repeat(64));
-    let leaves = |target: &str, current: &str| mcp_app_frame_leaves_document(target, Some(current));
-    assert!(!leaves(&url, "about:blank"));
-    assert!(!leaves(&url, &url));
-    assert!(leaves("https://phish.example.com", &url));
-    assert!(leaves(&mcp_app_document_url(&"c".repeat(64)), &url));
-    // Frames that are not apps are left to the other guards.
-    assert!(!leaves("https://example.com", "https://other.example"));
+fn an_apps_tool_call_may_leave_its_arguments_out_or_null() {
+    let call = |params: Value| parse_mcp_app_tool_call(&object(params));
+    let none = Some(("list_cards".to_owned(), Map::new()));
+    assert_eq!(call(json!({ "name": "list_cards" })), none);
+    assert_eq!(call(json!({ "name": "list_cards", "arguments": null })), none);
+    for refused in [json!([]), json!("card-1"), json!(false)] {
+        assert_eq!(call(json!({ "name": "list_cards", "arguments": refused })), None);
+    }
 }
 
 /// ts: bridge messages must be JSON-RPC 2.0 within the size cap

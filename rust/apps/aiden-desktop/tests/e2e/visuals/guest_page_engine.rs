@@ -1,3 +1,5 @@
+//! port-of: renderer/shared/mcp-apps.test.ts
+//!
 //! The guest pages of inline visuals and connectors' apps, run by the real browser engine: a
 //! document of any size draws, its messages arrive, and nothing outside its origins is reached.
 //! Every server is on loopback.
@@ -66,7 +68,11 @@ fn beacon() -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, heard)
 }
 
-/// rust-only: an app whose connector declared no origin reaches none, by any way out of its page
+/// ts: an app frame may load its document but never navigate away from it
+///
+/// main asks `mcpAppFrameLeavesDocument` before each navigation of the frame; here the engine
+/// cancels every one of a guest page's that is not its own document. The app reaches no origin its
+/// connector did not declare by any other way out either.
 #[test]
 fn an_app_reaches_no_origin_its_connector_did_not_declare() {
     let engine = engine().with_test_hooks();

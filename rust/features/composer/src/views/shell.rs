@@ -56,7 +56,7 @@ use crate::design::{
     empty_design_comments_sentence,
 };
 use crate::state::PendingDesignCommentSave;
-use crate::{ComposerHost, ComposerSlot, SendMode, SubmittedDraft};
+use crate::{ComposerHost, ComposerSlot, SendCommand, SendMode, SubmittedDraft};
 
 /// The message box's key.
 pub const COMPOSER_INPUT_KEY: &str = "composer-input";
@@ -776,7 +776,7 @@ fn finish_prepared_send(
         // The save was detached (or the open chat changed) while `mark_design_comments_sent` was
         // in flight: send directly to `prepared.chat_id` without touching or clearing the open
         // composer's draft (even if the user later returned to `prepared.chat_id` and typed more).
-        let outcome = h.send_to_chat(&prepared.chat_id, submitted, prepared.mode, prepared.visualize);
+        let outcome = h.send_to_chat(&prepared.chat_id, submitted, prepared.mode, prepared.command);
         match outcome {
             Ok(()) => {
                 let current_text = if prepared.chat_id == h.snapshot().chat_id {
@@ -839,8 +839,8 @@ fn finish_prepared_send(
         state.send_error = None;
     }
     h.persist_draft("");
-    if prepared.visualize {
-        let res = h.send_with_options(submitted, prepared.mode, true);
+    if let Some(command) = prepared.command {
+        let res = h.send_with_command(submitted, prepared.mode, command);
         settle_send(h, res, tx);
     } else if let Some(result) = h.send_deferred(submitted, prepared.mode) {
         settle_send(h, result, tx);
@@ -943,7 +943,7 @@ fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: 
         }
     }
     // Argument slash commands (`/visualize <prompt>`) run on Send when enabled.
-    let mut visualize = false;
+    let mut send_command = None;
     let mut final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
     if h.surfaces().slash_commands && h.supports_argument_slash_commands() {
         let trimmed = final_text.trim();
@@ -1050,9 +1050,9 @@ fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: 
                 h.toast("Finish the current answer first, then set the goal.", None);
                 return;
             }
-            // Normalize `/keep-going <objective>` to `/goal <objective>` so the send path's
-            // `parse_goal_command` queues the goal for send.
-            final_text = format!("/goal {arg}");
+            // `sendComposerPayload({ sendText: command.objective, goal })`.
+            final_text = arg;
+            send_command = Some(SendCommand::Goal);
         } else if trimmed == "/worktree" || trimmed.starts_with("/worktree ") {
             let raw_arg = trimmed.strip_prefix("/worktree").unwrap_or("");
             let mut arg = raw_arg.trim().to_owned();
@@ -1104,7 +1104,7 @@ fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: 
                 return;
             }
             final_text = prompt.to_owned();
-            visualize = true;
+            send_command = Some(SendCommand::Visualize);
         }
     }
     if final_text.len() > MAX_CHAT_MESSAGE_CONTENT_BYTES {
@@ -1227,7 +1227,7 @@ fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: 
         mentions,
         submitted_skill_revision,
         mode,
-        visualize,
+        command: send_command,
         peeked_chip_ids,
     };
     if let Some(tray) = tray_comments {

@@ -2,6 +2,7 @@
 //! `preview_visual`): whether the turn may draw, and with which limits.
 
 use super::*;
+use crate::turns::reply_visuals::snapshot_images;
 
 impl DesktopExtensions {
     /// What decides whether this chat's turn may offer visuals (`generativeUiEligible`).
@@ -93,8 +94,12 @@ impl DesktopExtensions {
         let store = Arc::clone(&self.generative_ui_artifacts);
         let (chat_for_ui, chat_for_html, generation) = (chat_id.to_owned(), chat_id.to_owned(), stream_id.to_owned());
         let model = (!model_id.is_empty()).then(|| model_id.to_owned());
-        let capture =
-            crate::turns::visual_snapshots::preview_capture_fn(Arc::clone(&self.visual_snapshots), chat_id.to_owned());
+        let (shown, chat_for_preview) = (Arc::clone(&self.pending_images), chat_id.to_owned());
+        let capture = crate::turns::visual_snapshots::preview_capture_fn(
+            Arc::clone(&self.visual_snapshots),
+            chat_id.to_owned(),
+            move || lock(&shown).get(&chat_for_preview).map(|images| snapshot_images(images)).unwrap_or_default(),
+        );
         let options = GenerativeUiExtensionOptions {
             workspace_root: scope.workspace_root,
             artifact_namespace: format!("{stream_id}:html"),

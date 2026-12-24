@@ -270,8 +270,7 @@ fn design_context_goal_objectives_and_left_chats_keep_their_prompt() {
 
     app.click_button("New Agent");
     app.wait_until("a draft", |a| a.state().open_chat_id().is_none());
-    app.h.update(|s, _| s.send_message("/goal Make every test pass").expect("sent"));
-    app.pump();
+    app.send("/goal Make every test pass");
     let goal = running(&mut app);
     stop(&mut app, &goal);
     assert_eq!((draft(&app), roles(&app, &goal).first().map(String::as_str)), ("", Some("user")));

@@ -7,8 +7,8 @@ use aiden_composer_core::history::{HistoryEntry, composer_history_from_messages}
 use aiden_composer_core::queue::{QueueError, QueuedChatMessage, RunInputRejectionReason, steer_rejection_message};
 use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_composer::{
-    ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode, SubmittedDraft,
-    WorkspaceApprovals,
+    ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendCommand, SendMode,
+    SubmittedDraft, WorkspaceApprovals,
 };
 use aiden_json::Value;
 use aiden_shell_core::route::Route;
@@ -153,11 +153,28 @@ impl ComposerHost for App {
             }
         }
     }
-    /// `/visualize` (`options.visualize`): the turn, or the queued row, asks for a visual.
-    fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
-        self.turns.next_visualize = visualize;
+    /// `options.visualize`: the turn, or the queued row, asks for a visual. `options.goal`: the goal
+    /// is set once the message, its objective, is saved.
+    fn send_with_command(
+        &mut self,
+        mut draft: SubmittedDraft,
+        mode: SendMode,
+        command: SendCommand,
+    ) -> Result<(), String> {
+        match command {
+            SendCommand::Visualize => self.turns.next_visualize = true,
+            SendCommand::Goal => match aiden_goals::parse_goal_command(&format!("/goal {}", draft.text)) {
+                Some(aiden_goals::GoalCommand::Set { objective }) => {
+                    draft.text.clone_from(&objective);
+                    self.turns.next_goal = Some(objective);
+                }
+                Some(other) => return self.goal_command(&self.composer_chat_id(), other),
+                None => return Ok(()),
+            },
+        }
         let sent = self.send(draft, mode);
         self.turns.next_visualize = false;
+        self.turns.next_goal = None;
         sent
     }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
@@ -437,15 +454,15 @@ impl ComposerHost for App {
                 }
             }
             // `/goal [objective|pause|resume|clear]` (`composer.tsx` `goal:`): bare `/goal` shows
-            // the current goal; `pause`/`resume`/`clear` act on it; an objective queues the goal
-            // for send through `turns/mod.rs` (`queue_goal_for_send`).
+            // the current goal; `pause`/`resume`/`clear` act on it; an objective is sent as the
+            // message its goal is set with.
             "goal" => {
                 let arg = argument.trim();
                 let raw = if arg.is_empty() { "/goal".to_owned() } else { format!("/goal {arg}") };
                 let Some(cmd) = aiden_goals::parse_goal_command(&raw) else { return };
                 let chat_id = self.composer_chat_id();
                 match cmd {
-                    aiden_goals::GoalCommand::Set { .. } => {
+                    aiden_goals::GoalCommand::Set { objective } => {
                         if self.open_chat_busy() || queue::queued_count(self, &chat_id) > 0 {
                             self.toast_now(
                                 aiden_ui::toast::ToastKind::Info,
@@ -464,7 +481,8 @@ impl ComposerHost for App {
                         let attachments = std::mem::take(&mut self.composer.attachments);
                         let skill = self.composer.skill_selection.selected.take();
                         let chat_id = self.composer_chat_id();
-                        if let Err(err) = self.send_message_with_skill(&raw, attachments, skill) {
+                        self.turns.next_goal = Some(objective.clone());
+                        if let Err(err) = self.send_message_with_skill(&objective, attachments, skill) {
                             crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
                             self.toast_error_now(&err, None);
                         }
@@ -1187,6 +1205,9 @@ fn attach_design_element_chips(app: &App, chat_id: &str, draft: &mut SubmittedDr
 
 /// Queues a draft (text and/or attachments) behind the running reply, with the TS validation copies.
 fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
+    if app.turns.next_goal.take().is_some() {
+        return Err(crate::turns::goals::GOAL_WAITS_FOR_ANSWER.to_owned());
+    }
     let chat_id = app.composer_chat_id();
     // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
     let grabbed_elements = (!draft.grabbed_elements.is_empty())

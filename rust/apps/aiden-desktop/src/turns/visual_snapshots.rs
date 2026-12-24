@@ -19,7 +19,7 @@ use aiden_genui_core::html::{GenerativeUiWrapOptions, inline_generative_ui_host_
 use aiden_genui_core::snapshot_core::{
     CancelSignal, CapturedImage, CapturedPreviewImage, SnapshotAttachment, SnapshotVisual, VISUAL_PREVIEW_DEADLINE_MS,
     VISUAL_PREVIEW_TIMEOUT_MS, VISUAL_SNAPSHOT_TIMEOUT_MS, VisualCaptureContext, VisualSnapshotJob,
-    VisualSnapshotQueue, snapshot_attachment,
+    VisualSnapshotQueue, snapshot_attachment, visual_snapshot_images,
 };
 use aiden_json::{Value, json};
 
@@ -323,12 +323,18 @@ pub fn inline_visuals_mode(
         })
 }
 
-/// Build the async `preview_visual` capture callback backed by `queue` for `chat_id`.
+/// Build the async `preview_visual` capture callback backed by `queue` for `chat_id`
+/// (`capturePreview`). `images` are the ones the reply has shown so far, which a native visual may
+/// draw (`visualSnapshotImages(visual.visual, responseImages())`).
 pub fn preview_capture_fn(
     queue: Arc<VisualSnapshotQueue>,
     chat_id: String,
+    images: impl Fn() -> Vec<SnapshotAttachment> + Send + Sync + 'static,
 ) -> aiden_extensions::preview_visual::PreviewCaptureFn {
-    Arc::new(move |visual, cancel| {
+    Arc::new(move |mut visual, cancel| {
+        if let SnapshotVisual::Ui { visual, attachments, .. } = &mut visual {
+            *attachments = visual_snapshot_images(visual, Some(&images()));
+        }
         let queue = Arc::clone(&queue);
         let chat_id = chat_id.clone();
         Box::pin(async move {

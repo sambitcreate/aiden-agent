@@ -779,7 +779,8 @@ impl ArtifactsPanelHost for App {
             crate::turns::queue::deliver_draft(
                 self,
                 aiden_composer_core::draft_store::DraftDelivery::Staged {
-                    text,
+                    // The page wrote it, so Send must not run it as a command.
+                    text: aiden_slash::core::quote_leading_command(&text).into_owned(),
                     options: aiden_composer_core::draft_store::StageOptions::default(),
                 },
             );

@@ -23,6 +23,7 @@ use aiden_pi_ai::types::{
     CacheRetention, Context, Message, MessageContent, Model, SimpleStreamOptions, StopReason, SystemMessage, Tool,
     UserMessage,
 };
+use aiden_shared::provider_failure::provider_error_log_label;
 
 use super::{
     CanonicalDirectoryIdentity, CliAuthorityCheck, CliModelRuntime, CliWorkspace, DaemonChats, DaemonGenerationRun,
@@ -358,8 +359,11 @@ impl DaemonChats {
             Ok(Err(error)) => error,
             Err(error) => format!("Compaction task failed: {error}"),
         };
+        // The provider's own words can repeat the key it refused, and this line goes to `serve.log`.
+        let label = provider_error_log_label(&failure);
+        self.log_diagnostic(&format!("auto-compaction failed for {chat_id}: {label}"));
+        let failure = format!("The conversation could not be compacted ({label}).");
         report(ended(None, false, Some(failure.clone())));
-        self.log_diagnostic(&format!("auto-compaction failed for {chat_id}: {failure}"));
         (turn.send)("chat:status", json!({ "streamId": stream_id, "phase": "compaction_failed", "message": failure }));
         Ok(false)
     }

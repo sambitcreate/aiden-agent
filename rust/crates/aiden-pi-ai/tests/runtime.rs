@@ -322,25 +322,29 @@ fn oauth_refresh_posts_the_public_client_and_computes_expiry() {
 }
 
 #[test]
-fn oauth_refresh_failures_carry_status_url_and_body() {
+fn oauth_refresh_failures_carry_status_and_url_but_not_the_answer() {
     let server = FakeHttp::start(|_| Response::text(400, "{\"error\":\"invalid_grant\"}"));
     let url = format!("{}/v1/oauth/token", server.url());
     let error = refresh_anthropic_token_at(&url, &FakeClock::new(NOW), "rt-old").expect_err("400 fails");
     assert_eq!(
         error,
         format!(
-            "Anthropic token refresh request failed. url={url}; details=Error: HTTP request failed. status=400; url={url}; body={{\"error\":\"invalid_grant\"}}"
+            "Anthropic token refresh request failed. url={url}; details=Error: HTTP request failed. status=400; url={url}; error=invalid_grant"
         )
     );
-    let bad_json = FakeHttp::start(|_| Response::json("not json"));
+    // Cut off after both new tokens: Pi's text for it holds them.
+    let bad_json = FakeHttp::start(|_| {
+        Response::json(r#"{"access_token":"zq7Wm-Access","refresh_token":"rT9-Refresh","expires_in":28"#)
+    });
     let url = format!("{}/token", bad_json.url());
     let error = refresh_anthropic_token_at(&url, &FakeClock::new(NOW), "rt").expect_err("invalid JSON fails");
     assert!(
         error.starts_with(&format!(
-            "Anthropic token refresh returned invalid JSON. url={url}; body=not json; details=SyntaxError: "
+            "Anthropic token refresh returned invalid JSON. status=200; url={url}; details=SyntaxError: "
         )),
         "{error}"
     );
+    assert!(!error.contains("zq7Wm") && !error.contains("rT9"), "{error}");
 }
 
 // --- Faux provider ---------------------------------------------------------------------------

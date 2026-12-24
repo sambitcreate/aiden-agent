@@ -122,7 +122,7 @@ fn bounded_text(value: Option<&Value>, limit: usize) -> Option<&str> {
 pub fn mcp_app_tool_ui(meta: Option<&Value>) -> Option<McpAppToolUi> {
     let nested = ui_meta(meta).and_then(|u| u.get("resourceUri"));
     let flat = meta.and_then(Value::as_object).and_then(|m| m.get("ui/resourceUri"));
-    let uri = bounded_text(nested.or(flat), limits::RESOURCE_URI_CHARS)?;
+    let uri = bounded_text(nested.filter(|value| !value.is_null()).or(flat), limits::RESOURCE_URI_CHARS)?;
     if !uri.starts_with(MCP_APP_RESOURCE_SCHEME) || uri.len() <= MCP_APP_RESOURCE_SCHEME.len() {
         return None;
     }
@@ -403,12 +403,6 @@ pub fn mcp_app_document_token_from_url(url_string: &str) -> Option<String> {
     (token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| token.to_owned())
 }
 
-/// An app frame showing its document may not navigate anywhere else (`mcpAppFrameLeavesDocument`).
-pub fn mcp_app_frame_leaves_document(target_url: &str, current_url: Option<&str>) -> bool {
-    let Some(current) = current_url else { return false };
-    mcp_app_document_token_from_url(current).is_some() && target_url != current
-}
-
 /// Clamp an app frame's height to `80..=1600` (`clampMcpAppHeight`).
 pub fn clamp_mcp_app_height(height: Option<f64>) -> u32 {
     match height {
@@ -542,20 +536,6 @@ pub struct McpAppViewV1 {
     pub prefers_border: Option<bool>,
 }
 
-impl McpAppViewV1 {
-    /// Project to the lightweight index entry.
-    pub fn index_entry(&self) -> McpAppIndexEntryV1 {
-        McpAppIndexEntryV1 {
-            id: self.id.clone(),
-            generation_id: self.generation_id.clone(),
-            tool_call_id: self.tool_call_id.clone(),
-            server_name: self.server_name.clone(),
-            title: self.title.clone(),
-            unattended: self.unattended,
-        }
-    }
-}
-
 /// The apps of a Bot turn's calls, in call order (`mcpBotCallApps`).
 pub fn mcp_bot_call_apps<'a>(index: &'a [McpAppIndexEntryV1], calls: &[McpBotAppCall]) -> Vec<&'a McpAppIndexEntryV1> {
     let mut apps: Vec<&'a McpAppIndexEntryV1> = Vec::new();
@@ -685,7 +665,7 @@ pub fn parse_mcp_app_message(data: &Value) -> Option<McpAppInbound> {
 pub fn parse_mcp_app_tool_call(params: &Map<String, Value>) -> Option<(String, Map<String, Value>)> {
     let name = bounded_text(params.get("name"), 256)?;
     let args = match params.get("arguments") {
-        None => Map::new(),
+        None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
         Some(_) => return None,
     };

@@ -11,7 +11,6 @@ use aiden_feature_transcript::mcp_app_frame::{
 use aiden_mcp::download_quarantine::quarantine_downloaded_file;
 use aiden_shared::mcp_apps::{JsonRpcId, McpAppDownloadFile, parse_mcp_app_download};
 use rune::Tx;
-use serde_json::{Map, Value};
 
 use super::McpAppsEvent;
 use crate::app::{App, AppEvent, UiEvent, UiSender};
@@ -109,15 +108,21 @@ pub fn request(app: &mut App, chat_id: &str, request: McpAppRequest) {
             let work = async move { apps.requests().update_model_context(&chat, &id, &params).await };
             answer(app, chat_id, work, move |result| McpAppReply::ModelContext { app_id, session, rpc_ids, result });
         }
-        // The save panel needs the window, so it opens with the next event.
         McpAppRequest::Download { app_id, session, rpc_id, params } => {
             let save = Saving { chat_id: chat, app_id, session, rpc_id, files: VecDeque::new(), saved: 0 };
-            tell(&app.services.ui, McpAppsEvent::Download { save, params });
+            save.step(app, move |save| {
+                // Only an app that still exists in this chat.
+                apps.store().get(&save.chat_id, &save.app_id)?;
+                save.files = parse_mcp_app_download(&params).ok_or(NOT_EMBEDDED)?.into();
+                Ok(())
+            });
         }
     }
 }
 
-/// The files one app offered, saved one save panel at a time.
+/// The files one app offered (`mcp:apps:download`), each saved where the person chose in a system
+/// save panel. The panel needs the window; everything that reads or writes a file runs off its
+/// thread, because the chat's apps and the files are megabytes and a chosen folder may be slow.
 #[derive(Debug)]
 pub struct Saving {
     chat_id: String,
@@ -129,47 +134,51 @@ pub struct Saving {
 }
 
 impl Saving {
-    fn finish(self, app: &mut App, result: Result<(), String>) {
+    /// The app's answer, for the chat that asked.
+    fn finished(self, result: Result<(), String>) -> (String, McpAppReply) {
         let (app_id, session, rpc_id) = (self.app_id, self.session, self.rpc_id);
         let result = result.map(|()| self.saved);
-        deliver(app, &self.chat_id, McpAppReply::Downloaded { app_id, session, rpc_id, result });
+        (self.chat_id, McpAppReply::Downloaded { app_id, session, rpc_id, result })
+    }
+
+    /// Runs `work` off the window's thread, then offers the next file, or tells the app what failed.
+    fn step(mut self, app: &App, work: impl FnOnce(&mut Self) -> Result<(), String> + Send + 'static) {
+        let ui = app.services.ui.clone();
+        let fail = |save: Self, ui: &UiSender, error: String| {
+            let (chat_id, reply) = save.finished(Err(error));
+            tell(ui, McpAppsEvent::Reply { chat_id, reply: Box::new(reply) });
+        };
+        let Some(background) = &app.services.background else { return fail(self, &ui, STARTING.to_owned()) };
+        drop(background.runtime.handle().spawn_blocking(move || match work(&mut self) {
+            Ok(()) => tell(&ui, McpAppsEvent::SaveNext(self)),
+            Err(error) => fail(self, &ui, error),
+        }));
     }
 }
 
-/// `mcp:apps:download`: files the person chose to save from an app that still exists in this chat,
-/// each through the system save panel.
-pub fn download(app: &mut App, mut save: Saving, params: &Map<String, Value>, tx: &mut Tx) {
-    let Some(apps) = app.services.extensions.mcp_apps() else { return };
-    if let Err(error) = apps.store().get(&save.chat_id, &save.app_id) {
-        return save.finish(app, Err(error));
-    }
-    match parse_mcp_app_download(params) {
-        Some(files) => save.files = files.into(),
-        None => return save.finish(app, Err(NOT_EMBEDDED.to_owned())),
-    }
-    save_next(app, save, tx);
-}
-
-fn save_next(app: &mut App, mut save: Saving, tx: &mut Tx) {
-    let Some(file) = save.files.pop_front() else { return save.finish(app, Ok(())) };
+/// Asks where the next file goes, or answers the app when none is left.
+pub fn save_next(app: &mut App, mut save: Saving, tx: &mut Tx) {
+    let Some(file) = save.files.pop_front() else {
+        let (chat_id, reply) = save.finished(Ok(()));
+        return deliver(app, &chat_id, reply);
+    };
     let options = rune::FileDialogOptions {
         title: "Save file from app".to_owned(),
         file_name: Some(file.name.clone()),
         ..rune::FileDialogOptions::default()
     };
-    tx.save_file(options, move |app: &mut App, chosen, tx: &mut Tx| {
-        match chosen {
-            Ok(Some(path)) => {
-                if let Err(error) = std::fs::write(&path, &file.bytes) {
-                    return save.finish(app, Err(error.to_string()));
-                }
-                // Gatekeeper checks it before it opens, as for a browser download.
-                quarantine_downloaded_file(&path);
-                save.saved += 1;
-            }
-            Ok(None) => {}
-            Err(error) => return save.finish(app, Err(error.to_string())),
+    tx.save_file(options, move |app: &mut App, chosen, tx: &mut Tx| match chosen {
+        Ok(Some(path)) => save.step(app, move |save| {
+            std::fs::write(&path, &file.bytes).map_err(|error| error.to_string())?;
+            // Gatekeeper checks it before it opens, as for a browser download.
+            quarantine_downloaded_file(&path);
+            save.saved += 1;
+            Ok(())
+        }),
+        Ok(None) => save_next(app, save, tx),
+        Err(error) => {
+            let (chat_id, reply) = save.finished(Err(error.to_string()));
+            deliver(app, &chat_id, reply);
         }
-        save_next(app, save, tx);
     });
 }

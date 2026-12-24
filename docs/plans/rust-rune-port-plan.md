@@ -979,8 +979,15 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   visuals**, the per-chat limits, `/visualize` and design mode; visual heights are kept in
   `generative-ui-artifact-heights.json`. Intended differences: an app that asks to go back inline is
   told "inline" (Electron answers "fullscreen"), and `aiden serve` never offers a model the tools a
-  connector keeps for its own app (Electron's server does). Not in place: a chat does not load tools
-  on demand, so its visual tools are declared from the start. (`IMPL-P1-VISUALS-MCP-APPS`)
+  connector keeps for its own app (Electron's server does). Commands (`/goal`,
+  `/until`, `/visualize`) are read only from what a person sends in the composer: what an app, a
+  visual or a suggested goal says is always words, and is quoted when it waits in the composer.
+  (`IMPL-P1-VISUALS-MCP-APPS`)
+- **Credential redaction, intended differences:** Rust masks more than Electron: every spelling of a
+  credential's name (`aiden-shared/src/credential_names.rs`, one rule for text, helper text, JSON
+  names and connector settings), values on several lines, whole cookie and authorization headers,
+  and more encodings of a registered secret. Logs keep the kind of a provider's failure, not
+  its words. The full list is in `.orch/ELECTRON-DEFECTS.md`.
 - **Analytics:** no Rust analytics transport yet (PostHog in distribution builds is v0.3,
   section 10), so approval-card events (`approval_shown`, `approval_answered`,
   `approval_mode_changed`) are not sent; consent is stored with a Noop transport. (`R-D-approvals`)

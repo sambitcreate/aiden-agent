@@ -1,7 +1,7 @@
 //! port-of: renderer/components/composer-slash-palette.test.tsx
 
-use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_composer::fake::FakeComposerHost;
+use aiden_feature_composer::{COMPOSER_INPUT_KEY, SendCommand};
 use aiden_rune_test::Harness;
 use aiden_shared::text_match::{marked_parts, match_text};
 
@@ -357,4 +357,23 @@ fn the_context_meter_shows_in_a_chat_and_hides_while_that_chat_is_in_design_mode
             if present { "shown" } else { "hidden" }
         );
     }
+}
+
+/// rust-only: a goal's objective is sent as the message, marked by the composer that read the
+/// command, so a host never has to look for commands in a message's text (`composer.tsx` `options.goal`)
+#[test]
+fn a_typed_goal_sends_its_objective_with_the_command_that_set_it() {
+    let mut host = FakeComposerHost::new();
+    host.supports_argument_slash_commands = true;
+    let mut h = mount(host);
+    for (typed, objective) in [("/goal Ship it", "Ship it"), ("/keep-going Fix the tests", "Fix the tests")] {
+        h.focus(COMPOSER_INPUT_KEY);
+        h.type_text(typed);
+        h.settle();
+        h.press("Enter");
+        h.settle();
+        let sent = h.state().sent.last().map(|(draft, _)| draft.text.as_str());
+        assert_eq!(sent, Some(objective), "{typed}: {:?}", h.state().toasts);
+    }
+    assert_eq!(h.state().sent_commands, [SendCommand::Goal, SendCommand::Goal]);
 }

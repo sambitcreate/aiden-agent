@@ -327,6 +327,16 @@ pub struct SubmittedDraft {
     pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
 }
 
+/// The command a message was typed with. Only the composer reads commands: text that reaches a host
+/// without one is always an ordinary message, whoever wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendCommand {
+    /// `/visualize`: the answer should draw a visual.
+    Visualize,
+    /// `/goal`: the text is the objective of the chat's new goal.
+    Goal,
+}
+
 /// How Send delivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendMode {
@@ -754,15 +764,15 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn supports_argument_slash_commands(&self) -> bool {
         false
     }
-    /// Sends a draft with optional command flags (`visualize`). Defaults to calling [`ComposerHost::send`].
-    fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
-        let _ = visualize;
+    /// Sends a draft the person typed after `command`. Defaults to calling [`ComposerHost::send`].
+    fn send_with_command(&mut self, draft: SubmittedDraft, mode: SendMode, command: SendCommand) -> Result<(), String> {
+        let _ = command;
         self.send(draft, mode)
     }
     /// Sends a prepared message to `chat_id`, used when an async pre-send step (such as
     /// `mark_design_comments_sent`) settles after the person switched to a different chat.
     ///
-    /// When `chat_id == snapshot().chat_id`, delegates to [`ComposerHost::send_with_options`] /
+    /// When `chat_id == snapshot().chat_id`, delegates to [`ComposerHost::send_with_command`] /
     /// [`ComposerHost::send`]. Otherwise returns `Err` by default so hosts that only route to the
     /// open chat never deliver a message into the wrong chat; hosts that can target a background
     /// chat override this method.
@@ -771,12 +781,15 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         chat_id: &str,
         draft: SubmittedDraft,
         mode: SendMode,
-        visualize: bool,
+        command: Option<SendCommand>,
     ) -> Result<(), String> {
         if chat_id != self.snapshot().chat_id {
             return Err("Chat changed before the message could be sent.".to_owned());
         }
-        if visualize { self.send_with_options(draft, mode, true) } else { self.send(draft, mode) }
+        match command {
+            Some(command) => self.send_with_command(draft, mode, command),
+            None => self.send(draft, mode),
+        }
     }
     /// Whether this chat has folder access enabled (required by `/until`).
     fn has_folder_access(&self) -> bool {

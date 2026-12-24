@@ -10,9 +10,10 @@
 //! and a token's left boundary is checked before its value is read, so untrusted text can never
 //! make a redaction backtrack or read the same run twice.
 //!
-//! It masks more than main in five places (`.orch/ELECTRON-DEFECTS.md`): a credential name after a
-//! prefix (`DB_PASSWORD=`, `X-Api-Key:`), the whole of a cookie or `Authorization` header, JSON
-//! inside a JSON string, a URL password with `@` or `/` in it, and signed-URL parameters.
+//! It masks more than main (`.orch/ELECTRON-DEFECTS.md`): every spelling of a credential's name
+//! ([`crate::credential_names`]), a value written as a YAML block, PuTTY and PGP keys, the whole of a
+//! cookie or `Authorization` header, JSON inside a JSON string, a URL password with `@` or `/` in it,
+//! signed-URL parameters, and more encodings of a registered secret.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
@@ -21,6 +22,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use regex::Regex;
 
+use crate::credential_names::{mask_flag_values, names_ordinary_token, next_credential_assignment};
+use crate::credential_text::mask_multiline_credential_blocks;
 use crate::js::{is_js_whitespace, trim};
 
 /// JavaScript's `\s`, as class members. Patterns here write it as `[\s]`.
@@ -64,7 +67,7 @@ fn patterns() -> &'static Patterns {
             r"|passphrase|private[._ -]?(?:key|token)|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?",
             r"|session[._ -]?(?:id|key|secret|token)|set[._ -]?cookie|signing[._ -]?key|token)",
             // A quote after the name may be escaped, once or more, in JSON inside a JSON string.
-            r#"[\s]*(?:(?:\\*["'])?[\s]*:[\s]*|=[\s]*)"#,
+            r#"[\s]*(?:(?:\\*["'])?[\s]*(?::=?|={1,3})[\s]*)"#,
         )),
         leading_scheme: compact(r"(?i)^(Basic|Bearer)[\s]*[:=]?[\s]+"),
         authorization_scheme: compact(r"(?i)(Basic|Bearer)[\s]*[:=]?[\s]+([A-Za-z0-9._~+/=-]{4,})"),
@@ -106,8 +109,8 @@ pub const DEFAULT_SECRET_GROUP: &str = "__default__";
 /// Encoded shapes of a set of raw secrets, ready to be replaced in text. Deliberately not `Debug`.
 #[derive(Default)]
 pub struct SecretForms {
-    /// Longest first, so one secret that contains another is removed whole. A percent-encoded
-    /// literal has a pattern beside it, because its hex digits may appear in either case.
+    /// Longest first, so one secret that contains another is removed whole. A literal with percent or
+    /// `\u` escapes has a pattern beside it, because their hex digits may appear in either case.
     entries: Vec<(String, Option<Regex>)>,
 }
 
@@ -117,12 +120,17 @@ impl SecretForms {
         let mut literals = BTreeSet::new();
         for value in raw.into_iter().filter(|value| !value.is_empty()) {
             literals.insert(value.to_owned());
-            literals.extend(encoded_forms(value).into_iter().filter(|form| utf16_len(form) >= min_length.max(1)));
+            // A key file or certificate is often printed line by line.
+            let lines = value.lines().filter(|_| value.contains('\n')).filter_map(registerable_secret);
+            let lines: Vec<String> = lines.filter(|line| !line.starts_with("-----")).collect();
+            for raw in lines.iter().map(String::as_str).chain([value]) {
+                literals.extend(encoded_forms(raw).into_iter().filter(|form| utf16_len(form) >= min_length.max(1)));
+            }
         }
         let mut literals: Vec<String> = literals.into_iter().collect();
         literals.sort_by(|a, b| utf16_len(b).cmp(&utf16_len(a)).then_with(|| a.cmp(b)));
         let entries = literals.into_iter().map(|literal| {
-            let pattern = percent_encoded_pattern(&literal);
+            let pattern = escaped_pattern(&literal);
             (literal, pattern)
         });
         Self { entries: entries.collect() }
@@ -191,30 +199,58 @@ pub fn encode_query_value(value: &str) -> String {
     percent_encode(value, b"*-._", true)
 }
 
-fn encoded_forms(raw: &str) -> [String; 5] {
+/// How PHP, Python and Go write `json`: `/` as `\/`, only ASCII, and no HTML characters.
+fn escape_json(json: &str, slash: bool, ascii: bool, html: bool) -> String {
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        if ch == '/' && slash {
+            out.push_str("\\/");
+        } else if (!ch.is_ascii() && ascii) || (matches!(ch, '<' | '>' | '&') && html) {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn encoded_forms(raw: &str) -> Vec<String> {
     let json = serde_json::to_string(raw).unwrap_or_default();
     let json = json.strip_prefix('"').and_then(|json| json.strip_suffix('"')).unwrap_or_default().to_owned();
     let base64 = BASE64.encode(raw.as_bytes());
     let base64url = base64.replace('+', "-").replace('/', "_").trim_end_matches('=').to_owned();
-    [json, encode_uri_component(raw), encode_query_value(raw), base64, base64url]
+    let mut forms = vec![encode_uri_component(raw), encode_query_value(raw), base64, base64url];
+    // `quote()` and `encodeURI`, which keep a slash.
+    forms.extend([percent_encode(raw, b"-_.~/", false), percent_encode(raw, b"-_.!~*'();,/?:@&=+$#", false)]);
+    for (slash, ascii, html) in
+        [(true, false, false), (false, true, false), (true, true, false), (false, false, true), (true, true, true)]
+    {
+        forms.push(escape_json(&json, slash, ascii, html));
+    }
+    forms.push(json);
+    forms
 }
 
-/// A pattern for `literal` whose percent escapes match in either hex case; `None` without escapes.
-fn percent_encoded_pattern(literal: &str) -> Option<Regex> {
+/// A pattern for `literal` whose percent and `\u` escapes match in either hex case; `None` without
+/// escapes.
+fn escaped_pattern(literal: &str) -> Option<Regex> {
     let mut source = String::new();
     let mut found = false;
     let mut rest = literal;
-    while let Some(at) = rest.find('%') {
+    while let Some(at) = rest.find(['%', '\\']) {
         source.push_str(&regex::escape(&rest[..at]));
-        let bytes = rest.as_bytes();
-        if bytes.get(at + 1).is_some_and(u8::is_ascii_hexdigit) && bytes.get(at + 2).is_some_and(u8::is_ascii_hexdigit)
-        {
+        let (mark, digits) = if rest[at..].starts_with("\\u") { (2, 4) } else { (1, 2) };
+        let hex =
+            rest.get(at + mark..at + mark + digits).filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        source.push_str(&regex::escape(&rest[at..at + mark]));
+        rest = &rest[at + mark..];
+        // `\n` and `\\` have no digits.
+        if let Some(hex) = hex.filter(|_| mark == 2 || literal.as_bytes().contains(&b'%')) {
             found = true;
-            source.push_str(&format!("%(?i:{})", &rest[at + 1..at + 3]));
-            rest = &rest[at + 3..];
-        } else {
-            source.push('%');
-            rest = &rest[at + 1..];
+            source.push_str(&format!("(?i:{hex})"));
+            rest = &rest[digits..];
         }
     }
     if !found {
@@ -428,7 +464,8 @@ fn quoted_value_end(text: &str, start: usize) -> Option<usize> {
 fn escaped_quoted_value_end(text: &str, start: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let depth = bytes[start..].iter().take_while(|byte| **byte == b'\\').count();
-    let quote = *bytes.get(start + depth).filter(|byte| depth > 0 && matches!(byte, b'"' | b'\''))?;
+    let quote =
+        *bytes.get(start + depth).filter(|byte| (1..=MAX_ESCAPES).contains(&depth) && matches!(byte, b'"' | b'\''))?;
     let mut slashes = 0usize;
     for (offset, &byte) in bytes[start + depth + 1..].iter().enumerate() {
         let at = start + depth + 1 + offset;
@@ -530,44 +567,112 @@ fn header_value_end(text: &str, name: std::ops::Range<usize>, value: usize, end:
         }
         return end;
     }
-    let line = text[value..].find(['\n', '\r', '\u{2028}', '\u{2029}']).map_or(text.len(), |at| value + at);
-    // A header written as one quoted string ends at that quote.
+    // A sentence that happens to hold the word and a colon stays readable after its first word.
+    if !(if cookie { is_cookie_header(text, first, end) } else { is_authorization_header(text, first, end) }) {
+        return end;
+    }
+    text[value..].find(LINE_ENDS).map_or(text.len(), |at| value + at).max(end)
+}
+
+/// Backslashes in front of a quote in JSON inside a JSON string, four levels deep. More is hostile
+/// text, in which every deeper quote would be searched to the end again.
+const MAX_ESCAPES: usize = 15;
+
+/// Where the text around a cookie or `Authorization` header ends: a header written as one quoted
+/// string (`-H 'Cookie: a=1'`) ends at that quote. Read once, up to the quote or the line's end.
+fn header_limit(text: &str, name: &std::ops::Range<usize>, value: usize) -> usize {
+    let bytes = text.as_bytes();
+    let lower = text[name.clone()].to_ascii_lowercase();
+    if !lower.ends_with("cookie") && lower != "authorization" {
+        return text.len();
+    }
     let word = bytes[..name.start]
         .iter()
         .rev()
+        .take(64)
         .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         .count();
     let opening = name.start - word;
     let Some(quote) = opening.checked_sub(1).map(|at| bytes[at]).filter(|byte| matches!(byte, b'"' | b'\'')) else {
-        return line.max(end);
+        return text.len();
     };
-    let depth = bytes[..opening - 1].iter().rev().take_while(|byte| **byte == b'\\').count();
+    let depth = bytes[..opening - 1].iter().rev().take(MAX_ESCAPES + 1).take_while(|byte| **byte == b'\\').count();
+    // `"cookie": "a=1"` quotes the name alone.
+    if depth > MAX_ESCAPES || !text[name.end..value].trim_start().starts_with([':', '=']) {
+        return text.len();
+    }
     let mut slashes = 0usize;
-    for (at, &byte) in bytes.iter().enumerate().take(line).skip(value) {
-        if byte == b'\\' {
+    for (offset, ch) in text[value..].char_indices() {
+        let at = value + offset;
+        if ch == '\\' {
             slashes += 1;
             continue;
         }
-        if byte == quote && slashes <= depth {
+        if ch == char::from(quote) && slashes <= depth {
             return at - slashes;
+        }
+        if LINE_ENDS.contains(&ch) {
+            break;
         }
         slashes = 0;
     }
-    line.max(end)
+    text.len()
+}
+
+const LINE_ENDS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
+/// `name=value`, what an earlier pass left of it, or any word before another pair.
+fn is_cookie_header(text: &str, first: &str, end: usize) -> bool {
+    let next =
+        text[end..].strip_prefix(';').map(|rest| end + 1 + rest.len() - rest.trim_start_matches([' ', '\t']).len());
+    first.contains('=')
+        || patterns().already_masked.is_match(first)
+        || next.is_some_and(|next| text[next..bare_value_end(text, next)].contains('='))
+}
+
+/// Whether what follows `Authorization:` is a scheme and its credentials: a known scheme, any word
+/// before `name=value`, or any word before one last opaque word.
+fn is_authorization_header(text: &str, first: &str, end: usize) -> bool {
+    if AUTHORIZATION_SCHEMES.contains(&first.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    let next = end + text.as_bytes()[end..].iter().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
+    if next == end {
+        return false;
+    }
+    let word = &text[next..bare_value_end(text, next)];
+    let pair = word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    });
+    let last = text[next + word.len()..].chars().next().is_none_or(|ch| LINE_ENDS.contains(&ch) || ch == '"');
+    pair || (last && word.len() >= 8 && word.bytes().any(|byte| byte.is_ascii_digit()))
+}
+
+/// The next listed name and separator. A prefix (`DB_`, `X-`, `--`) does not hide a name. A letter
+/// does: `mytoken` is one word.
+fn keyed_name(text: &str, mut search: usize) -> Option<(std::ops::Range<usize>, usize)> {
+    while let Some(found) = patterns().keyed_prefix.captures_at(text, search) {
+        let (whole, name) = (found.get(0)?, found.get(1)?);
+        if !is_alnum(text[..name.start()].chars().next_back()) && !names_ordinary_token(text, name.end()) {
+            return Some((name.range(), whole.end()));
+        }
+        search = name.start() + 1;
+    }
+    None
+}
+
+fn keyed_prefix(text: &str, search: usize) -> Option<std::ops::Range<usize>> {
+    keyed_name(text, search).map(|(name, value)| name.start..value)
 }
 
 fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
     let patterns = patterns();
-    // A prefix (`DB_`, `X-`, `--`) does not hide a name. A letter does: `mytoken` is one word.
-    let boundary = |before: Option<char>, _| !is_alnum(before);
-    // A masked value (`****d974`) stays readable, and is stepped over whole.
-    replace_checked(text, &patterns.keyed_prefix, boundary, |captures, value_start| {
-        let end = keyed_value_end(text, value_start)?;
-        let prefix = &captures[0];
-        let end = match captures.get(1) {
-            Some(name) => header_value_end(text, name.range(), value_start, end),
-            None => end,
-        };
+    // What replaces `name = value`. A masked value (`****d974`) stays readable, and is stepped over
+    // whole.
+    let render = |text: &str, name: std::ops::Range<usize>, value_start: usize| {
+        let text = &text[..header_limit(text, &name, value_start)];
+        let end = header_value_end(text, name.clone(), value_start, keyed_value_end(text, value_start)?);
+        let prefix = &text[name.start..value_start];
         let value = &text[value_start..end];
         if patterns.already_masked.is_match(value) && !value.contains(';') {
             return Some((end, format!("{prefix}{value}")));
@@ -581,7 +686,34 @@ fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
             None => format!("{prefix}{}", options.assignment_placeholder.unwrap_or(options.placeholder)),
         };
         Some((end, replacement))
-    })
+    };
+    // The listed names first, then those that only their words give away (`botToken`), except what
+    // the first pass masked already.
+    let mask = options.assignment_placeholder.unwrap_or(options.placeholder);
+    let named = |text: &str, mut from: usize| loop {
+        let found = next_credential_assignment(text, from)?;
+        if mask.is_empty() || !text[found.value..].starts_with(mask) {
+            return Some((found.name, found.value));
+        }
+        from = found.value;
+    };
+    let mut out = text.to_owned();
+    for find in [&keyed_name as &dyn Fn(&str, usize) -> Option<(std::ops::Range<usize>, usize)>, &named] {
+        let text = std::mem::take(&mut out);
+        let (mut copied, mut search) = (0usize, 0usize);
+        while let Some((name, value_start)) = find(&text, search) {
+            let start = name.start;
+            search = value_start;
+            if let Some((end, replacement)) = render(&text, name, value_start) {
+                out.push_str(&text[copied..start]);
+                out.push_str(&replacement);
+                copied = end;
+                search = end;
+            }
+        }
+        out.push_str(&text[copied..]);
+    }
+    mask_flag_values(&out, mask)
 }
 
 fn redact_authorization_schemes(text: &str, options: &RedactOptions<'_>) -> String {
@@ -610,19 +742,26 @@ fn run_end(bytes: &[u8], from: usize, min: usize, class: impl Fn(u8) -> bool) ->
     (length >= min).then_some(from + length)
 }
 
-/// Finds the shapes that need more than one run. It remembers the last run of word bytes, so a
-/// text full of beginnings (`eyJ-eyJ-…`) is still read once.
+/// Finds the shapes that need more than one run. It remembers the last run of word bytes at each
+/// place in a token (its first, second and third part), so a text full of beginnings that share
+/// their later parts (`eyJ-eyJ-….aaa…`) is still read once.
 #[derive(Default)]
 struct WordRuns {
-    last: std::ops::Range<usize>,
+    last: [std::ops::Range<usize>; 3],
 }
 
 impl WordRuns {
     fn end(&mut self, bytes: &[u8], from: usize, min: usize) -> Option<usize> {
-        if !(self.last.start <= from && from < self.last.end) {
-            self.last = from..run_end(bytes, from, 0, is_word)?;
+        self.part_end(0, bytes, from, min)
+    }
+
+    /// The end of the word bytes at `from`, the `part`th part of a token.
+    fn part_end(&mut self, part: usize, bytes: &[u8], from: usize, min: usize) -> Option<usize> {
+        let last = &mut self.last[part];
+        if !(last.start <= from && from < last.end) {
+            *last = from..run_end(bytes, from, 0, is_word)?;
         }
-        (self.last.end >= from + min).then_some(self.last.end)
+        (last.end >= from + min).then_some(last.end)
     }
 
     /// The end of the self-identifying token that starts at `at`.
@@ -654,12 +793,12 @@ impl WordRuns {
             }
             b'S' => {
                 let dot = self.end(bytes, after("SG.")?, 12).filter(|end| bytes.get(*end) == Some(&b'.'))?;
-                self.end(bytes, dot + 1, 12)
+                self.part_end(1, bytes, dot + 1, 12)
             }
             b'e' if rest.starts_with(b"eyJ") => {
                 let first = self.end(bytes, at + 3, 10).filter(|end| bytes.get(*end) == Some(&b'.'))?;
-                let second = self.end(bytes, first + 1, 10).filter(|end| bytes.get(*end) == Some(&b'.'))?;
-                self.end(bytes, second + 1, 10)
+                let second = self.part_end(1, bytes, first + 1, 10).filter(|end| bytes.get(*end) == Some(&b'.'))?;
+                self.part_end(2, bytes, second + 1, 10)
             }
             b'g' => {
                 if let Some(from) = any(&["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]) {
@@ -756,10 +895,12 @@ pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
             .iter()
             .rev()
             .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
-            .any(u8::is_ascii_alphabetic);
-        if !scheme {
+            .count();
+        let scheme = &text[colon - scheme..colon];
+        if !scheme.bytes().any(|byte| byte.is_ascii_alphabetic()) {
             continue;
         }
+        let web = ["http", "https", "ws", "wss"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
         if start > span_end {
             span_end = start;
             last_at = None;
@@ -780,10 +921,11 @@ pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
         let last = last_at.filter(|at| *at > start);
         let end = match authority {
             Some((at, '@')) if at > start => Some(last.unwrap_or(at).max(at)),
-            // `user:pa/ss@host`: what follows the colon is not a port.
+            // `user:pa/ss@host`: what follows the colon is not a port. Only a web address has a
+            // path with an `@` in it, such as a package's.
             Some((at, '/')) if at > start => {
                 let port = text[start..at].rsplit_once(':').map(|(_, port)| port);
-                let is_port = port.is_none_or(|port| port.bytes().all(|byte| byte.is_ascii_digit()));
+                let is_port = port.is_none_or(|port| web && port.bytes().all(|byte| byte.is_ascii_digit()));
                 last.filter(|_| !is_port && bytes[start] != b'[')
             }
             _ => None,
@@ -822,7 +964,9 @@ pub fn redact_text(text: &str, options: &RedactOptions<'_>) -> String {
     }
     let patterns = patterns();
     let mask = regex::NoExpand(options.placeholder);
-    let output = patterns.private_key.replace_all(text, mask.clone());
+    // Blocks first: the keyed pass would take the first line of one and leave the rest.
+    let output = mask_multiline_credential_blocks(text, keyed_prefix, options.placeholder, options.placeholder);
+    let output = patterns.private_key.replace_all(&output, mask.clone());
     let output = patterns.unterminated_private_key.replace_all(&output, mask);
     let output = if options.include_registered_secrets {
         redact_registered_secrets(&output, options.placeholder)
@@ -963,6 +1107,127 @@ mod tests {
         assert_eq!(redact_model_text("Authorization: Token q7Zp0xW3"), "Authorization: [REDACTED]");
     }
 
+    // rust-only: main masks the first word of such a sentence; the rest must stay.
+    #[test]
+    fn a_sentence_about_a_header_stays_readable() {
+        for (input, expected) in [
+            (
+                "- Payment authorization: never pay more than 50 EUR without asking first.",
+                "- Payment authorization: [x] pay more than 50 EUR without asking first.",
+            ),
+            (
+                "Authorization: always ask the person before you pay anything.",
+                "Authorization: [x] ask the person before you pay anything.",
+            ),
+            (
+                "Cookie: accept only the necessary ones, then continue to the page.",
+                "Cookie: [x] only the necessary ones, then continue to the page.",
+            ),
+            ("Baking cookie: 200 g flour, 100 g butter", "Baking cookie: [x] g flour, 100 g butter"),
+            // A scheme nobody listed still hides its credentials.
+            ("Authorization: Custom q7Zp0xW3vN8", "Authorization: [x]"),
+            ("Authorization: Custom id=\"bob\", mac=\"q7Zp\"", "Authorization: [x]"),
+        ] {
+            assert_eq!(masked(input), expected, "{input}");
+        }
+    }
+
+    // rust-only: main knows a list of spellings (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn every_spelling_of_a_credential_name_hides_its_value() {
+        let secret = "q7Zp0xW3vN8mT2";
+        for name in [
+            "botToken",
+            "dbPassword",
+            "PGPASSWORD",
+            "DB_PASS",
+            "SMTP_PASS",
+            "OPENAI_KEY",
+            "stripeSecretKey",
+            "SECRET_KEY_BASE",
+            "SecretAccessKey",
+            "secret_access_key",
+            "AWS_ACCESS_KEY",
+            "PASSWORD_PROD",
+            "API_KEY_2",
+            "slackToken",
+            "webhookSecret",
+            "linearApiKey",
+            "accessKey",
+        ] {
+            for text in [
+                format!("{name}={secret} ok"),
+                format!("{name} = '{secret}' ok"),
+                format!("{name}: {secret}, ok"),
+                format!("{{\"{name}\": \"{secret}\", \"a\": \"ok\"}}"),
+                format!("{{\"b\":\"{{\\\"{name}\\\":\\\"{secret}\\\"}}\",\"a\":\"ok\"}}"),
+                format!("{name}:\n  {secret}\nok"),
+                format!("{name}: |\n  {secret}\n  {secret}\nok"),
+                format!("{{:{name}=>\"{secret}\"}} ok"),
+                format!("'{name}' => '{secret}', ok"),
+                format!("{name} := \"{secret}\" ok"),
+            ] {
+                for shown in [masked(&text), crate::credential_text::sanitize_credential_text(&text)] {
+                    assert!(!shown.contains(secret), "{text}: {shown}");
+                }
+                assert!(masked(&text).contains("ok"), "{text}: {}", masked(&text));
+            }
+        }
+        assert_eq!(masked("psql --password q7Zp0xW3 -h db"), "psql --password [x] -h db");
+        assert_eq!(masked("password == \"q7Zp0xW3\""), "password == [x]");
+        assert_eq!(masked("user=bob pass=q7Zp0xW3"), "user=bob pass=[x]");
+        for readable in [
+            "max_tokens=4096 maxTokens: 4096 tokenCount=3 tokens: 5",
+            "next_page_token=CAUQAA nextPageToken: \"CAUQAA\"",
+            "PATH=/usr/bin:/bin primaryKey: id CACHE_KEY=linux-v2",
+            "sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "tokens.map(token => token.id); BotToken::new(id); render_pass: 2 pass=12 fail=0",
+            "use --token to sign in, or --max-tokens 10",
+            "/Users/bob/keys/api_key.txt",
+        ] {
+            assert_eq!(masked(readable), readable);
+            assert_eq!(crate::credential_text::sanitize_credential_text(readable), readable);
+        }
+    }
+
+    // rust-only: main's shared redactor has none of these (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn a_credential_on_several_lines_is_masked_whole() {
+        for (input, expected) in [
+            ("db:\n  password: |\n    q7Zp\n    0xW3\nhost: a", "db:\n  password: [x]\nhost: a"),
+            ("password: >-\n  q7Zp0xW3\nhost: a", "password: [x]\nhost: a"),
+            ("PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nq7Zp\nPrivate-MAC: 12ab\nhost: a", "[x]\nhost: a"),
+            (
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nq7Zp\n-----END PGP PRIVATE KEY BLOCK-----\nhost: a",
+                "[x]\nhost: a",
+            ),
+            ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nq7Zp", "[x]"),
+        ] {
+            assert_eq!(masked(input), expected, "{input}");
+        }
+    }
+
+    // rust-only: main registers fewer forms (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn a_registered_secret_is_masked_in_the_forms_that_programs_print() {
+        let forms = SecretForms::new(["q7Zp/0x&W3<v>N8+é"], 8);
+        for printed in [
+            "q7Zp\\/0x&W3<v>N8+é",
+            "q7Zp/0x\\u0026W3\\u003cv\\u003eN8+é",
+            "q7Zp/0x\\u0026W3\\u003Cv\\u003EN8+é",
+            "q7Zp/0x&W3<v>N8+\\u00e9",
+            "q7Zp\\/0x&W3<v>N8+\\u00E9",
+            "q7Zp/0x%26W3%3Cv%3EN8%2B%C3%A9",
+            "q7Zp/0x&W3%3cv%3eN8+%c3%a9",
+        ] {
+            assert_eq!(forms.redact(printed, "[x]"), "[x]", "{printed}");
+        }
+        let forms = SecretForms::new(["-----BEGIN KEY-----\nfirst-line-77\r\nq7Zp0xW3vN8\nshort\n"], 8);
+        assert_eq!(forms.redact("a first-line-77 b", "[x]"), "a [x] b");
+        assert_eq!(forms.redact("q7Zp0xW3vN8", "[x]"), "[x]");
+        assert_eq!(forms.redact("-----BEGIN KEY----- short", "[x]"), "-----BEGIN KEY----- short");
+    }
+
     // rust-only: main reads a plain quote after the name only (.orch/ELECTRON-DEFECTS.md).
     #[test]
     fn a_credential_in_json_inside_a_json_string_is_masked() {
@@ -984,6 +1249,7 @@ mod tests {
             ("https://app:p@ssw0rd@db/x", "https://***@db/x"),
             ("postgres://app:p@ss/w0rd@db:5432/x", "postgres://***@db:5432/x"),
             ("postgres://app:pa/ss@db:5432/x", "postgres://***@db:5432/x"),
+            ("postgres://app:12/34pw@db/x", "postgres://***@db/x"),
             (
                 "see https://unpkg.com/@scope/pkg@1.2 and https://h:8080/@a",
                 "see https://unpkg.com/@scope/pkg@1.2 and https://h:8080/@a",
@@ -1041,12 +1307,35 @@ mod tests {
             "-token:\\\"",
             "token \\\\",
             "Cookie:'",
+            "\"cookie:a",
+            "\"cookie:a=",
+            "'authorization:a ",
+            "\"Cookie: a;",
+            "'Cookie: \"Cookie: ",
+            "\"authorization: x ",
+            "authorization: x y=",
+            "botToken",
+            "botToken=>",
+            "bot_token_",
+            "DB_PASS:",
+            "--password ",
+            "--a",
+            "token: >",
+            "xtoken: |",
+            "dbPassword: >",
+            "PuTTY-User-Key-File-2:",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
             "bearer ",
             "a&b",
             "-----BEGIN PRIVATE KEY",
         ] {
-            let text = unit.repeat((1 << 20) / unit.len());
+            let text = unit.repeat((1 << 19) / unit.len());
             assert!(!masked(&text).is_empty());
+            // Many beginnings that share one long second or third part.
+            for tail in [".", ".abcdefghij.", ":", "="] {
+                let text = format!("{}{tail}{}", unit.repeat((1 << 18) / unit.len()), "a".repeat(1 << 18));
+                assert!(!masked(&text).is_empty());
+            }
         }
     }
 }

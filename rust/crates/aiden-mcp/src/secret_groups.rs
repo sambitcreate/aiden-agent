@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use aiden_json::{Object, Value};
+use aiden_shared::credential_names::name_words;
 use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 use regex::Regex;
 use url::Url;
@@ -81,13 +82,17 @@ const SECRET_NAME_SEGMENTS: &[&str] = &[
     "cookies",
     "credential",
     "credentials",
+    "dsn",
     "jwt",
     "key",
     "keys",
+    "pass",
     "passphrase",
     "passwd",
     "password",
     "pat",
+    "pgpass",
+    "pgpassword",
     "private",
     "secret",
     "secrets",
@@ -96,6 +101,7 @@ const SECRET_NAME_SEGMENTS: &[&str] = &[
     "signature",
     "token",
     "tokens",
+    "webhook",
 ];
 /// Settings beside a secret-ish word (`AUTH_MODE`, `SECRET_PATH`, `TOKEN_TTL`) are not credentials.
 const NON_SECRET_NAME_SUFFIXES: &[&str] = &[
@@ -146,36 +152,9 @@ const NON_SECRET_NAME_SUFFIXES: &[&str] = &[
     "ms",
 ];
 
-/// `nameSegments`: `linearAPIKey` and `LINEAR_API_KEY` are both `linear api key`.
-fn name_segments(name: &str) -> Vec<String> {
-    let chars: Vec<char> = name.chars().collect();
-    let mut segments = vec![String::new()];
-    for (index, &ch) in chars.iter().enumerate() {
-        if !ch.is_ascii_alphanumeric() {
-            segments.push(String::new());
-            continue;
-        }
-        let previous = index.checked_sub(1).map(|at| chars[at]);
-        let word_starts = ch.is_ascii_uppercase()
-            && previous.is_some_and(|previous| {
-                previous.is_ascii_lowercase()
-                    || previous.is_ascii_digit()
-                    || (previous.is_ascii_uppercase() && chars.get(index + 1).is_some_and(char::is_ascii_lowercase))
-            });
-        if word_starts {
-            segments.push(String::new());
-        }
-        if let Some(segment) = segments.last_mut() {
-            segment.push(ch.to_ascii_lowercase());
-        }
-    }
-    segments.retain(|segment| !segment.is_empty());
-    segments
-}
-
 /// `hasSecretNameIntent`: a config, query or flag name that says it holds a secret.
 fn has_secret_name_intent(name: &str) -> bool {
-    let segments = name_segments(name);
+    let segments = name_words(name);
     segments.last().is_some_and(|last| !NON_SECRET_NAME_SUFFIXES.contains(&last.as_str()))
         && segments.iter().any(|segment| SECRET_NAME_SEGMENTS.contains(&segment.as_str()))
 }
@@ -210,39 +189,47 @@ pub fn extract_endpoint_secrets(url: &str) -> Result<Vec<String>, url::ParseErro
     Ok(values)
 }
 
+/// Every opaque part of a credential value that is a URL (`DATABASE_URL`, `SLACK_WEBHOOK`).
+fn url_secrets(value: &str) -> Vec<String> {
+    if value.contains("://") { extract_endpoint_secrets(value).unwrap_or_default() } else { Vec::new() }
+}
+
 /// `extractConfiguredHeaderSecrets`: values of secret-named headers, and the credential behind a
-/// `Basic`, `Bearer` or `token` scheme.
+/// scheme. Main knows the schemes `Basic`, `Bearer` and `token` only.
 pub fn extract_header_secrets(headers: &BTreeMap<String, String>) -> Vec<String> {
-    let mut values: Vec<String> = headers
-        .iter()
-        .filter(|(name, _)| {
-            !PUBLIC_PROTOCOL_HEADER_NAMES.contains(&name.to_ascii_lowercase().as_str()) && has_secret_name_intent(name)
-        })
-        .map(|(_, value)| value.clone())
-        .collect();
-    let credentials: Vec<String> = values
-        .iter()
-        .filter_map(|value| {
-            let (scheme, credential) = value.split_once(char::is_whitespace)?;
-            let known = ["basic", "bearer", "token"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
-            let credential = credential.trim_start();
-            (known && !credential.is_empty()).then(|| credential.to_owned())
-        })
-        .collect();
-    values.extend(credentials);
+    headers.iter().flat_map(|(name, value)| header_secrets(name, value)).collect()
+}
+
+fn header_secrets(name: &str, value: &str) -> Vec<String> {
+    let lower = name.to_ascii_lowercase();
+    if PUBLIC_PROTOCOL_HEADER_NAMES.contains(&lower.as_str()) || !has_secret_name_intent(name) {
+        return Vec::new();
+    }
+    let mut values = vec![value.to_owned()];
+    if let Some((scheme, credential)) = value.trim_start().split_once(char::is_whitespace) {
+        let known = ["basic", "bearer", "token"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
+        let credential = credential.trim_start();
+        if (known || lower.ends_with("authorization")) && !credential.is_empty() {
+            values.push(credential.to_owned());
+        }
+    }
     values
 }
 
-/// `extractMcpEnvSecrets`: values of secret-named variables, never the login profile.
+/// `extractMcpEnvSecrets`: values of secret-named variables, never the login profile, and the
+/// credentials in any variable that holds a URL, which main leaves out.
 pub fn extract_env_secrets(env: &BTreeMap<String, String>) -> Vec<String> {
-    env.iter()
-        .filter(|(name, value)| {
-            !value.is_empty()
-                && !INHERITED_OS_ENV_VARS.contains(&name.to_ascii_uppercase().as_str())
-                && has_secret_name_intent(name)
-        })
-        .map(|(_, value)| value.clone())
-        .collect()
+    let mut values = Vec::new();
+    for (name, value) in env {
+        if value.is_empty() || INHERITED_OS_ENV_VARS.contains(&name.to_ascii_uppercase().as_str()) {
+            continue;
+        }
+        if has_secret_name_intent(name) {
+            values.push(value.clone());
+        }
+        values.extend(url_secrets(value));
+    }
+    values
 }
 
 fn unquote(value: &str) -> &str {
@@ -270,12 +257,22 @@ fn collect_assignments(text: &str, values: &mut Vec<String>, nested: bool) {
     }
 }
 
-/// `extractMcpArgsSecrets`: `--token=x`, `--api-key x` and `KEY=x` on a stdio command line.
+/// `extractMcpArgsSecrets`: `--token=x`, `--api-key x` and `KEY=x` on a stdio command line. Unlike
+/// main also `--header "Authorization: Bearer x"`, as a bridge to a remote server takes it, and the
+/// credentials in a URL.
 pub fn extract_args_secrets(args: &[String]) -> Vec<String> {
     let mut values = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         collect_assignments(arg, &mut values, false);
+        values.extend(url_secrets(arg.split_once('=').filter(|_| arg.starts_with('-')).map_or(arg, |(_, url)| url)));
+        let header = match arg.as_str() {
+            "--header" | "-H" => args.next_if(|value| value.contains(':')).map(String::as_str),
+            arg => arg.strip_prefix("--header=").or_else(|| arg.strip_prefix("-H")),
+        };
+        if let Some((name, value)) = header.and_then(|header| unquote(header).split_once(':')) {
+            values.extend(header_secrets(name.trim(), value.trim()));
+        }
         let flag = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')).filter(|name| {
             name.starts_with(|ch: char| ch.is_ascii_alphabetic())
                 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
@@ -313,21 +310,29 @@ pub fn extract_server_secrets(server: &McpServer) -> Vec<String> {
     values
 }
 
-/// The groups each server id owns and when each was last registered, so a disconnect clears what
-/// it closes and nothing a new connection registered since.
-static GROUPS: LazyLock<Mutex<BTreeMap<String, BTreeMap<String, u64>>>> = LazyLock::new(Mutex::default);
+/// One registered group.
+#[derive(Debug, Default)]
+struct Registered {
+    /// When it was registered: a disconnect clears nothing a new connection registered since.
+    registration: u64,
+    /// The closing connections that still need it.
+    retirements: usize,
+}
 
-fn track(server_id: &str, group: &str) {
-    let mut groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+/// The live and sign-in groups that are registered. A disposable scope clears its own.
+static GROUPS: LazyLock<Mutex<BTreeMap<String, Registered>>> = LazyLock::new(Mutex::default);
+
+fn track(group: &str) {
     static REGISTRATION: AtomicU64 = AtomicU64::new(1);
     let registration = REGISTRATION.fetch_add(1, Ordering::Relaxed);
-    groups.entry(server_id.to_owned()).or_default().insert(group.to_owned(), registration);
+    let mut groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+    groups.insert(group.to_owned(), Registered { registration, retirements: 0 });
 }
 
 /// `registerLiveMcpServerSecrets`: replace what the live connection of this server registered.
 pub fn register_live_mcp_server_secrets(server: &McpServer) {
     let group = format!("mcp:{}", server.id);
-    track(&server.id, &group);
+    track(&group);
     replace_secret_group(&group, extract_server_secrets(server));
 }
 
@@ -335,44 +340,52 @@ pub fn register_live_mcp_server_secrets(server: &McpServer) {
 pub fn replace_mcp_server_oauth_secrets(server_id: &str, tokens: &Value) {
     let Some(tokens) = tokens.as_object() else { return };
     let group = format!("mcp:{server_id}:oauth");
-    track(server_id, &group);
+    track(&group);
     replace_secret_group(&group, oauth_token_entries(tokens).into_iter().map(|(_, value)| value));
 }
 
-/// `clearMcpServerRegisteredSecrets`: drop the live, sign-in and scoped groups of a server.
+/// `clearMcpServerRegisteredSecrets`: drop the live and sign-in groups of a server. A
+/// scope of its own belongs to a connection that is still open (main drops those too).
 pub fn clear_mcp_server_registered_secrets(server_id: &str) {
     drop(RetiredMcpServerSecrets::of(server_id));
 }
 
 /// The secrets a connection that is closing registered. They stay hidden until this is dropped,
 /// because a server can still print or answer with them while it stops (main clears them first).
-/// What a new connection registers in the meantime stays.
+/// What a new connection registers in the meantime stays, and so does what another closing
+/// connection of the same server still needs.
 #[derive(Debug)]
 pub struct RetiredMcpServerSecrets {
-    server_id: String,
-    groups: BTreeMap<String, u64>,
+    groups: Vec<(String, u64)>,
 }
 
 impl RetiredMcpServerSecrets {
-    /// Everything registered for this server up to now.
+    /// Everything the live connection and its sign-in registered for this server up to now.
     pub fn of(server_id: &str) -> Self {
-        let groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner).get(server_id).cloned();
-        Self { server_id: server_id.to_owned(), groups: groups.unwrap_or_default() }
+        let mut registered = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut groups = Vec::new();
+        for group in [format!("mcp:{server_id}"), format!("mcp:{server_id}:oauth")] {
+            if let Some(owned) = registered.get_mut(&group) {
+                owned.retirements += 1;
+                groups.push((group, owned.registration));
+            }
+        }
+        Self { groups }
     }
 }
 
 impl Drop for RetiredMcpServerSecrets {
     fn drop(&mut self) {
-        let mut groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(owned) = groups.get_mut(&self.server_id) else { return };
+        let mut registered = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
         for (group, registration) in &self.groups {
-            if owned.get(group) == Some(registration) {
-                owned.remove(group);
+            let Some(owned) = registered.get_mut(group).filter(|owned| owned.registration == *registration) else {
+                continue;
+            };
+            owned.retirements -= 1;
+            if owned.retirements == 0 {
+                registered.remove(group);
                 clear_secret_group(group);
             }
-        }
-        if owned.is_empty() {
-            groups.remove(&self.server_id);
         }
     }
 }
@@ -389,7 +402,6 @@ impl McpServerSecretScope {
     pub fn open(server_id: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let group = format!("mcp:{server_id}:scope:{}", NEXT.fetch_add(1, Ordering::Relaxed));
-        track(server_id, &group);
         Self { server_id: server_id.to_owned(), group }
     }
 
@@ -398,7 +410,6 @@ impl McpServerSecretScope {
         if server.id != self.server_id {
             return Err("MCP secret scope does not match its server id.".to_owned());
         }
-        track(&self.server_id, &self.group);
         replace_secret_group(&self.group, extract_server_secrets(server));
         Ok(())
     }
@@ -406,9 +417,7 @@ impl McpServerSecretScope {
     /// Register the tokens this connection signed in with or refreshed, in place of its last ones.
     pub fn replace_tokens(&self, tokens: &Value) {
         let Some(tokens) = tokens.as_object() else { return };
-        let group = self.token_group();
-        track(&self.server_id, &group);
-        replace_secret_group(&group, oauth_token_entries(tokens).into_iter().map(|(_, value)| value));
+        replace_secret_group(&self.token_group(), oauth_token_entries(tokens).into_iter().map(|(_, value)| value));
     }
 
     fn token_group(&self) -> String {
@@ -418,17 +427,8 @@ impl McpServerSecretScope {
 
 impl Drop for McpServerSecretScope {
     fn drop(&mut self) {
-        let token_group = self.token_group();
         clear_secret_group(&self.group);
-        clear_secret_group(&token_group);
-        let mut groups = GROUPS.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(owned) = groups.get_mut(&self.server_id) {
-            owned.remove(&self.group);
-            owned.remove(&token_group);
-            if owned.is_empty() {
-                groups.remove(&self.server_id);
-            }
-        }
+        clear_secret_group(&self.token_group());
     }
 }
 
@@ -448,6 +448,14 @@ mod tests {
         let retired = RetiredMcpServerSecrets::of(server_id);
         assert_eq!(redact_diagnostic_text("bye q7Zp0xW3vN8mT2"), "bye [redacted]");
         drop(retired);
+        assert_eq!(redact_diagnostic_text("bye q7Zp0xW3vN8mT2"), "bye q7Zp0xW3vN8mT2");
+
+        // Two disconnects of one server: the first to finish leaves them to the other.
+        replace_mcp_server_oauth_secrets(server_id, &tokens("q7Zp0xW3vN8mT2"));
+        let (first, second) = (RetiredMcpServerSecrets::of(server_id), RetiredMcpServerSecrets::of(server_id));
+        drop(second);
+        assert_eq!(redact_diagnostic_text("bye q7Zp0xW3vN8mT2"), "bye [redacted]");
+        drop(first);
         assert_eq!(redact_diagnostic_text("bye q7Zp0xW3vN8mT2"), "bye q7Zp0xW3vN8mT2");
 
         // A connection that opened in the meantime keeps what it registered.

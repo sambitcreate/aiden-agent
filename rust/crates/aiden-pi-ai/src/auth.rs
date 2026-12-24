@@ -64,13 +64,20 @@ pub fn refresh_request(url: &str, refresh_token: &str) -> HttpRequest {
 }
 
 /// Turn the token endpoint's answer into a credential. `now_ms` is `Date.now()`.
+///
+/// Pi copies the answer into its errors (`dist/auth/oauth/anthropic.js`). An answer can hold the new
+/// tokens, and the error is shown and logged, so here an error names at most the OAuth `error` code.
 pub fn parse_refresh_response(url: &str, status: u16, body: &str, now_ms: f64) -> Result<OAuthCredential, String> {
     if !(200..300).contains(&status) {
-        let inner = format!("HTTP request failed. status={status}; url={url}; body={body}");
+        let answer = aiden_json::parse(body).ok();
+        let code = answer.as_ref().and_then(|answer| answer.get("error")).and_then(Value::as_str);
+        let named = |code: &&str| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let code = code.filter(named).map(|code| format!("; error={code}")).unwrap_or_default();
+        let inner = format!("HTTP request failed. status={status}; url={url}{code}");
         return Err(format!("Anthropic token refresh request failed. url={url}; details=Error: {inner}"));
     }
     let data = aiden_json::parse(body).map_err(|e| {
-        format!("Anthropic token refresh returned invalid JSON. url={url}; body={body}; details=SyntaxError: {e}")
+        format!("Anthropic token refresh returned invalid JSON. status={status}; url={url}; details=SyntaxError: {e}")
     })?;
     let expires_in = data.get("expires_in").and_then(Value::as_f64).unwrap_or(f64::NAN);
     Ok(OAuthCredential {

@@ -43,8 +43,8 @@ pub enum McpAppsEvent {
     Changed { chat_id: String },
     /// The answer to a frame's request in `chat_id`.
     Reply { chat_id: String, reply: Box<McpAppReply> },
-    /// Files an app offered, to save through the system save panel.
-    Download { save: Saving, params: serde_json::Map<String, serde_json::Value> },
+    /// An app's files are ready for the next system save panel, or all saved.
+    SaveNext(Saving),
 }
 
 /// What the app's chats, connectors and approval policy are read from.
@@ -268,6 +268,6 @@ pub fn apply_event(app: &mut App, event: McpAppsEvent, tx: &mut rune::Tx) {
     match event {
         McpAppsEvent::Changed { chat_id } => mcp_app_frame::index_changed(app, &chat_id),
         McpAppsEvent::Reply { chat_id, reply } => mcp_app_frame::deliver(app, &chat_id, *reply),
-        McpAppsEvent::Download { save, params } => requests::download(app, save, &params, tx),
+        McpAppsEvent::SaveNext(save) => requests::save_next(app, save, tx),
     }
 }

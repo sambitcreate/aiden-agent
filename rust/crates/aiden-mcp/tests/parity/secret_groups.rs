@@ -6,8 +6,9 @@
 
 use aiden_json::{Value, json};
 use aiden_mcp::secret_groups::{
-    McpServerSecretScope, clear_mcp_server_registered_secrets, extract_env_secrets, extract_server_secrets,
-    oauth_token_entries, register_live_mcp_server_secrets, replace_mcp_server_oauth_secrets,
+    McpServerSecretScope, clear_mcp_server_registered_secrets, extract_args_secrets, extract_env_secrets,
+    extract_header_secrets, extract_server_secrets, oauth_token_entries, register_live_mcp_server_secrets,
+    replace_mcp_server_oauth_secrets,
 };
 use aiden_mcp::server::McpServer;
 use aiden_shared::redaction::{clear_secret_group, redact_model_text, replace_secret_group};
@@ -43,17 +44,44 @@ fn a_status_draft_scope_never_replaces_or_un_redacts_a_live_servers_registered_s
     assert!(!hidden(live) && !hidden(oauth));
 }
 
-// rust-only: main's "disconnect cleanup also drops an unreleased scope group"
+// rust-only: main's "disconnect cleanup also drops an unreleased scope group" asserts the opposite
+// (mcp-secret-groups.ts clears every scope of the server), which unmasks a connection that is still
+// open (.orch/ELECTRON-DEFECTS.md).
 #[test]
-fn disconnect_cleanup_also_drops_an_unreleased_scope_group() {
+fn a_disconnect_leaves_the_secrets_of_another_open_connection() {
     let id = "test-mcp-secret-groups-clear";
     let draft = "unreleased-opaque-mcp-secret-4444";
     let scope = McpServerSecretScope::open(id);
     scope.replace(&server_with_key(id, draft)).unwrap();
-    assert!(hidden(draft));
+    scope.replace_tokens(&json!({ "access_token": "scoped-opaque-token-4545" }));
     clear_mcp_server_registered_secrets(id);
-    assert!(!hidden(draft));
+    assert!(hidden(draft) && hidden("scoped-opaque-token-4545"));
     drop(scope);
+    assert!(!hidden(draft) && !hidden("scoped-opaque-token-4545"));
+}
+
+// rust-only: main's extractors leave all of these out (.orch/ELECTRON-DEFECTS.md)
+#[test]
+fn secrets_in_common_connector_settings_are_found() {
+    let args = |args: &[&str]| extract_args_secrets(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>());
+    let has = |found: Vec<String>, secret: &str| assert!(found.iter().any(|value| value == secret), "{found:?}");
+    has(args(&["mcp-remote", "https://h/mcp", "--header", "Authorization: Bearer q7Zp0xW3vN8"]), "q7Zp0xW3vN8");
+    has(args(&["--header=Authorization: ApiKey q7Zp0xW3vN8"]), "q7Zp0xW3vN8");
+    has(args(&["-H", "X-Api-Key: q7Zp0xW3vN8"]), "q7Zp0xW3vN8");
+    has(args(&["postgres://app:q7Zp0xW3@db/x"]), "q7Zp0xW3");
+    has(args(&["--url=https://h/mcp?api_key=q7Zp0xW3"]), "q7Zp0xW3");
+    assert!(args(&["--header", "Accept: text/plain", "https://h/mcp?format=json"]).is_empty());
+
+    let env = |name: &str, value: &str| extract_env_secrets(&[(name.to_owned(), value.to_owned())].into());
+    has(env("DATABASE_URL", "postgres://app:q7Zp0xW3@db/x"), "q7Zp0xW3");
+    has(env("REDIS_URL", "redis://:q7Zp0xW3@cache"), "q7Zp0xW3");
+    for name in ["SENTRY_DSN", "DB_PASS", "PGPASS", "PGPASSWORD", "SLACK_WEBHOOK"] {
+        has(env(name, "q7Zp0xW3vN8"), "q7Zp0xW3vN8");
+    }
+    assert!(env("API_URL", "https://h/mcp").is_empty() && env("HOME", "/Users/bob").is_empty());
+
+    let header = [("Authorization".to_owned(), "ApiKey q7Zp0xW3vN8".to_owned())].into();
+    has(extract_header_secrets(&header), "q7Zp0xW3vN8");
 }
 
 /// A scope belongs to one server: it refuses to register another server's configuration.

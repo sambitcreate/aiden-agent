@@ -213,6 +213,9 @@ pub fn desktop_goal_view(view: &aiden_goals::GoalView) -> GoalView {
     }
 }
 
+/// Said when `/goal <objective>` is sent while an answer runs (`composer.tsx`).
+pub(crate) const GOAL_WAITS_FOR_ANSWER: &str = "Finish the current answer first, then set the goal.";
+
 fn chat_arg(chat_id: &str) -> serde_json::Value {
     serde_json::json!({ "chatId": chat_id })
 }

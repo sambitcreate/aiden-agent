@@ -236,17 +236,18 @@ pub mod state {
         }
     }
 
-    /// Enforces HTTPS for all non-loopback outbound traffic.
+    /// Enforces HTTPS for all non-loopback outbound traffic. The errors leave the URL out: it can
+    /// hold a password or a key.
     ///
     /// # Errors
     /// Returns an error if the URL is invalid or uses plain `http:` for a non-loopback host.
     pub fn assert_outbound_url_allowed(raw_url: &str) -> Result<url::Url, String> {
-        let parsed = url::Url::parse(raw_url).map_err(|e| format!("Invalid URL {raw_url}: {e}"))?;
+        let parsed = url::Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
         match parsed.scheme() {
             "https" => Ok(parsed),
             "http" if is_loopback_url(&parsed) => Ok(parsed),
-            "http" => Err(format!("Refusing unencrypted http:// request to non-loopback host: {raw_url}")),
-            other => Err(format!("Unsupported URL scheme {other}: {raw_url}")),
+            "http" => Err("Refusing unencrypted http:// request to a non-loopback host.".to_owned()),
+            other => Err(format!("Unsupported URL scheme {other}.")),
         }
     }
 

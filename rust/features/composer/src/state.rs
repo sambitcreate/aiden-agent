@@ -269,7 +269,7 @@ pub struct PendingDesignCommentSave {
     pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
     pub submitted_skill_revision: u64,
     pub mode: crate::SendMode,
-    pub visualize: bool,
+    pub command: Option<crate::SendCommand>,
     pub peeked_chip_ids: Vec<String>,
 }
 

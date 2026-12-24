@@ -1261,12 +1261,9 @@ fn redact_json_value(value: &Value) -> Value {
 }
 
 /// Whether a JSON name owns a credential: a name a webhook withholds, or one the text rules mask
-/// (`db_password`, `x-api-key`).
+/// (`db_password`, `botToken`).
 fn names_secret(name: &str) -> bool {
-    crate::link_trigger::secret_key_regex().is_match(name) || {
-        let probe = format!("{name}=value");
-        aiden_shared::redaction::redact_credential_tokens(&probe, "") != probe
-    }
+    crate::link_trigger::secret_key_regex().is_match(name) || aiden_shared::credential_names::is_credential_name(name)
 }
 
 fn keep_awake_view(value: &ScheduledTaskSettings, ka: &RemoteKeepAwakeHost) -> AidenRemoteKeepAwakeStatus {
@@ -1446,11 +1443,15 @@ mod tests {
     #[test]
     fn tool_arguments_for_a_phone_are_bounded_and_hide_what_a_secret_name_owns() {
         let safe = redact_json_value(&serde_json::json!({
-            "password": "hunter2secret", "db_password": ["a"], "max_tokens": 5, "query": "inbox",
+            "password": "hunter2secret", "db_password": ["a"], "botToken": "q7Zp", "SECRET_KEY_BASE": "q7Zp",
+            "nextPageToken": "CAUQAA", "max_tokens": 5, "query": "inbox",
             "long": "x".repeat(5_000), "many": vec![1; 300],
         }));
         assert_eq!(safe["password"], "[redacted]");
-        assert_eq!(safe["db_password"], "[redacted]");
+        for name in ["db_password", "botToken", "SECRET_KEY_BASE"] {
+            assert_eq!(safe[name], "[redacted]", "{name}");
+        }
+        assert_eq!(safe["nextPageToken"], "CAUQAA");
         assert_eq!((&safe["max_tokens"], &safe["query"]), (&serde_json::json!(5), &serde_json::json!("inbox")));
         assert_eq!(safe["long"].as_str().map(str::len), Some(4_000));
         assert_eq!(safe["many"].as_array().map(Vec::len), Some(200));

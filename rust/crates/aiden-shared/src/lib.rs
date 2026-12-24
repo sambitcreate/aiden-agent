@@ -17,6 +17,7 @@ pub mod chat_row_state;
 pub mod child_chats;
 pub mod command_output;
 pub mod command_reading;
+pub mod credential_names;
 pub mod credential_text;
 pub mod deep_link;
 pub mod follow_through;

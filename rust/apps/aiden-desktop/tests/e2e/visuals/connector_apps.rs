@@ -406,3 +406,111 @@ fn a_launch_removes_the_apps_whose_bot_or_chat_is_gone() {
         assert_eq!(store.index(owner).expect("readable").len(), apps, "{owner}");
     }
 }
+
+/// The newest thing the model was asked with, as the person's message.
+fn last_asked(app: &AppHarness) -> String {
+    let requests = app.provider.requests();
+    let bodies = requests.iter().rev().filter(|request| request.url.ends_with("/chat/completions"));
+    let messages = bodies.filter_map(|request| request.body.get("messages").and_then(aiden_json::Value::as_array));
+    let role = |message: &aiden_json::Value| message.get("role").and_then(aiden_json::Value::as_str) == Some("user");
+    messages
+        .filter_map(|all| all.iter().rfind(|message| role(message)))
+        .map(aiden_json::to_string)
+        .next()
+        .unwrap_or_default()
+}
+
+/// rust-only: an app's message is words for the model, never one of Aiden's commands, whether it is
+/// sent at once or waits in the composer behind a running reply (main's `sendVisualPrompt` sends
+/// `{ text }`; only the composer reads commands)
+#[test]
+fn an_apps_message_never_runs_a_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, pages) = launch(&temp.path().join("calls.log"));
+    show_board(&app, "Show me the board", "Here is the board.");
+    app.send("Show me the board");
+    app.wait_for_reply("Here is the board.");
+    app.wait_until("the live turn's app", |_| pages.opened() == 1);
+    // Tall enough that the app and what it asks stay on screen below the later replies.
+    app.resize((1280.0, 2400.0));
+    let mut board = Board::open(&mut app, &pages);
+    let chat = app.state().composer_chat_id();
+    let ran = temp.path().join("ran");
+    let words = |app: &AppHarness, text: &str, reply: &str| {
+        let script = ToolScenario { prompt: text.to_owned(), calls: Vec::new(), final_text: reply.to_owned() };
+        app.provider.enqueue_tool_scenario(script).expect("script the turn");
+    };
+    let message = |text: &str| json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
+
+    let until = format!("/until touch {}", ran.display());
+    let commands = [until.as_str(), "/goal Ship card 9", "/btw What is card 9?", "/visualize card 9"];
+    for (n, text) in commands.into_iter().enumerate() {
+        let reply = format!("Read as words {n}.");
+        words(&app, text, &reply);
+        // An app may ask only once in a while.
+        app.advance_clock(10_000);
+        let sent = board.request("ui/message", message(text));
+        confirm(&mut app, "Request from Board", "Send");
+        assert!(board.answer(&mut app, sent)["result"].is_object());
+        app.wait_for_reply(&reply);
+        assert!(last_asked(&app).contains(text), "{text}: {}", last_asked(&app));
+        assert!(app.state().goal_for(&chat).is_none(), "{text} set no goal");
+        assert!(app.state().turns.btw.view_for(&chat).is_none(), "{text} opened no side question");
+    }
+
+    // Behind a running reply the message waits in the composer, and pressing Send there sends words too.
+    let running = app.provider.enqueue_streamed_reply("Keep talking").expect("a streamed reply");
+    app.send("Keep talking");
+    app.wait_until("the running reply", |a| a.button("Stop generating").is_some());
+    app.advance_clock(10_000);
+    let staged = board.request("ui/message", message(&until));
+    confirm(&mut app, "Request from Board", "Add to draft");
+    assert!(board.answer(&mut app, staged)["result"].is_object());
+    let quoted = format!("> {until}");
+    app.wait_until("the draft", |a| a.state().composer.edit.text == quoted);
+    running.push("Done talking.");
+    running.finish(false);
+    app.wait_for_reply("Done talking.");
+    app.wait_until("the reply settled", |a| a.state().turns.live.is_empty());
+    app.click_button("Send message");
+    app.wait_until("the quote reaches the model", |a| last_asked(a).contains(&quoted));
+    app.wait_until("its reply settled", |a| a.state().turns.live.is_empty());
+    assert!(app.state().goal_for(&chat).is_none());
+    assert!(!ran.exists(), "nothing ran");
+}
+
+/// rust-only: an app's files are read from the store and written off the window's thread, one save
+/// panel after the other, and the app hears how many were saved (`mcp:apps:download`)
+#[test]
+fn an_app_saves_its_files_where_the_person_chose() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, pages) = launch(&temp.path().join("calls.log"));
+    show_board(&app, "Show me the board", "Here is the board.");
+    app.send("Show me the board");
+    app.wait_for_reply("Here is the board.");
+    app.wait_until("the live turn's app", |_| pages.opened() == 1);
+    let mut board = Board::open(&mut app, &pages);
+    let file =
+        |name: &str| json!({ "type": "resource", "resource": { "uri": format!("ui://fixture/{name}"), "text": name } });
+    let offer = json!({ "contents": [file("one.txt"), file("two.txt"), file("three.txt")] });
+    let (one, three) = (temp.path().join("one.txt"), temp.path().join("three.txt"));
+
+    let waiting = board.request("ui/download-file", offer.clone());
+    confirm(&mut app, "Request from Board", "Save…");
+    app.answer_file_dialog(Some(one.clone()));
+    // The second panel opens only once the first file is written. Cancelling it skips that file.
+    app.wait_until("the second panel", |a| a.h.rt.file_dialog().is_some());
+    assert_eq!(std::fs::read_to_string(&one).expect("the first file"), "one.txt");
+    app.answer_file_dialog(None);
+    app.answer_file_dialog(Some(three.clone()));
+    assert!(board.answer(&mut app, waiting)["result"].is_object());
+    assert_eq!(std::fs::read_to_string(&three).expect("the third file"), "three.txt");
+    assert!(app.h.rt.file_dialog().is_none());
+
+    // A file that cannot be written tells the app, and no further panel opens.
+    let failing = board.request("ui/download-file", offer);
+    confirm(&mut app, "Request from Board", "Save…");
+    app.answer_file_dialog(Some(temp.path().join("missing").join("one.txt")));
+    assert!(board.answer(&mut app, failing)["error"]["message"].is_string());
+    assert!(app.h.rt.file_dialog().is_none());
+}

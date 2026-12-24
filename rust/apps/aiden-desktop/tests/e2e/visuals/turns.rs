@@ -99,6 +99,89 @@ fn preview_visual_checks_drawn_visual_once_per_version_through_desktop_turn() {
     app.wait_until("Latency figure visible", |a| a.role("figure", "Latency").is_some());
 }
 
+/// A streamed answer that only calls `name`.
+fn call(reply: &aiden_fake_provider::StreamedReplyController, id: &str, name: &str, arguments: &Object) {
+    let arguments = aiden_json::to_string(&aiden_json::Value::Object(arguments.clone()));
+    reply.push_delta(json!({
+        "tool_calls": [{ "index": 0, "id": id, "type": "function", "function": { "name": name, "arguments": arguments } }]
+    }));
+    reply.finish(true);
+}
+
+/// rust-only: `preview_visual` draws a native visual with the images the reply has shown by then
+/// (`llm-client.ts:4079-4090`, `visualSnapshotImages(visual.visual, responseImages())`)
+#[test]
+fn a_previewed_native_visual_shows_the_replys_own_image() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let picture = image::RgbImage::from_pixel(30, 300, image::Rgb([200, 30, 30]));
+    picture.save(app.workspace_dir().join("tower.png")).expect("write the picture");
+
+    // One answer per step: each scripted prompt is a part of the message, taken in order.
+    let answers = ["Show the tower", "then draw it", "then look at it", "then finish"]
+        .map(|part| app.provider.enqueue_streamed_reply(part).expect("a streamed reply"));
+    app.send("Show the tower, then draw it, then look at it, then finish");
+    let [show, draw, look, finish] = &answers;
+
+    let one = |key: &str, value: &str| -> Object { [(key, json!(value))].into_iter().collect() };
+    call(show, "call-show", "display_image", &one("path", "tower.png"));
+    let shown = |a: &AppHarness| {
+        let placed = a.state().services.extensions.live_image_placements(&a.state().composer_chat_id());
+        placed.into_keys().next()
+    };
+    app.wait_until("the picture is shown", |a| shown(a).is_some());
+    let id = shown(&app).expect("the picture's id");
+    let markup = format!(r#"<Visual title="Tower"><Image attachment="{id}" alt="The tower" /></Visual>"#);
+    let mut arguments = one("title", "Tower");
+    arguments.insert("markup", json!(markup));
+    call(draw, "call-draw", "render_ui", &arguments);
+    call(look, "call-look", "preview_visual", &one("title", "Tower"));
+    finish.push("Looked.");
+    finish.finish(false);
+    app.wait_for_reply("Looked.");
+
+    let requests = app.provider.requests();
+    let sent: Vec<String> = requests.iter().map(|request| aiden_json::to_string(&request.body)).collect();
+    let body = sent.iter().rfind(|body| body.contains("Preview of")).expect("the preview reached the model");
+    let from = body.find("in the light theme: ").expect("the measured height") + "in the light theme: ".len();
+    let height: u32 = body[from..].split("px").next().and_then(|n| n.parse().ok()).expect("a height");
+    assert!(height >= 300, "the picture is in the preview, not its alt text: {height}px");
+}
+
+/// rust-only: what a visual asks to send is words, never one of Aiden's commands
+#[test]
+fn a_visuals_follow_up_never_runs_a_command() {
+    use aiden_feature_transcript::host::TranscriptActions as _;
+
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let ran = app.workspace_dir().join("ran");
+    let until = format!("/until touch {}", ran.display());
+    let markup = format!(r#"<Visual title="Plan"><Button action={{sendPrompt("{until}")}}>Go on</Button></Visual>"#);
+    let arguments = [("title", json!("Plan")), ("markup", json!(markup))].into_iter().collect();
+    let script = |prompt: &str, calls: Vec<ScriptedCall>, reply: &str| {
+        let script = ToolScenario { prompt: prompt.to_owned(), calls, final_text: reply.to_owned() };
+        app.provider.enqueue_tool_scenario(script).expect("script the turn")
+    };
+    script("Draw the plan", vec![ScriptedCall { name: "render_ui".to_owned(), arguments }], "Here is the plan.");
+    script(&until, Vec::new(), "Read as words.");
+    script("/goal Ship the plan", Vec::new(), "Read as words too.");
+
+    app.send("Draw the plan");
+    app.wait_for_reply("Here is the plan.");
+    app.click_button("Go on");
+    app.click_button("Send");
+    app.wait_for_reply("Read as words.");
+    let chat = app.state().composer_chat_id();
+    assert!(app.state().goal_for(&chat).is_none(), "no check was set");
+
+    // An HTML visual's confirmed follow-up ends in the same call.
+    app.h.update(|s, tx| s.send_visual_prompt("/goal Ship the plan", tx));
+    app.wait_for_reply("Read as words too.");
+    assert!(app.state().goal_for(&chat).is_none(), "no goal was set");
+    assert!(!ran.exists(), "nothing ran");
+}
+
 fn draw(app: &AppHarness, prompt: &str, title: &str, reply: &str) -> aiden_fake_provider::ToolScenarioHandle {
     let mut arguments = Object::new();
     arguments.insert("title", json!(title));

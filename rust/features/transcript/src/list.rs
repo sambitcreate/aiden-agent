@@ -526,6 +526,12 @@ fn reply_view<H: TranscriptHost + 'static>(
                             let fragment = activity_timeline_fragment(timeline, &visible_steps);
                             out.extend(feed(format!("{row_key}-{key}"), Some(&fragment)));
                         }
+                        if let Some(items) = html_slots.by_row_key.get(key) {
+                            for item in items {
+                                let is_wide = reply.html_wide.contains(&item.media_id);
+                                out.push(crate::visuals::html_visual_view::<H>(host, item, is_wide, theme));
+                            }
+                        }
                         if let Some(drafts) = html_slots.drafts_by_row_key.get(key) {
                             for (call_id, draft) in drafts {
                                 out.push(crate::visuals::html_draft_view::<H>(
@@ -535,12 +541,6 @@ fn reply_view<H: TranscriptHost + 'static>(
                                     theme,
                                     host.now_ms() / 1000.0,
                                 ));
-                            }
-                        }
-                        if let Some(items) = html_slots.by_row_key.get(key) {
-                            for item in items {
-                                let is_wide = reply.html_wide.contains(&item.media_id);
-                                out.push(crate::visuals::html_visual_view::<H>(host, item, is_wide, theme));
                             }
                         }
                         // Images sit at their producing call's row (`imageGenerationRowSlots`).
