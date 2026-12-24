@@ -560,7 +560,11 @@ fn closing_the_store_releases_its_files_and_keeps_the_journal() {
     store.close();
 
     store.initialize().unwrap();
-    let kept = call(&first, "effect-1", Replay::Never);
-    let prepared = store.prepare_effect(&kept).unwrap();
-    assert_eq!(prepared.state, EffectState::Completed, "the finished call is still recorded");
+    let kept = store.database().unwrap().effects;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        (kept[0].effect_id.as_str(), kept[0].state),
+        ("effect-1", EffectState::Completed),
+        "the finished call is still recorded"
+    );
 }

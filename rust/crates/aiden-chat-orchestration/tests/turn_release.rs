@@ -74,7 +74,7 @@ impl ApprovalPolicy for AllowAll {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finished_code_mode_turn_frees_its_tools() {
     let model = FauxModel::new(vec![FauxStep::Reply(text_reply("Done."))]);
     let (tx, mut events) = mpsc::unbounded_channel();
@@ -119,6 +119,8 @@ async fn a_finished_code_mode_turn_frees_its_tools() {
     assert!(receipt.await.unwrap());
     while !matches!(events.recv().await.expect("the service keeps its sink").body, GenerationEventBody::Done(_)) {}
 
+    // The host saves the reply; until then the settled turn waits for it.
+    assert!(service.commit_visible_turn("s1", "assistant-1", false));
     // The turn's task and the model request it made end just after the reply does.
     drop(model);
     for _ in 0..100 {
