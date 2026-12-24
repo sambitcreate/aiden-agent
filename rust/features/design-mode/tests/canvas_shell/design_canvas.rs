@@ -2937,3 +2937,27 @@ fn v2_backup_dir_shows_one_time_toast_even_after_workspaces_changed() {
     let backup_toasts: Vec<_> = toasts.iter().filter(|t| t.title.contains("/tmp/design-v2-backup")).collect();
     assert_eq!(backup_toasts.len(), 1);
 }
+
+/// ts: `canvas_focus` with no ids shows every frame on the page, and never past 100 %: a single
+/// note should not fill the canvas (`renderer/design/design-canvas.tsx` `fitView({ maxZoom: 1 })`)
+#[test]
+fn a_focus_without_ids_fits_the_whole_page_but_never_past_its_own_size() {
+    let doc = doc_with_frames(vec![note_frame("n1", "Note", "a", 4_000.0, 3_000.0)]);
+    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
+    h.update(|s, _| {
+        s.receive_focus(CanvasFocusRequest {
+            ids: vec![],
+            page_id: None,
+            focus_id: Some(1),
+            own: false,
+            select: false,
+            keep_focus: false,
+            at: 0,
+        });
+    });
+    let state = h.state();
+    assert_eq!(state.fitted_ids, vec!["n1".to_owned()]);
+    assert!((state.viewport.zoom - 1.0).abs() < 1e-9, "{}", state.viewport.zoom);
+    let left = state.viewport.x + 4_000.0;
+    assert!(left >= 0.0 && left < state.view_size.0, "the note is on screen: {left}");
+}

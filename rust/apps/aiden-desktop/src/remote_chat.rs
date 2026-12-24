@@ -172,6 +172,9 @@ pub struct RemoteChatUi {
     listeners: Vec<aiden_peer::hosts::host_chat_adapter::Unsubscribe>,
     /// The host feed's revision of this chat at the last [`refresh`].
     feed_revision: Option<String>,
+    /// The fork's source row (id and title) at the last [`refresh`]; `None` once the host stops
+    /// listing it.
+    feed_source: Option<(String, String)>,
     /// A chat on its way in, while the page before it stays painted.
     pub(crate) hold: Option<hold::ContentHold>,
     /// Transcripts of the chats opened last (`queryClient`'s remote transcripts).
@@ -309,16 +312,14 @@ pub fn refresh(app: &mut App) {
     let title = summary.as_ref().map(row_title).unwrap_or_else(|| "Remote chat".to_owned());
     read_lineage(app, &adapter, &key, &chat_id, summary.as_ref());
     let forked_from = current_lineage(app, &key, summary.as_ref());
-    let lineage = forked_from.as_ref().map(|lineage| {
-        let source_id = lineage.get("chatId").and_then(Value::as_str).map(str::to_owned);
-        let source = source_id.and_then(|id| feed_row(app, &host_id, &id).map(|row| (id, row_title(&row))));
-        RemoteChatLineageView {
-            label: match &source {
-                Some((_, title)) => aiden_transcript_core::chat_copy_view::forked_from_label(Some(title)),
-                None => "Forked from another chat".to_owned(),
-            },
-            source_chat_id: source.map(|(id, _)| id),
-        }
+    app.peers.remote_ui.feed_source = lineage_source(app, &host_id, forked_from.as_ref());
+    let source = app.peers.remote_ui.feed_source.clone();
+    let lineage = forked_from.as_ref().map(|_| RemoteChatLineageView {
+        label: match &source {
+            Some((_, title)) => aiden_transcript_core::chat_copy_view::forked_from_label(Some(title)),
+            None => "Forked from another chat".to_owned(),
+        },
+        source_chat_id: source.map(|(id, _)| id),
     });
 
     // The next turn's model and effort (`resolveRemoteTurnSelection`).
@@ -641,15 +642,22 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     switched || dirty || feed_moved || before != app.peers.remote_ui.queue.len()
 }
 
-/// Whether the open chat's feed row moved since the last [`refresh`], or its lineage now holds or
-/// releases Send (a pending fork summary).
+/// Whether the open chat's feed row, or the row of the chat it was forked from, moved since the
+/// last [`refresh`], or its lineage now holds or releases Send (a pending fork summary).
 fn feed_moved(app: &App) -> bool {
     let Some((host_id, chat_id, ..)) = open_binding(app) else { return false };
     let row = feed_row(app, &host_id, &chat_id);
     let ui = &app.peers.remote_ui;
+    let forked_from = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
     row_revision(row.as_ref()) != ui.feed_revision
-        || holds_send(current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref()).as_ref())
-            != ui.composer_summary_hold
+        || holds_send(forked_from.as_ref()) != ui.composer_summary_hold
+        || lineage_source(app, &host_id, forked_from.as_ref()) != ui.feed_source
+}
+
+/// The row of the chat this one was forked from, while its host lists it.
+fn lineage_source(app: &App, host_id: &str, forked_from: Option<&Value>) -> Option<(String, String)> {
+    let source_id = forked_from?.get("chatId").and_then(Value::as_str)?;
+    feed_row(app, host_id, source_id).map(|row| (source_id.to_owned(), row_title(&row)))
 }
 
 /// The composer on a remote chat (`RemoteChatPane`'s `Composer` props). Called at the end of

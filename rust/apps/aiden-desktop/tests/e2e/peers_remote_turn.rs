@@ -144,6 +144,9 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
         b.provider.requests().iter().any(|r| aiden_json::to_string(&r.body).contains("And the changelog too"))
     });
     wait_both(&mut mac_a, &mut mac_b, "Mac A shows the follow-up", |a, _| a.has_text("And the changelog too"));
+    wait_both(&mut mac_a, &mut mac_b, "Mac A shows both replies", |a, _| {
+        a.state().peers.remote_ui.pane.as_ref().is_some_and(|p| p.transcript.messages.len() == 4)
+    });
 
     // NOTE O-peers7: the chat on Mac B is in Mac A's own outline (TS `combineSidebarRows` +
     // `organizeSidebar`): Mac B's workspace is a group named "<name>, on <Mac B>" that starts
@@ -183,22 +186,18 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
     wait_both(&mut mac_a, &mut mac_b, "the outline lists Mac B's chat again", |a, _| {
         a.all("button").iter().any(|n| n.info.label.as_deref().is_some_and(|l| l.contains(&format!(" {marker}"))))
     });
-    // The outline first repaints the row it cached before Settings, which can still read "Working"; the next
-    // re-read brings the finished turn, so wait for that state and not only for the row.
-    let unread = format!("{marker} Unread");
-    wait_both(&mut mac_a, &mut mac_b, "the re-read row shows Mac B's finished turn as unread", |a, _| {
-        a.all("button")
-            .iter()
-            .any(|n| n.info.label.as_deref().is_some_and(|l| l.contains(&format!(" {marker}")) && l.ends_with(&unread)))
+    // The outline first repaints the row it cached before Settings, which can still read "Working"; the
+    // next re-read brings the finished turn. Mac A showed both replies, so Mac B holds the chat read up to
+    // the newest one (ts: renderer/lib/hosts/remote-chat-session.ts:318 `markNewestRead`).
+    wait_both(&mut mac_a, &mut mac_b, "the re-read row shows Mac B's finished turn as read", |a, _| {
+        a.all("button").iter().any(|n| n.info.label.as_deref().is_some_and(|l| l.ends_with(&format!(" {marker}"))))
     });
-    let row = mac_a
+    let row_name = mac_a
         .all("button")
         .into_iter()
-        .find(|n| n.info.label.as_deref().is_some_and(|l| l.contains(&format!(" {marker}"))))
+        .filter_map(|n| n.info.label.clone())
+        .find(|l| l.ends_with(&format!(" {marker}")))
         .expect("Mac B's chat row");
-    let row_name = row.info.label.clone().unwrap_or_default();
-    // No longer open, the chat shows the unread its host reports (TS: the open chat is never unread).
-    assert!(row_name.ends_with(&format!("{marker} Unread")), "{row_name}");
     mac_a.click_role("button", &row_name);
     wait_both(&mut mac_a, &mut mac_b, "the row opens the chat on Mac B", |a, _| {
         a.state().route().path() == format!("/host/{host_id}/chat/{remote_chat_id}")
