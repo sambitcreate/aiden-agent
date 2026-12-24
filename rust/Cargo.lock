@@ -2408,6 +2408,7 @@ dependencies = [
  "aiden-tools",
  "aiden-web",
  "aiden-worktrees",
+ "async-trait",
  "base64",
  "futures-util",
  "http",

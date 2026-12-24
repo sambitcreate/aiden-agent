@@ -178,7 +178,7 @@ async fn tick_cli_codemode_watches(
                     drop(ctx.store.update_runtime(&task.id, patch).await);
                 }
             }
-            ScheduledCodemodeOutcome::Ok { woke, state, has_state, done, .. } => {
+            ScheduledCodemodeOutcome::Ok { woke, ref state, has_state, done, .. } => {
                 entry.failures = 0;
                 let next_record = PrecheckStateRecord {
                     state: if has_state { state.clone().unwrap_or(Value::Null) } else { saved.state },
@@ -210,7 +210,7 @@ async fn tick_cli_codemode_watches(
                 if let Ok(run) = res
                     && wake_delivered(Some(&run))
                 {
-                    entry.tx_state.commit_delivered_wake(&event_id, now, &today, state, has_state, None);
+                    entry.tx_state.commit_delivered_wake(&event_id, now, &today, state.clone(), has_state, None);
                     drop(state_store.save(&task.id, &next_record));
                     if done {
                         complete_cli_task(&ctx.store, &task.id, now).await;
@@ -504,7 +504,7 @@ impl ScheduledCodemodeToolExecutor for CliAgentToolExecutor {
                 return Err(if text.is_empty() { format!("Tool {name} failed.") } else { text });
             }
             let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
-            Ok(ScheduledCodemodeToolOutcome { value })
+            Ok(ScheduledCodemodeToolOutcome { value, is_error: false })
         })
     }
 }
@@ -748,7 +748,7 @@ pub async fn test_cli_task_codemode(store: &ScheduleStore, agent_dir: &Path, tas
     };
     let state_store = PrecheckStateStore::at_user_data(agent_dir.to_path_buf());
     let saved = state_store.load(&task.id);
-    let env = EnvSnapshot::capture();
+    let env = EnvSnapshot::capture_all();
     let (tools, executor) = build_cli_codemode_tools(agent_dir, &task, &env, None).await;
     let result = test_scheduled_codemode_check(ScheduledCodemodeRunOptions {
         code,

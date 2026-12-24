@@ -502,7 +502,7 @@ struct DesktopTriggerDeps {
     core: Arc<ScheduleServiceCore>,
     store: Arc<ScheduleStore>,
     stores: Arc<PortableConfigStores>,
-    mcp: Arc<McpManager>,
+    mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
     execution: Arc<DesktopScheduleExecution>,
     clock: Arc<dyn Clock>,
     ui: UiSender,

@@ -456,7 +456,7 @@ async fn dead_host_feed_goes_offline_marks_rows_stale_and_recovers() {
             random: Some(Arc::new(|| 0.5)),
             timers: Some(timers.clone()),
         },
-        Some(Arc::new(move |d| lock(&diag_c).push(d))),
+        Some(Arc::new(move |d| lock(&diag_c).push(d.clone()))),
     );
 
     manager.start();
@@ -869,7 +869,7 @@ async fn real_registry_preferred_route_backoff_wake_reset_and_bounced_switch_coo
         now: Some(Arc::new(move || t_reg.now_ms())),
         client: Some(Arc::new(move |trust| {
             Arc::new(RouteFakeClient {
-                endpoint: trust.endpoint,
+                endpoint: trust.endpoint.clone(),
                 lan_reachable: Arc::clone(&lr),
                 lan_probes: Arc::clone(&lp),
             }) as Arc<dyn PeerClient>

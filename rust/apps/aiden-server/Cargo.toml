@@ -61,6 +61,7 @@ aiden-mcp-server.workspace = true
 aiden-secrets.workspace = true
 aiden-web.workspace = true
 aiden-genui-core.workspace = true
+async-trait.workspace = true
 futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true

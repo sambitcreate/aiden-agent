@@ -249,7 +249,7 @@ pub fn deliver_digest_notification(app: &mut App) {
                 title: digest.title.clone(),
                 body: digest.body.clone(),
             };
-            drop(system.notify(&content, Arc::new(|| {})));
+            let _shown = system.notify(&content, Arc::new(|| {}));
         }
     }
     app.scheduled.runtime.notifications.push((digest.title, digest.body));

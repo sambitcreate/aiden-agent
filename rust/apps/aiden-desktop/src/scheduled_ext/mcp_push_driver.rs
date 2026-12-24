@@ -10,8 +10,8 @@ use aiden_chat_orchestration::mcp::McpManager;
 use aiden_config::stores::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_json::Value as AidenValue;
-use aiden_mcp::rpc::{CallOptions, McpClient, McpErrorKind};
-use aiden_schedule::codemode::{ScheduledCodemodeOutcome, ScheduledCodemodeRunOptions, run_scheduled_codemode_check};
+use aiden_mcp::rpc::{CallOptions, McpClient, McpErrorKind, McpRequester as _};
+use aiden_schedule::codemode::{ScheduledCodemodeEventInput, ScheduledCodemodeOutcome, ScheduledCodemodeRunOptions, run_scheduled_codemode_check};
 use aiden_schedule::codemode_triggers::{
     TransactionalTriggerState, TriggerWakeAdmission, codemode_watch_interval_ms, format_codemode_wake_payload,
     format_mcp_event_payload, wake_delivered,
@@ -76,11 +76,8 @@ impl McpLiveClientLike for McpClientPushAdapter {
     }
 
     fn on_notification(&self, method: &str, listener: Arc<dyn Fn(Value) + Send + Sync>) -> ListenerDispose {
-        let bridge: aiden_mcp::rpc::NotificationListener = Arc::new(move |val: Option<AidenValue>| {
-            let serde_val = val
-                .and_then(|v| serde_json::from_str::<Value>(&aiden_json::to_string(&v)).ok())
-                .unwrap_or(Value::Null);
-            listener(serde_val);
+        let bridge: aiden_mcp::rpc::NotificationListener = Arc::new(move |val: AidenValue| {
+            listener(serde_json::from_str::<Value>(&aiden_json::to_string(&val)).unwrap_or(Value::Null));
         });
         self.client.on_notification_removable(method, bridge)
     }
@@ -121,7 +118,7 @@ struct PersistedPushState {
     runs: u64,
     last_run_at: Option<i64>,
     day_key: Option<String>,
-    day_count: u32,
+    day_count: usize,
     seen_event_ids: Vec<String>,
     mcp_cursor: Option<String>,
 }
@@ -212,7 +209,12 @@ pub async fn handle_mcp_push_notification(rt: McpPushRuntime, task_id: String, e
             state: tx_state.state.clone(),
             now_ms,
             runs: tx_state.runs,
-            event: Some(envelope.clone()),
+            event: Some(ScheduledCodemodeEventInput {
+                id: envelope.id.clone(),
+                method: envelope.method.clone(),
+                timestamp: envelope.timestamp,
+                data: envelope.data.clone(),
+            }),
             tools,
             executor,
             sandbox: Arc::new(QuickJsScheduledCodemodeSandbox),
@@ -231,11 +233,11 @@ pub async fn handle_mcp_push_notification(rt: McpPushRuntime, task_id: String, e
                 }
                 return;
             }
-            ScheduledCodemodeOutcome::Ok { woke: true, state, has_state: hs, done: d, .. } => {
+            ScheduledCodemodeOutcome::Ok { woke: true, ref state, has_state: hs, done: d, .. } => {
                 if let Some(formatted) = format_codemode_wake_payload(&outcome) {
                     payload = formatted;
                 }
-                next_state = state;
+                next_state = state.clone();
                 has_state = hs;
                 done = d;
             }

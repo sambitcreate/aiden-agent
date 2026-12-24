@@ -310,7 +310,6 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
         crate::scheduled_ext::codemode_tools::test_desktop_codemode(
             &scheduler.stores,
             &scheduler.mcp,
-            &scheduler.store,
             input,
         )
         .await

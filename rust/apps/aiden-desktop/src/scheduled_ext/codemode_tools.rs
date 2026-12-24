@@ -60,7 +60,7 @@ impl ScheduledCodemodeToolExecutor for DesktopCodemodeToolExecutor {
             return Err(if text.is_empty() { format!("Tool {name} failed.") } else { text });
         }
         let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
-        Ok(ScheduledCodemodeToolOutcome { value })
+        Ok(ScheduledCodemodeToolOutcome { value, is_error: false })
     }
 }
 
@@ -243,22 +243,10 @@ pub async fn complete_desktop_codemode_task(store: &Arc<ScheduleStore>, task_id:
 pub async fn test_desktop_codemode(
     stores: &Arc<PortableConfigStores>,
     mcp: &Arc<McpManager>,
-    store: &Arc<ScheduleStore>,
     input: AppTestCodemodeInput,
 ) -> Result<ScheduledTaskCodemodeTestResult, String> {
-    let task = match input.task_id.as_deref() {
-        Some(id) => store.get(id).await,
-        None => None,
-    };
-    let workspace_id =
-        input.workspace_id.as_deref().or_else(|| task.as_ref().and_then(|t| t.workspace_id.as_deref()));
-    let permission = task.as_ref().map_or(ScheduledTaskPermission::ReadOnly, |t| t.permission);
-    let mcp_ids: Vec<String> = input
-        .mcp_server_ids
-        .clone()
-        .or_else(|| task.as_ref().and_then(|t| t.mcp_server_ids.clone()))
-        .unwrap_or_default();
-    let (tools, executor) = build_desktop_codemode_tools(stores, mcp, workspace_id, permission, &mcp_ids).await;
+    let mcp_ids = input.mcp_server_ids.as_deref().unwrap_or(&[]);
+    let (tools, executor) = build_desktop_codemode_tools(stores, mcp, input.workspace_id.as_deref(), input.permission, mcp_ids).await;
     let now_ms = SystemClock::new().now_ms();
     Ok(test_scheduled_codemode_check(ScheduledCodemodeRunOptions {
         code: input.code,
