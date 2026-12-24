@@ -550,3 +550,22 @@ fn failures_across_context_and_limits_groups_coalesce_into_one_banner_and_retry_
     assert!(is_checked(&h, &vcc));
     assert!(combobox_text(&h, "Longest wait for a usage limit").contains("Up to 1 hour"));
 }
+
+// rust-only: React unmounts the page with its open select.
+#[test]
+fn an_open_menu_closes_with_the_page() {
+    // Tall enough to show the whole page, so the click reaches the field.
+    let mut h =
+        Harness::mount(base_host(json!({})), |s, cx| aiden_feature_settings::view(s, cx), (1280.0, 2600.0), false);
+    let trigger = h.by_role("combobox", "Longest wait for a usage limit").expect("wait trigger");
+    assert!(h.click(trigger.key()));
+    h.settle();
+    assert!(!h.all_by_role("option").is_empty(), "the menu is open");
+    for section in [SettingsSection::Memory, SettingsSection::Limits] {
+        h.update(|s, tx| aiden_feature_settings::shell::open_section(s, section, tx));
+        h.settle();
+    }
+    assert!(h.by_role("combobox", "Longest wait for a usage limit").is_some());
+    assert!(h.all_by_role("option").is_empty(), "it does not come back open");
+    assert_eq!(h.state().ui.limits.menu_highlight, None);
+}

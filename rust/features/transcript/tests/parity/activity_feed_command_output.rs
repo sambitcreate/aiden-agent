@@ -1,123 +1,216 @@
-//! Behavioral tests for `UI-20` (`#1157`) live command output in `ActivityFeed`.
+//! rust-only: the live command output cases of `renderer/components/activity-feed.test.tsx` as of main
+//! #1157 (the others are in `activity_feed.rs`), plus what Rust has to check itself: panels close with their row, and only a panel's own row draws again.
 
-use aiden_feature_transcript::TranscriptHost;
-use aiden_feature_transcript::activity_feed::{self, FeedModel};
-use aiden_feature_transcript::command_output_panel;
+use aiden_feature_transcript::activity_feed::{self, FeedModel, FeedSlots};
+use aiden_feature_transcript::command_output_panel::{panel_key, text_key, toggle_key};
 use aiden_feature_transcript::fakes::FakeHost;
 use aiden_protocol::GenerationTimeline;
 use aiden_rune_test::Harness;
-use aiden_shared::command_output::{CommandOutputStatus, CommandOutputViewState};
+use aiden_shared::command_output::{
+    CommandOutputFrame, CommandOutputFrameKind, CommandOutputSnapshot, CommandOutputStatus, MAX_COMMAND_TAIL_BYTES,
+};
 use aiden_transcript_core::work_details::WorkDetailsMode;
-use rune::{Cx, El};
-use serde_json::json;
+use rune::{Cx, El, col};
+use serde_json::{Value, json};
 
-use crate::support::{timeline_of, tool};
+use crate::support::{change, clean, host, mount as mount_chat, press, timeline_of, tool};
 
-struct Feed {
+/// Two feeds of one timeline, as a reply and its work trace show it.
+struct Feeds {
     host: FakeHost,
     timeline: GenerationTimeline,
 }
 
-aiden_feature_transcript::delegate_transcript_host!(Feed, host);
+aiden_feature_transcript::delegate_transcript_host!(Feeds, host);
 
-fn view(s: &Feed, _: &mut Cx<Feed>) -> El {
-    let choice = s.host.ui.activity_choice.get("feed").copied();
-    let m = FeedModel::new(Some(&s.timeline), WorkDetailsMode::Verbose, true, choice).expect("feed");
-    rune::col().w(700.0).child(activity_feed::view_with_host::<Feed>("feed", &m, false, s, &s.host.markdown_theme()))
+const FEEDS: [&str; 2] = ["feed-a", "feed-b"];
+
+fn view(s: &Feeds, _: &mut Cx<Feeds>) -> El {
+    use aiden_feature_transcript::TranscriptHost as _;
+    let slots = FeedSlots { command_outputs: Some(&s.host.ui.command_outputs), ..FeedSlots::default() };
+    let mut out = col().w(700.0);
+    for key in FEEDS {
+        let model = FeedModel::new(Some(&s.timeline), WorkDetailsMode::Detailed, true, None).expect("feed");
+        out = out.child(activity_feed::view_with_slots::<Feeds>(key, &model, false, &s.host.markdown_theme(), &slots));
+    }
+    out
 }
 
-fn mount(host: FakeHost, t: GenerationTimeline) -> Harness<Feed> {
-    Harness::mount(Feed { host, timeline: t }, view, (800.0, 1200.0), false)
+fn command(status: &str, extra: Value) -> GenerationTimeline {
+    timeline_of(status, vec![tool(0, "run_command", status, extra)], json!({}))
 }
 
-fn visible_text(h: &Harness<Feed>) -> String {
-    h.elements()
-        .into_iter()
-        .filter(|e| !e.exiting)
-        .flat_map(|e| [e.label.clone(), e.text.clone()])
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n")
+fn mount(host: FakeHost, timeline: GenerationTimeline) -> Harness<Feeds> {
+    Harness::mount(Feeds { host, timeline }, view, (800.0, 2000.0), false)
 }
 
-/// rust-only: `run_command` rows start collapsed with an output toggle only for valid `call-N` ids,
-/// while non-shell tool rows never show an output toggle.
-#[test]
-fn run_command_rows_stay_collapsed_with_toggle_for_valid_call_ids_only() {
-    let t = timeline_of(
-        "running",
-        vec![
-            tool(1, "run_command", "running", json!({ "target": "echo hi" })),
-            tool(2, "read_file", "completed", json!({ "target": "README.md" })),
-        ],
-    );
-    let h = mount(FakeHost::default(), t);
-    let toggles: Vec<_> = h
-        .elements()
-        .into_iter()
-        .filter(|e| e.label.as_deref() == Some("Show command output"))
-        .collect();
-    assert_eq!(toggles.len(), 1, "only run_command should render Show command output");
-    assert!(!visible_text(&h).contains("No output yet."), "output panel must start collapsed");
+fn snapshot(status: CommandOutputStatus, text: &str) -> CommandOutputSnapshot {
+    let finished = status != CommandOutputStatus::Live;
+    CommandOutputSnapshot { status, text: text.to_owned(), truncated: false, finished }
 }
 
-/// rust-only: expanding a `run_command` row subscribes on demand, renders live output and truncated
-/// notice, and unsubscribes when collapsed.
-#[test]
-fn expanding_run_command_row_subscribes_renders_output_and_unsubscribes_on_collapse() {
+fn answering(status: CommandOutputStatus, text: &str) -> FakeHost {
     let mut host = FakeHost::default();
-    host.set_command_output(
-        "gen-1",
-        "call-1",
-        CommandOutputViewState {
-            text: "hello from shell\n".into(),
-            truncated: true,
-            finished: false,
-            status: CommandOutputStatus::Live,
-            loaded: true,
-        },
-    );
-    let t = timeline_of("running", vec![tool(1, "run_command", "running", json!({ "target": "echo hi" }))]);
-    let mut h = mount(host, t);
-    let toggle = command_output_panel::toggle_key("feed", "tool-1");
-    h.click(&toggle);
-    h.settle();
-
-    assert_eq!(h.state().host.command_output_subscribes, vec![("gen-1".to_owned(), "call-1".to_owned())]);
-    let text = visible_text(&h);
-    assert!(text.contains("Showing latest output (truncated)"), "{text}");
-    assert!(text.contains("hello from shell"), "{text}");
-
-    h.click(&toggle);
-    h.settle();
-    assert_eq!(h.state().host.command_output_unsubscribes, vec![("gen-1".to_owned(), "call-1".to_owned())]);
-    assert!(!visible_text(&h).contains("hello from shell"));
+    host.command_outputs.insert(("generation-1".into(), "call-1".into()), snapshot(status, text));
+    host
 }
 
-/// rust-only: expanded output panel distinguishes live-empty, finished-empty, evicted, and
-/// unavailable states with exact copy.
+fn frame(kind: CommandOutputFrameKind, text: &str) -> CommandOutputFrame {
+    let finished = !matches!(kind, CommandOutputFrameKind::Append | CommandOutputFrameKind::Replace);
+    CommandOutputFrame {
+        stream_id: "generation-1".into(),
+        tool_call_id: "call-1".into(),
+        kind,
+        text: text.to_owned(),
+        truncated: false,
+        finished,
+    }
+}
+
+fn shown(h: &Harness<Feeds>, feed: &str) -> Option<String> {
+    h.by_key(&text_key(feed, "tool-1")).and_then(|n| n.info.text.clone()).map(|t| clean(&t))
+}
+
+fn says(h: &Harness<Feeds>, words: &str) -> bool {
+    h.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| clean(t) == words))
+}
+
+// rust-only: main's "run_command rows stay collapsed by default with a non-details output toggle for valid call-N ids only"
 #[test]
-fn command_output_panel_distinguishes_live_finished_evicted_and_unavailable_states() {
-    for (status, finished, expected) in [
-        (CommandOutputStatus::Live, false, "No output yet."),
-        (CommandOutputStatus::Finished, true, "Command finished with no output."),
-        (CommandOutputStatus::Evicted, true, "Command output is no longer buffered."),
-        (CommandOutputStatus::Unavailable, true, "Output is no longer available."),
-    ] {
-        let mut host = FakeHost::default();
-        host.set_command_output(
-            "gen-1",
-            "call-1",
-            CommandOutputViewState { text: String::new(), truncated: false, finished, status, loaded: true },
-        );
-        let t = timeline_of("completed", vec![tool(1, "run_command", "completed", json!({}))]);
-        let mut h = mount(host, t);
-        h.click(&command_output_panel::toggle_key("feed", "tool-1"));
-        h.settle();
-        let text = visible_text(&h);
-        assert!(text.contains(expected), "status {status:?}: expected {expected:?} in:\n{text}");
-        if status == CommandOutputStatus::Evicted {
-            assert!(text.contains("Live output buffer was evicted."), "{text}");
+fn only_a_command_with_a_public_id_offers_its_output() {
+    let toggles = |timeline: GenerationTimeline| {
+        mount(FakeHost::default(), timeline).all_by_role("button").iter().fold((0, 0), |(show, hide), n| {
+            match n.name() {
+                Some("Show command output") => (show + 1, hide),
+                Some("Hide command output") => (show, hide + 1),
+                _ => (show, hide),
+            }
+        })
+    };
+    assert_eq!(toggles(command("running", json!({ "detail": "npm test" }))), (2, 0), "one in each feed, closed");
+    assert_eq!(toggles(command("running", json!({ "toolCallId": "tool-cmd-1" }))), (0, 0));
+    let read = timeline_of("running", vec![tool(0, "read_file", "running", json!({}))], json!({}));
+    assert_eq!(toggles(read), (0, 0));
+}
+
+// rust-only: main's "expanding a run_command row subscribes with a unique subscriptionId, caps appended output at 64 KiB, and unsubscribes on collapse"
+#[test]
+fn a_panel_follows_its_command_until_it_closes() {
+    let mut h = mount(answering(CommandOutputStatus::Live, "initial\n"), command("running", json!({})));
+    h.click(&toggle_key("feed-a", "tool-1"));
+    assert_eq!(shown(&h, "feed-a").as_deref(), Some("initial\n"));
+    assert_eq!(h.state().host.command_output_subscribes, [("generation-1".to_owned(), "call-1".to_owned())]);
+
+    let chunk = "a".repeat(20 * 1024);
+    h.update(|s, _| {
+        for i in 0..4 {
+            assert!(
+                s.host
+                    .ui
+                    .apply_command_output_frame(1, &frame(CommandOutputFrameKind::Append, &format!("{chunk}-{i}\n")))
+            );
         }
+    });
+    let text = shown(&h, "feed-a").unwrap();
+    assert!(text.len() <= MAX_COMMAND_TAIL_BYTES && text.ends_with("-3\n"));
+    assert!(says(&h, "Showing latest output (truncated)"));
+
+    h.update(|s, _| {
+        s.host.ui.apply_command_output_frame(1, &frame(CommandOutputFrameKind::Evicted, ""));
+    });
+    assert!(says(&h, "Live output buffer was evicted."));
+
+    assert!(h.state().host.command_output_unsubscribes.borrow().is_empty());
+    h.click(&toggle_key("feed-a", "tool-1"));
+    assert_eq!(*h.state().host.command_output_unsubscribes.borrow(), [1]);
+    assert_eq!(shown(&h, "feed-a"), None);
+}
+
+// rust-only: main's "two expanded panels for the same command receive distinct subscriptionIds and demux frames without clobbering"
+#[test]
+fn two_panels_of_one_command_keep_their_own_frames() {
+    let mut h = mount(answering(CommandOutputStatus::Live, "hello\n"), command("running", json!({})));
+    for feed in FEEDS {
+        h.click(&toggle_key(feed, "tool-1"));
+    }
+    h.update(|s, _| {
+        s.host.ui.apply_command_output_frame(1, &frame(CommandOutputFrameKind::Append, "only-a\n"));
+        s.host.ui.apply_command_output_frame(2, &frame(CommandOutputFrameKind::Append, "only-b\n"));
+    });
+    assert_eq!(shown(&h, "feed-a").as_deref(), Some("hello\nonly-a\n"));
+    assert_eq!(shown(&h, "feed-b").as_deref(), Some("hello\nonly-b\n"));
+}
+
+// rust-only: main's "command output panel distinguishes unavailable, finished-empty, and live-empty states"
+#[test]
+fn an_empty_panel_says_why() {
+    for (status, words) in [
+        (CommandOutputStatus::Unavailable, "Output is no longer available."),
+        (CommandOutputStatus::Finished, "Command finished with no output."),
+        (CommandOutputStatus::Live, "No output yet."),
+        (CommandOutputStatus::Evicted, "Command output is no longer buffered."),
+    ] {
+        let mut h = mount(answering(status, ""), command("completed", json!({})));
+        h.click(&toggle_key("feed-a", "tool-1"));
+        assert_eq!(shown(&h, "feed-a").as_deref(), Some(words));
+        assert_eq!(says(&h, "Live output buffer was evicted."), status == CommandOutputStatus::Evicted);
+    }
+}
+
+// rust-only: frames wait in the app's queue, so one can arrive after its panel closed.
+#[test]
+fn a_late_frame_of_a_closed_panel_changes_nothing() {
+    let mut h = mount(answering(CommandOutputStatus::Live, "now\n"), command("running", json!({})));
+    let toggle = toggle_key("feed-a", "tool-1");
+    h.click(&toggle);
+    h.click(&toggle);
+    h.click(&toggle);
+    h.update(|s, _| {
+        assert!(!s.host.ui.apply_command_output_frame(1, &frame(CommandOutputFrameKind::Append, "late\n")));
+        assert!(s.host.ui.apply_command_output_frame(2, &frame(CommandOutputFrameKind::Append, "next\n")));
+    });
+    assert_eq!(shown(&h, "feed-a").as_deref(), Some("now\nnext\n"));
+}
+
+/// A settled chat with one command in its reply.
+fn settled_chat() -> FakeHost {
+    let timeline = command("completed", json!({ "detail": "npm test" }));
+    let mut host = host(json!([
+        { "id": "user-1", "role": "user", "content": "Test it", "createdAt": 1 },
+        { "id": "assistant-1", "role": "assistant", "content": "Done.", "createdAt": 2, "timeline": timeline },
+    ]));
+    host.snapshot.work_details = WorkDetailsMode::Detailed;
+    host.snapshot.retain_latest_work_details = true;
+    host.command_outputs
+        .insert(("generation-1".into(), "call-1".into()), snapshot(CommandOutputStatus::Live, "first\n"));
+    host
+}
+
+// rust-only: a settled row reuses its elements until its stamp changes (`stamp_cache.rs`).
+#[test]
+fn a_frame_shows_in_a_settled_row() {
+    let mut h = mount_chat(settled_chat());
+    press(&mut h, "Show command output");
+    change(&mut h, |s| {
+        assert!(s.ui.apply_command_output_frame(1, &frame(CommandOutputFrameKind::Append, "second\n")));
+    });
+    assert!(crate::support::all_text(&h).contains("first\nsecond\n"), "{}", crate::support::all_text(&h));
+}
+
+// rust-only: React ends a subscription when its component leaves the page; here the state does.
+#[test]
+fn a_panel_closes_when_its_reply_or_its_chat_goes() {
+    for leave in [(|s: &mut FakeHost| s.snapshot.messages.truncate(1)) as fn(&mut FakeHost), |s| {
+        s.snapshot.chat_id = "chat-2".to_owned()
+    }] {
+        let mut h = mount_chat(settled_chat());
+        press(&mut h, "Show command output");
+        change(&mut h, |_| {});
+        let open: Vec<String> = h.state().ui.command_outputs.keys().cloned().collect();
+        assert_eq!(open.len(), 1);
+        assert!(open[0].ends_with(&panel_key("", "tool-1")));
+        change(&mut h, leave);
+        assert!(h.state().ui.command_outputs.is_empty());
+        assert_eq!(*h.state().command_output_unsubscribes.borrow(), [1]);
     }
 }

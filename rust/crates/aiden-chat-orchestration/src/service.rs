@@ -292,6 +292,20 @@ pub trait PromptSource: Send + Sync {
 
     /// Optional streaming tool-call observer for live `render_ui` draft previews (`aiden-ui-draft.ts`).
     fn on_tool_call_stream(&self, _chat_id: &str, _event: ToolCallStreamEvent) {}
+
+    /// Optional observer of `run_command` calls, for their live output (`commandOutputHub`).
+    fn on_command_run(&self, _chat_id: &str, _stream_id: &str, _event: CommandRunEvent<'_>) {}
+}
+
+/// What [`PromptSource::on_command_run`] hears of a turn's `run_command` calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandRunEvent<'a> {
+    /// The call runs now; the timeline shows it as `tool_call_id`.
+    Started { raw_tool_call_id: &'a str, tool_call_id: &'a str },
+    /// The call ended, however it did.
+    Finished { raw_tool_call_id: &'a str },
+    /// The turn ended; nothing of it runs any more.
+    TurnEnded,
 }
 
 /// Streaming tool-call lifecycle event forwarded to [`PromptSource::on_tool_call_stream`].
@@ -3133,6 +3147,7 @@ impl Projector {
     fn finish_timeline(&self, status: &'static str, origin: Option<&str>) -> (Option<Value>, Value, usize) {
         if let Some(chat_id) = self.chat_id() {
             self.prompts.on_tool_call_stream(chat_id, ToolCallStreamEvent::Dispose);
+            self.prompts.on_command_run(chat_id, &self.stream_id, CommandRunEvent::TurnEnded);
         }
         let mut timeline = lock(&self.timeline);
         let snapshot = timeline.finish(status, origin);
@@ -3286,10 +3301,24 @@ impl AgentListener for Projector {
                     timeline.set_content_offset(offset);
                     timeline.tool_started(tool_call_id, tool_name, Some(args));
                     timeline.tool_running(tool_call_id);
+                    if tool_name == "run_command"
+                        && let (Some(chat_id), Some(public_id)) =
+                            (self.chat_id(), timeline.public_tool_call_id(tool_call_id))
+                    {
+                        let started =
+                            CommandRunEvent::Started { raw_tool_call_id: tool_call_id, tool_call_id: &public_id };
+                        self.prompts.on_command_run(chat_id, &self.stream_id, started);
+                    }
                 }
                 self.emit(GenerationEventBody::Tool { phase: ToolPhase::Call, tool_name: tool_name.clone() });
             }
             AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, is_error, result, .. } => {
+                if tool_name == "run_command"
+                    && let Some(chat_id) = self.chat_id()
+                {
+                    let finished = CommandRunEvent::Finished { raw_tool_call_id: tool_call_id };
+                    self.prompts.on_command_run(chat_id, &self.stream_id, finished);
+                }
                 if *is_error && let Some(chat_id) = self.chat_id() {
                     self.prompts.on_tool_call_stream(
                         chat_id,

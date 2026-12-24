@@ -14,6 +14,7 @@ pub mod attachments;
 pub mod bubble;
 pub mod callouts;
 pub mod chat_find_bar;
+pub mod command_output_panel;
 pub mod fakes;
 pub mod follow;
 pub mod fork_summary;
