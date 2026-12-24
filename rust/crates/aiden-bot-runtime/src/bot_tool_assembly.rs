@@ -277,6 +277,7 @@ use crate::bot_approvals::{
 use crate::bot_execution_scope::bot_execution_scope;
 use crate::bot_tool_policy::{BotToolAuthority, BotTurnFacts};
 use crate::connector_calendar_policy::calendar_watch_call_allowed;
+use crate::context_read::run_read_outside;
 use crate::contracts::{
     BOT_HANDOFF_ACTION_MAX_CHARS, BOT_HANDOFF_WHY_MAX_CHARS, BotHandoffRule, HandoffOpenUrl, is_bot_handoff_open_url,
     normalize_bot_handoff_action, rule_ask_unattended_block, rule_unattended_block, without_bot_handoff_controls,
@@ -1269,6 +1270,8 @@ pub struct BotAssemblyCall {
     pub owner_request: Option<BotAsyncOptionString>,
     /// Every tool whose result the conversation holds.
     pub context_tool_names: Option<BotAsyncStringList>,
+    /// Whether the conversation holds an input somebody else wrote. Main reads only the names above.
+    pub outside_input: Option<BotAsyncBool>,
 }
 
 impl BotAssemblyCall {
@@ -3103,14 +3106,6 @@ fn bot_judge_run(bot_id: &str, call: &BotAssemblyCall) -> String {
         return canonical_serde(&json!([bot_id, "task", run_id])).unwrap_or_default();
     }
     canonical_serde(&json!([bot_id, "call", call.call_id])).unwrap_or_default()
-}
-
-async fn run_read_outside(call: &BotAssemblyCall) -> bool {
-    let Some(read) = &call.context_tool_names else { return true };
-    match read().await {
-        Ok(names) => names.iter().any(|name| bot_history_tool_taints(name)),
-        Err(_) => true,
-    }
 }
 
 fn replay_of(candidate: &BotToolCandidate) -> ToolReplay {

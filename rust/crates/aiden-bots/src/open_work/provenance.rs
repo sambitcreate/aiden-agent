@@ -41,6 +41,13 @@ pub fn input_holds_others_words(data: Option<&Value>, text: &str) -> bool {
         || text.trim_start().starts_with(BOT_CHAT_BRIDGE_HEADING)
 }
 
+/// What Retry on a failed turn sends again as the person's message: nothing for a blank input or
+/// somebody else's words. Main offers those too.
+pub fn words_to_retry(data: Option<&Value>, text: &str) -> Option<String> {
+    let own = !text.trim().is_empty() && !input_holds_others_words(data, text);
+    own.then(|| text.to_owned())
+}
+
 /// Durable host routine input origin payload (`BotRoutineInputOrigin`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -123,6 +130,8 @@ pub struct BotToolCallEntry {
     pub data: Option<Value>,
     /// Role of first model message (e.g. `Some("user")`).
     pub first_message_role: Option<String>,
+    /// The text of the entry's user messages.
+    pub text: String,
 }
 
 /// Resolver callback checking whether a routine request was accepted by the person.
@@ -226,6 +235,7 @@ pub fn resolve_bot_open_work_origin(
             || request_id.starts_with("wake:")
             || request_id.starts_with(BOT_PEER_REQUEST_PREFIX)
             || request_id.starts_with(crate::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX)
+            || input_holds_others_words(entry.data.as_ref(), &entry.text)
         {
             return Err("This input's host provenance is not a person request.".to_owned());
         }

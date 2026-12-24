@@ -42,12 +42,14 @@ use crate::bot_handoffs::{BotRuleHandoffRequest, record_rule_handoff_entry};
 use crate::bot_input_entry::{BOT_MESSAGE_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, BotMessageInputMetadata};
 use crate::bot_tool_assembly::{
     BotAssemblyApproval, BotAssemblyCall, BotAssemblyEvidence, BotAssemblyPolicyDecision, BotAssemblyTurnContext,
-    BotPlanAdmit, BotPlanExecutionHooks, BotPlanPort, BotPlanStart, BotToolAssembly, canonical_json_string,
-    effective_tool_replay, with_execution_hooks, with_image_references,
+    BotAsyncBool, BotPlanAdmit, BotPlanExecutionHooks, BotPlanPort, BotPlanStart, BotToolAssembly,
+    canonical_json_string, effective_tool_replay, with_execution_hooks, with_image_references,
 };
 use crate::bot_tool_policy::{
     BOT_BROWSER_GATEWAY_TOOL, bot_ingress_allows_tool_with_peer, bot_ingress_refusal_with_peer,
 };
+use crate::context_read::conversation_outside_input;
+pub use crate::context_read::{ContextToolEntry, ContextToolNamesMark, ContextToolScanPage, scan_context_tool_names};
 use crate::contracts::{
     BotHandoffAnswer, BotHandoffKind, BotHandoffOutcome, BotHandoffResultDetails, BotHandoffRule, HandoffOpenUrl,
     handoff_skipped_text, is_bot_handoff_open_url, rule_handoff_done_block, rule_unattended_block,
@@ -1473,6 +1475,8 @@ pub struct BotRuntimeToolCheck {
     pub owner_request: Option<Arc<dyn Fn() -> BoxFuture<Result<Option<String>, String>> + Send + Sync>>,
     /// Every tool whose result the conversation has committed (`contextToolNames`).
     pub context_tool_names: Option<Arc<dyn Fn() -> BoxFuture<Result<Vec<String>, String>> + Send + Sync>>,
+    /// Whether the conversation holds an input somebody else wrote.
+    pub outside_input: Option<BotAsyncBool>,
     /// Live owner fence.
     pub assert_current: Option<BotRuntimeAssertCurrent>,
 }
@@ -1514,105 +1518,6 @@ impl BotRuleHandoffRecord {
             tool_call_id: Some(self.tool_call_id.clone()),
             rule: Some(BotHandoffRule { id: self.rule_id.clone(), label: self.rule_label.clone() }),
         }
-    }
-}
-
-/// One page of a context tool-name scan (`ContextEntryScan`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ContextToolScanPage {
-    /// Entries in order.
-    pub items: Vec<ContextToolEntry>,
-    /// Cursor of the next page.
-    pub next: Option<u64>,
-}
-
-/// One entry the tool-name scan reads.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ContextToolEntry {
-    /// Entry id.
-    pub id: u64,
-    /// The model messages, as committed JSON.
-    pub model: Vec<Value>,
-}
-
-/// A scan mark: the last entry read and every tool result name up to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextToolNamesMark {
-    /// Last entry id read.
-    pub through: Option<u64>,
-    /// Tool names seen.
-    pub names: Vec<String>,
-}
-
-/// `scanContextToolNames`: continue from `known` when its own entry is still there,
-/// otherwise start over.
-pub async fn scan_context_tool_names<F, Fut>(
-    scan: F,
-    known: Option<ContextToolNamesMark>,
-) -> Result<ContextToolNamesMark, String>
-where
-    F: Fn(Option<u64>, Option<u64>) -> Fut,
-    Fut: Future<Output = Result<ContextToolScanPage, String>>,
-{
-    let run = |mark: Option<ContextToolNamesMark>| {
-        let scan = &scan;
-        async move {
-            let mut names: Vec<String> = Vec::new();
-            if let Some(mark) = &mark {
-                names.extend(mark.names.iter().cloned());
-            }
-            let mut through = mark.as_ref().and_then(|mark| mark.through);
-            let mut cursor: Option<u64> = None;
-            let mut first = true;
-            loop {
-                let page = scan(mark.as_ref().and_then(|mark| mark.through), cursor).await?;
-                if first
-                    && let Some(mark) = &mark
-                    && let Some(through) = mark.through
-                    && page.items.first().map(|entry| entry.id) != Some(through)
-                {
-                    return Ok::<Option<ContextToolNamesMark>, String>(None);
-                }
-                first = false;
-                for entry in &page.items {
-                    if let Some(mark) = &mark
-                        && let Some(mark_through) = mark.through
-                        && entry.id <= mark_through
-                    {
-                        continue;
-                    }
-                    for message in &entry.model {
-                        if message.get("role").and_then(Value::as_str) == Some("toolResult")
-                            && let Some(name) = message.get("toolName").and_then(Value::as_str)
-                            && !names.iter().any(|existing| existing == name)
-                        {
-                            names.push(name.to_owned());
-                        }
-                    }
-                    through = Some(entry.id);
-                }
-                cursor = page.next;
-                if cursor.is_none() {
-                    break;
-                }
-            }
-            Ok(Some(ContextToolNamesMark { through, names }))
-        }
-    };
-    if let Some(mark) = known.clone()
-        && let Some(found) = run(Some(mark)).await?
-    {
-        return Ok(found);
-    }
-    let fresh = run(None).await?.unwrap_or(ContextToolNamesScanEmpty::empty());
-    Ok(fresh)
-}
-
-struct ContextToolNamesScanEmpty;
-
-impl ContextToolNamesScanEmpty {
-    fn empty() -> ContextToolNamesMark {
-        ContextToolNamesMark { through: None, names: Vec::new() }
     }
 }
 
@@ -2574,6 +2479,11 @@ impl Runtime {
                 let conversation = context_conversation.clone();
                 Box::pin(async move { runtime.context_tool_names(&conversation).await })
             });
+        let input_conversation = call.conversation.clone();
+        let outside_input: BotAsyncBool = Arc::new(move || {
+            let outside = conversation_outside_input(&input_conversation);
+            Box::pin(async move { outside })
+        });
         let check = BotRuntimeToolCheck {
             tool_name: call.tool_name.clone(),
             call_id: call.call_id.clone(),
@@ -2590,6 +2500,7 @@ impl Runtime {
             has_routine_inputs: Some(has_routine_inputs),
             owner_request: Some(owner_request),
             context_tool_names: Some(context_tool_names),
+            outside_input: Some(outside_input),
             assert_current: Some(assert_current),
         };
         match (self.config.check_policy)(check).await {
@@ -3534,6 +3445,7 @@ impl BotRuntimeToolCheck {
             has_routine_inputs: self.has_routine_inputs,
             owner_request: self.owner_request,
             context_tool_names: self.context_tool_names,
+            outside_input: self.outside_input,
         }
     }
 }

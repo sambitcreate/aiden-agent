@@ -388,8 +388,7 @@ async fn stream_child_process() {
     let Some(arguments) = child_arguments(STREAM_CHILD) else { return };
     let profile = PathBuf::from(&arguments[0]);
     let stored = Arc::new(AtomicBool::new(false));
-    let stored_c = Arc::clone(&stored);
-    let record_profile = profile.clone();
+    let (stored_c, record_profile) = (Arc::clone(&stored), profile.clone());
     let streaming: Reply = Box::new(move |_, _| {
         let message = json!({
             "role": "assistant",

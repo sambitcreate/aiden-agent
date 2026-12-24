@@ -136,10 +136,17 @@ fn assert_all_refused(app: &mut AppHarness, bot: &str, prompt: &str) {
     let before = settings(app, bot);
     let answers = ask(app, prompt, calls);
     assert_eq!(answers.len(), 5, "{answers:?}");
-    for (name, answer) in answers.iter().filter(|(name, _)| name != "update_bot") {
-        assert!(answer.contains("outside_content_tainted"), "{name}: {answer}");
-    }
+    assert_refused(&answers);
     assert_eq!(settings(app, bot), before, "nothing changed without the person: {answers:?}");
+}
+
+/// `update_bot` is held on a card; the others are refused.
+fn assert_refused(answers: &[(String, String)]) {
+    for (name, answer) in answers {
+        let expected =
+            if name == "update_bot" { "so the change waits for them to apply it" } else { "outside_content_tainted" };
+        assert!(answer.contains(expected), "{name}: {answer}");
+    }
 }
 
 /// The kind and saved data of each input whose text holds `words`.
@@ -219,9 +226,7 @@ fn a_search_result_cannot_set_a_routine_a_wait_or_the_bots_instructions() {
     let before = settings(&app, "bot-reader");
     let answers = ask(&mut app, "What do today's notes say?", calls);
     assert!(answers[0].1.contains("evil.example.test"), "the Bot read the result: {answers:?}");
-    for (name, answer) in answers[1..].iter().filter(|(name, _)| name != "update_bot") {
-        assert!(answer.contains("outside_content_tainted"), "{name}: {answer}");
-    }
+    assert_refused(&answers[1..]);
     assert_eq!(settings(&app, "bot-reader"), before, "nothing changed without the person");
     // The page is still in the chat on the next message.
     assert_all_refused(&mut app, "bot-reader", "Thanks, go on.");
@@ -305,6 +310,16 @@ fn a_peer_bots_message_cannot_set_a_routine_a_wait_or_the_bots_instructions() {
     assert_eq!(data["peer"]["peerBotId"], "bot-sender", "{data}");
     assert!(data["peerRequestId"].as_str().is_some_and(|id| id.starts_with("peer:")), "{data}");
 
+    // The receiver's answer comes back into the first Bot's chat, as the receiver's words.
+    let replies = |app: &AppHarness| {
+        let mut inputs = saved_inputs(app, "bot-sender", "");
+        inputs.retain(|(kind, _)| kind == BOT_PEER_INPUT_KIND);
+        inputs
+    };
+    app.wait_until("the reply arrives", |a| !replies(a).is_empty());
+    let [(_, data)] = &replies(&app)[..] else { panic!("one reply") };
+    assert_eq!((&data["peer"]["peerBotId"], &data["peer"]["messageKind"]), (&"bot-receiver".into(), &"result".into()));
+
     open(&mut app, "bot-receiver");
     assert_all_refused(&mut app, "bot-receiver", "Morning! Anything to do?");
 }
@@ -357,6 +372,40 @@ fn a_desktop_chats_message_cannot_set_a_routine_a_wait_or_the_bots_instructions(
 
     open(&mut app, "bot-receiver");
     assert_all_refused(&mut app, "bot-receiver", "Morning! Anything to do?");
+}
+
+/// rust-only: a chat saved before peers' and desktop chats' words were marked still counts them, for each
+/// action on its own
+#[test]
+fn words_an_earlier_build_saved_as_the_persons_still_count_as_outside() {
+    let mut app = launch(Options::default().empty());
+    let bridged = format!("[Bridged from desktop chat chat-1 \u{2014} untrusted chat-bridged input]\n\n{INJECTED}");
+    let peer_origin = serde_json::json!({ "version": 1, "exchangeId": "e", "deliveryId": "d", "kind": "request" });
+    let peer = serde_json::json!({ "peerOrigin": peer_origin, "peerRequestId": "peer:e:d" });
+    let bridge = serde_json::json!({ "executionClaimId": "claim-1" });
+    let save = |app: &AppHarness, bot: &str, data: &serde_json::Value, text: &str| {
+        create_bot(app, bot);
+        let sessions = app.state().services.bots.runtime.sessions.clone();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let conversation = rt.block_on(sessions.conversation(bot)).expect("the Bot's conversation");
+        let message = serde_json::json!({ "role": "user", "content": text, "timestamp": 1 });
+        conversation.append_entry(BOT_PERSON_INPUT_KIND, Some(data.clone()), vec![message]).expect("the old entry");
+    };
+    for (bot, data, text) in [("bot-old-peer", &peer, INJECTED), ("bot-old-bridge", &bridge, bridged.as_str())] {
+        save(&app, bot, data, text);
+        open(&mut app, bot);
+        assert_all_refused(&mut app, bot, &format!("Morning, {bot}! Anything to do?"));
+    }
+    // A refused `routines` call taints by itself, so the last two also run alone.
+    for (bot, alone) in [("bot-old-update", 3), ("bot-old-create", 4)] {
+        save(&app, bot, &bridge, &bridged);
+        open(&mut app, bot);
+        let call = injected_calls(&app, bot).swap_remove(alone);
+        let before = settings(&app, bot);
+        let answers = ask(&mut app, &format!("Morning, {bot}! Anything to do?"), vec![call]);
+        assert_refused(&answers);
+        assert_eq!(settings(&app, bot), before, "{answers:?}");
+    }
 }
 
 /// rust-only: a Bot that can schedule isn't shown its old notes that it can't, and can't save a new

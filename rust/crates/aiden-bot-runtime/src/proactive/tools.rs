@@ -63,7 +63,8 @@ pub fn call_turn_is_owner_started(bot_id: &str, call: &BotToolCall) -> bool {
     }
 }
 
-fn extract_user_text(model: &[Value]) -> String {
+/// The text of an entry's user messages.
+pub fn extract_user_text(model: &[Value]) -> String {
     let mut parts = Vec::new();
     for message in model {
         let Some(obj) = message.as_object() else { continue };
