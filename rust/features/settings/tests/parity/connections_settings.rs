@@ -307,3 +307,130 @@ fn a_failed_initial_paired_computer_read_offers_retry_instead_of_a_false_empty_s
     h.click("peer-hosts-retry");
     assert_eq!(h.state().peer_refreshes, 1, "Try again reads the list again");
 }
+
+/// rust-only: a paired host row says when it last synced, on this computer's clock
+#[test]
+fn a_paired_host_row_says_when_it_last_synced_on_this_computers_clock() {
+    let synced = PeerHostStatus {
+        last_synced_at: Some(NOW + 5_000),
+        ..status(PeerSupervisorState::Connected { since: NOW }, PeerFeedState::Live, false)
+    };
+    let h = listed(host(true), Some(synced));
+    assert!(has_text(&h, "Last synced 10/3/2026, 12:00:05 PM"), "{:?}", crate::texts(&h));
+    let never = listed(host(true), Some(status(PeerSupervisorState::Disabled, PeerFeedState::Off, true)));
+    assert!(!has_text(&never, "Last synced"));
+}
+
+/// rust-only: Connections says who decides what this computer may do
+#[test]
+fn connections_says_who_decides_what_this_computer_may_do() {
+    let h = listed(host(true), None);
+    assert!(has_text(&h, "The other computer decides what this Mac may do, and can remove its access at any time."));
+}
+
+/// The row menu open, `failure` being what a change answers.
+fn menu_open(failure: Option<&str>) -> Harness<FakeSettingsHost> {
+    let view = PeerHostView {
+        routes: Some(vec![PeerHostRouteView {
+            id: "route_learned".to_owned(),
+            kind: PeerRouteKind::Lan,
+            origin: PeerRouteOrigin::Learned,
+            active: true,
+        }]),
+        has_suppressed_routes: Some(true),
+        ..host(true)
+    };
+    let mut h = listed(view, None);
+    if let Some(failure) = failure {
+        h.update(|s, _| s.peer_change = Err(failure.to_owned()));
+    }
+    h.click("peer-more-trigger-install_studio");
+    h.settle();
+    h
+}
+
+fn choose(h: &mut Harness<FakeSettingsHost>, item: &str) {
+    h.click(&format!("peer-host-menu-install_studio-{item}"));
+    h.settle();
+}
+
+/// rust-only: removing a learned route and forgetting a computer keep asking until they work
+#[test]
+fn removing_a_learned_route_and_forgetting_a_computer_keep_asking_until_they_work() {
+    for (item, dialog, confirm, says, fallback, change) in [
+        (
+            "route:route_learned",
+            "Remove learned route?",
+            "peer-remove-route-actions-confirm",
+            "Aiden will stop using this route and won't learn it again until you choose Restore learned routes.",
+            "Couldn't remove this route.",
+            "remove route install_studio route_learned",
+        ),
+        (
+            "forget",
+            "Forget Studio Mac?",
+            "peer-forget-actions-confirm",
+            "This Mac deletes its saved access and stops showing that computer's chats.",
+            "Couldn't forget that computer.",
+            "remove install_studio",
+        ),
+    ] {
+        let mut h = menu_open(Some(""));
+        choose(&mut h, item);
+        assert!(h.by_role("alertdialog", dialog).is_some(), "{dialog}");
+        assert!(has_text(&h, says), "{:?}", crate::texts(&h));
+        h.click(confirm);
+        h.settle();
+        assert_eq!(h.state().errors(), [fallback]);
+        assert!(h.by_role("alertdialog", dialog).is_some(), "{dialog} stays open to try again");
+        h.update(|s, _| s.peer_change = Ok(()));
+        h.click(confirm);
+        h.settle();
+        assert!(h.by_role("alertdialog", dialog).is_none(), "{dialog} closes once it worked");
+        assert_eq!(h.state().peer_changes, [change, change]);
+    }
+}
+
+/// rust-only: changes to a paired computer that fail without a reason still say what failed
+#[test]
+fn changes_to_a_paired_computer_that_fail_without_a_reason_still_say_what_failed() {
+    let mut h = menu_open(Some(""));
+    choose(&mut h, "restore_routes");
+    let toggle = h.by_role("switch", "Control Studio Mac").expect("the switch");
+    h.click_node(&toggle);
+    h.update(|s, _| s.peer_change = Err("Storage locked".to_owned()));
+    h.click_node(&toggle);
+    assert_eq!(h.state().errors(), ["Couldn't restore routes.", "Couldn't change this connection.", "Storage locked"]);
+}
+
+/// rust-only: Rename locally saves on Return, and a failure goes away once the name is edited
+#[test]
+fn rename_locally_saves_on_return_and_a_failure_goes_away_once_the_name_is_edited() {
+    let mut h = menu_open(Some(""));
+    choose(&mut h, "rename");
+    h.update(|s, _| s.ui.remote.peers.rename_draft = rune::TextEdit::new("Studio"));
+    h.focus(peer_hosts::PEER_RENAME_INPUT_KEY);
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().peer_changes, ["rename install_studio Studio"]);
+    assert_eq!(read(&h, "alert"), "Couldn't rename this device.");
+    h.update(|s, _| {
+        s.ui.remote.peers.rename_draft = rune::TextEdit::new("Studio 2");
+        s.peer_change = Ok(());
+    });
+    assert_eq!(read(&h, "alert"), "");
+    h.press("Enter");
+    h.settle();
+    assert!(h.by_role("dialog", "Rename locally").is_none(), "saved, so it closes");
+}
+
+/// rust-only: a paired computer's menu can be walked with the arrow keys
+#[test]
+fn a_paired_computers_menu_can_be_walked_with_the_arrow_keys() {
+    let mut h = menu_open(None);
+    h.press("Down");
+    h.press("Down");
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().ui.remote.peers.add_sheet, Some(PeerAddDeviceStep::Choose), "Re-pair… is the second item");
+}

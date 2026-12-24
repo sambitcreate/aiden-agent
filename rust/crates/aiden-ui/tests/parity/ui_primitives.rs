@@ -567,3 +567,84 @@ fn a_focused_button_presses_on_return_and_space() {
     h.click("off");
     assert_eq!(*h.state(), 2);
 }
+
+#[derive(Default)]
+struct Pick {
+    open: bool,
+    highlighted: Option<usize>,
+    chosen: Option<String>,
+    on: bool,
+    unfolded: bool,
+}
+
+fn picker(s: &Pick, _: &mut rune::Cx<Pick>) -> El {
+    let (p, t) = kit();
+    let motion = Motion::new(true);
+    let toggle = |s: &mut Pick| s.open = !s.open;
+    let value = s.chosen.as_deref().unwrap_or("Weekly");
+    let mut kids = vec![
+        controls::switch("live", "Live", s.on, |s: &mut Pick| s.on = !s.on, &p),
+        settings::settings_disclosure(
+            "fold",
+            "More",
+            None,
+            None,
+            s.unfolded,
+            col(),
+            |s: &mut Pick| s.unfolded = !s.unfolded,
+            Chrome::Settings,
+            &p,
+            &t,
+        ),
+        field::select_trigger("every", "Every", value, s.open, (SelectSize::Small, false), toggle, &p, &t),
+    ];
+    if s.open {
+        let entries: Vec<_> = ["Daily", "Hourly", "Weekly", "Monthly", "Never"]
+            .into_iter()
+            .map(|name| overlay::MenuEntry::Option {
+                item: MenuItem::new(name, name).disabled(name == "Monthly"),
+                checked: name == value,
+            })
+            .collect();
+        let handlers = MenuHandlers {
+            select: std::rc::Rc::new(|s: &mut Pick, id: &str, _| (s.open, s.chosen) = (false, Some(id.to_owned()))),
+            highlight: std::rc::Rc::new(|s: &mut Pick, row| s.highlighted = row),
+            dismiss: Box::new(|s: &mut Pick, _| s.open = false),
+        };
+        kids.push(overlay::menu("every-list", "every", &entries, s.highlighted, handlers, &motion, &p, &t));
+    }
+    root(kids)
+}
+
+/// A switch, a fold and a select open and change on Return, as their `<button>`s do.
+#[test]
+fn switches_folds_and_selects_press_on_return() {
+    let mut h = Harness::mount(Pick::default(), picker, (400.0, 500.0), false);
+    for (role, name) in [("switch", "Live"), ("button", "More"), ("combobox", "Every")] {
+        let key = h.by_role(role, name).unwrap_or_else(|| panic!("{role} {name}")).key().to_owned();
+        h.focus(&key);
+        h.press("Enter");
+    }
+    assert!(h.state().on && h.state().unfolded && h.state().open);
+}
+
+/// A select's popup is a listbox of options; arrows start at the chosen one, skip disabled rows and
+/// stop at the ends, a letter jumps, and Return chooses.
+#[test]
+fn a_selects_list_is_a_listbox_the_keys_walk() {
+    let mut h = Harness::mount(Pick { open: true, ..Pick::default() }, picker, (400.0, 500.0), false);
+    assert_eq!(h.all_by_role("option").len(), 5);
+    assert_eq!(h.all_by_role("listbox").len(), 1);
+    let focused = |h: &Harness<Pick>| h.focused_node().and_then(|node| node.name().map(str::to_owned));
+    h.press("ArrowDown");
+    assert_eq!(focused(&h).as_deref(), Some("Never"), "from Weekly, past the disabled Monthly");
+    h.press("ArrowDown");
+    assert_eq!(focused(&h).as_deref(), Some("Never"));
+    h.press("Home");
+    assert_eq!(focused(&h).as_deref(), Some("Daily"));
+    h.type_text("h");
+    assert_eq!(focused(&h).as_deref(), Some("Hourly"));
+    h.press("Enter");
+    assert_eq!(h.state().chosen.as_deref(), Some("Hourly"));
+    assert!(!h.state().open);
+}

@@ -26,9 +26,7 @@ pub(crate) fn with_shadows(mut e: El, layers: &[aiden_theme::ShadowSpec]) -> El 
 }
 
 use crate::dictionary::{DictationDictionaryState, dictation_dictionary_view};
-use crate::history::{
-    DictationHistoryAction, DictationHistoryState, dictation_history_controls, dictation_history_sheet,
-};
+use crate::history::{DictationHistoryAction, DictationHistoryState, dictation_history_controls};
 use crate::local_voice::{LocalVoiceAction, LocalVoiceBanners, LocalVoiceSettingsState, local_voice_settings_view};
 use crate::shortcut::{
     DictationShortcutBanners, DictationShortcutPatch, DictationShortcutState, dictation_shortcut_view,
@@ -71,6 +69,8 @@ pub enum VoiceSpeechPageAction {
     HistoryRetention(aiden_voice::history::DictationHistoryRetention),
     /// Dictation history audio retention changed.
     HistoryAudio(aiden_voice::history::DictationHistoryAudioPolicy),
+    /// The Dictation history sheet was opened or closed.
+    HistoryOpen(bool),
     /// Dictation history entry action.
     HistoryItem(DictationHistoryAction),
     /// Custom dictionary updated.
@@ -119,7 +119,7 @@ pub fn voice_speech_page_view<S: 'static>(
     let cb_sc = on_action.clone();
     let cb_hr = on_action.clone();
     let cb_ha = on_action.clone();
-    let cb_hi = on_action.clone();
+    let cb_ho = on_action.clone();
     let cb_dict = on_action.clone();
     let cb_vocab = on_action;
 
@@ -201,19 +201,9 @@ pub fn voice_speech_page_view<S: 'static>(
         move |s: &mut S| &mut access(s).history,
         move |s, r| cb_hr(s, VoiceSpeechPageAction::HistoryRetention(r)),
         move |s, a| cb_ha(s, VoiceSpeechPageAction::HistoryAudio(a)),
-        |_s| {},
+        move |s| cb_ho(s, VoiceSpeechPageAction::HistoryOpen(true)),
         p,
         t,
     ));
-    if state.history.history_open {
-        page = page.child(dictation_history_sheet(
-            &state.history,
-            move |s: &mut S| &mut access(s).history,
-            move |s, a| cb_hi(s, VoiceSpeechPageAction::HistoryItem(a)),
-            p,
-            t,
-        ));
-    }
-
     page
 }

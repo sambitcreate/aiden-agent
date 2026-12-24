@@ -1545,6 +1545,7 @@ name = "aiden-feature-voice"
 version = "0.1.0"
 dependencies = [
  "aiden-icons",
+ "aiden-limits",
  "aiden-rune-test",
  "aiden-theme",
  "aiden-tts",

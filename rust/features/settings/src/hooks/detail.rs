@@ -179,7 +179,10 @@ fn run_row<H: SettingsHost>(host: &H, idx: usize, run: &HookRunRecord, look: &Lo
             .items_center()
             .gap(8.0)
             .child(badge(label, color, false, p, t))
-            .child(small(crate::dates::medium_date_time(run.started_at, host.settings_utc_offset_ms(run.started_at))))
+            .child(small(aiden_limits::dates::medium_date_time(
+                run.started_at,
+                host.settings_utc_offset_ms(run.started_at),
+            )))
             .child(small(format!("{ended} · {} ms", run.duration_ms))),
     );
     if !run.output_excerpt.is_empty() {

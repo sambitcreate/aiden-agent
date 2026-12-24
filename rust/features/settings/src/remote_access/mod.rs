@@ -205,6 +205,8 @@ pub struct RemoteAccessUi {
     pub previous_devices_open: bool,
     pub folder_review_open: bool,
     pub connection_mode_menu_open: bool,
+    /// The highlighted row of the open connection-method or Add device menu.
+    pub menu_highlight: Option<usize>,
     pub add_device_menu_open: bool,
     pub poller: RemoteSettingsPoller,
     /// Whether the open Settings → Remote Access page holds a live poll observer.
@@ -257,6 +259,7 @@ impl Default for RemoteAccessUi {
             previous_devices_open: false,
             folder_review_open: false,
             connection_mode_menu_open: false,
+            menu_highlight: None,
             add_device_menu_open: false,
             poller: RemoteSettingsPoller::new(),
             live_poll_mounted: false,

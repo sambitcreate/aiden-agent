@@ -8,8 +8,8 @@ use aiden_e2e::{AppHarness, Options, read_optional_json};
 use aiden_json::{Value, json};
 use aiden_settings_core::SettingsSection;
 
+use super::{click_revealed, reveal};
 use crate::open_settings_section;
-use crate::settings_unification::{click_revealed, reveal};
 
 /// The profile folder takes no writes until this drops, so settings.json cannot be saved.
 struct FullDisk(PathBuf);
@@ -23,7 +23,7 @@ impl FullDisk {
 
 impl Drop for FullDisk {
     fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755)).ok();
     }
 }
 

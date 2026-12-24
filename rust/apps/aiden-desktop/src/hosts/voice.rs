@@ -99,6 +99,7 @@ pub fn hydrate_voice_ui(app: &App) -> VoiceSpeechPageState {
         aiden_voice::history::resolve_dictation_history_policy(&raw),
     );
     ui.history.items = Some(store.list().unwrap_or_default());
+    ui.history.utc_offset_ms = crate::create_images::local_offset_ms;
 
     ui.shortcut.capabilities = DictationShortcutCapabilities {
         // `dictationPlatformBehavior().holdToTalk`: macOS watches the key (`watchMacKeyUntilUp`).
@@ -446,6 +447,15 @@ fn handle_voice_action(app: &mut App, action: VoiceSpeechPageAction) {
         VoiceSpeechPageAction::HistoryAudio(a) => {
             save_history_settings(app, json!({ "dictationHistoryAudio": a.as_str() }));
         }
+        VoiceSpeechPageAction::HistoryOpen(open) => {
+            app.voice_ui.history.history_open = open;
+            if open {
+                read_history(app);
+            } else {
+                app.dictation.stop_playback();
+                app.voice_ui.history.playing_id = None;
+            }
+        }
         VoiceSpeechPageAction::HistoryItem(action) => handle_history_action(app, action),
         VoiceSpeechPageAction::DictionaryChanged(entries) => {
             let arr: Vec<Value> = entries.iter().map(|e| json!({ "from": e.from, "to": e.to })).collect();
@@ -481,6 +491,17 @@ fn save_history_settings(app: &mut App, patch: Value) {
 }
 
 /// `DictationHistorySettings`' row actions.
+/// `refresh`: reads the saved dictations again; one that can't be read shows as empty and says so.
+fn read_history(app: &mut App) {
+    let raw = app.services.settings.get_raw().unwrap_or_default();
+    let policy = resolve_dictation_history_policy(&raw);
+    let saved = crate::dictation::history_store(&app.paths.user_data, app.env.clock.clone(), policy).list();
+    if saved.is_err() {
+        app.toast_error_now("Aiden couldn’t read dictation history.", None);
+    }
+    app.voice_ui.history.items = Some(saved.unwrap_or_default());
+}
+
 fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::DictationHistoryAction) {
     use aiden_feature_voice::history::DictationHistoryAction;
     let raw = app.services.settings.get_raw().unwrap_or_default();
@@ -489,7 +510,6 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
         app.env.clock.clone(),
         aiden_voice::history::resolve_dictation_history_policy(&raw),
     );
-    let refresh = |app: &mut App| app.voice_ui.history.items = Some(store.list().unwrap_or_default());
     match action {
         DictationHistoryAction::Copy(id) => {
             let item = app.voice_ui.history.items.as_ref().and_then(|items| items.iter().find(|i| i.id == id).cloned());
@@ -561,7 +581,7 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
             if res.is_err() {
                 app.toast_error_now("Aiden couldn’t update the dictation.", None);
             }
-            refresh(app);
+            read_history(app);
         }
         DictationHistoryAction::Delete(id) => {
             if app.voice_ui.history.playing_id.as_deref() == Some(id.as_str()) {
@@ -580,7 +600,7 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
             if res.is_err() {
                 app.toast_error_now("Aiden couldn’t delete the dictation.", None);
             }
-            refresh(app);
+            read_history(app);
         }
         DictationHistoryAction::ClearAll => {
             // `clearAll`: stop playback, clear the store; close the confirmation on success.
@@ -600,7 +620,7 @@ fn handle_history_action(app: &mut App, action: aiden_feature_voice::history::Di
                 Ok(_) => app.voice_ui.history.confirm_clear = false,
                 Err(_) => app.toast_error_now(aiden_feature_voice::history::HISTORY_CLEAR_FAILED, None),
             }
-            refresh(app);
+            read_history(app);
         }
     }
 }

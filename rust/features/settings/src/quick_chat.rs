@@ -142,7 +142,7 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if is_open {
         let entries: Vec<MenuEntry> = persistence_options()
             .into_iter()
-            .map(|(id, label)| MenuEntry::Radio { item: MenuItem::new(id, label), checked: id == default_persistence })
+            .map(|(id, label)| MenuEntry::Option { item: MenuItem::new(id, label), checked: id == default_persistence })
             .collect();
         mode_control = mode_control.child(menu(
             &format!("{MODE_KEY}-menu"),

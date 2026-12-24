@@ -2,8 +2,9 @@
 
 use aiden_feature_voice::history::{
     DictationHistoryAction, DictationHistoryState, ModelDisplayEntry, dictation_history_controls,
-    dictation_history_list, dictation_history_sheet, dictation_history_summary,
+    dictation_history_list, dictation_history_summary,
 };
+use aiden_feature_voice::{VoiceSpeechPageAction, dialogs::dictation_history_dialogs};
 use aiden_rune_test::Harness;
 use aiden_voice::history::{
     DictationHistoryAudioMeta, DictationHistoryAudioPolicy, DictationHistoryItem, DictationHistoryOutcome,
@@ -232,10 +233,16 @@ fn row_actions_are_icon_buttons_named_for_assistive_technology() {
 
 fn sheet_view(s: &Host, _: &mut Cx<Host>) -> El {
     let (p, t) = test_look();
-    col().child(dictation_history_sheet(
+    col().children(dictation_history_dialogs(
         &s.state,
         |h: &mut Host| &mut h.state,
-        |h: &mut Host, action| h.actions.push(action),
+        |h: &mut Host, action| match action {
+            VoiceSpeechPageAction::HistoryItem(action) => h.actions.push(action),
+            VoiceSpeechPageAction::HistoryOpen(open) => h.state.history_open = open,
+            other => h.changes.push(format!("{other:?}")),
+        },
+        (900.0, 700.0),
+        &aiden_ui::Motion::new(true),
         &p,
         &t,
     ))
@@ -268,11 +275,49 @@ fn clear_all_asks_first_and_stays_busy_while_the_host_clears() {
     crate::click_key(&mut h, "history-clear-confirm");
     assert_eq!(h.state().actions, vec![DictationHistoryAction::ClearAll]);
     assert!(h.state().state.clearing && h.state().state.confirm_clear);
-    assert!(crate::busy(&h, "history-clear-dialog"));
-    // Busy: a second press doesn't clear twice.
+    // Busy: a second press doesn't clear twice, and Escape doesn't dismiss it.
     let _ = h.click("history-clear-confirm");
+    h.press("Escape");
     h.settle();
     assert_eq!(h.state().actions.len(), 1);
+    assert!(h.by_role("alertdialog", "Clear dictation history?").is_some());
+}
+
+/// The sheet is a dialog of its own: Close and Escape both close it.
+#[test]
+fn the_history_sheet_is_a_dialog_that_close_and_escape_close() {
+    let mut h = mount_sheet(vec![completed_item()]);
+    assert!(h.by_role("dialog", "Dictation history").is_some());
+    crate::click_key(&mut h, "history-cancel");
+    assert!(h.by_role("dialog", "Dictation history").is_none());
+    h.update(|s, _| s.state.history_open = true);
+    h.settle();
+    h.press("Escape");
+    h.settle();
+    assert!(!h.state().state.history_open);
+}
+
+/// Turning History off asks first (`confirmOff`), then saves Off once.
+#[test]
+fn turning_history_off_asks_first() {
+    let mut host = Host::default();
+    host.state.confirm_off = true;
+    let mut h = Harness::mount(host, sheet_view, (900.0, 700.0), false);
+    h.settle();
+    assert!(h.by_role("alertdialog", "Turn off dictation history?").is_some());
+    crate::click_key(&mut h, "history-off-confirm");
+    assert_eq!(h.state().changes, ["HistoryRetention(Off)"]);
+    assert!(h.by_role("alertdialog", "Turn off dictation history?").is_none());
+}
+
+/// Rows say when each dictation was made, on this computer's clock.
+#[test]
+fn rows_say_when_each_dictation_was_made() {
+    let mut silent = completed_item();
+    silent.duration_seconds = 0.0;
+    let h = mount_list(Some(vec![silent, failed_item()]), |s| s.utc_offset_ms = |_| -5 * 3_600_000);
+    assert!(has_text(&h, "Dec 1, 2025, 4:30 AM · On-device · parakeet-v3"));
+    assert!(row_text(&h, "f1").contains("Dec 1, 2025, 4:00 AM · OpenAI · GPT-4o Transcribe · 1:05"));
 }
 
 /// An empty History has nothing to clear, so it offers no "Clear all…".

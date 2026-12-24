@@ -19,9 +19,13 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
     ("field::input_submitting", "the input, with a Return handler"),
     ("field::text_entry_shell", "the box the input and the textarea already show"),
     ("marks::custom_provider_artwork", "a picture the person chose; it has no artwork of its own"),
+    ("overlay::info_hint", "the hint's button and popover, which the sink shows apart, with their open state"),
+    ("overlay::info_hint_trigger_for", "the hint's button, naming the popover that describes it"),
     ("overlay::popup_motion", "a wrapper that animates the overlays that are shown"),
     ("overlay::alert_dialog_small_description", "the alert, with its description one step smaller"),
     ("settings::field_row_button_tx", "the field row button, with a handler that can move focus"),
+    ("save_banner::settings_save_banner", "the callout, with Retry and Dismiss, shown in Settings"),
+    ("settings::settings_disclosure_with", "the settings fold, with its optional slots filled"),
     ("shell::scroll_area", "the chat scroller, which needs a sized window pane"),
     ("shell::scroll_area_rows", "part of the chat scroller"),
     ("text::badge_icon", "the badge, with its icon inside; the sink draws the icon beside it"),
@@ -158,6 +162,21 @@ fn the_sink_renders_each_state_it_lists() {
             .count();
         assert_eq!(count, 2, "{color} badge with and without an icon");
     }
+}
+
+/// rust-only: the banner case shows an attached pair and a detached banner, and its notice opens its details
+#[test]
+fn the_banner_case_stacks_its_banners_and_opens_a_notice() {
+    let mut h = mount();
+    assert_eq!(h.by_key("banner-folder").expect("the warning").info.role, "alert");
+    assert_eq!(h.by_key("banner-queued").expect("the queued notice").info.role, "status");
+    let (folder, queued) = (h.by_key("banner-folder").unwrap().info.rect, h.by_key("banner-queued").unwrap().info.rect);
+    assert!((folder[1] + folder[3] - queued[1]).abs() < 1.0, "attached banners share an edge: {folder:?} {queued:?}");
+    let details = "Select a replacement folder or restore the worktree to continue.";
+    let said = |h: &Harness<SinkState>| h.elements().iter().any(|e| e.text.as_deref() == Some(details));
+    assert!(!said(&h));
+    click(&mut h, "button", "View full notice details");
+    assert!(said(&h));
 }
 
 /// ts: dialog and menu triggers open the real primitives

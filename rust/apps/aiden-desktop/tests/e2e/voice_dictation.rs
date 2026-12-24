@@ -712,6 +712,24 @@ fn history_clear_all_asks_then_deletes_everything() {
     assert_eq!(index.get("entries").and_then(Value::as_array).map(Vec::len), Some(0));
 }
 
+/// rust-only: opening Dictation history that can't be read says so, and Close closes the sheet
+#[test]
+fn opening_dictation_history_that_cant_be_read_says_so() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let folder = app.paths().user_data.join("dictation-history");
+    std::fs::remove_dir_all(&folder).ok();
+    std::fs::write(&folder, b"not a folder").unwrap();
+    open_history_sheet(&mut app);
+    app.wait_until("the failure", |a| {
+        a.state().live_toasts().iter().any(|t| t == "Aiden couldn’t read dictation history.")
+    });
+    assert!(app.has_text("No dictations yet"));
+    app.click_key("history-cancel");
+    app.wait_until("the sheet closes", |a| a.h.by_key("dictation-history-sheet").is_none());
+}
+
 /// With Dictation sounds on, a dictation plays the pill's cues in order: Start once the
 /// microphone opens, Stop, then Success when the text is delivered. Off, it plays none.
 #[test]

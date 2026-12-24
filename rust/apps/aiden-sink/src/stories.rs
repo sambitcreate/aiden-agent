@@ -8,6 +8,10 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::DISABLED_OPACITY;
+use aiden_ui::components::banner_stack::{
+    BannerGroup, BannerNoticeDetailsUi, BannerSlot, BannerStack, BannerSurface, BannerTone, ComposerBanner,
+    banner_notice_text,
+};
 use aiden_ui::components::button::{BUTTON_CORNER, Button, Size, Variant as ButtonVariant, control_shadows};
 use aiden_ui::components::command::{self, CommandHandlers, CommandItem, CommandState};
 use aiden_ui::components::controls::{self, Choice, ChoiceCard};
@@ -92,6 +96,12 @@ pub static STORIES: &[Story] = &[
     case("badge-compact", "Badge: compact size", 120.0, badges_compact),
     case("status", "Status: default, error", 120.0, statuses),
     case("callout", "Callout: neutral and status fills", 460.0, callouts),
+    case(
+        "composer-banners",
+        "ComposerBannerStack: attached seam-joined & detached priority groups",
+        320.0,
+        composer_banners,
+    ),
     case("empty-state-stat", "EmptyState, Stat", 300.0, empty_state_stat),
     case("marks", "AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback", 180.0, marks_case),
     case("error-view", "ErrorBoundaryView (full-window crash screen, clipped)", 320.0, error_view),
@@ -165,6 +175,7 @@ pub struct SinkState {
     pub choice_card: String,
     pub slider: f64,
     pub disclosure_open: bool,
+    pub banner_details: BannerNoticeDetailsUi,
     pub folds: [bool; 2],
     pub toasts: ToastStack,
     pub split: SplitView,
@@ -220,6 +231,7 @@ impl SinkState {
             choice_card: "ask".into(),
             slider: 40.0,
             disclosure_open: false,
+            banner_details: BannerNoticeDetailsUi::default(),
             folds: [false, true],
             toasts,
             // The React fallback limits (no `sidebarSize`) in the 960 pt window the story opens.
@@ -231,6 +243,10 @@ impl SinkState {
 }
 
 impl SinkState {
+    fn banner_details(&mut self) -> &mut BannerNoticeDetailsUi {
+        &mut self.banner_details
+    }
+
     /// Whether motion is reduced: the toolbar's choice on the page, else the variant's.
     pub(crate) fn reduced_motion(&self) -> bool {
         self.page.applied.as_ref().map_or_else(|| self.variant.applied().reduce_motion, |applied| applied.reduce_motion)
@@ -735,6 +751,65 @@ fn callouts(s: &SinkState, p: &Pal, t: &Type) -> El {
         ("red", Some(Tone::Red)),
     ];
     stack(8.0, tones.iter().map(|(name, tone)| text::callout(*name, Some(body.into()), *tone, p, t)).collect())
+}
+
+fn composer_banners(s: &SinkState, p: &Pal, t: &Type) -> El {
+    let small = |key: &str, label: &str, variant| btn(key, label).size(Size::Small).variant(variant).build(p, t);
+    let notice = |key: &str, summary: &str, details: Option<&str>| {
+        let ui = &s.banner_details;
+        banner_notice_text(
+            key,
+            summary,
+            details.map(str::to_owned),
+            "View full notice details",
+            ui,
+            SinkState::banner_details,
+            p,
+            t,
+        )
+    };
+    let missing = ComposerBanner::new("banner-folder")
+        .tone(BannerTone::Warning)
+        .icon(&lucide::TRIANGLE_ALERT)
+        .title("Workspace folder missing")
+        .body(notice(
+            "banner-folder-notice",
+            s.page.pick("The original workspace directory could not be found.", WORST.long_path),
+            Some(s.page.pick("Select a replacement folder or restore the worktree to continue.", WORST.long_path)),
+        ))
+        .actions(
+            row().items_center().gap(6.0).children([
+                small("banner-choose", "Choose folder", ButtonVariant::Filled),
+                btn("banner-dismiss", "Dismiss")
+                    .size(Size::Small)
+                    .variant(ButtonVariant::Transparent)
+                    .icon(&lucide::X)
+                    .icon_only()
+                    .build(p, t),
+            ]),
+        );
+    let queued = ComposerBanner::new("banner-queued").tone(BannerTone::Info).icon(&lucide::INFO).body(notice(
+        "banner-queued-notice",
+        s.page.pick("1 follow-up queued while this run finishes.", WORST.multilingual),
+        None,
+    ));
+    let detached = ComposerBanner::new("banner-detached")
+        .body(notice(
+            "banner-detached-notice",
+            s.page.pick("Detached banner for floating windows.", WORST.long_name),
+            None,
+        ))
+        .actions(small("banner-clear", "Clear", ButtonVariant::Transparent));
+    let reduced = s.reduced_motion();
+    let attached = BannerStack::new("banners-attached")
+        .reduced_motion(reduced)
+        .slot(BannerSlot::banner(BannerGroup::Environment, missing))
+        .slot(BannerSlot::banner(BannerGroup::Status, queued));
+    let floating = BannerStack::new("banners-detached")
+        .layout(BannerSurface::Detached)
+        .reduced_motion(reduced)
+        .slot(BannerSlot::banner(BannerGroup::Status, detached));
+    stack(12.0, [attached, floating].into_iter().filter_map(|banners| banners.build(p, t)).collect())
 }
 
 fn empty_state_stat(s: &SinkState, p: &Pal, t: &Type) -> El {

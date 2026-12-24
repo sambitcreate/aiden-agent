@@ -134,6 +134,7 @@ fn rows_land_in_their_group_with_who_they_answer_for_and_the_mac_s_grants_read_a
     let h = mount_rules(base_host());
     let allow = h.by_key(group_key("Always allow")).expect("Always allow");
     assert!(text_under(&h, &allow).contains("Gmail"));
+    assert!(text_under(&h, &allow).contains("Added Nov 1, 2026"));
     assert!(text_under(&h, &allow).contains("Site · Only for Ada"));
 
     let ask = h.by_key(group_key("Always ask")).expect("Always ask");

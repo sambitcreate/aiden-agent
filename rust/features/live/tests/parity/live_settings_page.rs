@@ -126,7 +126,7 @@ fn choosing_a_voice_reports_only_the_voice() {
     let kore = h
         .elements()
         .into_iter()
-        .find(|e| e.role == "menuitemradio" && e.label.as_deref() == Some("Kore · Firm"))
+        .find(|e| e.role == "option" && e.label.as_deref() == Some("Kore · Firm"))
         .map(|info| aiden_rune_test::Node { info })
         .expect("the Kore option");
     h.click_node(&kore);

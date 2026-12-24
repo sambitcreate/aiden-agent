@@ -148,6 +148,9 @@ pub struct FakeSettingsHost {
     pub peer_discovery: aiden_peer::types::PeerDiscoveryState,
     /// How often the paired computers were read again.
     pub peer_refreshes: usize,
+    /// What changing a paired computer answers, and what was asked.
+    pub peer_change: Result<(), String>,
+    pub peer_changes: Vec<String>,
     /// Settings → Hooks overview (`None` while loading).
     pub hooks_overview: Option<aiden_hooks::HooksOverview>,
     /// Settings → Hooks run logs per hook id (`None` value means still loading).
@@ -318,6 +321,8 @@ impl FakeSettingsHost {
             peer_statuses: Vec::new(),
             peer_discovery: aiden_peer::types::PeerDiscoveryState::default(),
             peer_refreshes: 0,
+            peer_change: Ok(()),
+            peer_changes: Vec::new(),
             hooks_overview: None,
             hooks_run_logs: std::collections::BTreeMap::new(),
             hooks_pause_error: None,
@@ -477,6 +482,13 @@ impl AppFeedback for FakeSettingsHost {
 }
 
 impl AppOverlays for FakeSettingsHost {}
+
+impl FakeSettingsHost {
+    fn change_peer(&mut self, change: String) -> Result<(), String> {
+        self.peer_changes.push(change);
+        self.peer_change.clone()
+    }
+}
 
 impl SettingsHost for FakeSettingsHost {
     fn settings_ui(&self) -> &SettingsUi {
@@ -641,6 +653,24 @@ impl SettingsHost for FakeSettingsHost {
     }
     fn peer_hosts_refresh(&mut self) {
         self.peer_refreshes += 1;
+    }
+    fn peer_host_set_enabled(&mut self, host_id: &str, enabled: bool) -> Result<(), String> {
+        self.change_peer(format!("enabled {host_id} {enabled}"))
+    }
+    fn peer_host_reconnect(&mut self, host_id: &str) -> Result<(), String> {
+        self.change_peer(format!("reconnect {host_id}"))
+    }
+    fn peer_host_rename(&mut self, host_id: &str, name: &str) -> Result<(), String> {
+        self.change_peer(format!("rename {host_id} {name}"))
+    }
+    fn peer_host_remove(&mut self, host_id: &str) -> Result<(), String> {
+        self.change_peer(format!("remove {host_id}"))
+    }
+    fn peer_host_remove_route(&mut self, host_id: &str, route_id: &str) -> Result<(), String> {
+        self.change_peer(format!("remove route {host_id} {route_id}"))
+    }
+    fn peer_host_restore_routes(&mut self, host_id: &str) -> Result<(), String> {
+        self.change_peer(format!("restore routes {host_id}"))
     }
 
     fn usable_model(&self) -> Option<bool> {

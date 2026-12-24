@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use aiden_icons::lucide;
+use aiden_limits::dates::medium_date_time;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
@@ -52,7 +53,7 @@ fn provider_display_name(provider: DictationHistoryProvider) -> &'static str {
     match provider {
         DictationHistoryProvider::Local => "On-device",
         DictationHistoryProvider::Openai => "OpenAI",
-        DictationHistoryProvider::Gemini => "Google Gemini",
+        DictationHistoryProvider::Gemini => "Gemini",
     }
 }
 
@@ -135,6 +136,8 @@ pub struct DictationHistoryState {
     pub confirm_clear: bool,
     /// The clear is in flight (`clearing`): the confirmation is busy.
     pub clearing: bool,
+    /// This computer's offset from UTC at a moment, for the times rows show.
+    pub utc_offset_ms: fn(i64) -> i64,
 }
 
 impl Default for DictationHistoryState {
@@ -153,6 +156,7 @@ impl Default for DictationHistoryState {
             confirm_off: false,
             confirm_clear: false,
             clearing: false,
+            utc_offset_ms: |_| 0,
         }
     }
 }
@@ -223,9 +227,8 @@ fn history_select<S: 'static, V: Copy + PartialEq + 'static>(
     c
 }
 
-/// `DictationHistoryControls` plus `DictationHistorySettings`' Off confirmation: the History
-/// group's rows. Choosing Off asks first, because it deletes everything saved.
-#[allow(clippy::too_many_lines)]
+/// `DictationHistoryControls`: the History group's rows. Choosing Off asks first, because it
+/// deletes everything saved.
 pub fn dictation_history_controls<S: 'static>(
     state: &DictationHistoryState,
     access: impl Fn(&mut S) -> &mut DictationHistoryState + Copy + 'static,
@@ -290,60 +293,6 @@ pub fn dictation_history_controls<S: 'static>(
         t,
     ));
 
-    if state.confirm_off {
-        let confirm = on_retention;
-        let buttons = row()
-            .gap(8.0)
-            .mt(12.0)
-            .justify_end()
-            .child(
-                Button::new("history-off-cancel", "Cancel")
-                    .size(Size::Small)
-                    .disabled(state.saving)
-                    .on_press(move |s: &mut S, _tx| access(s).confirm_off = false)
-                    .build(p, t),
-            )
-            .child(
-                Button::new("history-off-confirm", "Turn off and delete")
-                    .variant(Variant::Destructive)
-                    .size(Size::Small)
-                    .disabled(state.saving)
-                    .on_press(move |s: &mut S, _tx| {
-                        let st = access(s);
-                        st.confirm_off = false;
-                        st.saving = true;
-                        confirm(s, DictationHistoryRetention::Off);
-                    })
-                    .build(p, t),
-            );
-        rows.push(crate::with_shadows(
-            col()
-                .key("history-off-dialog")
-                .role("alertdialog")
-                .label("Turn off dictation history?")
-                .busy(state.saving)
-                .w_full()
-                .min_w(0.0)
-                .px(16.0)
-                .py(14.0)
-                .radius(aiden_theme::generated::RADII.card)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .child(text("Turn off dictation history?").font(t.strong_plain).color(p.text))
-                .child(
-                    text(
-                        "Every saved dictation and recording on this device is deleted, starred ones included, and new dictations aren’t saved.",
-                    )
-                    .font(t.small)
-                    .color(p.text2)
-                    .mt(4.0)
-                    .wrap(),
-                )
-                .child(buttons),
-            p.elevation.popover,
-        ));
-    }
-
     if !off {
         let audio_choice = move |s: &mut S, value: DictationHistoryAudioPolicy| {
             let st = access(s);
@@ -385,9 +334,7 @@ pub fn dictation_history_controls<S: 'static>(
         let open_btn = Button::new("history-open", "Open")
             .variant(Variant::Filled)
             .size(Size::Small)
-            .disabled(state.history_open)
             .on_press(move |s: &mut S, _tx| {
-                access(s).history_open = true;
                 on_open(s);
             })
             .build(p, t);
@@ -445,12 +392,18 @@ pub fn dictation_history_list<S: 'static>(
         let playing = state.playing_id.as_deref() == Some(item.id.as_str());
         let model = dictation_model_name(item, &state.catalog);
         let provider = provider_display_name(item.provider);
-        let duration = format_duration(item.duration_seconds.round().max(0.0) as u64);
-        let meta = if model.is_empty() {
-            format!("{provider} · {duration}")
-        } else {
-            format!("{provider} · {model} · {duration}")
-        };
+        let at = i64::try_from(item.created_at).unwrap_or_default();
+        let mut meta = medium_date_time(at, (state.utc_offset_ms)(at));
+        meta.push_str(" · ");
+        meta.push_str(provider);
+        if !model.is_empty() {
+            meta.push_str(" · ");
+            meta.push_str(&model);
+        }
+        if item.duration_seconds > 0.0 {
+            meta.push_str(" · ");
+            meta.push_str(&format_duration(item.duration_seconds.round() as u64));
+        }
 
         let failed = item.status == DictationHistoryStatus::Failed;
         let words = if failed { item.raw_text.clone().unwrap_or_default() } else { item.text.clone() };
@@ -466,81 +419,48 @@ pub fn dictation_history_list<S: 'static>(
         }
         head = head.child(text(meta).font(t.small).color(p.text2).wrap());
 
-        // React `RowAction`: transparent small icon-only buttons, labelled for assistive tech.
+        // React `RowAction`: transparent small icon-only buttons, labelled for assistive tech and
+        // named again on hover.
         let mut actions = row().items_center();
-        let action =
-            |key: String, label: &str, glyph: &'static rune::Icon, disabled: bool, act: DictationHistoryAction| {
-                let cb = on_action.clone();
-                Button::new(key, label.to_owned())
-                    .icon(glyph)
-                    .icon_only()
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    // `text-secondary hover:text-primary`.
-                    .tint(p.text2)
-                    .hover_tint(p.text)
-                    .disabled(disabled)
-                    .on_press(move |s: &mut S, _tx| cb(s, act.clone()))
-            };
-
+        let action = |name: &str, [label, hint]: [&str; 2], glyph: &'static rune::Icon, act: DictationHistoryAction| {
+            let cb = on_action.clone();
+            Button::new(format!("hist-{name}-{}", item.id), label.to_owned())
+                .icon(glyph)
+                .icon_only()
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                // `text-secondary hover:text-primary`.
+                .tint(p.text2)
+                .hover_tint(p.text)
+                .disabled(busy && !matches!(act, DictationHistoryAction::Copy(_) | DictationHistoryAction::Play(_)))
+                .on_press(move |s: &mut S, _tx| cb(s, act.clone()))
+                .build(p, t)
+                .help(hint.to_owned())
+        };
+        let id = || item.id.clone();
         if !words.is_empty() {
-            actions = actions.child(
-                action(
-                    format!("hist-copy-{}", item.id),
-                    "Copy text",
-                    &lucide::COPY,
-                    false,
-                    DictationHistoryAction::Copy(item.id.clone()),
-                )
-                .build(p, t),
-            );
+            actions =
+                actions.child(action("copy", ["Copy text"; 2], &lucide::COPY, DictationHistoryAction::Copy(id())));
         }
-
         if item.audio.is_some() {
-            actions = actions.child(
-                action(
-                    format!("hist-retry-{}", item.id),
-                    "Retry transcription",
+            let play = if playing { "Stop playback" } else { "Play recording" };
+            let glyph = if playing { &lucide::PAUSE } else { &lucide::PLAY };
+            actions = actions
+                .child(action(
+                    "retry",
+                    ["Retry transcription", "Transcribe again and copy"],
                     &lucide::ROTATE_CCW,
-                    busy,
-                    DictationHistoryAction::Retry(item.id.clone()),
-                )
-                .build(p, t),
-            );
-            actions = actions.child(
-                action(
-                    format!("hist-play-{}", item.id),
-                    if playing { "Stop playback" } else { "Play recording" },
-                    if playing { &lucide::PAUSE } else { &lucide::PLAY },
-                    false,
-                    DictationHistoryAction::Play(item.id.clone()),
-                )
-                .build(p, t),
-            );
+                    DictationHistoryAction::Retry(id()),
+                ))
+                .child(action("play", [play; 2], glyph, DictationHistoryAction::Play(id())));
         }
-
-        actions = actions.child(
-            action(
-                format!("hist-star-{}", item.id),
-                if item.starred { "Unstar" } else { "Star" },
-                &lucide::STAR,
-                busy,
-                DictationHistoryAction::Star(item.id.clone(), !item.starred),
+        let star = if item.starred { ["Unstar"; 2] } else { ["Star", "Star to keep it until you delete it"] };
+        actions = actions
+            .child(
+                action("star", star, &lucide::STAR, DictationHistoryAction::Star(id(), !item.starred))
+                    .checked(item.starred),
             )
-            .pressed(item.starred)
-            .build(p, t),
-        );
-
-        actions = actions.child(
-            action(
-                format!("hist-del-{}", item.id),
-                "Delete",
-                &lucide::TRASH_2,
-                busy,
-                DictationHistoryAction::Delete(item.id.clone()),
-            )
-            .build(p, t),
-        );
+            .child(action("del", ["Delete"; 2], &lucide::TRASH_2, DictationHistoryAction::Delete(id())));
 
         let mut row_el = col()
             .key(format!("history-item-{}", item.id))
@@ -565,124 +485,4 @@ pub fn dictation_history_list<S: 'static>(
     }
 
     list
-}
-
-/// `DictationHistorySheet`: the History list with its summary, shown in the page while open.
-pub fn dictation_history_sheet<S: 'static>(
-    state: &DictationHistoryState,
-    access: impl Fn(&mut S) -> &mut DictationHistoryState + Copy + 'static,
-    on_action: impl Fn(&mut S, DictationHistoryAction) + Clone + 'static,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let head = row()
-        .items_center()
-        .gap(12.0)
-        .px(16.0)
-        .pt(12.0)
-        .child(
-            text("Saved only on this device. Retry transcribes a recording again with your current voice settings and copies the text.")
-                .font(t.small)
-                .color(p.text2)
-                .wrap()
-                .grow(1.0)
-                .min_w(0.0),
-        )
-        .child(
-            Button::new("history-close", "Close")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| access(s).history_open = false)
-                .build(p, t),
-        );
-    let mut rows = vec![head];
-    if let Some(items) = state.items.as_deref().filter(|items| !items.is_empty()) {
-        // `mb-1 flex items-center justify-between gap-3 pl-3`: the summary, then "Clear all…".
-        rows.push(
-            row()
-                .key("history-summary-row")
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .pl(16.0)
-                .pr(16.0)
-                .pt(8.0)
-                .child(text(dictation_history_summary(items)).key("history-summary").font(t.small).color(p.text2))
-                .child(
-                    Button::new("history-clear-all", "Clear all…")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .on_press(move |s: &mut S, _tx| access(s).confirm_clear = true)
-                        .build(p, t),
-                ),
-        );
-    }
-    if state.confirm_clear {
-        rows.push(clear_history_confirm(state, access, on_action.clone(), p, t));
-    }
-    rows.push(col().px(4.0).pb(8.0).child(dictation_history_list(state, on_action, p, t)));
-    field_set("dictation-history-sheet", "Dictation history", None, rows, Chrome::Settings, p, t)
-}
-
-/// The "Clear dictation history?" `AlertDialog` (destructive, `busy={clearing}`,
-/// `keepOpenOnConfirm`): Cancel closes it; Clear all marks it busy and asks the host to clear.
-fn clear_history_confirm<S: 'static>(
-    state: &DictationHistoryState,
-    access: impl Fn(&mut S) -> &mut DictationHistoryState + Copy + 'static,
-    on_action: impl Fn(&mut S, DictationHistoryAction) + 'static,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let buttons = row()
-        .gap(8.0)
-        .mt(12.0)
-        .justify_end()
-        .child(
-            Button::new("history-clear-cancel", "Cancel")
-                .variant(Variant::Filled)
-                .size(Size::Small)
-                .disabled(state.clearing)
-                .on_press(move |s: &mut S, _tx| access(s).confirm_clear = false)
-                .build(p, t),
-        )
-        .child(
-            Button::new("history-clear-confirm", "Clear all")
-                .variant(Variant::Destructive)
-                .size(Size::Small)
-                .disabled(state.clearing)
-                .on_press(move |s: &mut S, _tx| {
-                    let st = access(s);
-                    if st.clearing {
-                        return;
-                    }
-                    st.clearing = true;
-                    st.playing_id = None;
-                    on_action(s, DictationHistoryAction::ClearAll);
-                })
-                .build(p, t),
-        );
-    crate::with_shadows(
-        col()
-            .key("history-clear-dialog")
-            .role("alertdialog")
-            .label("Clear dictation history?")
-            .busy(state.clearing)
-            .w_full()
-            .min_w(0.0)
-            .px(16.0)
-            .py(14.0)
-            .radius(aiden_theme::generated::RADII.card)
-            .fill(p.popover)
-            .border(1.0, p.border_field)
-            .child(text("Clear dictation history?").font(t.strong_plain).color(p.text))
-            .child(
-                text("Every saved dictation and recording on this device is deleted, starred ones included.")
-                    .font(t.small)
-                    .color(p.text2)
-                    .mt(4.0)
-                    .wrap(),
-            )
-            .child(buttons),
-        p.elevation.popover,
-    )
 }

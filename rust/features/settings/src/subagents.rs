@@ -691,7 +691,7 @@ pub(crate) fn subagent_select<H: SettingsHost + 'static>(
     if open {
         let entries: Vec<MenuEntry> = options
             .iter()
-            .map(|(v, l)| MenuEntry::Radio { item: MenuItem::new(v, l), checked: v == selected })
+            .map(|(v, l)| MenuEntry::Option { item: MenuItem::new(v, l), checked: v == selected })
             .collect();
         let selected_value = selected.to_owned();
         control = control.child(menu(

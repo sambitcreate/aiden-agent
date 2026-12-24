@@ -114,6 +114,8 @@ struct RemoteTestHost {
     begin_pairing_calls: Vec<RemotePairingTransport>,
     setup_pairing_calls: Vec<(RemotePairingTransport, RemoteSetupReview)>,
     close_pairing_calls: Vec<String>,
+    /// Closing the pairing window fails.
+    close_pairing_fails: bool,
     set_enabled_calls: Vec<bool>,
     set_display_name_calls: Vec<String>,
     revoke_device_calls: Vec<String>,
@@ -142,6 +144,7 @@ impl RemoteTestHost {
             begin_pairing_calls: vec![],
             setup_pairing_calls: vec![],
             close_pairing_calls: vec![],
+            close_pairing_fails: false,
             set_enabled_calls: vec![],
             set_display_name_calls: vec![],
             revoke_device_calls: vec![],
@@ -314,6 +317,9 @@ impl SettingsHost for RemoteTestHost {
     }
     fn remote_close_pairing(&mut self, session_id: &str) -> Result<bool, String> {
         self.close_pairing_calls.push(session_id.to_owned());
+        if self.close_pairing_fails {
+            return Err("The service is stopping.".to_owned());
+        }
         self.snapshot.pairing = None;
         Ok(true)
     }
@@ -548,6 +554,23 @@ fn a_pairing_window_replaced_elsewhere_closes_with_an_explanation() {
     });
     assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
     assert!(h.state().toasts.iter().any(|t| t == "This pairing code was replaced by a newer pairing window."));
+}
+
+/// rust-only: a pairing window that can't be closed stays open and says so
+#[test]
+fn a_pairing_window_that_cant_be_closed_stays_open_and_says_so() {
+    let mut host = RemoteTestHost::new(default_snapshot());
+    host.close_pairing_fails = true;
+    let mut h = mount_remote(host);
+    open_pairing_dialog(&mut h);
+    assert!(h.by_role("group", "Manual pairing setup code").is_some());
+    let cancel = format!("{}-cancel", view::PAIRING_DIALOG_KEY);
+    h.click(&cancel);
+    assert_eq!(h.state().toasts, ["Aiden couldn't close this pairing window."]);
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_some());
+    h.update(|s, _| s.close_pairing_fails = false);
+    h.click(&cancel);
+    assert!(h.by_key(view::PAIRING_DIALOG_KEY).is_none());
 }
 
 /// ts: unmounting Settings closes an open pairing window

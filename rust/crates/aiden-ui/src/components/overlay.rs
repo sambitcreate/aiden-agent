@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use aiden_theme::generated::{RADII, Z};
-use rune::{Align, El, HasPopup, Icon, Key, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, El, HasPopup, Icon, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
 
 use crate::components::button::{Button, Variant as ButtonVariant};
 use crate::focus::FocusExt;
@@ -999,6 +999,35 @@ fn returning_dismiss<S: 'static>(
     })
 }
 
+/// Radix's arrows, Home, End and typeahead inside an open [`menu`]: the highlight and focus move
+/// together, starting at a list's checked option. A menu that keeps its own [`MenuState`] sets
+/// its own handler over this one.
+fn walk_rows<S: 'static>(
+    key: &str,
+    entries: &[MenuEntry],
+    highlighted: Option<usize>,
+    highlight: super::RowHandler<S>,
+) -> impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static {
+    let key = key.to_owned();
+    let entries = entries.to_vec();
+    let from = highlighted
+        .or_else(|| entries.iter().position(|entry| matches!(entry, MenuEntry::Option { checked: true, .. })));
+    move |s, ev, tx| {
+        if ev.mods.cmd || ev.mods.alt || ev.mods.ctrl {
+            return false;
+        }
+        let mut state = MenuState { open: true, highlighted: from, ..MenuState::default() };
+        if state.key(&mut LayerStack::default(), &ev.key, &MenuNav::of(&entries)) != MenuKey::Moved {
+            return false;
+        }
+        if let Some((row, item)) = state.highlighted.and_then(|row| Some((row, entries.get(row)?.row_item()?))) {
+            highlight(s, Some(row));
+            tx.focus(format!("{key}-{}", item.id), true);
+        }
+        true
+    }
+}
+
 /// Menu content: `min-w 192 radius popover popover fill p 4 shadow-popover`; items `min-h 28
 /// radius 8 px 8 py 4 gap 8`. One highlight, from keys and the pointer alike: `fill-accent`
 /// with its foreground ink (red rows: `fill-danger`). `color="red"` rows draw `--support-red`,
@@ -1026,6 +1055,7 @@ pub fn menu<S: 'static>(
         .padding(4.0)
         .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 6.0)
         .raise()
+        .on_key(walk_rows(key, entries, highlighted, highlight.clone()))
         .modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
     content = shadows(content, p, p.elevation.popover);
     for (i, entry) in entries.iter().enumerate() {
@@ -1138,7 +1168,8 @@ pub fn menu<S: 'static>(
             let sel = select.clone();
             let id = item.id.clone();
             let hi = highlight.clone();
-            row_el = row_el.on_press(move |s: &mut S, tx: &mut Tx| sel(s, &id, tx)).on_hover_change(
+            // Radix rows press on Return as well as Space.
+            row_el = row_el.on_press(move |s: &mut S, tx: &mut Tx| sel(s, &id, tx)).press_on_return().on_hover_change(
                 move |s: &mut S, inside: bool, _tx: &mut Tx| hi(s, if inside { Some(i) } else { None }),
             );
         }

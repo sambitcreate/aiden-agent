@@ -136,7 +136,6 @@ mod scheduled_webhooks;
 mod search_and_read_ranges;
 mod session_end_on_delete;
 mod settings_connectors;
-mod settings_save_banners;
 mod settings_simulator_ssh_hosts;
 mod settings_unification;
 // NOTE H2F-desktop-settings-onboarding-wire: joined desktop ports for simulator-settings.test.tsx.

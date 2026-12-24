@@ -1028,7 +1028,7 @@ fn select_field<H: SettingsHost + 'static>(
     if is_open {
         let entries: Vec<MenuEntry> = select_options(which)
             .into_iter()
-            .map(|(id, text)| MenuEntry::Radio { item: MenuItem::new(id, text), checked: text == value })
+            .map(|(id, text)| MenuEntry::Option { item: MenuItem::new(id, text), checked: text == value })
             .collect();
         control = control.child(menu(
             &format!("{key}-menu"),

@@ -235,37 +235,13 @@ fn scope_text(row: &ApprovalRuleRow) -> String {
     }
 }
 
-fn added_text(created_at: Option<&str>) -> String {
-    let Some(raw) = created_at else {
+/// `addedText(createdAt)`: the day the rule was added, on this computer's calendar.
+fn added_text<H: SettingsHost>(host: &H, created_at: Option<&str>) -> String {
+    let Some(at) = created_at.and_then(aiden_limits::usage_limit_core::parse_date) else {
         return String::new();
     };
-    let date_part = raw.split('T').next().unwrap_or("");
-    let mut parts = date_part.split('-');
-    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
-        return String::new();
-    };
-    let (Ok(year), Ok(month), Ok(day)) = (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>()) else {
-        return String::new();
-    };
-    let month_name = match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        12 => "Dec",
-        _ => return String::new(),
-    };
-    if !(1..=31).contains(&day) {
-        return String::new();
-    }
-    format!(" · Added {month_name} {day}, {year}")
+    let at = at as i64;
+    format!(" · Added {}", aiden_limits::dates::medium_date(at, host.settings_utc_offset_ms(at)))
 }
 
 /// The picker's options for what the person typed: a site, or a Bot rule in their words.
@@ -352,7 +328,7 @@ fn rule_row<H: SettingsHost + 'static>(
         item.kind,
         scope_text(item),
         if item.hand_off == Some(true) { " · You do it yourself" } else { "" },
-        added_text(item.created_at.as_deref()),
+        added_text(host, item.created_at.as_deref()),
     );
     let mut controls = row().items_center().justify_end().gap(8.0);
     if let Some(current) = decision

@@ -1254,14 +1254,14 @@ impl SettingsHost for App {
         let value = run_hooks_async(
             handlers.handle("hooks:approveDigest", &[serde_json::json!(id), serde_json::json!(digest)]),
         )?;
-        hook_handler_ok(&value)
+        super::settings_hooks::accepted(&value)
     }
 
     fn hooks_approve_proposal(&mut self, id: &str) -> Result<(), String> {
         crate::chat_hooks::invalidate_overview();
         let handlers = self.hook_handlers();
         let value = run_hooks_async(handlers.handle("hooks:approveProposal", &[serde_json::json!(id)]))?;
-        hook_handler_ok(&value)
+        super::settings_hooks::accepted(&value)
     }
 
     fn hooks_reject_proposal(&mut self, id: &str) -> Result<(), String> {
@@ -1308,7 +1308,7 @@ impl SettingsHost for App {
         }
         let handlers = self.hook_handlers();
         let value = run_hooks_async(handlers.handle("hooks:save", &[serde_json::Value::Object(req)]))?;
-        hook_handler_ok(&value)?;
+        super::settings_hooks::accepted(&value)?;
         Ok(value.pointer("/value/name").and_then(serde_json::Value::as_str).map(str::to_owned))
     }
 
@@ -1330,7 +1330,7 @@ impl SettingsHost for App {
         crate::chat_hooks::invalidate_overview();
         let handlers = self.hook_handlers();
         let value = run_hooks_async(handlers.handle("hooks:delete", &[serde_json::json!(id)]))?;
-        hook_handler_ok(&value)
+        super::settings_hooks::accepted(&value)
     }
 
     fn computer_use_status(&self) -> Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>> {
@@ -1698,43 +1698,6 @@ impl SettingsHost for App {
         attempt_id: &str,
     ) -> bool {
         self.peers.pair_begin(begin, attempt_id)
-    }
-}
-
-impl App {
-    fn hook_handlers(&self) -> aiden_hooks::HookHandlers {
-        let service = self.hooks.clone();
-        let workspaces: Vec<aiden_hooks::HooksWorkspaceLabel> = self
-            .workspaces
-            .iter()
-            .filter_map(|w| {
-                let root = w.folder_path.as_ref()?;
-                if w.no_workspace || w.managed_worktree {
-                    return None;
-                }
-                Some(aiden_hooks::HooksWorkspaceLabel { workspace_root: root.clone(), name: w.name.clone() })
-            })
-            .collect();
-        let mut env = std::collections::BTreeMap::new();
-        if let Some(v) = self.env.env_snapshot.get("AIDEN_HOOKS") {
-            env.insert("AIDEN_HOOKS".to_owned(), v.to_owned());
-        }
-        aiden_hooks::HookHandlers::new(aiden_hooks::HookHandlerDeps {
-            service: std::sync::Arc::new(move || Some(service.clone())),
-            workspaces: std::sync::Arc::new(move || workspaces.clone()),
-            broadcast: std::sync::Arc::new(|_| crate::chat_hooks::invalidate_overview()),
-            env,
-            hooks_supported: std::sync::Arc::new(hooks_supported),
-            require_sender: std::sync::Arc::new(|| Ok(())),
-        })
-    }
-}
-
-fn hook_handler_ok(value: &serde_json::Value) -> Result<(), String> {
-    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-        Ok(())
-    } else {
-        Err(value.get("reason").and_then(serde_json::Value::as_str).unwrap_or("Invalid hooks request.").to_owned())
     }
 }
 

@@ -393,6 +393,23 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
     }
 }
 
+/// Closes the pairing window the person dismissed; it stays open, and says so, when this computer
+/// couldn't stop taking the code.
+fn dismiss_pairing(host: &mut dyn SettingsHost) {
+    let ui = &host.settings_ui().remote;
+    if ui.busy.is_some() {
+        return;
+    }
+    let Some(id) = ui.pairing.as_ref().map(|pairing| pairing.pairing_session_id.clone()) else { return };
+    if host.remote_close_pairing(&id).is_err() {
+        host.toast_error("Aiden couldn't close this pairing window.", None);
+        return;
+    }
+    let ui = &mut host.settings_ui_mut().remote;
+    (ui.pairing, ui.pairing_qr, ui.observed_pairing_session) = (None, None, None);
+    ui.pairing_dialog.open = false;
+}
+
 pub(super) fn begin_pairing(
     host: &mut dyn SettingsHost,
     transport: RemotePairingTransport,
@@ -421,6 +438,9 @@ pub(super) fn begin_pairing(
         }
         Ok(RemoteBeginPairingResult::Bootstrap(bootstrap)) => {
             let qr = render_pairing_qr(&bootstrap.qr_payload);
+            if qr.is_none() {
+                host.toast_error("Aiden couldn't draw the pairing code.", None);
+            }
             let ui = &mut host.settings_ui_mut().remote;
             ui.observed_pairing_session = Some(bootstrap.pairing_session_id.clone());
             ui.pairing_qr = qr;
@@ -480,7 +500,7 @@ fn device_row<H: SettingsHost + 'static>(
         format!(
             "{} · {verb} {}",
             remote_device_type_label(&device.device_type),
-            crate::dates::medium_date_time(timestamp, host.settings_utc_offset_ms(timestamp))
+            aiden_limits::dates::medium_date_time(timestamp, host.settings_utc_offset_ms(timestamp))
         )
     };
     let status_badge = match state {
@@ -813,6 +833,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         |s: &mut H| {
             let ui = &mut s.settings_ui_mut().remote;
             if ui.busy.is_none() {
+                ui.menu_highlight = None;
                 ui.connection_mode_menu_open = !ui.connection_mode_menu_open;
             }
         },
@@ -820,16 +841,19 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         t,
     );
     let mode_control = if ui.connection_mode_menu_open {
-        let entries = vec![
-            MenuEntry::item(MenuItem::new("lan", "Local Network")),
-            MenuEntry::item(MenuItem::new("tailscale", "Tailscale")),
-            MenuEntry::item(MenuItem::new("both", "Local Network + Tailscale")),
-        ];
+        let entries: Vec<MenuEntry> =
+            [RemoteConnectionMode::Lan, RemoteConnectionMode::Tailscale, RemoteConnectionMode::Both]
+                .into_iter()
+                .map(|mode| MenuEntry::Option {
+                    item: MenuItem::new(mode.as_str(), connection_mode_label(mode)),
+                    checked: mode == status.connection_mode,
+                })
+                .collect();
         let popup = menu(
             "remote-connection-mode-menu",
             CONNECTION_MODE_SELECT_KEY,
             &entries,
-            None,
+            ui.menu_highlight,
             MenuHandlers {
                 select: Rc::new(|s: &mut H, id: &str, _tx: &mut Tx| {
                     s.settings_ui_mut().remote.connection_mode_menu_open = false;
@@ -839,7 +863,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         s.toast_error(&err, None);
                     }
                 }),
-                highlight: Rc::new(|_s: &mut H, _idx: Option<usize>| {}),
+                highlight: Rc::new(|s: &mut H, idx: Option<usize>| {
+                    s.settings_ui_mut().remote.menu_highlight = idx;
+                }),
                 dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
                     s.settings_ui_mut().remote.connection_mode_menu_open = false;
                 }),
@@ -946,6 +972,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .disabled(busy.is_some())
                 .on_press(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
+                    ui.menu_highlight = None;
                     ui.add_device_menu_open = !ui.add_device_menu_open;
                 })
                 .build(p, t);
@@ -958,7 +985,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     "remote-add-device-menu",
                     ADD_DEVICE_BUTTON_KEY,
                     &entries,
-                    None,
+                    ui.menu_highlight,
                     MenuHandlers {
                         select: Rc::new(|s: &mut H, id: &str, _tx: &mut Tx| {
                             s.settings_ui_mut().remote.add_device_menu_open = false;
@@ -969,7 +996,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                             };
                             let _ = begin_pairing(s, tr, None);
                         }),
-                        highlight: Rc::new(|_s: &mut H, _idx: Option<usize>| {}),
+                        highlight: Rc::new(|s: &mut H, idx: Option<usize>| {
+                            s.settings_ui_mut().remote.menu_highlight = idx;
+                        }),
                         dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
                             s.settings_ui_mut().remote.add_device_menu_open = false;
                         }),
@@ -1461,6 +1490,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             format!("Select this discovered {host_label}, then enter the setup code on your phone or tablet.")
         };
         let code_card = col()
+            .key("remote-pairing-manual-code")
+            .role("group")
+            .label("Manual pairing setup code")
             .w_full()
             .radius(RADII.control)
             .fill(p.well)
@@ -1497,7 +1529,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 confirm_disabled: busy.is_some(),
                 confirm_destructive: false,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
-                    close_open_pairing(s);
+                    dismiss_pairing(s);
                 }),
                 on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
                     let _ = begin_pairing(s, pairing_transport, None);
@@ -1519,9 +1551,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             &ui.pairing_dialog,
             body,
             Some(footer),
-            |s: &mut H, _tx: &mut Tx| {
-                close_open_pairing(s);
-            },
+            |s: &mut H, _tx: &mut Tx| dismiss_pairing(s),
             m,
             p,
             t,

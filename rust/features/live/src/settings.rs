@@ -161,7 +161,7 @@ pub fn aiden_live_voice_and_look_fields<S: 'static>(
     if state.open == Some(LiveVoiceAndLookSelect::Voice) {
         let entries: Vec<MenuEntry> = AIDEN_LIVE_VOICES
             .iter()
-            .map(|(id, character)| MenuEntry::Radio {
+            .map(|(id, character)| MenuEntry::Option {
                 item: MenuItem::new(id, &voice_option_label(id, character)),
                 checked: *id == state.voice,
             })
@@ -208,7 +208,7 @@ pub fn aiden_live_voice_and_look_fields<S: 'static>(
             .enumerate()
             .map(|(index, speed)| {
                 let label = if (*speed - 1.0).abs() < 1e-9 { "1× (normal)".to_owned() } else { speed_label(*speed) };
-                MenuEntry::Radio {
+                MenuEntry::Option {
                     item: MenuItem::new(&format!("speed-{index}"), &label),
                     checked: (state.speed - *speed).abs() < 1e-9,
                 }
@@ -260,7 +260,7 @@ pub fn aiden_live_voice_and_look_fields<S: 'static>(
     if state.open == Some(LiveVoiceAndLookSelect::RibbonColors) {
         let entries: Vec<MenuEntry> = [AidenLiveRibbonColors::Spectrum, AidenLiveRibbonColors::Accent]
             .into_iter()
-            .map(|colors| MenuEntry::Radio {
+            .map(|colors| MenuEntry::Option {
                 item: MenuItem::new(
                     match colors {
                         AidenLiveRibbonColors::Spectrum => "spectrum",
@@ -549,7 +549,7 @@ pub fn live_audio_device_fields<S: 'static>(
                     let checked = id == *selected;
                     let unavailable = (checked && choice.missing)
                         || (direction == "output" && !state.output_supported && id != "default");
-                    MenuEntry::Radio { item: MenuItem::new(&id, &label).disabled(unavailable), checked }
+                    MenuEntry::Option { item: MenuItem::new(&id, &label).disabled(unavailable), checked }
                 })
                 .collect();
             control = control.child(select_list(menu::<S>(
@@ -566,7 +566,6 @@ pub fn live_audio_device_fields<S: 'static>(
                         } else {
                             next.output = id.to_owned();
                         }
-                        access(s).value = next.clone();
                         choose(s, next);
                     }),
                     highlight: Rc::new(move |s: &mut S, row| access(s).highlight = row),

@@ -32,7 +32,7 @@ use aiden_peer::hosts::host_chat_adapter::{
 };
 use aiden_peer::hosts::host_resources::{HostModelCatalog, HostModelChoice};
 use aiden_peer::hosts::remote_chat_session::RemoteChatSession;
-use aiden_peer::hosts::remote_host_adapter::{RemoteHostAdapter, map_host_fork_lineage};
+use aiden_peer::hosts::remote_host_adapter::RemoteHostAdapter;
 use aiden_peer::hosts::remote_images::{RemoteImageLoader, wanted_remote_images, with_remote_image_data};
 use aiden_peer::hosts::remote_queue_fence::{RemoteQueueFenceRun, RemoteQueueFenceView, remote_queue_fence_holds};
 use aiden_peer::hosts::remote_stream_translator::{RemoteRunStatus, RemoteRunView, remote_run_transcript};
@@ -52,8 +52,10 @@ use rune::{El, Tx, col};
 
 mod empty;
 pub mod hold;
+mod lineage;
 pub use empty::{REMOTE_CHAT_RETRY_KEY, empty_state, empty_state_fingerprint};
 
+use self::lineage::{current_lineage, feed_row_lineage, holds_send, lineage_source, mapped_lineage};
 use crate::app::App;
 use crate::peers::{PeerRoute, active_peer_route};
 
@@ -239,24 +241,6 @@ fn row_revision(row: Option<&Value>) -> Option<String> {
     row?.get("revision").and_then(Value::as_str).map(str::to_owned)
 }
 
-/// `feedRowLineage`: a feed row's lineage, or nothing when the row carries none or a malformed one.
-fn feed_row_lineage(row: Option<&Value>) -> Option<Value> {
-    let forked = row?.get("forkedFrom")?;
-    if forked.is_null() {
-        return None;
-    }
-    mapped_lineage(&serde_json::Value::from(forked))
-}
-
-/// `mapHostForkLineage` on a host's (serde) value, as this window's JSON.
-fn mapped_lineage(value: &serde_json::Value) -> Option<Value> {
-    map_host_fork_lineage(value).ok().map(Value::from)
-}
-
-fn holds_send(lineage: Option<&Value>) -> bool {
-    aiden_chats::contracts::fork_summary_holds_send(lineage)
-}
-
 /// `remoteQueueFenceHolds` for the open chat: a turn this window started keeps the queue until
 /// its run settles, even before the host's stream reaches this computer.
 fn fence_holds(app: &App, key: &str, run: &RemoteRunView, row: Option<&Value>) -> bool {
@@ -269,14 +253,6 @@ fn fence_holds(app: &App, key: &str, run: &RemoteRunView, row: Option<&Value>) -
             now: app.now(),
         },
     )
-}
-
-/// The lineage the pane shows: the chat's own read once it answered, else the feed row's.
-fn current_lineage(app: &App, _key: &str, row: Option<&Value>) -> Option<Value> {
-    let listed = feed_row_lineage(row);
-    let messages_window = open_binding(app)
-        .is_some_and(|(_, _, adapter, _, _)| adapter.capabilities().contains(&HostChatCapability::MessagesWindow));
-    lock(&app.peers.remote_ui.lineage).forked_from(listed.as_ref(), messages_window)
 }
 
 /// Re-reads everything the pane shows from the session, control, feed and background reads, and
@@ -652,12 +628,6 @@ fn feed_moved(app: &App) -> bool {
     row_revision(row.as_ref()) != ui.feed_revision
         || holds_send(forked_from.as_ref()) != ui.composer_summary_hold
         || lineage_source(app, &host_id, forked_from.as_ref()) != ui.feed_source
-}
-
-/// The row of the chat this one was forked from, while its host lists it.
-fn lineage_source(app: &App, host_id: &str, forked_from: Option<&Value>) -> Option<(String, String)> {
-    let source_id = forked_from?.get("chatId").and_then(Value::as_str)?;
-    feed_row(app, host_id, source_id).map(|row| (source_id.to_owned(), row_title(&row)))
 }
 
 /// The composer on a remote chat (`RemoteChatPane`'s `Composer` props). Called at the end of

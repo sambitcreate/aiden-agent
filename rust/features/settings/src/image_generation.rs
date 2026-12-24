@@ -886,11 +886,11 @@ fn default_model_group<H: SettingsHost + 'static>(host: &H, state: &ImageGenerat
         (None, None) => "Automatic".to_owned(),
     };
     let mut entries =
-        vec![MenuEntry::Radio { item: MenuItem::new(AUTOMATIC, "Automatic"), checked: current.is_none() }];
+        vec![MenuEntry::Option { item: MenuItem::new(AUTOMATIC, "Automatic"), checked: current.is_none() }];
     if let Some(current) = current.filter(|_| unavailable) {
         let name = model.map_or(current.id.as_str(), |m| m.name.as_str());
         let item = MenuItem::new(&value, &format!("{name} (unavailable)")).disabled(true);
-        entries.push(MenuEntry::Radio { item, checked: true });
+        entries.push(MenuEntry::Option { item, checked: true });
     }
     for model in state.models.iter().filter(|m| available(m)) {
         let key = model_key(model.provider, &model.id);
@@ -899,7 +899,7 @@ fn default_model_group<H: SettingsHost + 'static>(host: &H, state: &ImageGenerat
         if let Some(logo) = model_mark(model) {
             item = item.icon(&logo.icon);
         }
-        entries.push(MenuEntry::Radio { item, checked });
+        entries.push(MenuEntry::Option { item, checked });
     }
     let trigger = select_trigger(
         DEFAULT_MODEL_KEY,
@@ -1473,7 +1473,7 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
     let add = &page.add;
     let busy = page.locked(&Lock::Add);
     let provider = add.provider;
-    let entry = |label: &str, value: &str, checked| MenuEntry::Radio { item: MenuItem::new(value, label), checked };
+    let entry = |label: &str, value: &str, checked| MenuEntry::Option { item: MenuItem::new(value, label), checked };
     let select = |which: OpenMenu, key: &'static str, label: &str, shown: &str| {
         let open = page.open_menu == Some(which);
         let toggle = move |h: &mut H| toggle_menu(h, which);

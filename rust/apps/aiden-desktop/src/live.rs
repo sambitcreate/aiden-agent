@@ -12,6 +12,7 @@
 pub mod app_control;
 mod chat;
 pub mod computer_use;
+mod cues;
 mod media;
 pub mod transcription;
 
@@ -256,6 +257,7 @@ pub struct LiveDesktop {
     pub activity: Arc<Mutex<LiveActivityStore>>,
     /// The ribbon's activity changed since the last frame; it usually does off the UI thread.
     activity_changed: Arc<AtomicBool>,
+    speaker_test: cues::SpeakerTest,
     /// Open chat snapshot store.
     pub open_chat: Arc<Mutex<LiveOpenChatStore>>,
     /// Pending approvals store.
@@ -485,6 +487,7 @@ impl LiveDesktop {
         let mut live = Self {
             activity,
             activity_changed,
+            speaker_test: cues::SpeakerTest::default(),
             open_chat,
             approvals,
             bus,
@@ -1152,7 +1155,7 @@ fn production_seams(
         Some(Arc::new(move |cue: LiveConnectionCue| {
             let dir = cue_dir.clone();
             Box::pin(async move {
-                play_live_cue(&dir, cue);
+                drop(cues::play(&dir, cue, cues::player()));
                 Ok(())
             })
         }));
@@ -1241,46 +1244,6 @@ fn build_prepare_tools(
 
 // ---------------------------------------------------------------------------------------------
 // Connection cues, screen sources, Computer Use.
-
-#[allow(clippy::disallowed_methods, reason = "the system audio player is the desktop cue output")]
-fn play_live_cue(user_data: &std::path::Path, cue: LiveConnectionCue) {
-    let dir = user_data.join("live");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let name = match cue {
-        LiveConnectionCue::Connected => "connect.wav",
-        LiveConnectionCue::Disconnected => "disconnect.wav",
-    };
-    let path = dir.join(name);
-    if !path.exists() {
-        let frequency = match cue {
-            LiveConnectionCue::Connected => 660.0,
-            LiveConnectionCue::Disconnected => 392.0,
-        };
-        let rate = 44_100u32;
-        let samples: Vec<i16> = (0..rate / 8)
-            .map(|n| {
-                let value = (2.0 * std::f64::consts::PI * frequency * f64::from(n) / f64::from(rate)).sin() * 0.18;
-                (value * f64::from(i16::MAX)) as i16
-            })
-            .collect();
-        let wav = aiden_voice::wav_audio::encode_mono_int16_wav(&samples, rate);
-        if std::fs::write(&path, wav).is_err() {
-            return;
-        }
-    }
-    let Some(player) = crate::dictation_sounds::system_player() else { return };
-    if let Ok(mut child) = std::process::Command::new(player)
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        std::thread::spawn(move || drop(child.wait()));
-    }
-}
 
 /// What Live can share here: the main display on macOS. Nothing on this computer captures a single
 /// window or another platform's screen for Live yet, so elsewhere sharing is not offered rather
@@ -1489,6 +1452,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut changed = app_control::poll(app, tx);
     changed |= chat::poll(app);
     changed |= app.live.activity_changed.swap(false, Ordering::SeqCst);
+    if let Some(played) = app.live.speaker_test.finished() {
+        let audio = &mut app.live.settings_page.audio;
+        audio.testing = false;
+        audio.error = (!played).then(|| cues::TEST_SOUND_FAILED.to_owned());
+        changed = true;
+    }
     drain_dictation_handoffs(app);
 
     // Drain ribbon preference patches through the shared `LivePreferenceSaver`.
@@ -2101,21 +2070,22 @@ fn on_live_settings_action(app: &mut App, action: AidenLiveSettingsAction) {
             app.live.settings_page.audio.testing = false;
         }
         AidenLiveSettingsAction::TestSpeaker => {
-            let dir = app.paths.user_data.clone();
-            spawn_detached(async move {
-                play_live_cue(&dir, LiveConnectionCue::Connected);
-            });
-            app.live.settings_page.audio.error = None;
+            let (dir, wake) = (app.paths.user_data.clone(), app.services.wake.clone());
+            let audio = &mut app.live.settings_page.audio;
+            (audio.testing, audio.error) = (true, None);
+            app.live.speaker_test.start(&dir, cues::player(), wake);
         }
         AidenLiveSettingsAction::SetAudioDevices(devices) => {
             // `saveLiveAudioDevices`: a choice for this computer, kept beside the window's layout.
             let value = aiden_json::json!({ "input": devices.input.clone(), "output": devices.output.clone() });
-            crate::ui_state::persist(
-                app,
-                aiden_voice::sounds::LIVE_AUDIO_DEVICES_STORAGE_KEY,
-                &aiden_json::to_string(&value),
-            );
-            app.live.settings_page.audio.value = devices;
+            let key = aiden_voice::sounds::LIVE_AUDIO_DEVICES_STORAGE_KEY;
+            let saved = crate::ui_state::try_persist(app, key, &aiden_json::to_string(&value));
+            let audio = &mut app.live.settings_page.audio;
+            if saved {
+                (audio.value, audio.error) = (devices, None);
+            } else {
+                audio.error = Some("Could not save the audio device selection. Try again.".to_owned());
+            }
         }
     }
 }

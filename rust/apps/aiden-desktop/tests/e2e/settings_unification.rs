@@ -17,6 +17,8 @@ use aiden_json::{Object, Value};
 use aiden_settings_core::{SettingsPageId, SettingsSection};
 use aiden_theme::WorkspacePathFormat;
 
+mod save_banners;
+
 /// The ten theme presets, in grid order (`PRESETS`).
 const PRESETS: [&str; 10] =
     ["Aiden", "Slate", "Berry", "Moss", "Paper", "Calm", "Graphite", "Dusk", "Midnight", "Monochrome"];
@@ -678,8 +680,8 @@ fn usage_and_spending_limit_groups_render_and_persist() {
     // Changing Usage limit wait hours saves to settings.
     reveal(&mut app, aiden_desktop::limits_settings::WAIT_HOURS_KEY);
     app.click_key(aiden_desktop::limits_settings::WAIT_HOURS_KEY);
-    app.wait_until("wait hours menu open", |a| a.role("menuitemradio", "Up to 12 hours").is_some());
-    app.click_role("menuitemradio", "Up to 12 hours");
+    app.wait_until("wait hours menu open", |a| a.role("option", "Up to 12 hours").is_some());
+    app.click_role("option", "Up to 12 hours");
     app.wait_until("wait hours updated", |a| {
         combobox_shows(a, aiden_desktop::limits_settings::WAIT_HOURS_KEY, "Up to 12 hours")
     });
@@ -715,8 +717,8 @@ fn usage_and_spending_limit_groups_render_and_persist() {
     // Pick "$10.00" for Each chat and verify persistence.
     reveal(&mut app, aiden_desktop::limits_settings::CHAT_LIMIT_KEY);
     app.click_key(aiden_desktop::limits_settings::CHAT_LIMIT_KEY);
-    app.wait_until("chat limit menu open", |a| a.role("menuitemradio", "$10.00").is_some());
-    app.click_role("menuitemradio", "$10.00");
+    app.wait_until("chat limit menu open", |a| a.role("option", "$10.00").is_some());
+    app.click_role("option", "$10.00");
     app.wait_until("chat limit updated", |a| {
         combobox_shows(a, aiden_desktop::limits_settings::CHAT_LIMIT_KEY, "$10.00")
     });
@@ -849,8 +851,8 @@ fn inline_visuals_preference_is_chosen_in_appearance_and_survives_relaunch() {
     assert_eq!(select_shows(&app, INLINE_VISUALS_KEY).as_deref(), Some("Automatic"));
 
     click_revealed(&mut app, INLINE_VISUALS_KEY);
-    app.wait_until("Inline visuals options", |a| a.role("menuitemradio", "Off").is_some());
-    app.click_role("menuitemradio", "Off");
+    app.wait_until("Inline visuals options", |a| a.role("option", "Off").is_some());
+    app.click_role("option", "Off");
     app.wait_until("Inline visuals shows Off", |a| select_shows(a, INLINE_VISUALS_KEY).as_deref() == Some("Off"));
     wait_for_saved(&mut app, "inlineVisuals saved as off", |saved| {
         saved.get("inlineVisuals").and_then(Value::as_str) == Some("off")
@@ -956,6 +958,46 @@ fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
     }
 }
 
+/// rust-only: Aiden Live's audio settings say when the test sound or a saved device choice fails
+#[test]
+fn aiden_lives_audio_settings_say_when_the_test_sound_or_a_saved_choice_fails() {
+    use aiden_feature_live::settings::LiveAudioDevice;
+    let mut app = launched();
+    let user_data = app.paths().user_data.clone();
+    // Files where folders go: no sound is written, so none is played, and no choice is saved.
+    std::fs::remove_dir_all(user_data.join("live")).ok();
+    std::fs::write(user_data.join("live"), b"").unwrap();
+    app.h.update(|s, _| {
+        s.live.settings_page.audio.devices = Some(vec![LiveAudioDevice {
+            device_id: "fixture-mic".to_owned(),
+            kind: "audioinput".to_owned(),
+            label: "Desk microphone".to_owned(),
+        }]);
+    });
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Voice & Speech");
+    app.wait_until("Aiden Live tab", |a| a.role("tab", "Aiden Live").is_some());
+    app.click_role("tab", "Aiden Live");
+    app.wait_until("Audio devices fold", |a| a.starting_with("button", "Audio devices").is_some());
+    click_revealed(&mut app, "live-audio-group");
+    app.h.settle();
+    click_revealed(&mut app, "live-audio-test");
+    app.wait_until("the test sound failure", |a| {
+        a.has_text("Could not play the test sound. Reconnect your speaker or choose System default.")
+    });
+    assert!(app.role("button", "Test speaker").is_some(), "it can be tried again");
+
+    let layout = user_data.join(aiden_desktop::ui_state::RUST_UI_STATE_FILE);
+    std::fs::remove_file(&layout).ok();
+    std::fs::create_dir_all(layout.join("taken")).unwrap();
+    click_revealed(&mut app, "live-audio-input-select");
+    app.h.settle();
+    app.click_role("option", "Desk microphone");
+    app.wait_until("the save failure", |a| a.has_text("Could not save the audio device selection. Try again."));
+    assert_eq!(app.state().live.settings_page.audio.value.input, "default", "the saved choice still shows");
+}
+
 /// ts: the Bot messaging switch persists through the real settings handler
 #[test]
 fn the_bot_messaging_switch_persists_through_the_real_settings_handler() {
@@ -1034,8 +1076,8 @@ fn a_live_device_choice_stays_out_of_settings_and_survives_relaunch() {
     assert!(combobox_shows(&app, &input, "Saved device"), "the saved choice is read back");
 
     click_revealed(&mut app, &input);
-    app.wait_until("the device list", |a| a.role("menuitemradio", "System default").is_some());
-    app.click_role("menuitemradio", "System default");
+    app.wait_until("the device list", |a| a.role("option", "System default").is_some());
+    app.click_role("option", "System default");
     app.wait_until("System default chosen", |a| combobox_shows(a, &input, "System default"));
     assert_eq!(ui_state(&app).get(KEY).and_then(Value::as_str), Some(r#"{"input":"default","output":"default"}"#));
     let settings = aiden_e2e::read_optional_json(&app.paths().user_data.join("settings.json")).unwrap_or(Value::Null);

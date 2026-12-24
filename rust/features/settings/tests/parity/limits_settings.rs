@@ -67,7 +67,7 @@ fn choose_option(h: &mut Harness<FakeSettingsHost>, trigger_name: &str, option_n
     assert!(h.click(trigger.key()));
     h.settle();
     let opt = h
-        .all_by_role("menuitemradio")
+        .all_by_role("option")
         .into_iter()
         .find(|n| n.name() == Some(option_name))
         .unwrap_or_else(|| panic!("missing menu option {option_name}"));

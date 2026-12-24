@@ -911,7 +911,7 @@ fn usage_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object, lo
     };
     let entries: Vec<MenuEntry> = USAGE_LIMIT_WAIT_HOURS
         .iter()
-        .map(|&hours| MenuEntry::Radio {
+        .map(|&hours| MenuEntry::Option {
             item: MenuItem::new(&hours.to_string(), wait_label(hours)),
             checked: hours == wait_hours,
         })
@@ -996,9 +996,9 @@ fn spending_amount_select<H: SettingsHost + 'static>(
     }
     let current_label = amount.map_or_else(|| "No limit".to_owned(), format_usd);
     let mut entries = Vec::with_capacity(amounts.len() + 1);
-    entries.push(MenuEntry::Radio { item: MenuItem::new("none", "No limit"), checked: amount.is_none() });
+    entries.push(MenuEntry::Option { item: MenuItem::new("none", "No limit"), checked: amount.is_none() });
     for preset in amounts {
-        entries.push(MenuEntry::Radio {
+        entries.push(MenuEntry::Option {
             item: MenuItem::new(&format!("{preset}"), &format_usd(preset)),
             checked: amount.is_some_and(|a| (a - preset).abs() < f64::EPSILON),
         });
@@ -1061,7 +1061,7 @@ fn spending_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object,
 
     if show_spending {
         let day_entries: Vec<MenuEntry> = (1..=SPENDING_MONTH_START_DAY_MAX)
-            .map(|day| MenuEntry::Radio {
+            .map(|day| MenuEntry::Option {
                 item: MenuItem::new(&day.to_string(), &format!("The {}", ordinal_day(day))),
                 checked: day == month_start_day,
             })

@@ -171,7 +171,7 @@ pub(super) fn proposal_card<H: SettingsHost + 'static>(
             .items_center()
             .gap(8.0)
             .child(
-                text(format!("Expires {}", crate::dates::medium_date_time(proposal.expires_at, offset)))
+                text(format!("Expires {}", aiden_limits::dates::medium_date_time(proposal.expires_at, offset)))
                     .font(t.small)
                     .color(p.text3),
             )

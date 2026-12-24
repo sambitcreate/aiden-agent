@@ -319,7 +319,7 @@ fn workspace_select<H: SettingsHost + 'static>(
     if open {
         let entries: Vec<MenuEntry> = workspaces
             .iter()
-            .map(|workspace| MenuEntry::Radio {
+            .map(|workspace| MenuEntry::Option {
                 item: MenuItem::new(&workspace.id, &workspace.name),
                 checked: workspace.name == value,
             })
@@ -353,7 +353,7 @@ fn workspace_select<H: SettingsHost + 'static>(
 
 /// `factDetails`: “Saved by you · Aug 22, 2025 · Always included · Until Sep 1, 2025”.
 fn details<H: SettingsHost>(host: &H, fact: &crate::MemoryFactView) -> String {
-    let date = |at: i64| crate::dates::medium_date(at, host.settings_utc_offset_ms(at));
+    let date = |at: i64| aiden_limits::dates::medium_date(at, host.settings_utc_offset_ms(at));
     let mut parts = vec![
         if fact.saved_by == "you" { "Saved by you".to_owned() } else { "Saved by Aiden".to_owned() },
         date(fact.updated_at),

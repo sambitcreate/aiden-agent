@@ -1,6 +1,7 @@
 //! The Voice & Speech page's dialogs, drawn over the window rather than in the page: Gemini setup
-//! (`renderer/components/settings/gemini-voice-setup-dialog.tsx`) and "Delete this model?"
-//! (`model-manager-view.tsx`).
+//! (`renderer/components/settings/gemini-voice-setup-dialog.tsx`), "Delete this model?"
+//! (`model-manager-view.tsx`), and Dictation history with its two confirmations
+//! (`dictation-history-settings.tsx`).
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards};
@@ -10,8 +11,12 @@ use aiden_ui::components::overlay::{
 use aiden_ui::components::text::BadgeColor;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
+use aiden_voice::history::DictationHistoryRetention;
 use rune::{El, Tx, col, row, text};
 
+use crate::history::{
+    DictationHistoryAction, DictationHistoryState, dictation_history_list, dictation_history_summary,
+};
 use crate::local_voice::{LocalVoiceAction, LocalVoiceSettingsState};
 use crate::voice_settings::{MODELS_AND_TRANSCRIPTION, TRANSCRIPTION_ONLY, VoiceInputAction, VoiceInputSettingsState};
 use crate::{VoiceSpeechPageAction, VoiceSpeechPageState};
@@ -29,7 +34,7 @@ pub fn voice_speech_dialogs<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> Vec<El> {
-    let on_voice = on_action.clone();
+    let (on_voice, on_history) = (on_action.clone(), on_action.clone());
     let gemini = gemini_setup_dialog(
         &state.voice_input,
         move |s: &mut S| &mut access(s).voice_input,
@@ -48,12 +53,187 @@ pub fn voice_speech_dialogs<S: 'static>(
         p,
         t,
     );
-    gemini.into_iter().chain(delete).collect()
+    let history = dictation_history_dialogs(
+        &state.history,
+        move |s: &mut S| &mut access(s).history,
+        on_history,
+        viewport,
+        m,
+        p,
+        t,
+    );
+    gemini.into_iter().chain(delete).chain(history).collect()
+}
+
+/// `DictationHistorySheet` and the History group's confirmations: “Turn off dictation history?”,
+/// and “Clear dictation history?” over the list.
+pub fn dictation_history_dialogs<S: 'static>(
+    state: &DictationHistoryState,
+    access: impl Fn(&mut S) -> &mut DictationHistoryState + Copy + 'static,
+    on_action: impl Fn(&mut S, VoiceSpeechPageAction) + Clone + 'static,
+    viewport: (f32, f32),
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> Vec<El> {
+    let alert =
+        |key: &str, title: &str, description: &str, footer: El, busy: bool, close: fn(&mut DictationHistoryState)| {
+            let frame = AlertFrame { key, title, description: Some(description), layer: DialogLayer::Modal, viewport };
+            let dialog = open_busy(busy);
+            alert_dialog(frame, &dialog, None, footer, move |s: &mut S, _tx: &mut Tx| close(access(s)), m, p, t)
+        };
+    let mut open = Vec::new();
+    if state.confirm_off {
+        let turn_off = on_action.clone();
+        let footer = dialog_footer(
+            DialogActions {
+                key: "history-off",
+                cancel_label: None,
+                confirm_label: Some("Turn off and delete"),
+                confirm_hidden: false,
+                confirm_disabled: false,
+                confirm_destructive: true,
+                on_cancel: Box::new(move |s: &mut S, _tx: &mut Tx| access(s).confirm_off = false),
+                on_confirm: Box::new(move |s: &mut S, _tx: &mut Tx| {
+                    let history = access(s);
+                    history.confirm_off = false;
+                    history.saving = true;
+                    turn_off(s, VoiceSpeechPageAction::HistoryRetention(DictationHistoryRetention::Off));
+                }),
+            },
+            &open_state(),
+            p,
+            t,
+        );
+        open.push(alert(
+            "history-off-dialog",
+            "Turn off dictation history?",
+            "Every saved dictation and recording on this device is deleted, starred ones included, and new dictations aren’t saved.",
+            footer,
+            false,
+            |history| history.confirm_off = false,
+        ));
+    }
+    if state.history_open {
+        open.push(history_sheet(state, access, on_action.clone(), viewport, m, p, t));
+    }
+    if state.confirm_clear {
+        let footer = dialog_footer(
+            DialogActions {
+                key: "history-clear",
+                cancel_label: None,
+                confirm_label: Some("Clear all"),
+                confirm_hidden: false,
+                confirm_disabled: false,
+                confirm_destructive: true,
+                on_cancel: Box::new(move |s: &mut S, _tx: &mut Tx| access(s).confirm_clear = false),
+                // `keepOpenOnConfirm`: the host closes it once everything is deleted.
+                on_confirm: Box::new(move |s: &mut S, _tx: &mut Tx| {
+                    let history = access(s);
+                    history.clearing = true;
+                    history.playing_id = None;
+                    on_action(s, VoiceSpeechPageAction::HistoryItem(DictationHistoryAction::ClearAll));
+                }),
+            },
+            &open_busy(state.clearing),
+            p,
+            t,
+        );
+        open.push(alert(
+            "history-clear-dialog",
+            "Clear dictation history?",
+            "Every saved dictation and recording on this device is deleted, starred ones included.",
+            footer,
+            state.clearing,
+            |history| history.confirm_clear = false,
+        ));
+    }
+    open
+}
+
+fn history_sheet<S: 'static>(
+    state: &DictationHistoryState,
+    access: impl Fn(&mut S) -> &mut DictationHistoryState + Copy + 'static,
+    on_action: impl Fn(&mut S, VoiceSpeechPageAction) + Clone + 'static,
+    viewport: (f32, f32),
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let (close, dismiss) = (on_action.clone(), on_action.clone());
+    let mut body = col().w_full();
+    if let Some(items) = state.items.as_deref().filter(|items| !items.is_empty()) {
+        // `mb-1 flex items-center justify-between gap-3 pl-3`: the summary, then "Clear all…".
+        body = body.child(
+            row()
+                .key("history-summary-row")
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .pl(12.0)
+                .mb(4.0)
+                .child(text(dictation_history_summary(items)).key("history-summary").font(t.small).color(p.text2))
+                .child(
+                    Button::new("history-clear-all", "Clear all…")
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .on_press(move |s: &mut S, _tx| access(s).confirm_clear = true)
+                        .build(p, t),
+                ),
+        );
+    }
+    body = body.child(dictation_history_list(
+        state,
+        move |s: &mut S, action| on_action(s, VoiceSpeechPageAction::HistoryItem(action)),
+        p,
+        t,
+    ));
+    let dialog_state = open_state();
+    let footer = dialog_footer(
+        DialogActions {
+            key: "history",
+            cancel_label: Some("Close"),
+            confirm_label: None,
+            confirm_hidden: true,
+            confirm_disabled: false,
+            confirm_destructive: false,
+            on_cancel: Box::new(move |s: &mut S, _tx: &mut Tx| close(s, VoiceSpeechPageAction::HistoryOpen(false))),
+            on_confirm: Box::new(|_s: &mut S, _tx: &mut Tx| {}),
+        },
+        &dialog_state,
+        p,
+        t,
+    );
+    dialog(
+        DialogFrame {
+            key: "dictation-history-sheet",
+            title: "Dictation history",
+            description: Some(
+                "Saved only on this device. Retry transcribes a recording again with your current voice settings and copies the text.",
+            ),
+            size: DialogSize::Large,
+            layer: DialogLayer::Modal,
+            viewport,
+        },
+        &dialog_state,
+        body,
+        Some(footer),
+        move |s: &mut S, _tx: &mut Tx| dismiss(s, VoiceSpeechPageAction::HistoryOpen(false)),
+        m,
+        p,
+        t,
+    )
 }
 
 fn open_state() -> DialogState {
     let mut state = DialogState::new();
     state.open = true;
+    state
+}
+
+fn open_busy(busy: bool) -> DialogState {
+    let mut state = open_state();
+    state.busy = busy;
     state
 }
 
