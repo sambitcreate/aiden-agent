@@ -85,6 +85,10 @@ pub struct PtySpec<'a> {
 struct SharedSession {
     screen: VtScreen,
     exited: bool,
+    /// Why there is no shell here, if it did not simply end.
+    failure: Option<String>,
+    /// The shell runs on in the helper, but this session no longer hears from it.
+    lost: bool,
     /// Monotonic counter incremented on every visible change.
     revision: u64,
     /// The tab's foreground program, confirmed across two polls.
@@ -249,6 +253,8 @@ impl LocalPty {
         let shared = Arc::new(Mutex::new(SharedSession {
             screen,
             exited: false,
+            failure: None,
+            lost: false,
             revision: initial_revision,
             foreground: ForegroundTracker::default(),
             shell_pid: None,
@@ -314,6 +320,11 @@ impl LocalPty {
         if guard.exited { None } else { guard.shell_pid }
     }
 
+    /// Why an [`TerminalPhase::Exited`] session has no shell. `None` when the shell simply ended.
+    pub fn failure(&self) -> Option<String> {
+        lock(&self.shared).failure.clone()
+    }
+
     /// Whether the shell process has been started (or failed to start).
     pub fn is_started(&self) -> bool {
         self.pending.is_none()
@@ -357,6 +368,7 @@ impl LocalPty {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        crate::signals::restore_for_children();
         match aiden_core::spawn_lock::spawn(&mut cmd) {
             Ok(mut child) => {
                 let pid = child.id();
@@ -394,6 +406,7 @@ impl LocalPty {
     fn fail_to_start(&mut self, message: &str, now_ms: i64) {
         let mut guard = lock(&self.shared);
         guard.screen.write_bytes(format!("{message}\r\n").as_bytes(), now_ms);
+        guard.failure = Some(message.to_owned());
         guard.exited = true;
         guard.revision += 1;
         drop(guard);

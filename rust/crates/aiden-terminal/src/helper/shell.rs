@@ -113,6 +113,9 @@ pub struct Attached {
     pub available: u64,
     pub end: u64,
     pub replay: Vec<u8>,
+    /// The screen after `replay`, if it was asked for.
+    pub checkpoint: Option<Vec<u8>>,
+    pub process: ProcessInfo,
 }
 
 /// What a subscription sends next.
@@ -459,8 +462,15 @@ impl Shell {
     }
 
     /// Adds a subscription that has read up to `offset`. A second controller only observes unless
-    /// it takes over.
-    pub fn attach(&self, attachment_id: &str, offset: u64, role: Role, takeover: bool) -> (Attached, Subscription) {
+    /// it takes over. All of the answer, the screen's `checkpoint` too, is of the same moment.
+    pub fn attach(
+        &self,
+        attachment_id: &str,
+        offset: u64,
+        role: Role,
+        takeover: bool,
+        checkpoint: bool,
+    ) -> (Attached, Subscription) {
         let mut state = self.state();
         let end = state.ring.end();
         let free = state.controller.as_ref().is_none_or(|c| c.attachment_id == attachment_id);
@@ -477,6 +487,8 @@ impl Shell {
             available,
             end,
             replay: state.ring.read(available, usize::MAX),
+            checkpoint: checkpoint.then(|| super::daemon::fit_checkpoint(&state.screen)),
+            process: self.info_of(&state, None),
         };
         let subscription = Subscription {
             attachment_id: attachment_id.to_owned(),

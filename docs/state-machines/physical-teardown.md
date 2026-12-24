@@ -53,10 +53,16 @@ The Rust app's shells run in `aiden-pty` (`rust/crates/aiden-terminal/src/helper
 | Nobody claims the ticket | The helper hangs the shells up and exits. |
 | The update's installer does not start | The app claims its own ticket back and ends that helper before it exits. |
 | The app quits, or crashes | The helper sees its owner's connection close without a ticket, hangs the shells up, kills what is left and exits. A normal quit asks it to and waits, up to 5 seconds. |
-| The helper crashes | Its terminals say so and end. The next one starts a new helper, whose shells have other ids. |
-| A pane, or its workspace, closes | SIGHUP to the shell's group, then SIGKILL after 2 seconds. Removing a worktree waits for the helper to say the shell is gone, then audits its POSIX session. |
+| A shell exits | Its tab goes once its last output is saved. A shell that could not start, or went down with a crashed helper, leaves a notice instead of a tab. After a crash the next terminal starts a new helper, whose shells have other ids. |
+| The app loses touch with a shell that still runs | Its tab goes with a notice, and the shell counts as one without a pane: opening the drawer or coming back to the workspace shows it again. |
+| A pane, or its workspace, closes | SIGHUP to the shell's group, then SIGKILL after 2 seconds. If the helper does not answer, the app keeps asking. |
+| A worktree is removed | The app asks the helper which shells it runs there, those it never heard of too, ends them, waits for them, then audits their POSIX sessions. It refuses if any of that takes more than 5 seconds, or while the last app's shells are still arriving. |
 
-A launch that finds files from an earlier helper takes over a valid ticket and otherwise ends that helper, but only if it answers as Aiden's. A ticket that could not be claimed because the connection failed is kept until it expires.
+A launch that finds files from an earlier helper takes over a valid ticket and otherwise ends that helper, but only if it answers as Aiden's. While the helper does not answer, the app asks again every second until the ticket expires. A terminal opened in the meantime runs under `script(1)`, because a second helper would leave the first one's shells to end. After taking over, the app also lists the helper's shells, so one the last app had lost comes back too.
+
+A request that was sent but not answered in time may still have been carried out. So the app does not start that shell a second time, and the helper ends a shell it could not tell anyone about. A process is signalled only while it answers as Aiden's helper or its command line names the helper's folder, never for its number alone.
+
+Aiden may have been started with SIGINT, SIGQUIT or SIGHUP ignored, by `nohup` for one. Shells get the usual reaction to all signals back before they start, so Ctrl+C works in them.
 
 If the helper is missing, not trusted or cannot start, the shell runs under `script(1)` as the app's own child. Those shells end with their pane and with the app.
 

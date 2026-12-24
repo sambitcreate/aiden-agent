@@ -6,16 +6,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use aiden_desktop::terminal::{
-    TERMINAL_INPUT_KEY, TERMINAL_NEW_TAB_KEY, TERMINAL_TOGGLE_KEY, end_handed_over, start_hosting,
-};
+use aiden_desktop::terminal::{TERMINAL_INPUT_KEY, TERMINAL_NEW_TAB_KEY, TERMINAL_TOGGLE_KEY};
 use aiden_desktop::workspaces::set_active_draft_workspace;
 use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, Options};
+use aiden_feature_terminal::TERMINAL_CLOSE_DIALOG_KEY;
 
 use super::terminal_output_text;
 
 /// The app's executable, which its helper is built beside.
-fn app_executable() -> PathBuf {
+pub(crate) fn app_executable() -> PathBuf {
     let exe = std::env::current_exe().expect("current_exe");
     let profile_dir = exe
         .ancestors()
@@ -39,11 +38,9 @@ fn launched(options: Options) -> AppHarness {
     app
 }
 
-/// As `main.rs` does with every launch.
-pub(crate) fn host_terminals(app: &mut AppHarness) {
-    let exe = app_executable();
-    app.with_app(|s| start_hosting(s, &exe));
-    app.pump();
+/// Two workspaces, and terminals in the helper.
+fn hosted() -> AppHarness {
+    launched(Options::default().with_workspace("Website").with_workspace("Docs").with_executable(app_executable()))
 }
 
 pub(crate) fn show_workspace(app: &mut AppHarness, id: &str) {
@@ -81,8 +78,7 @@ pub(crate) fn is_running(shell: u32) -> bool {
 #[test]
 fn terminals_keep_running_behind_another_workspace_and_come_back() {
     let other = format!("{E2E_WORKSPACE_ID}-2");
-    let mut app = launched(Options::default().with_workspace("Website").with_workspace("Docs"));
-    host_terminals(&mut app);
+    let mut app = hosted();
     let first = open_terminal(&mut app);
     run(&mut app, "kept=yes; echo $((40+2))-before", "42-before");
     app.click_key(TERMINAL_NEW_TAB_KEY);
@@ -122,7 +118,6 @@ fn terminals_keep_running_behind_another_workspace_and_come_back() {
     app.wait_until("the drawer to close again", |a| a.state().terminal.panes.is_empty());
     let mut app = app.relaunch();
     assert!(!both.iter().any(|shell| is_running(*shell)));
-    host_terminals(&mut app);
     app.try_wait_until(300, &|_| false);
     assert!(app.state().terminal.panes.is_empty(), "nothing was handed over");
 }
@@ -143,8 +138,7 @@ fn a_shell_without_a_helper_ends_when_its_workspace_leaves_the_window() {
 #[test]
 fn a_shell_that_ended_out_of_sight_is_skipped_without_a_word() {
     let other = format!("{E2E_WORKSPACE_ID}-2");
-    let mut app = launched(Options::default().with_workspace("Website").with_workspace("Docs"));
-    host_terminals(&mut app);
+    let mut app = hosted();
     open_terminal(&mut app);
     app.click_key(TERMINAL_NEW_TAB_KEY);
     app.wait_until("another shell", |a| shells(a).len() == 2);
@@ -162,7 +156,64 @@ fn a_shell_that_ended_out_of_sight_is_skipped_without_a_word() {
     assert_eq!(app.state().toasts.ids(), before, "and nobody is told");
 }
 
-/// Ends shells handed to an update that never started, as `main.rs` does after a failed install.
-pub(crate) fn update_did_not_start(user_data: &Path) {
-    end_handed_over(user_data, &app_executable());
+/// `removeExited` (workspace-terminal-provider.tsx:160).
+#[test]
+fn a_tab_goes_with_its_shell() {
+    for mut app in [hosted(), launched(Options::default().with_workspace("Website"))] {
+        let first = open_terminal(&mut app);
+        app.click_key(TERMINAL_NEW_TAB_KEY);
+        app.wait_until("a second shell", |a| shells(a).len() == 2);
+        let before = app.state().toasts.ids();
+        app.h.focus(TERMINAL_INPUT_KEY);
+        app.type_text("exit");
+        app.press("Enter");
+        app.wait_until("its tab to go", |a| a.state().terminal.panes.len() == 1);
+        assert_eq!(shells(&app), [first]);
+        let left = app.state().terminal.panes[0].id;
+        assert_eq!(app.state().terminal.active_pane_id, Some(left), "the other tab is in front");
+        assert_eq!(app.state().terminal.layout_ids, [left]);
+        run(&mut app, "echo $((40+3))-typed", "43-typed");
+
+        app.type_text("exit");
+        app.press("Enter");
+        app.wait_until("the last tab to go", |a| a.state().terminal.panes.is_empty());
+        assert_eq!(app.state().toasts.ids(), before, "a shell that ends is no error");
+        app.click_key(TERMINAL_TOGGLE_KEY);
+        app.wait_until("the drawer to close", |a| !a.state().terminal.is_visible());
+        let next = open_terminal(&mut app);
+        assert!(next != first && is_running(next), "opening it again starts a shell");
+        run(&mut app, "echo $((40+4))-again", "44-again");
+    }
+}
+
+/// The question to close a tab goes with the tab when its program ends first.
+#[test]
+fn a_tab_that_ends_under_its_close_question_takes_the_question_along() {
+    let mut app = hosted();
+    open_terminal(&mut app);
+    app.h.focus(TERMINAL_INPUT_KEY);
+    app.type_text("while [ ! -e go ]; do sleep 0.2; done; exit");
+    app.press("Enter");
+    app.wait_until("the program", |a| a.state().terminal.panes[0].foreground_command().is_some());
+    let pane = app.state().terminal.panes[0].id;
+    app.click_key(&format!("terminal-close-tab-{pane}"));
+    app.wait_until("the question", |a| a.state().terminal.pending_close.is_some());
+    std::fs::write(app.workspace_dir().join("go"), "").expect("go");
+    app.wait_until("the tab to go", |a| a.state().terminal.panes.is_empty());
+    assert!(app.state().terminal.pending_close.is_none());
+    app.wait_until("the question to go", |a| a.h.by_key(TERMINAL_CLOSE_DIALOG_KEY).is_none());
+}
+
+/// Nobody can reach the helper until the answer is called.
+pub(crate) fn hide_helper(user_data: &Path) -> impl FnOnce() + use<> {
+    let registration = std::fs::read_dir(user_data.join("pty-helper"))
+        .expect("the helper's folder")
+        .flatten()
+        .find_map(|entry| std::fs::read(entry.path().join("service.json")).ok())
+        .expect("a running helper");
+    let registration: serde_json::Value = serde_json::from_slice(&registration).expect("its registration");
+    let socket = PathBuf::from(registration["socket"].as_str().expect("its socket"));
+    let aside = socket.with_extension("aside");
+    std::fs::rename(&socket, &aside).expect("hide the socket");
+    move || std::fs::rename(&aside, &socket).expect("bring the socket back")
 }

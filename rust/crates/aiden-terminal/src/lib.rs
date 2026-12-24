@@ -17,6 +17,7 @@ pub mod pty;
 pub mod publish;
 pub mod selection_drag;
 pub mod sessions;
+pub mod signals;
 pub mod vt;
 
 pub use cell::{BgSpan, Cell, CellColor, CellFlags, CellStyle, LinkSpan, RenderedCell, ScreenLine, WIDE_CONTINUATION};

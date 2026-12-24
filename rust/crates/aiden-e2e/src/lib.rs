@@ -20,7 +20,8 @@ use std::time::Duration;
 use aiden_core::{FakeClock, Platform, RecordingOpener, SequentialIds};
 use aiden_desktop::generation::OriginRedirect;
 use aiden_desktop::launch::ProfileLease;
-use aiden_desktop::{App, AppPaths, LaunchEnv};
+use aiden_desktop::run::AppRun;
+use aiden_desktop::{App, AppPaths, LaunchEnv, PostExitUpdateSlot};
 use aiden_json::Value;
 use aiden_rune_test::Harness;
 use aiden_testkit::TempRoot;
@@ -95,6 +96,8 @@ pub struct Options {
     pub chat_titles: bool,
     /// `fakeOpenRouter`: image requests go to a loopback OpenRouter, with a fake image key.
     pub fake_openrouter: bool,
+    /// The program the app runs as, whose helpers it uses. Without one it has none.
+    pub executable: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -112,6 +115,7 @@ impl Default for Options {
             env_vars: Vec::new(),
             chat_titles: true,
             fake_openrouter: false,
+            executable: None,
         }
     }
 }
@@ -163,6 +167,12 @@ impl Options {
     /// Starts a loopback OpenRouter for image generation (`fakeOpenRouter: true`).
     pub fn with_fake_openrouter(mut self) -> Self {
         self.fake_openrouter = true;
+        self
+    }
+
+    /// Runs the app as `executable`, so its terminals run in the helper beside it.
+    pub fn with_executable(mut self, executable: PathBuf) -> Self {
+        self.executable = Some(executable);
         self
     }
 
@@ -420,6 +430,7 @@ pub struct AppHarness {
     options: Options,
     signal: Arc<Signal>,
     lease: Option<ProfileLease>,
+    run: AppRun,
 }
 
 impl AppHarness {
@@ -529,7 +540,8 @@ impl AppHarness {
         // Tests never touch the real Keychain / Secret Service (COMMON.md rule 7): every credential
         // store the app builds encrypts through a process-local in-memory keyring.
         aiden_desktop::providers::services::install_memory_keyring_for_test();
-        let mut app = App::new(profile.paths.clone(), env);
+        let run = AppRun::new(options.executable.clone(), &profile.paths);
+        let mut app = run.build(profile.paths.clone(), env);
         // Tests never probe or spawn real external editors on the host OS.
         app.external_editors.record_only = true;
         app.create_images.open_router_redirect = open_router
@@ -574,6 +586,7 @@ impl AppHarness {
             options,
             signal,
             lease: Some(lease),
+            run,
         };
         harness.pump();
         if harness.options.golden {
@@ -587,9 +600,10 @@ impl AppHarness {
         self.relaunch_with(|_| {})
     }
 
-    /// Quits, runs `between` on the profile directory, and launches again (`aiden.relaunch(fn)`).
+    /// Quits, does what an update left for after the quit, runs `between` on the profile directory,
+    /// and launches again (`aiden.relaunch(fn)`).
     pub fn relaunch_with(self, between: impl FnOnce(&Profile)) -> Self {
-        let Self { closer, h, quick_chat, provider, open_router, clock, profile, options, lease, .. } = self;
+        let Self { closer, h, quick_chat, provider, open_router, clock, profile, options, lease, run, .. } = self;
         // A relaunch quits with its replies still open (a reply cut short by the quit is the
         // point of many relaunch tests), so the old app goes first and only then are the
         // responses it left open ended.
@@ -599,6 +613,7 @@ impl AppHarness {
         if let Some(l) = lease {
             drop(l.release());
         }
+        run.finish();
         between(&profile);
         Self::start(provider, open_router, profile, options, clock)
     }
@@ -657,6 +672,11 @@ impl AppHarness {
     /// The profile's paths.
     pub fn paths(&self) -> &AppPaths {
         &self.profile.paths
+    }
+
+    /// The update that starts once this app is gone.
+    pub fn post_exit_update(&self) -> &PostExitUpdateSlot {
+        &self.run.post_exit_update
     }
 
     /// The seeded workspace folder.

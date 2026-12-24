@@ -23,7 +23,7 @@ use aiden_feature_terminal::{
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
 use aiden_terminal::pty::Hosting;
-use aiden_terminal::sessions::{WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
+use aiden_terminal::sessions::WorkspaceSessions;
 use aiden_terminal::{
     CURSOR_BLINK_MS, KeyPress, LocalPty, SelectionDrag, TerminalFindState, TerminalLinkWithRange, TerminalPhase,
     admit_terminal_session, is_terminal_copy_shortcut, is_terminal_host_reserved_shortcut,
@@ -38,6 +38,7 @@ use crate::app::{App, WakeSlot};
 use crate::hosts::kit;
 use crate::quick_view::active_workspace_info;
 
+mod ended;
 mod hosted;
 mod panes;
 
@@ -258,21 +259,6 @@ impl TerminalState {
         matches!(self.phase, DrawerPhase::Closing { .. })
     }
 
-    /// `closeWorkspaceTerminals(id)`: a deleted workspace's shells end with it.
-    pub fn close_workspace(&mut self, workspace_id: &str) {
-        if self.workspace_id.as_deref() == Some(workspace_id) {
-            self.leave_workspace();
-        }
-        self.hosting.close(workspace_id, &self.sessions);
-    }
-
-    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
-    /// while one is still exiting or left a job behind.
-    pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.close_workspace(workspace_id);
-        self.sessions.wait_for_workspace(workspace_id, WORKSPACE_EXIT_TIMEOUT)
-    }
-
     /// The terminals on screen that still run. Hidden ones do not count (`MAX_TERMINAL_SESSIONS`).
     fn open_sessions(&self) -> usize {
         self.panes.iter().filter(|pane| pane.phase() != TerminalPhase::Exited).count()
@@ -314,6 +300,8 @@ impl TerminalState {
 
     fn ensure_pane(&mut self, ctx: &SpawnCtx) {
         self.enter_workspace(ctx);
+        // Shells still running out of sight come back first.
+        drop(self.resume_detached(ctx).1);
         if self.panes.is_empty() {
             let id = self.spawn_pane(ctx);
             self.layout_ids = vec![id];
@@ -373,26 +361,6 @@ impl TerminalState {
     fn active_pane_mut(&mut self) -> Option<&mut LocalPty> {
         let id = self.active_pane_id?;
         self.pane_by_id_mut(id)
-    }
-
-    fn close_pane_immediately(&mut self, pane_id: usize) {
-        self.panes.retain(|p| p.id != pane_id);
-        self.layout_ids.retain(|&id| id != pane_id);
-        if self.active_pane_id == Some(pane_id) {
-            self.active_pane_id = self.panes.first().map(|p| p.id);
-        }
-        if self.layout_ids.is_empty()
-            && let Some(active) = self.active_pane_id
-        {
-            self.layout_ids = vec![active];
-            self.split_direction = SplitDirection::Single;
-        }
-        if self.context_menu.is_some_and(|m| m.pane_id == pane_id) {
-            self.context_menu = None;
-        }
-        if self.pending_close.as_ref().is_some_and(|p| p.pane_id == pane_id) {
-            self.pending_close = None;
-        }
     }
 
     fn label_for_pane(&self, pane_id: usize) -> String {
@@ -636,6 +604,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         s.toast_now(crate::app::ToastKind::Info, &notice, None);
         changed = true;
     }
+    changed |= ended::remove(s);
 
     let now_ms = s.now();
     if let Some((pane_id, mut drag)) = s.terminal.selection_drag
@@ -1049,14 +1018,14 @@ impl TerminalHost for App {
                 .close_dialog_state
                 .open(&mut self.shell.layers, Some(&format!("terminal-close-tab-{pane_id}")));
         } else {
-            self.terminal.close_pane_immediately(pane_id);
+            drop(self.terminal.remove_pane(pane_id));
         }
     }
 
     fn terminal_confirm_close(&mut self, _tx: &mut Tx) {
         if let Some(pending) = self.terminal.pending_close.take() {
             self.terminal.close_dialog_state.close(&mut self.shell.layers);
-            self.terminal.close_pane_immediately(pending.pane_id);
+            drop(self.terminal.remove_pane(pending.pane_id));
         }
     }
 

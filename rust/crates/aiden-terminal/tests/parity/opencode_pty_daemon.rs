@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
 use aiden_terminal::VtScreen;
-use aiden_terminal::helper::protocol::{CreatePty, IMPLEMENTATION, PROTOCOL_VERSION, ProcessInfo, REVISION};
+use aiden_terminal::helper::protocol::{
+    CreatePty, Envelope, IMPLEMENTATION, PROTOCOL_VERSION, ProcessInfo, REVISION, Response, read_json, write_json,
+};
 use aiden_terminal::helper::{
     Adoption, Config, DetachedSession, HandedSession, HelperError, HelperSession, PtyHelper, Sink, Start, Trust,
     verify_binary,
@@ -45,6 +47,9 @@ struct Seen {
     restored: u32,
     exited: bool,
     failed: Option<HelperError>,
+    lost: Option<HelperError>,
+    /// Called as the shell starts, before the window is attached to it.
+    on_start: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone, Default)]
@@ -76,6 +81,9 @@ impl Sink for Window {
     fn started(&mut self, process: &ProcessInfo) {
         let mut seen = self.seen();
         seen.pid = process.pid;
+        if let Some(on_start) = seen.on_start.take() {
+            on_start();
+        }
         let pty = process.pty.as_ref().must();
         seen.screen.get_or_insert_with(|| VtScreen::new(pty.cols, pty.rows));
     }
@@ -102,6 +110,11 @@ impl Sink for Window {
 
     fn failed(&mut self, error: &HelperError) {
         self.seen().failed = Some(error.clone());
+    }
+
+    fn lost(&mut self, error: &HelperError) -> bool {
+        self.seen().lost = Some(error.clone());
+        true
     }
 }
 
@@ -186,7 +199,10 @@ fn shell_in(folder: &Path, workspace: &str) -> CreatePty {
 }
 
 fn open(helper: &Arc<PtyHelper>, start: Start) -> (HelperSession, Window) {
-    let window = Window::default();
+    open_in(Window::default(), helper, start)
+}
+
+fn open_in(window: Window, helper: &Arc<PtyHelper>, start: Start) -> (HelperSession, Window) {
     let session = HelperSession::open(Arc::clone(helper), start, Some((80, 24)), Box::new(window.clone())).must();
     (session, window)
 }
@@ -548,6 +564,135 @@ fn a_helper_of_another_kind_is_never_contacted_or_stopped() {
         stranger.kill().unwrap();
         stranger.wait().unwrap();
     }
+}
+
+/// rust-only: main signals the daemon's old number at shutdown whoever has it by then
+/// (opencode-pty-daemon.ts:1790).
+#[test]
+fn a_quit_never_stops_the_process_that_got_a_dead_helpers_number() {
+    let profile = Profile::short();
+    let folder = profile.root().join("33333333-3333-4333-8333-333333333333");
+    for path in [profile.root(), folder.clone()] {
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let socket = folder.join("pty.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut stranger = Command::new("/bin/sleep").arg("60").stdin(Stdio::null()).spawn().unwrap();
+    let pid = stranger.id();
+    let write = |path: PathBuf, value: serde_json::Value| {
+        fs::write(&path, value.to_string()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(
+        folder.join("service.json"),
+        serde_json::json!({
+            "instance_id": "i", "pid": pid, "protocol": PROTOCOL_VERSION, "socket": socket, "token": "secret",
+            "features": [], "implementation": IMPLEMENTATION, "revision": REVISION,
+        }),
+    );
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    write(
+        profile.handoff(),
+        serde_json::json!({
+            "version": 1, "directory": folder, "instanceId": "i", "ticket": "t",
+            "expiresAt": SystemClock::new().now_ms() + 60_000,
+        }),
+    );
+    // A compatible helper, until it has been claimed. Then it is gone and its number is taken.
+    let helper = std::thread::spawn(move || {
+        for answer in [
+            Response::Pong {
+                instance_id: "i".to_owned(),
+                pid,
+                protocol: PROTOCOL_VERSION,
+                implementation: IMPLEMENTATION.to_owned(),
+                revision: REVISION,
+            },
+            Response::Owned,
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_json::<Envelope>(&mut stream).unwrap();
+            write_json(&mut stream, &answer).unwrap();
+        }
+    });
+    let app = profile.app();
+    assert_eq!(app.adopt(), Adoption::Adopted(Vec::new()));
+    helper.join().unwrap();
+    app.shutdown();
+    assert!(matches!(stranger.try_wait(), Ok(None)), "another program has the number now");
+    assert!(profile.is_empty());
+    stranger.kill().unwrap();
+    stranger.wait().unwrap();
+}
+
+/// rust-only: a shell the app can no longer reach is not reported as ended, and can be found again.
+#[test]
+fn a_shell_whose_window_could_not_attach_is_lost_and_found() {
+    let profile = Profile::new();
+    let app = profile.app();
+    let (first, _) = open_shell(&profile, &app);
+    let socket = PathBuf::from(profile.registration()["socket"].as_str().unwrap());
+    let aside = socket.with_extension("aside");
+    let window = Window::default();
+    let (from, to) = (socket.clone(), aside.clone());
+    window.seen().on_start = Some(Box::new(move || fs::rename(from, to).unwrap()));
+    let (session, window) = open_in(window, &app, Start::Create(shell_in(&profile.user_data, "ws")));
+    eventually("the window to lose it", || window.seen().lost.is_some());
+    {
+        let seen = window.seen();
+        assert!(!seen.exited && seen.failed.is_none());
+    }
+    fs::rename(&aside, &socket).unwrap();
+
+    let pid = window.pid();
+    let (session, window) = open(&app, Start::Resume(session.detach(false)));
+    window.wait_for("ready>");
+    assert_eq!(window.pid(), pid);
+    session.close();
+    eventually("the shell to end", || window.seen().exited);
+    drop(first);
+    app.shutdown();
+}
+
+/// rust-only: main connects through the handoff first too (opencode-pty-daemon.ts:1532).
+#[test]
+fn a_new_terminal_takes_over_the_last_apps_shells_first() {
+    let profile = Profile::new();
+    let first = profile.app();
+    let (session, _) = open_shell(&profile, &first);
+    let handed = restart(&first, session);
+    let helper = profile.helper_pid();
+
+    let second = profile.app();
+    let (_new, window) = open_shell(&profile, &second);
+    assert!(is_running(window.pid()));
+    assert_eq!(profile.helper_pid(), helper, "no second helper");
+    assert_eq!(adopted(&second), [handed], "they are still there for whoever asks for them");
+    second.shutdown();
+}
+
+/// rust-only: ignored signals pass from program to program, and the helper gets the app's.
+#[test]
+fn ctrl_c_works_in_a_shell_whose_app_ignores_it() {
+    let profile = Profile::new();
+    let starter = profile.user_data.join("aiden-pty");
+    fs::write(&starter, format!("#!/bin/sh\ntrap '' HUP INT QUIT\nexec '{HELPER}' \"$@\"\n")).unwrap();
+    fs::set_permissions(&starter, fs::Permissions::from_mode(0o755)).unwrap();
+    let app = Arc::new(PtyHelper::new(Config { binary: starter, ..profile.config() }, Arc::new(SystemClock::new())));
+    let (session, window) = open_shell(&profile, &app);
+    session.write(b"sleep 60; echo interr''upted\r");
+    window.wait_for("sleep 60");
+    // The first one may come before the shell has started the job.
+    eventually("the job to end", || {
+        session.write(b"\x03");
+        std::thread::park_timeout(Duration::from_millis(100));
+        window.text().contains("interrupted") || window.text().matches("ready>").count() > 1
+    });
+    session.write(b"clear; sh -c 'kill -HUP $$; echo surv''ived'; echo do''ne\r");
+    window.wait_for("done");
+    assert!(!window.text().contains("survived"), "{}", window.text());
+    app.shutdown();
 }
 
 #[test]

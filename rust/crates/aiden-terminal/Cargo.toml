@@ -13,6 +13,7 @@ base64.workspace = true
 rustix = { workspace = true, features = ["event", "pty", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 
 # Owns the terminals, so they outlive the app. Shipped in `Helpers/`.
 [[bin]]

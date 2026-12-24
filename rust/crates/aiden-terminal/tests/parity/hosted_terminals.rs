@@ -18,6 +18,8 @@ use aiden_terminal::{LocalPty, PtySpec, TerminalPhase};
 
 use crate::Must;
 
+mod trouble;
+
 const HELPER: &str = env!("CARGO_BIN_EXE_aiden-pty");
 
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
@@ -55,7 +57,7 @@ impl App {
         let sessions = WorkspaceSessions::new(Arc::new(|shell| Ok(session_has_members(shell))));
         let mut hosting = Hosting::default();
         let config = Config::new(user_data, helper.to_owned(), Trust::Development);
-        hosting.start(config, Arc::new(SystemClock::new()), sessions.clone(), || {});
+        hosting.start(config, Arc::new(SystemClock::new()), &sessions, Arc::new(|| {}));
         Self { user_data: user_data.to_owned(), sessions, hosting }
     }
 
@@ -108,6 +110,10 @@ impl App {
         // Until the helper answers, the screen shows the saved history.
         eventually("the helper's screen", || pane.shell_pid().is_some());
         pane
+    }
+
+    fn arrived(&mut self) -> bool {
+        self.hosting.take_arrived(&self.sessions)
     }
 
     fn take(&mut self, workspace: &str) -> Vec<DetachedPty> {
@@ -172,7 +178,7 @@ fn terminals_come_back_after_an_update_restarts_the_app() {
     // Written while no app runs.
     fs::write(&go, "").unwrap();
     let mut app = App::launch(temp.path());
-    eventually("the shells back", || app.hosting.take_adopted());
+    eventually("the shells back", || app.arrived());
     let mut pane = app.resume_only();
     wait_for(&pane, "51-between");
     assert_eq!(pane.shell_pid(), Some(shell));
@@ -199,7 +205,7 @@ fn a_shell_survives_two_restarts_without_being_shown() {
     App::launch(temp.path()).quit(Vec::new(), true);
 
     let mut app = App::launch(temp.path());
-    eventually("the shells back", || app.hosting.take_adopted());
+    eventually("the shells back", || app.arrived());
     let pane = app.resume_only();
     wait_for(&pane, "ready>");
     assert_eq!(pane.shell_pid(), shell);
@@ -217,7 +223,7 @@ fn a_quit_ends_the_shells_it_does_not_hand_over() {
     app.quit(vec![shown], false);
     eventually("the shells to end", || !shells.into_iter().any(session_has_members));
     let mut next = App::launch(temp.path());
-    assert!(!next.hosting.take_adopted());
+    assert!(!next.arrived());
     assert!(next.take("ws").is_empty());
 }
 
@@ -231,8 +237,7 @@ fn a_removed_workspace_ends_its_hidden_shells() {
     app.hosting.detach([pane]);
     app.hosting.close("another", &app.sessions);
     assert!(session_has_members(shell));
-    app.hosting.close("ws", &app.sessions);
-    assert_eq!(app.sessions.wait_for_workspace("ws", WORKSPACE_EXIT_TIMEOUT), Ok(()));
+    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
     assert!(!session_has_members(shell));
     app.quit(Vec::new(), false);
 }
@@ -387,7 +392,9 @@ fn a_shell_that_cannot_start_says_why() {
     let mut pane = app.pane(&temp.path().join("gone"), LocalPty::spawn_deferred);
     eventually("the refusal", || pane.phase() == TerminalPhase::Exited);
     assert!(!pane.take_opened());
-    assert!(pane.with_screen(|vt| !vt.visible_text().trim().is_empty()));
+    let why = pane.failure().unwrap();
+    assert!(why.starts_with("Could not start the shell"), "{why}");
+    assert!(pane.with_screen(|vt| vt.visible_text().contains("Could not start the shell")));
     app.quit(vec![pane], false);
 }
 
@@ -396,7 +403,7 @@ fn a_shell_that_cannot_start_says_why() {
 fn an_app_without_a_helper_has_nothing_to_hand_over() {
     let mut hosting = Hosting::default();
     let sessions = WorkspaceSessions::new(Arc::new(|_| Ok(false)));
-    assert!(!hosting.take_adopted());
+    assert!(!hosting.take_arrived(&sessions));
     assert!(hosting.take("ws", MAX_TERMINAL_SESSIONS, &sessions).is_empty());
     hosting.close("ws", &sessions);
     assert_eq!(sessions.wait_for_workspace("ws", WORKSPACE_EXIT_TIMEOUT), Ok(()));

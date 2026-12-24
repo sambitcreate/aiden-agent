@@ -7,7 +7,7 @@ use aiden_core::Clock as _;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::{ScheduledSettingsHost, ScheduledViewHost};
 
-use crate::terminal::hosting::{host_terminals, is_running, open_terminal, show_workspace};
+use crate::terminal::hosting::{app_executable, is_running, open_terminal, show_workspace};
 
 #[test]
 fn settings_storage_measures_profile_and_reviews_cleanup() {
@@ -127,12 +127,12 @@ fn pushed_repository(app: &AppHarness) -> std::path::PathBuf {
 /// end shells that still run behind another workspace.
 #[test]
 fn storage_keeps_a_worktree_whose_terminal_runs_out_of_sight() {
-    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    let options = Options::default().with_workspace("Website").with_executable(app_executable());
+    let mut app = AppHarness::launch(options);
     app.finish_lm_studio_onboarding();
     let repo = pushed_repository(&app);
     let (worktree, _) = seed_managed_worktree(&mut app, &repo, "in-use");
     app.h.update(|s, _| s.reload_workspaces());
-    host_terminals(&mut app);
     show_workspace(&mut app, &worktree);
     let shell = open_terminal(&mut app);
     show_workspace(&mut app, aiden_e2e::E2E_WORKSPACE_ID);
@@ -142,6 +142,50 @@ fn storage_keeps_a_worktree_whose_terminal_runs_out_of_sight() {
     open_storage(&mut app);
     app.wait_until("the reason it is kept", |a| a.has_text_containing("A terminal is open in it"));
     assert!(app.button("Remove in-use").is_none(), "it cannot be removed");
+}
+
+/// rust-only: which workspaces the last app's terminals belong to is known only once they arrive.
+#[test]
+fn storage_keeps_every_worktree_while_terminals_may_still_arrive() {
+    let options = Options::default().with_workspace("Website").with_executable(app_executable());
+    let mut app = AppHarness::launch(options);
+    app.finish_lm_studio_onboarding();
+    let repo = pushed_repository(&app);
+    seed_managed_worktree(&mut app, &repo, "maybe-in-use");
+    let sockets = tempfile::Builder::new().prefix("aiden").tempdir_in("/tmp").expect("tempdir");
+    let mut app = app.relaunch_with(|profile| leave_a_silent_helper(&profile.paths.user_data, sockets.path()));
+    app.h.update(|s, _| s.reload_workspaces());
+    open_storage(&mut app);
+    app.wait_until("the reason it is kept", |a| a.has_text_containing("A terminal is open in it"));
+    assert!(app.button("Remove maybe-in-use").is_none(), "it cannot be removed");
+}
+
+/// What an app leaves when it restarts for an update, with a helper that does not answer.
+fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path) {
+    use aiden_terminal::helper::protocol::{IMPLEMENTATION, PROTOCOL_VERSION, REVISION};
+    use std::os::unix::fs::PermissionsExt as _;
+    let private = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("permissions");
+    };
+    let root = user_data.join("pty-helper");
+    let folder = root.join("44444444-4444-4444-8444-444444444444");
+    std::fs::create_dir_all(&folder).expect("the helper's folder");
+    [root.as_path(), &folder, sockets].into_iter().for_each(|path| private(path, 0o700));
+    let socket = sockets.join("pty.sock");
+    drop(std::os::unix::net::UnixListener::bind(&socket).expect("socket"));
+    let registration = serde_json::json!({
+        "instance_id": "i", "pid": 1, "protocol": PROTOCOL_VERSION, "socket": socket, "token": "t",
+        "features": [], "implementation": IMPLEMENTATION, "revision": REVISION,
+    });
+    let handoff = serde_json::json!({
+        "version": 1, "directory": folder, "instanceId": "i", "ticket": "t",
+        "expiresAt": aiden_core::SystemClock::new().now_ms() + 120_000,
+    });
+    for (path, value) in [(folder.join("service.json"), registration), (root.join("handoff.json"), handoff)] {
+        std::fs::write(&path, value.to_string()).expect("write");
+        private(&path, 0o600);
+    }
+    private(&socket, 0o600);
 }
 
 #[test]

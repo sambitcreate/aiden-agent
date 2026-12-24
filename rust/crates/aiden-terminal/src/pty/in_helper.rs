@@ -11,7 +11,7 @@ use super::ingest::Ingest;
 use super::processes::{ShellRef, command_base_name};
 use super::{Launch, LocalPty, PendingStart, PtySpec, lock, spawn_foreground_monitor};
 use crate::helper::client::is_alive;
-use crate::helper::protocol::{CreatePty, ProcessInfo, encode_base64};
+use crate::helper::protocol::{CreatePty, Lifecycle, ProcessInfo, encode_base64};
 use crate::helper::{DetachedSession, HandedSession, HelperError, HelperSession, PtyHelper, Sink, Start, Typist};
 use crate::history::HistoryLog;
 use crate::sessions::{ShellExit, WorkspaceSessions};
@@ -69,8 +69,17 @@ pub struct DetachedPty {
 }
 
 impl DetachedPty {
-    /// A shell the last app handed over.
-    pub fn handed(helper: Arc<PtyHelper>, session: HandedSession, process: &ProcessInfo) -> Self {
+    /// A shell the helper runs that this app has not shown yet. A removal of its workspace checks
+    /// on it from now on.
+    pub(super) fn found(
+        helper: Arc<PtyHelper>,
+        session: HandedSession,
+        process: &ProcessInfo,
+        sessions: &WorkspaceSessions,
+    ) -> Self {
+        if process.lifecycle == Lifecycle::Running {
+            sessions.track(&process.group_id, process.pid.unwrap_or(0));
+        }
         Self {
             workspace_id: process.group_id.clone(),
             shell: process.command.first().cloned().unwrap_or_default(),
@@ -124,14 +133,17 @@ impl LocalPty {
         pty
     }
 
-    /// Stops showing the shell and leaves it running. `None` when it cannot run on its own, and
-    /// then it ends with this session.
+    /// Stops showing the shell and leaves it running. `None` when it has ended or cannot run on
+    /// its own, and then it ends with this session.
     pub fn detach(mut self) -> Option<DetachedPty> {
         let falls_back = |hosted: &HostedShell| hosted.progress.fall_back.load(Ordering::SeqCst);
-        if lock(&self.shared).exited || self.hosted.as_ref().is_none_or(falls_back) {
+        let (ended, pid) = {
+            let guard = lock(&self.shared);
+            (guard.exited && !guard.lost, guard.shell_pid)
+        };
+        if ended || self.hosted.as_ref().is_none_or(falls_back) {
             return None;
         }
-        let pid = self.shell_pid();
         let hosted = self.hosted.take()?;
         Some(DetachedPty {
             pid,
@@ -222,13 +234,23 @@ impl LocalPty {
     /// Hangs up the helper's shell when its window closes.
     pub(super) fn close_hosted(&mut self) {
         let Some(hosted) = self.hosted.take() else { return };
-        if lock(&self.shared).exited {
-            return;
-        }
+        let lost = {
+            // With the lock, so a session that loses its shell now sees that nobody holds it.
+            let guard = lock(&self.shared);
+            if guard.exited && !guard.lost {
+                return;
+            }
+            hosted.progress.closed.store(true, Ordering::SeqCst);
+            guard.lost
+        };
         if let Some(sessions) = &self.sessions {
             sessions.exiting(&self.workspace_id, &self.exit);
         }
-        hosted.progress.closed.store(true, Ordering::SeqCst);
+        if lost {
+            let exit = Arc::clone(&self.exit);
+            hosted.session.detach(self.has_typed()).close(move || exit.settle());
+            return;
+        }
         hosted.session.close();
         if hosted.progress.fall_back.load(Ordering::SeqCst) {
             // Nothing runs, and the thread that would have said so has ended.
@@ -317,6 +339,20 @@ impl Sink for SessionSink {
             }
         }
         drop(self.ingest.show(format!("\r\n{error}\r\n").as_bytes()));
+        lock(&self.ingest.shared).failure = Some(error.to_string());
         self.exited();
+    }
+
+    fn lost(&mut self, error: &HelperError) -> bool {
+        let mut guard = lock(&self.ingest.shared);
+        if self.progress.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        guard.lost = true;
+        guard.failure =
+            Some(format!("{error} The terminal is still running. Open the terminal panel to return to it."));
+        drop(guard);
+        self.ingest.end();
+        true
     }
 }

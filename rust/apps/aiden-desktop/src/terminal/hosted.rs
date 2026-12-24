@@ -33,9 +33,33 @@ impl TerminalState {
         self.panes.iter().map(|pane| pane.workspace_id.as_str()).chain(self.hosting.workspaces())
     }
 
+    /// Whether the last app's terminals are still being taken over, so any workspace may have one.
+    pub(crate) fn is_adopting(&self) -> bool {
+        self.hosting.is_adopting()
+    }
+
+    /// `closeWorkspaceTerminals(id)`: a deleted workspace's shells end with it.
+    pub fn close_workspace(&mut self, workspace_id: &str) {
+        self.leave(workspace_id);
+        self.hosting.close(workspace_id, &self.sessions);
+    }
+
+    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
+    /// while one is still exiting or left a job behind.
+    pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
+        self.leave(workspace_id);
+        self.hosting.close_and_wait(workspace_id, &self.sessions)
+    }
+
+    fn leave(&mut self, workspace_id: &str) {
+        if self.workspace_id.as_deref() == Some(workspace_id) {
+            self.leave_workspace();
+        }
+    }
+
     /// Opens a pane for each shell the workspace left running, ahead of any already there. Returns
     /// how many, and why some stay out of sight.
-    fn resume_detached(&mut self, ctx: &SpawnCtx) -> (usize, Result<(), String>) {
+    pub(super) fn resume_detached(&mut self, ctx: &SpawnCtx) -> (usize, Result<(), String>) {
         let open = self.open_sessions();
         let room = MAX_TERMINAL_SESSIONS.saturating_sub(open);
         let shells = self.hosting.take(&ctx.workspace_id, room, &self.sessions);
@@ -93,7 +117,7 @@ pub fn start_hosting(s: &mut App, exe: &Path) {
     let config = Config::new(&s.paths.user_data, binary, trust);
     let (wake, terminal) = (s.services.wake.clone(), &mut s.terminal);
     let clock = Arc::clone(&terminal.clock) as Arc<dyn Clock>;
-    terminal.hosting.start(config, clock, terminal.sessions.clone(), move || wake.wake());
+    terminal.hosting.start(config, clock, &terminal.sessions, Arc::new(move || wake.wake()));
 }
 
 /// The quit step (`flushHistory()`, then `shutdown()` or `prepareRestartHandoff()`): every shell is
@@ -116,13 +140,19 @@ pub fn end_handed_over(user_data: &Path, exe: &Path) {
 /// terminals off screen, and coming back to one whose shells still run shows them again. Returns
 /// whether anything changed.
 pub(super) fn follow_workspace(s: &mut App, tx: &mut Tx) -> bool {
-    let adopted = s.terminal.hosting.take_adopted();
+    let arrived = s.terminal.hosting.take_arrived(&s.terminal.sessions);
     let active = crate::hosts::active_workspace(s).map(|workspace| workspace.id.as_str());
-    if active == s.terminal.followed.as_deref() && !adopted {
+    let moved = active != s.terminal.followed.as_deref();
+    if !moved && !arrived {
         return false;
     }
     let active = active.map(str::to_owned);
+    // The first one is the app opening, not the person going somewhere.
+    let went_there = moved && s.terminal.followed.is_some();
     s.terminal.followed.clone_from(&active);
+    if moved && let Some(id) = &active {
+        s.terminal.hosting.look(id, &s.terminal.sessions);
+    }
     let mut changed = false;
     if s.terminal.workspace_id.is_some() && s.terminal.workspace_id != active {
         if s.terminal.pending_close.is_some() {
@@ -142,13 +172,17 @@ pub(super) fn follow_workspace(s: &mut App, tx: &mut Tx) -> bool {
         return changed;
     };
     s.terminal.workspace_id = Some(ctx.workspace_id.clone());
+    let was_empty = s.terminal.active_pane_id.is_none();
     let (resumed, refused) = s.terminal.resume_detached(&ctx);
     if let Err(message) = refused {
         s.toast_error_now(&message, None);
     }
     if resumed > 0 {
         s.terminal.phase = DrawerPhase::Open;
-        tx.focus(super::TERMINAL_INPUT_KEY, false);
+        // Shells that turn up by themselves do not take the keyboard from someone typing.
+        if was_empty && (went_there || !crate::commands::is_typing(s, tx)) {
+            tx.focus(super::TERMINAL_INPUT_KEY, false);
+        }
     }
     true
 }

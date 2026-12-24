@@ -69,8 +69,8 @@ fn main() {
     // (debounced and on close), keeping stored x/y bounds since Rune exposes no window position.
     let window = aiden_desktop::ui_state::load_window_state(&paths.user_data);
     let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
-    let post_exit_update = aiden_desktop::PostExitUpdateSlot::new();
-    let post_exit_for_app = post_exit_update.clone();
+    let run = aiden_desktop::run::AppRun::new(std::env::current_exe().ok(), &paths);
+    let run_for_app = run.clone();
     // Every quit step has its own time limit; this ends a quit that hangs outside them.
     let quit_ceiling = aiden_desktop::kernel_features::QuitCeiling::new(|running| {
         eprintln!("aiden: quitting took too long; ending without waiting for: {}", running.join(", "));
@@ -78,19 +78,11 @@ fn main() {
     });
     let quit_ceiling_for_app = quit_ceiling.clone();
     let launch_argv = argv;
-    // Read now: an update may replace the file before the app is done with it.
-    let exe = std::env::current_exe();
-    let exe_for_app = exe.as_ref().map(Clone::clone).map_err(|_| ());
-    let user_data = paths.user_data.clone();
     // Tell Rune that only `aiden://` launch arguments are deep links (never `--flag http://...`).
     rune::url_schemes([aiden_shared::deep_link::AIDEN_PROTOCOL_SCHEME]);
     let app = aiden_desktop::rune_app(
         move || {
-            let mut app = aiden_desktop::App::new(paths, launch);
-            app.attach_post_exit_update(post_exit_for_app);
-            if let Ok(exe) = &exe_for_app {
-                aiden_desktop::terminal::start_hosting(&mut app, exe);
-            }
+            let mut app = run_for_app.build(paths, launch);
             if let Some(ceiling) = app.kernel.slots.get_mut(&aiden_desktop::kernel_features::QUIT_CEILING) {
                 *ceiling = Some(quit_ceiling_for_app);
             }
@@ -111,12 +103,7 @@ fn main() {
     profile_lock.release();
     quit_ceiling.disarm();
     match run_result {
-        Ok(()) => {
-            let restarting = post_exit_update.run_after_lease_release();
-            if let (false, Ok(exe)) = (restarting, &exe) {
-                aiden_desktop::terminal::end_handed_over(&user_data, exe);
-            }
-        }
+        Ok(()) => run.finish(),
         Err(message) => {
             eprintln!("aiden: {message}");
             std::process::exit(1);
