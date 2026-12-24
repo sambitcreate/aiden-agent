@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use aiden_ui::Type;
 use aiden_ui::components::button::{Button, Size, Variant};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Markdown;
@@ -20,6 +21,7 @@ use rune_kit::syntax::{Highlighter, Paint};
 use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
 use crate::highlight::highlight_fence_packed;
 use crate::images::{ImageRef, Inline, Segment, segment};
+use crate::margins;
 use crate::math::MathTypesetter;
 use crate::mermaid::{self, DiagramAction, diagram_title};
 use crate::strings::{EXTERNAL_IMAGE, LOAD_IMAGE, LOADING_IMAGE};
@@ -78,44 +80,6 @@ pub struct ChatMarkdown<S> {
     /// The host's shared math engine; an unloaded one leaves `$…$` as typed.
     math: Rc<RefCell<MathTypesetter>>,
     on_event: EventFn<S>,
-}
-
-/// `(fences opened, ends_with_fence)`: rune-kit collapses away the trailing block's bottom
-/// margin, whereas React's `<CodeBlock className="my-2">` keeps its 8 px `mb-2`.
-fn scan_fences(src: &str) -> (usize, bool) {
-    let mut open: Option<(char, usize)> = None;
-    let mut n = 0;
-    let mut ends_in_fence = false;
-    for line in src.lines() {
-        let t = line.trim_start();
-        if t.is_empty() {
-            continue;
-        }
-        let Some(ch) = t.chars().next().filter(|c| *c == '`' || *c == '~') else {
-            ends_in_fence = open.is_some();
-            continue;
-        };
-        let run = t.chars().take_while(|c| *c == ch).count();
-        if run < 3 {
-            ends_in_fence = open.is_some();
-            continue;
-        }
-        match open {
-            Some((c, len)) if c == ch && run >= len && t[run..].trim().is_empty() => {
-                open = None;
-                ends_in_fence = true;
-            }
-            Some(_) => {
-                ends_in_fence = true;
-            }
-            None => {
-                open = Some((ch, run));
-                n += 1;
-                ends_in_fence = true;
-            }
-        }
-    }
-    (n, ends_in_fence)
 }
 
 /// The Highlighter every Aiden code card and diff view paints with (hljs classes onto the six
@@ -344,6 +308,8 @@ impl<S: 'static> ChatMarkdown<S> {
                 let description = format!("{key}-description");
                 let src = image.src.clone();
                 let on_event = self.on_event.clone();
+                // The button sits in the prose and inherits its size; `button` sets none of its own.
+                let label = Type { button: rune::TextStyle { size: theme.prose_font().size, ..t.button }, ..*t };
                 let mut chip = row()
                     .key(key.to_owned())
                     .flex_wrap()
@@ -369,7 +335,7 @@ impl<S: 'static> ChatMarkdown<S> {
                             .disabled(loading)
                             .reduced(theme.reduced_motion)
                             .on_press(move |s, tx| on_event(s, MarkdownEvent::LoadImage(src.clone()), tx))
-                            .build(p, t)
+                            .build(p, &label)
                             .press_on_return()
                             .described_by(description),
                     );
@@ -392,11 +358,11 @@ impl<S: 'static> ChatMarkdown<S> {
         for (i, seg) in segment(&self.source).into_iter().enumerate() {
             match seg {
                 Segment::Markdown(src) => {
-                    let (n, ends_in_fence) = scan_fences(&src);
+                    let (n, top, bottom) = margins::scan(&src);
                     let part = if i == 0 { String::new() } else { format!("-part-{i}") };
                     let mut rendered = self.markdown(src, fences, theme, &part);
-                    if ends_in_fence && !self.inline {
-                        rendered = rendered.pb(crate::theme::CODE_BLOCK_MARGIN);
+                    if !self.inline {
+                        rendered = rendered.pt(top).pb(bottom);
                     }
                     doc = doc.child(rendered);
                     fences += n;
